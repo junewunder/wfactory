@@ -1,6 +1,7 @@
 mod known;
 mod named;
 mod reads;
+mod search;
 mod session;
 
 use std::collections::BTreeMap;

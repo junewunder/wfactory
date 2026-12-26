@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::mentions::{is_a_uuid, uuids_in};
 
@@ -49,7 +49,7 @@ pub(super) enum Named {
     FolderOfTranscripts { app: App, below: String },
     TranscriptOf(String),
     RecapOf(String),
-    HandoverNote,
+    HandoverNote(PathBuf),
 }
 
 pub(super) fn is_a_pattern(text: &str) -> bool {
@@ -164,7 +164,14 @@ pub(super) fn named(word: &str, folder: &Path, projects: Option<&Path>) -> Optio
     }
     name.split(['{', ',', '}'])
         .any(is_a_handover_note)
-        .then_some(Named::HandoverNote)
+        .then(|| Named::HandoverNote(with_home_filled_in(path)))
+}
+
+fn with_home_filled_in(path: &Path) -> PathBuf {
+    match (path.strip_prefix("~"), std::env::home_dir()) {
+        (Ok(below), Some(home)) => home.join(below),
+        _ => path.to_path_buf(),
+    }
 }
 
 fn is_a_handover_note(name: &str) -> bool {
@@ -263,7 +270,12 @@ mod tests {
             "/tmp/hand_over.md",
             "docs/{queue.txt,handover-notes.md,gate.md}",
         ] {
-            assert_eq!(read_in("/w", note), Some(Named::HandoverNote), "{note}");
+            let whole = Path::new("/w").join(note);
+            assert_eq!(
+                read_in("/w", note),
+                Some(Named::HandoverNote(whole)),
+                "{note}"
+            );
         }
     }
 

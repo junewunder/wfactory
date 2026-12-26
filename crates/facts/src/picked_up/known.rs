@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use globset::GlobBuilder;
+use globset::{GlobBuilder, GlobMatcher};
 use jiff::Timestamp;
 use lane::SessionIds;
 use serde::Deserialize;
@@ -112,21 +112,25 @@ impl Known {
     pub(super) fn matching(
         &self,
         app: App,
-        pattern: &str,
+        patterns: &[String],
         own: &str,
         at: Timestamp,
         most: usize,
     ) -> Matched {
         let mut matched = Matched::default();
-        let glob = GlobBuilder::new(pattern).literal_separator(true).build();
-        let Ok(glob) = glob.map(|glob| glob.compile_matcher()) else {
+        let globs: Result<Vec<GlobMatcher>, _> = patterns
+            .iter()
+            .map(|pattern| GlobBuilder::new(pattern).literal_separator(true).build())
+            .map(|glob| glob.map(|glob| glob.compile_matcher()))
+            .collect();
+        let Ok(globs) = globs else {
             return matched;
         };
         for kept in self.kept() {
             if matched.others.len() >= most && matched.has_own {
                 break;
             }
-            if kept.app != app || !glob.is_match(&kept.below) {
+            if kept.app != app || !globs.iter().all(|glob| glob.is_match(&kept.below)) {
                 continue;
             }
             match self.session_of(kept) {

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 use wf::report::BASH_TOOL;
-use wf::report::shell::files_written;
+use wf::report::shell::{FilesWritten, files_written};
 
 use super::CALLS_JUDGED_WITHOUT_AN_EDIT;
 use super::known::Known;
@@ -40,7 +40,6 @@ pub(super) struct Started {
 struct Pick {
     call: Option<String>,
     nth: usize,
-    in_shell: bool,
     read: ReadBy,
     took: SignedDuration,
 }
@@ -63,7 +62,8 @@ struct Picking<'k> {
     picks: Vec<Pick>,
     open: Option<Open>,
     reply: Option<String>,
-    starting_another: HashSet<String>,
+    starting_another: HashMap<String, String>,
+    in_shell: HashSet<String>,
     pointed: Option<bool>,
 }
 
@@ -74,26 +74,29 @@ fn is_scratch(path: &Path, folder: &Path) -> bool {
             .any(|scratch| path.starts_with(scratch))
 }
 
-fn edits_the_work(tool: &str, input: &Value, folder: &Path) -> bool {
-    let command = input["command"].as_str().filter(|_| tool == BASH_TOOL);
-    if !edits(tool, command, Some(folder)) {
-        return false;
+fn written_by(tool: &str, input: &Value, folder: &Path) -> FilesWritten {
+    let mut files = FilesWritten::default();
+    if tool == BASH_TOOL {
+        let command = input["command"].as_str();
+        return command.map_or(files, |command| files_written(command, folder));
     }
-    let is_of_the_work = |path: &Path| !is_scratch(path, folder);
-    match command {
-        Some(command) => {
-            let files = files_written(command, folder);
-            files.something_not_named
-                || files
-                    .named
-                    .iter()
-                    .chain(&files.only_removed)
-                    .any(|path| is_of_the_work(path))
+    if edits(tool, None, None) {
+        match input["file_path"].as_str() {
+            Some(path) => files.named.push(folder.join(path)),
+            None => files.something_not_named = true,
         }
-        None => input["file_path"]
-            .as_str()
-            .is_none_or(|path| is_of_the_work(Path::new(path))),
     }
+    files
+}
+
+fn edits_the_work(tool: &str, input: &Value, folder: &Path, files: &FilesWritten) -> bool {
+    edits(tool, input["command"].as_str(), Some(folder))
+        && (files.something_not_named
+            || files
+                .named
+                .iter()
+                .chain(&files.only_removed)
+                .any(|path| !is_scratch(path, folder)))
 }
 
 impl<'k> Picking<'k> {
@@ -110,7 +113,8 @@ impl<'k> Picking<'k> {
             picks: Vec::new(),
             open: None,
             reply: None,
-            starting_another: HashSet::new(),
+            starting_another: HashMap::new(),
+            in_shell: HashSet::new(),
             pointed: None,
         }
     }
@@ -149,14 +153,18 @@ impl<'k> Picking<'k> {
             } => {
                 let starts = call
                     .as_ref()
-                    .is_some_and(|call| self.starting_another.remove(call));
-                if starts && !failed {
-                    self.reader.started_another(&said);
+                    .and_then(|call| self.starting_another.remove(call));
+                if let Some(tool) = starts.filter(|_| !failed) {
+                    self.reader.started_another(&tool, &said);
                 }
-                if failed && call.is_some() {
-                    let pick = self.picks.iter_mut().find(|pick| pick.call == call);
-                    if let Some(pick) = pick.filter(|pick| refused || !pick.in_shell) {
-                        pick.read.clear();
+                if failed && let Some(call) = call {
+                    let did_nothing = refused || !self.in_shell.remove(&call);
+                    if did_nothing {
+                        self.reader.did_not_write(&call);
+                        let mut picks = self.picks.iter_mut();
+                        if let Some(pick) = picks.find(|pick| pick.call.as_ref() == Some(&call)) {
+                            pick.read.clear();
+                        }
                     }
                 }
             }
@@ -186,15 +194,21 @@ impl<'k> Picking<'k> {
                 None => tool == *starts,
             })
         {
-            self.starting_another.extend(id.clone());
+            self.starting_another
+                .extend(id.clone().map(|id| (id, tool.to_owned())));
         }
+        let writes = written_by(tool, input, &self.folder);
         let read = self.reader.read_by(&Call {
             tool,
             input,
             folder: &self.folder,
             at,
+            id: id.as_deref(),
+            writes: &writes,
         });
-        let in_shell = tool == BASH_TOOL;
+        if tool == BASH_TOOL {
+            self.in_shell.extend(id.clone());
+        }
         if !read.is_empty() {
             if self.open.is_none() {
                 self.open = Some(Open {
@@ -206,12 +220,11 @@ impl<'k> Picking<'k> {
             self.picks.push(Pick {
                 call: id,
                 nth: self.calls,
-                in_shell,
                 read,
                 took: SignedDuration::ZERO,
             });
         }
-        self.edited = edits_the_work(tool, input, &self.folder);
+        self.edited = edits_the_work(tool, input, &self.folder, &writes);
     }
 
     fn close(&mut self, at: Timestamp) {

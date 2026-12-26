@@ -103,7 +103,7 @@ fn holds_the_id_of_a_launch(text: &str) -> bool {
         .any(|part| part.len() == LETTERS_OF_A_LAUNCH && part.bytes().all(is_hex))
 }
 
-fn percent_decoded(text: &str) -> String {
+pub(crate) fn percent_decoded(text: &str) -> String {
     let mut decoded = Vec::new();
     let mut rest = text.as_bytes();
     while let [first, after @ ..] = rest {

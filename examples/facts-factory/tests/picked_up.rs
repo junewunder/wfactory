@@ -206,6 +206,42 @@ fn transcript(n: usize) -> String {
     format!("~/.claude/projects/-w/{}.jsonl", earlier(n))
 }
 
+fn searches_for_one_transcript_by_name(id: &str) -> Vec<String> {
+    let all = "~/.claude/projects";
+    vec![
+        format!("f=$(find {all} -name '{id}.jsonl' | head -1); jq . \"$f\""),
+        format!("f=$(find {all} -name '{id}*' | head -1); jq . \"$f\""),
+        format!("find {all} -name '{id}.jsonl' | xargs jq ."),
+        format!("find {all} -name '{id}.jsonl' -exec grep x {{}} +"),
+        format!("find {all} -path '*/-w/*' -name '{id}.jsonl' | xargs jq ."),
+        format!("id={id}; find {all} -name \"$id.jsonl\" | xargs jq ."),
+        format!("for id in {id}; do find {all} -name \"$id.jsonl\" | xargs jq .; done"),
+        format!("find {all} -name '*.jsonl' | grep {id} | xargs jq ."),
+        format!("ls {all}/*/*.jsonl | grep {id} | head -1 | xargs jq ."),
+        format!("fd {id} {all} | xargs jq ."),
+        format!("grep -rh x --include='{id}.jsonl' {all}"),
+        format!("grep -rh x --include '{id}.jsonl' {all}/-w"),
+        format!("rg -g '{id}.jsonl' x {all}"),
+        format!("rg --glob='**/{id}*' x {all}"),
+    ]
+}
+
+fn searched_by_tool(glob: &str) -> Session {
+    Session::new().call(
+        "Grep",
+        &json!({"pattern": "x", "path": "/h/.claude/projects", "glob": glob}),
+    )
+}
+
+fn agent_said(report: &str) -> Session {
+    Session::new().call_told(
+        "Agent",
+        &json!({"prompt": "find the session that did it"}),
+        &format!("{report}\nagentId: a1b2c3d4e5f6a7b8c (use SendMessage to continue)\n<usage>tool_uses: 3</usage>"),
+        false,
+    )
+}
+
 fn is_counted_by(world: &World, session: Session, way: &str, about: &str) {
     let counted = world.week_of(session.edits());
     assert_eq!(ways(&counted[EDITED]), [way], "{about}");
@@ -251,6 +287,14 @@ fn a_transcript_read_with_any_program_is_the_raw_way() {
             &command,
         );
     }
+    for named in [id.clone(), UNKNOWN.to_owned()] {
+        for command in searches_for_one_transcript_by_name(&named) {
+            let search = Session::new().shell(&command);
+            is_counted_by(&world, search, "raw_transcript", &command);
+        }
+        let glob = format!("{named}.jsonl");
+        is_counted_by(&world, searched_by_tool(&glob), "raw_transcript", &glob);
+    }
     let by_tool = Session::new().reads(&one.replace('~', "/h"));
     is_counted_by(&world, by_tool, "raw_transcript", "the Read tool");
     let script = format!("open('/h/.claude/projects/-w/{id}.jsonl')");
@@ -281,8 +325,52 @@ fn a_chat_a_recap_sessions_show_and_a_handover_note_are_ways_of_their_own() {
     }
     let recap = Session::new().reads(&format!("/w/.wf/recaps/claude-code.{id}.json"));
     is_counted_by(&world, recap, "recap_file", "a recap");
-    let note = Session::new().shell("cat docs/HANDOVER.md");
-    is_counted_by(&world, note, "handover_note", "a note");
+    for command in [
+        "cat docs/HANDOVER.md",
+        "find docs -name HANDOVER.md | xargs cat",
+        "grep -rn --include='*handover*.md' x docs",
+    ] {
+        let note = Session::new().shell(command);
+        is_counted_by(&world, note, "handover_note", command);
+    }
+    let written = json!({"file_path": "/tmp/handover.md", "content": "x"});
+    let not_written = "File has not been read yet. Read it first before writing to it.";
+    let after_a_write_that_failed = Session::new()
+        .call_told("Write", &written, not_written, true)
+        .reads("/tmp/handover.md");
+    let about = "a note it failed to write over";
+    is_counted_by(&world, after_a_write_that_failed, "handover_note", about);
+    let beside_its_own = Session::new()
+        .call("Write", &written)
+        .shell("cat /tmp/handover.md docs/HANDOVER.md");
+    is_counted_by(&world, beside_its_own, "handover_note", "beside its own");
+}
+
+#[test]
+fn an_earlier_session_named_in_the_report_of_a_subagent_still_counts() {
+    let world = World::new();
+    let id = earlier(1);
+    let told = || agent_said(&format!("It was {id}, in the chat {CHAT}."));
+    is_counted_by(
+        &world,
+        told().reads(&transcript(1)),
+        "raw_transcript",
+        "raw",
+    );
+    let shown = told().shell(&format!("wfactory sessions show {id}"));
+    is_counted_by(&world, shown, "sessions_show", "shown");
+    let recap = told().reads(&format!("/w/.wf/recaps/claude-code.{id}.json"));
+    is_counted_by(&world, recap, "recap_file", "a recap");
+    let read_chat =
+        |session: Session| session.call("mcp__t3-code__t3_thread_read", &json!({"threadId": CHAT}));
+    is_counted_by(&world, read_chat(told()), "chat_in_the_app", "a chat");
+    let delegated = Session::new().call_told(
+        "mcp__t3-code__delegate_task",
+        &json!({"task": "find the chat that did it"}),
+        &json!({"childThreadId": LAUNCHED_CHAT, "summary": format!("It was {CHAT}")}).to_string(),
+        false,
+    );
+    is_counted_by(&world, read_chat(delegated), "chat_in_the_app", "delegated");
 }
 
 #[test]
@@ -306,7 +394,19 @@ fn what_is_no_other_sessions_does_not_count() {
         format!("git commit -m 'read {one}'"),
         String::from("grep -rn HANDOVER.md docs"),
         String::from("cat crates/harness/tests/hand_over.rs"),
-    ] {
+        String::from("find ~/.claude/projects -name '*.md' | xargs cat"),
+        String::from("find ~/.claude/projects -name memory | xargs ls | xargs cat"),
+        String::from("sed -i s/a/b/ docs/HANDOVER.md"),
+        String::from("sed -i s/a/b/ \"$SOMEWHERE/HANDOVER.md\""),
+        String::from("python3 - <<'E'\nopen('docs/HANDOVER.md','w').write('x')\nE"),
+        String::from(
+            "python3 - <<'E'\np = 'docs/HANDOVER.md'\ns = open(p).read()\nopen(p, 'w').write(s)\nE",
+        ),
+        String::from("cat > /tmp/handover.md <<'E'\nx\nE\ncat /tmp/handover.md"),
+    ]
+    .into_iter()
+    .chain(searches_for_one_transcript_by_name(OWN))
+    {
         let counted = world.week_of(Session::new().shell(&command).edits());
         assert_eq!(counted[EDITED]["picked_up"], 0, "{command}");
         assert_eq!(counted[EDITED]["sessions"], 1, "{command}");
@@ -320,10 +420,46 @@ fn what_is_no_other_sessions_does_not_count() {
         &json!({ "threadId": LAUNCHED_CHAT }).to_string(),
         false,
     );
+    let delegated = Session::new().call_told(
+        "mcp__t3-code__delegate_task",
+        &json!({"task": "go"}),
+        &json!({ "childThreadId": LAUNCHED_CHAT }).to_string(),
+        false,
+    );
+    let wrote_a_note = || {
+        Session::new().call(
+            "Write",
+            &json!({"file_path": "/tmp/handover.md", "content": "x"}),
+        )
+    };
     let refused = "The user doesn't want to proceed with this tool use.";
     for (about, session) in [
         ("its own chat", read_chat(Session::new(), OWN_CHAT)),
         ("a chat it started", read_chat(launched, LAUNCHED_CHAT)),
+        ("a task it gave", read_chat(delegated, LAUNCHED_CHAT)),
+        (
+            "its own transcript by a search",
+            searched_by_tool(&format!("{OWN}.jsonl")),
+        ),
+        ("a search of other files", searched_by_tool("*.md")),
+        (
+            "a note it wrote, read",
+            wrote_a_note().reads("/tmp/handover.md"),
+        ),
+        (
+            "a note it wrote, shown",
+            wrote_a_note().shell("cd /tmp && cat ./handover.md"),
+        ),
+        (
+            "a note it wrote, found",
+            wrote_a_note().shell("find /tmp -name '*handover.md' | xargs cat"),
+        ),
+        (
+            "a note it wrote from the shell",
+            Session::new()
+                .shell("S=/tmp/s; cat > $S/handover.md <<'E'\nx\nE")
+                .shell("cat /tmp/s/handover.md"),
+        ),
         (
             "a refused call",
             Session::new().call_told(
@@ -365,6 +501,8 @@ fn more_than_ten_different_transcripts_are_a_task_of_its_own() {
         "find ~/.claude/projects -name '*.jsonl' | xargs grep -l greeting",
         "for f in ~/.claude/projects/-w/*.jsonl; do jq . \"$f\"; done",
         "rg greeting ~/.claude/projects",
+        "find ~/.claude/projects -name '*.jsonl' | xargs grep -l 0a1b2c3d-0000-4000-8000-0000000000ff",
+        "rg -g '*.jsonl' greeting ~/.claude/projects",
         "cd ~/.claude/projects; grep -rh greeting --include=*.jsonl .",
     ] {
         assert_eq!(

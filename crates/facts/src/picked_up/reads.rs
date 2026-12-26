@@ -5,14 +5,20 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 use wf::report::shell::{
-    Place, RanIn, SEARCHES, everything_ran_in_the_past_with_folders_as_named, read_command,
+    FilesWritten, Place, RanIn, SEARCHES, everything_ran_in_the_past_with_folders_as_named,
+    read_command,
 };
 use wf::report::{BASH_TOOL, GREP_TOOL, READ_TOOL};
 
 use super::MOST_READ_TO_PICK_UP;
 use super::known::Known;
-use super::named::{Named, is_a_pattern, is_left_open_below_its_top, named, words_of};
-use crate::mentions::uuids_in;
+use super::named::{App, Named, is_a_pattern, is_left_open_below_its_top, named, words_of};
+use super::search::{
+    AllOf, Search, TRANSCRIPT, ids_the_names_are_searched_for, is_filled_in_later,
+    may_name_a_transcript, picks_a_transcript, wherever_it_lies,
+};
+use crate::mentions::{percent_decoded, uuids_in};
+use crate::sessions::SUBAGENTS_FILE_PREFIX;
 
 const WRITE_TOOL: &str = "Write";
 const SERVED: &str = "mcp__";
@@ -21,7 +27,6 @@ const CHAT_PROGRAM: &str = "t3";
 const SHOWS_A_CHAT: [&str; 2] = ["thread", "show"];
 const SHOWS_A_SESSION: [&str; 2] = ["sessions", "show"];
 const ASKS_FOR_HELP: [&str; 2] = ["--help", "-h"];
-const TRANSCRIPT: &str = "jsonl";
 const LISTS: [&str; 4] = ["ls", "find", "fd", "stat"];
 const GOES_THROUGH: &str = "for";
 const SUBSTITUTED: &str = "$(";
@@ -30,7 +35,8 @@ const PASSES_NAMES_ON: [&str; 7] = ["sort", "grep", "awk", "cut", "tac", "uniq",
 const MOST_WORDS_OF_A_LOOP: usize = 100;
 const PICKED_UNLESS_SAID: usize = 10;
 const SEARCHES_FOLDERS_BY_ITSELF: [&str; 2] = ["rg", "ag"];
-const NARROWS_A_SEARCH: [&str; 4] = ["--include", "--glob", "--iglob", "-g"];
+const ID_OF_A_STARTED_CHAT: [&str; 2] = ["threadId", "childThreadId"];
+const BEFORE_THE_ID_OF_A_SUBAGENT: &str = "agentId: ";
 const DOES_NOT_READ: [&str; 41] = [
     "[",
     "[[",
@@ -102,12 +108,15 @@ pub(super) struct Call<'a> {
     pub input: &'a Value,
     pub folder: &'a Path,
     pub at: Timestamp,
+    pub id: Option<&'a str>,
+    pub writes: &'a FilesWritten,
 }
 
 pub(super) struct Reader<'k> {
     own: String,
     known: &'k Known,
-    started_by_it: String,
+    started_by_it: BTreeSet<String>,
+    wrote: Vec<(Option<String>, PathBuf)>,
     scripts: HashMap<PathBuf, String>,
 }
 
@@ -126,27 +135,39 @@ fn is_left_open(word: &str) -> bool {
             .is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
 }
 
-fn searches_whole_folders(ran: &RanIn) -> bool {
-    let args = &ran.ran.args;
-    let mut narrowed_to = Vec::new();
-    for (at, arg) in args.iter().enumerate() {
-        if NARROWS_A_SEARCH.iter().any(|flag| arg.starts_with(flag)) {
-            narrowed_to.push(arg);
-            narrowed_to.extend(args.get(at + 1));
-        }
-    }
-    let goes_down = SEARCHES_FOLDERS_BY_ITSELF.contains(&ran.ran.program.as_str())
-        || args.iter().any(|arg| {
+fn goes_down_folders(ran: &RanIn) -> bool {
+    SEARCHES_FOLDERS_BY_ITSELF.contains(&ran.ran.program.as_str())
+        || ran.ran.args.iter().any(|arg| {
             arg == "--recursive"
                 || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['r', 'R']))
-        });
-    goes_down
-        && (narrowed_to.is_empty() || narrowed_to.iter().any(|only| only.contains(TRANSCRIPT)))
+        })
+}
+
+fn started_by(tool: &str, said: &str) -> Vec<String> {
+    if tool.starts_with(SERVED) {
+        let answer: Value = serde_json::from_str(said).unwrap_or_default();
+        return ID_OF_A_STARTED_CHAT
+            .iter()
+            .filter_map(|field| answer[field].as_str())
+            .map(str::to_owned)
+            .collect();
+    }
+    said.lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(BEFORE_THE_ID_OF_A_SUBAGENT))
+        .and_then(|rest| rest.split_whitespace().next())
+        .filter(|id| id.chars().all(|letter| letter.is_ascii_alphanumeric()))
+        .map(|id| format!("{SUBAGENTS_FILE_PREFIX}{id}"))
+        .into_iter()
+        .collect()
 }
 
 fn operands(ran: &RanIn) -> Vec<String> {
     if SEARCHES.contains(&ran.ran.program.as_str()) {
-        return ran.ran.searches_in();
+        let search = Search::of(ran);
+        let mut found = ran.ran.searches_in();
+        found.retain(|word| search.words.contains(word) || ran.ran.read_from.contains(word));
+        return found;
     }
     let found = [ran.ran.reads(), ran.ran.searches_in()].concat();
     match found.is_empty() {
@@ -227,7 +248,7 @@ fn names_the_whole_variable(word: &str, written: &str) -> bool {
 fn is_given_a_picked_transcript(ran: &RanIn) -> bool {
     ran.substitutes
         .iter()
-        .any(|command| command.contains(TRANSCRIPT))
+        .any(|command| picks_a_transcript(command))
 }
 
 fn add(read: &mut ReadBy, way: Way, sessions: BTreeSet<String>) {
@@ -241,18 +262,35 @@ impl<'k> Reader<'k> {
         Reader {
             own: own.to_owned(),
             known,
-            started_by_it: String::new(),
+            started_by_it: BTreeSet::new(),
+            wrote: Vec::new(),
             scripts: HashMap::new(),
         }
     }
 
-    pub(super) fn started_another(&mut self, said: &str) {
-        self.started_by_it.push_str(said);
-        self.started_by_it.push('\n');
+    pub(super) fn started_another(&mut self, tool: &str, said: &str) {
+        self.started_by_it.extend(started_by(tool, said));
+    }
+
+    pub(super) fn did_not_write(&mut self, call: &str) {
+        self.wrote.retain(|(by, _)| by.as_deref() != Some(call));
+    }
+
+    fn has_started(&self, id: &str) -> bool {
+        self.started_by_it
+            .iter()
+            .any(|started| started.contains(id))
     }
 
     fn is_its_own(&self, session: &str) -> bool {
-        session == self.own || self.started_by_it.contains(session)
+        session == self.own || self.has_started(session)
+    }
+
+    fn is_a_note_it_wrote(&self, note: &Path, call: &Call<'_>) -> bool {
+        let is_filled_in_later = is_filled_in_later(&note.to_string_lossy());
+        (call.writes.something_not_named && is_filled_in_later)
+            || call.writes.named.iter().any(|wrote| wrote == note)
+            || self.wrote.iter().any(|(_, wrote)| wrote == note)
     }
 
     fn but_its_own(&self, session: String) -> BTreeSet<String> {
@@ -284,13 +322,65 @@ impl<'k> Reader<'k> {
             return (others.unwrap_or_default(), false);
         }
         let most = MOST_READ_TO_PICK_UP + 1;
-        let found = self.known.matching(app, &pattern, &self.own, at, most);
+        let found = self
+            .known
+            .matching(app, std::slice::from_ref(&pattern), &self.own, at, most);
         let mut others = found.others;
         others.retain(|session| !self.is_its_own(session));
         if others.is_empty() && !found.has_own && !self.may_be_its_own(&pattern) {
             others.insert(pattern);
         }
         (others, found.has_own)
+    }
+
+    fn sessions_below(
+        &self,
+        folder: (App, &str),
+        search: &Search,
+        at: Timestamp,
+    ) -> (BTreeSet<String>, bool) {
+        let (app, below) = folder;
+        if search.only.is_empty() {
+            let below = below.to_owned();
+            return self.sessions_matching(&Named::FolderOfTranscripts { app, below }, at);
+        }
+        let mut others = BTreeSet::new();
+        let mut has_own = false;
+        for names in &search.only {
+            if names.iter().any(|name| is_filled_in_later(name)) {
+                others.extend(self.other_session_named_by(names));
+                continue;
+            }
+            let mut patterns: Vec<String> = names
+                .iter()
+                .map(|name| wherever_it_lies(app, name))
+                .collect();
+            if !below.is_empty() {
+                patterns.push(format!("{below}/**"));
+            }
+            let most = MOST_READ_TO_PICK_UP + 1;
+            let found = self.known.matching(app, &patterns, &self.own, at, most);
+            if found.others.is_empty() && !found.has_own {
+                others.extend(self.other_session_named_by(names));
+            }
+            has_own |= found.has_own;
+            others.extend(found.others);
+        }
+        others.retain(|session| !self.is_its_own(session));
+        (others, has_own)
+    }
+
+    fn other_session_named_by(&self, names: &AllOf) -> Option<String> {
+        let name = names.iter().find(|name| {
+            may_name_a_transcript(name)
+                && (name.contains(TRANSCRIPT)
+                    || is_filled_in_later(name)
+                    || uuids_in(name).next().is_some())
+        })?;
+        match uuids_in(name).last() {
+            Some(id) => Some(id.to_owned()),
+            None => (!self.may_be_its_own(name)).then(|| name.clone()),
+        }
     }
 
     fn may_be_its_own(&self, pattern: &str) -> bool {
@@ -301,13 +391,13 @@ impl<'k> Reader<'k> {
         })
     }
 
-    fn add_named(&self, read: &mut ReadBy, named: &Named, at: Timestamp) {
+    fn add_named(&self, read: &mut ReadBy, named: &Named, call: &Call<'_>) {
         match named {
             Named::Transcripts { .. } | Named::FolderOfTranscripts { .. } => {
                 add(
                     read,
                     Way::RawTranscript,
-                    self.sessions_matching(named, at).0,
+                    self.sessions_matching(named, call.at).0,
                 );
             }
             Named::TranscriptOf(session) => {
@@ -316,15 +406,55 @@ impl<'k> Reader<'k> {
             Named::RecapOf(session) => {
                 add(read, Way::RecapFile, self.but_its_own(session.clone()));
             }
-            Named::HandoverNote => {
+            Named::HandoverNote(note) if self.is_a_note_it_wrote(note, call) => {}
+            Named::HandoverNote(_) => {
                 read.entry(Way::HandoverNote).or_default();
             }
         }
     }
 
+    fn add_found_elsewhere(
+        &self,
+        read: &mut ReadBy,
+        search: &Search,
+        folder: &Path,
+        call: &Call<'_>,
+    ) {
+        let mut searched = search
+            .words
+            .iter()
+            .filter_map(|word| self.named_in(word, folder));
+        if searched.any(|named| matches!(named, Named::FolderOfTranscripts { .. })) {
+            return;
+        }
+        for name in search.only.iter().flatten() {
+            match self.named_in(name, folder) {
+                Some(Named::HandoverNote(_)) if self.is_the_name_of_a_note_it_wrote(name) => {}
+                Some(
+                    named @ (Named::HandoverNote(_) | Named::TranscriptOf(_) | Named::RecapOf(_)),
+                ) => self.add_named(read, &named, call),
+                _ => {}
+            }
+        }
+    }
+
+    fn is_the_name_of_a_note_it_wrote(&self, name: &str) -> bool {
+        let name = name.rsplit('/').next().unwrap_or(name);
+        globset::Glob::new(name).is_ok_and(|glob| {
+            let glob = glob.compile_matcher();
+            self.wrote
+                .iter()
+                .filter_map(|(_, wrote)| wrote.file_name())
+                .any(|wrote| glob.is_match(wrote))
+        })
+    }
+
     fn add_chat(&self, read: &mut ReadBy, chat: &str) {
         let sessions = self.known.sessions_in_chat(chat);
-        if sessions.contains(&self.own) || self.started_by_it.contains(chat) {
+        if sessions.contains(&self.own)
+            || self.has_started(chat)
+            || self.has_started(&percent_decoded(chat))
+        {
             return;
         }
         let session = sessions.last().map_or(chat, String::as_str);
@@ -342,15 +472,18 @@ impl<'k> Reader<'k> {
             READ_TOOL => {
                 let named = text("file_path").and_then(|path| self.named_in(path, call.folder));
                 if let Some(named) = named {
-                    self.add_named(&mut read, &named, call.at);
+                    self.add_named(&mut read, &named, call);
                 }
             }
             GREP_TOOL => {
                 let path = text("path").unwrap_or(".");
-                let narrowed = text("glob").is_some_and(|only| !only.contains(TRANSCRIPT));
+                let search = Search::with_glob(text("glob").unwrap_or_default());
                 match self.named_in(path, call.folder) {
-                    Some(Named::FolderOfTranscripts { .. }) if narrowed => {}
-                    Some(named) => self.add_named(&mut read, &named, call.at),
+                    Some(Named::FolderOfTranscripts { app, below }) => {
+                        let (others, _) = self.sessions_below((app, &below), &search, call.at);
+                        add(&mut read, Way::RawTranscript, others);
+                    }
+                    Some(named) => self.add_named(&mut read, &named, call),
                     None => {}
                 }
             }
@@ -371,6 +504,10 @@ impl<'k> Reader<'k> {
             }
             _ => {}
         }
+        let id = call.id.map(str::to_owned);
+        let wrote = call.writes.named.iter();
+        self.wrote
+            .extend(wrote.map(|path| (id.clone(), path.clone())));
         read
     }
 
@@ -394,7 +531,7 @@ impl<'k> Reader<'k> {
             leaves_a_name_open |= self.read_by_program(read, ran, &loops, call);
         }
         if leaves_a_name_open {
-            self.read_from_a_list(read, &here, call);
+            self.read_from_a_list(read, &here, &loops, call);
         }
         let elsewhere = read_command(command, call.folder).ran;
         let loops = Loops::among(&elsewhere);
@@ -447,7 +584,7 @@ impl<'k> Reader<'k> {
             if is_given_a_picked_one {
                 return true;
             }
-            self.read_by_script(read, code, args, folder, call.at);
+            self.read_by_script(read, code, args, folder, call);
             return false;
         }
         if is_given_a_picked_one {
@@ -457,17 +594,25 @@ impl<'k> Reader<'k> {
             .iter()
             .flat_map(|word| loops.filled_in(word))
             .collect();
+        let search = Search::of(ran).with_each_name(|name| loops.filled_in(name));
+        if goes_down_folders(ran) {
+            self.add_found_elsewhere(read, &search, folder, call);
+        }
         let mut names_one = false;
         for word in operands.iter().flat_map(|operand| words_of(operand)) {
             let Some(named) = self.named_in(word, folder) else {
                 continue;
             };
             match named {
-                Named::FolderOfTranscripts { .. } if !searches_whole_folders(ran) => continue,
+                Named::FolderOfTranscripts { .. } if !goes_down_folders(ran) => continue,
+                Named::FolderOfTranscripts { app, below } => {
+                    let (others, _) = self.sessions_below((app, &below), &search, call.at);
+                    add(read, Way::RawTranscript, others);
+                }
                 Named::Transcripts { .. } if is_left_open_below_its_top(word) => {
                     add(read, Way::RawTranscript, BTreeSet::from([word.to_owned()]));
                 }
-                named => self.add_named(read, &named, call.at),
+                named => self.add_named(read, &named, call),
             }
             names_one = true;
         }
@@ -480,12 +625,15 @@ impl<'k> Reader<'k> {
         code: &str,
         args: &[String],
         folder: &Path,
-        at: Timestamp,
+        call: &Call<'_>,
     ) {
         let texts = || std::iter::once(code).chain(args.iter().map(String::as_str));
         let found: Vec<Named> = texts()
             .flat_map(words_of)
             .filter_map(|word| self.named_in(word, folder))
+            .filter(|named| {
+                !(call.writes.something_not_named && matches!(named, Named::HandoverNote(_)))
+            })
             .collect();
         let (folders, files): (Vec<Named>, Vec<Named>) =
             found.into_iter().partition(|named| match named {
@@ -494,7 +642,7 @@ impl<'k> Reader<'k> {
                 _ => false,
             });
         for named in &files {
-            self.add_named(read, named, at);
+            self.add_named(read, named, call);
         }
         if !files.is_empty() || folders.is_empty() || !code.contains(TRANSCRIPT) {
             return;
@@ -506,37 +654,60 @@ impl<'k> Reader<'k> {
             .collect();
         if picked.is_empty() {
             for named in &folders {
-                self.add_named(read, named, at);
+                self.add_named(read, named, call);
             }
         }
         add(read, Way::RawTranscript, picked);
     }
 
-    fn read_from_a_list(&self, read: &mut ReadBy, here: &[RanIn], call: &Call<'_>) {
+    fn read_from_a_list(
+        &self,
+        read: &mut ReadBy,
+        here: &[RanIn],
+        loops: &Loops<'_>,
+        call: &Call<'_>,
+    ) {
         for (nth, ran) in here.iter().enumerate() {
             if !LISTS.contains(&ran.ran.program.as_str()) {
                 continue;
             }
             let folder = ran.folder.as_deref().unwrap_or(call.folder);
-            let picked = picked_from_the_list(&here[nth + 1..]);
-            let of_transcripts = ran.ran.args.iter().any(|arg| arg.contains(TRANSCRIPT));
-            for named in ran
-                .ran
-                .args
-                .iter()
-                .filter_map(|word| self.named_in(word, folder))
-            {
-                if matches!(named, Named::FolderOfTranscripts { .. }) && !of_transcripts {
-                    continue;
-                }
-                let Some(most) = picked else {
-                    self.add_named(read, &named, call.at);
-                    continue;
+            let after = &here[nth + 1..];
+            let picked = picked_from_the_list(after);
+            let search = Search::of(ran).with_each_name(|name| loops.filled_in(name));
+            let ids = ids_the_names_are_searched_for(after);
+            self.add_found_elsewhere(read, &search, folder, call);
+            let picks_by_name = !search.only.is_empty()
+                || !ids.is_empty()
+                || search.words.iter().any(|word| word.contains(TRANSCRIPT));
+            for word in &search.words {
+                let (others, has_own) = match self.named_in(word, folder) {
+                    None => continue,
+                    Some(Named::FolderOfTranscripts { .. }) if !picks_by_name => continue,
+                    Some(Named::FolderOfTranscripts { .. } | Named::Transcripts { .. })
+                        if !ids.is_empty() =>
+                    {
+                        let ids = ids.iter().filter(|id| !self.is_its_own(id));
+                        (ids.cloned().collect(), false)
+                    }
+                    Some(Named::FolderOfTranscripts { app, below }) => {
+                        self.sessions_below((app, &below), &search, call.at)
+                    }
+                    Some(named @ Named::Transcripts { .. }) => {
+                        self.sessions_matching(&named, call.at)
+                    }
+                    Some(named) => {
+                        self.add_named(read, &named, call);
+                        continue;
+                    }
                 };
-                let (others, has_own) = self.sessions_matching(&named, call.at);
                 let its_own = usize::from(has_own && lists_the_newest_first(ran));
-                let others = others.into_iter().take(most.saturating_sub(its_own));
-                add(read, Way::RawTranscript, others.collect());
+                let most = picked.map_or(usize::MAX, |most| most.saturating_sub(its_own));
+                add(
+                    read,
+                    Way::RawTranscript,
+                    others.into_iter().take(most).collect(),
+                );
             }
         }
     }
