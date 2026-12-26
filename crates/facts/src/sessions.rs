@@ -13,10 +13,14 @@ use wf::report::checkout::folders_of;
 
 use crate::check::NamedChecks;
 use crate::facts::Facts;
+use crate::harness::{Checkout, Harness, History, Parts};
+use crate::kept::Keeping;
 use crate::logged::Log;
 use crate::past::Of;
-use crate::reading::facts_of;
+use crate::read::read;
+use crate::reading::Reading;
 
+const HEAD: &str = "HEAD";
 const SUBAGENTS_DIR: &str = "subagents";
 const SUBAGENTS_FILE_PREFIX: &str = "agent-";
 
@@ -54,6 +58,7 @@ pub struct Sessions {
     log: Log,
     named: NamedChecks,
     forgotten: Forgotten,
+    checkout: Option<Checkout>,
 }
 
 impl Sessions {
@@ -71,6 +76,7 @@ impl Sessions {
             log,
             named,
             forgotten: Forgotten::read(hand.state_dir())?,
+            checkout: None,
         };
         for folder in folders {
             found.add_folder(folder)?;
@@ -83,6 +89,56 @@ impl Sessions {
             found.add_lanes(&projects)?;
         }
         Ok(found)
+    }
+
+    pub fn with_harness<K: Keeping>(self, hand: &Hand<'_, ()>) -> anyhow::Result<Sessions> {
+        let parts = Parts::with(K::HARNESS)?;
+        let checkout = Checkout::of(hand.root()?, parts, self.log.commits_started_at())?;
+        Ok(Sessions {
+            checkout: Some(checkout),
+            ..self
+        })
+    }
+
+    pub(crate) fn harness_since(
+        &self,
+        hand: &Hand<'_, ()>,
+        since: Timestamp,
+    ) -> anyhow::Result<History> {
+        let checkout = self
+            .checkout
+            .as_ref()
+            .context("ask these sessions for their harness with with_harness first")?;
+        let seen = self.since(Some(since))?;
+        let met: Vec<&Harness> = seen
+            .iter()
+            .filter_map(|facts| facts.harness.as_ref())
+            .collect();
+        let repo = hand.default_branch()?;
+        let landed = format!("refs/remotes/{}/{}", repo.remote, repo.branch);
+        let tip = if checkout.has(&landed)? {
+            (landed.as_str(), format!("{}/{}", repo.remote, repo.branch))
+        } else {
+            (HEAD, String::from("this checkout's own commits"))
+        };
+        History::of(checkout, tip, since, &met)
+    }
+
+    fn met(&self, facts: &mut Facts, folder: Option<&Path>) -> anyhow::Result<()> {
+        if let Some(checkout) = &self.checkout {
+            let start = self.log.start_of(&facts.session, folder);
+            let build = self.log.server_build_of(&facts.session);
+            facts.harness = Some(checkout.met(start, build)?);
+        }
+        Ok(())
+    }
+
+    fn only_logged(&self, sessions: &[&str]) -> anyhow::Result<Vec<Facts>> {
+        let mut logged = self.log.facts_of(sessions, &self.named)?;
+        for facts in &mut logged {
+            self.met(facts, None)?;
+        }
+        Ok(logged)
     }
 
     fn add_folder(&mut self, folder: &Path) -> anyhow::Result<()> {
@@ -230,7 +286,7 @@ impl Sessions {
         }
         match self.transcripts.get(session) {
             Some(transcript) => self.read(session, &transcript.path).map(Some),
-            None => Ok(self.log.facts_of(&[session], &self.named)?.pop()),
+            None => Ok(self.only_logged(&[session])?.pop()),
         }
     }
 
@@ -252,7 +308,7 @@ impl Sessions {
                 !self.transcripts.contains_key(*session) && !self.forgotten.has(session)
             })
             .collect();
-        every.extend(self.log.facts_of(&only_logged, &self.named)?);
+        every.extend(self.only_logged(&only_logged)?);
         let seen_last = |facts: &Facts| facts.last_event.or(facts.first_event);
         every.retain(|facts| {
             seen_last(facts).is_none_or(|last| since.is_none_or(|since| last >= since))
@@ -264,9 +320,18 @@ impl Sessions {
     fn read(&self, session: &str, path: &Path) -> anyhow::Result<Facts> {
         let cannot_read = || format!("cannot read the transcript {}", path.display());
         let file = File::open(path).with_context(cannot_read)?;
-        let mut facts =
-            facts_of(session, BufReader::new(file), &self.named).with_context(cannot_read)?;
+        let mut reading = Reading::new(&self.named);
+        let mut started_in = None;
+        let broken_lines = read(BufReader::new(file), |event| {
+            if started_in.is_none() {
+                started_in.clone_from(&event.folder);
+            }
+            reading.take(event);
+        })
+        .with_context(cannot_read)?;
+        let mut facts = reading.facts(session, broken_lines);
         self.log.add_to(&mut facts);
+        self.met(&mut facts, started_in.as_deref())?;
         Ok(facts)
     }
 }

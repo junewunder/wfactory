@@ -18,6 +18,7 @@ mod limits;
 mod names;
 mod nested;
 mod notes;
+mod part;
 mod passages;
 mod personal;
 mod private;
@@ -38,6 +39,7 @@ pub use crate::cues::failed::for_a_failure;
 pub use crate::given::{EveryGuide, ForUnits, Given, WithInstructions};
 pub use crate::guide::{BODY_MAX_WORDS, Guide};
 pub use crate::limits::Limits;
+pub use crate::part::PART;
 
 pub const NAME: &str = facts::GUIDES;
 const ASKED_FOR: &str = "guides-asked-for";

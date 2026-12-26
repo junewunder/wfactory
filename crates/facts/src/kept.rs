@@ -19,6 +19,8 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use logdb::Reader;
 
+use crate::harness::Part;
+
 pub use self::copied::{COPIED_CALLS, COPIED_EVENTS};
 pub(crate) use self::forget::{Forgot, FromPlace, Which, forget};
 pub use self::job_output::JOB_OUTPUT;
@@ -93,6 +95,7 @@ const OWN: &[Place] = &[
 ];
 
 pub trait Keeping {
+    const HARNESS: &'static [Part] = &[];
     const ADDED: &'static [Place] = &[];
     const FORGET_AFTER: Option<SignedDuration> = None;
 }
@@ -123,13 +126,14 @@ struct Opened {
 
 impl Opened {
     fn store_has(&self, table: &str) -> anyhow::Result<bool> {
-        if !self.has_store {
-            return Ok(false);
-        }
-        let named =
-            format!("SELECT 1 FROM state.sqlite_master WHERE type = 'table' AND name = '{table}'");
-        Ok(!self.reader.query(&named)?.rows.is_empty())
+        Ok(self.has_store && store_has(&self.reader, table)?)
     }
+}
+
+pub(crate) fn store_has(reader: &Reader, table: &str) -> anyhow::Result<bool> {
+    let named =
+        format!("SELECT 1 FROM state.sqlite_master WHERE type = 'table' AND name = '{table}'");
+    Ok(!reader.query(&named)?.rows.is_empty())
 }
 
 fn open(state_dir: &Path) -> anyhow::Result<Option<Opened>> {

@@ -5,10 +5,10 @@ use crate::apps::{APPS, AppRules, BelowTheTop, KeptFromTheModel, ReadAs, Row, SK
 use crate::files::{Files, Real};
 use crate::front::{self, Front};
 use crate::markdown;
+use crate::named::IMPORT_HOPS;
 use crate::paths::{TOP, above, file_name, inside, joined, parent};
 use crate::{File, NotCounted, Part, Reading, When};
 
-const IMPORT_HOPS: usize = 4;
 const OUTSIDE: &str = "it links to a file outside the repository, whose words are not counted";
 
 #[derive(Default)]
