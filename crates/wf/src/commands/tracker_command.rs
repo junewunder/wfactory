@@ -31,7 +31,12 @@ mod whereabouts;
 use std::process::ExitCode;
 
 use super::Call;
-use crate::cli::{AddArgs, TrackerCommand};
+use crate::cli::{
+    AddArgs, AnswerArgs, ClaimArgs, DoneArgs, DropArgs, EditArgs, EscalateArgs, ExemptArgs,
+    FinishArgs, LabelArgs, NeedArgs, NoteArgs, ParkArgs, PrioritizeArgs, RecallArgs, ReleaseArgs,
+    RenewArgs, RequeueArgs, ShowArgs, StepsArgs, TellArgs, TrackerCommand, UndoArgs, UnexemptArgs,
+    UnneedArgs, UnparkArgs, WaitArgs, WhenArgs, WithdrawArgs,
+};
 use crate::like::Given;
 use add::add;
 pub(crate) use add::{Start, pin_start};
@@ -67,7 +72,7 @@ pub(super) fn execute_tracker(
     call: Call<'_>,
 ) -> anyhow::Result<ExitCode> {
     let shown = match command {
-        TrackerCommand::Wait { ids, all, length } => {
+        TrackerCommand::Wait(WaitArgs { ids, all, length }) => {
             let until = if *all { Until::All } else { Until::First };
             return wait(&call.units(ids)?, until, *length, call);
         }
@@ -108,16 +113,16 @@ pub(super) fn execute_tracker(
                 call,
             )
         }
-        TrackerCommand::Label { id, changes } => label(call.unit(id)?, changes, call),
-        TrackerCommand::Prioritize { id, priority, .. } => {
+        TrackerCommand::Label(LabelArgs { id, changes }) => label(call.unit(id)?, changes, call),
+        TrackerCommand::Prioritize(PrioritizeArgs { id, priority, .. }) => {
             let new = priority.map_or(NewPriority::First, NewPriority::Exactly);
             prioritize(id, new, call)
         }
-        TrackerCommand::Exempt { which, .. } => exempt(which, call),
-        TrackerCommand::Unexempt { which, .. } => unexempt(which, call),
+        TrackerCommand::Exempt(ExemptArgs { which, .. }) => exempt(which, call),
+        TrackerCommand::Unexempt(UnexemptArgs { which, .. }) => unexempt(which, call),
         TrackerCommand::List(args) => list(args, call),
-        TrackerCommand::Show { id } => show(call.unit(id)?, call),
-        TrackerCommand::Steps { id, attempt, all } => {
+        TrackerCommand::Show(ShowArgs { id }) => show(call.unit(id)?, call),
+        TrackerCommand::Steps(StepsArgs { id, attempt, all }) => {
             let which = match (attempt, all) {
                 (Some(attempt), _) => WhichAttempt::Number(*attempt),
                 (None, true) => WhichAttempt::Every,
@@ -125,47 +130,53 @@ pub(super) fn execute_tracker(
             };
             steps(call.unit(id)?, which, call)
         }
-        TrackerCommand::When { all: true, .. } => when(&Asked::EverythingQueued, call),
-        TrackerCommand::When { ids, all: false } => when(&Asked::Units(call.units(ids)?), call),
-        TrackerCommand::Need { id, on } => need(call.unit(id)?, &call.on(on)?, call),
-        TrackerCommand::Unneed { id, on } => unneed(call.unit(id)?, &call.on(on)?, call),
+        TrackerCommand::When(WhenArgs { all: true, .. }) => when(&Asked::EverythingQueued, call),
+        TrackerCommand::When(WhenArgs { ids, all: false }) => {
+            when(&Asked::Units(call.units(ids)?), call)
+        }
+        TrackerCommand::Need(NeedArgs { id, on }) => need(call.unit(id)?, &call.on(on)?, call),
+        TrackerCommand::Unneed(UnneedArgs { id, on }) => {
+            unneed(call.unit(id)?, &call.on(on)?, call)
+        }
         TrackerCommand::Question(command) => question(command, call),
-        TrackerCommand::Answer {
+        TrackerCommand::Answer(AnswerArgs {
             question,
             key,
             note,
-        } => answer(question, key.as_deref(), note, call),
-        TrackerCommand::Withdraw { question, note } => withdraw(question, note, call),
-        TrackerCommand::Claim { holder, ttl } => claim(holder, *ttl, call),
-        TrackerCommand::Renew { id, attempt, ttl } => renew(call.unit(id)?, *attempt, *ttl, call),
-        TrackerCommand::Finish { id, attempt, note } => {
+        }) => answer(question, key.as_deref(), note, call),
+        TrackerCommand::Withdraw(WithdrawArgs { question, note }) => withdraw(question, note, call),
+        TrackerCommand::Claim(ClaimArgs { holder, ttl }) => claim(holder, *ttl, call),
+        TrackerCommand::Renew(RenewArgs { id, attempt, ttl }) => {
+            renew(call.unit(id)?, *attempt, *ttl, call)
+        }
+        TrackerCommand::Finish(FinishArgs { id, attempt, note }) => {
             finish(call.unit(id)?, *attempt, note, call)
         }
-        TrackerCommand::Release {
+        TrackerCommand::Release(ReleaseArgs {
             id,
             attempt,
             reason,
-        } => release(call.unit(id)?, *attempt, reason, call),
-        TrackerCommand::Escalate {
+        }) => release(call.unit(id)?, *attempt, reason, call),
+        TrackerCommand::Escalate(EscalateArgs {
             id,
             attempt,
             reason,
-        } => escalate(call.unit(id)?, *attempt, reason, call),
-        TrackerCommand::Requeue {
+        }) => escalate(call.unit(id)?, *attempt, reason, call),
+        TrackerCommand::Requeue(RequeueArgs {
             id,
             attempts,
             note,
             wait,
-        } => requeue(call.unit(id)?, *attempts, note, *wait, call),
-        TrackerCommand::Note { id, text, .. } => note(call.unit(id)?, text, call),
-        TrackerCommand::Edit {
+        }) => requeue(call.unit(id)?, *attempts, note, *wait, call),
+        TrackerCommand::Note(NoteArgs { id, text, .. }) => note(call.unit(id)?, text, call),
+        TrackerCommand::Edit(EditArgs {
             id,
             title,
             body,
             body_file,
             payload,
             note,
-        } => {
+        }) => {
             let asked = NewTextAsked {
                 title: title.as_deref(),
                 body: body.as_deref(),
@@ -174,22 +185,24 @@ pub(super) fn execute_tracker(
             };
             edit(call.unit(id)?, &asked, note, call)
         }
-        TrackerCommand::Tell { id, text, .. } => tell(call.unit(id)?, text, call),
-        TrackerCommand::Recall { id, note } => recall(call.unit(id)?, note, call),
-        TrackerCommand::Park {
+        TrackerCommand::Tell(TellArgs { id, text, .. }) => tell(call.unit(id)?, text, call),
+        TrackerCommand::Recall(RecallArgs { id, note }) => recall(call.unit(id)?, note, call),
+        TrackerCommand::Park(ParkArgs {
             id,
             length,
             note,
             wait,
-        } => park(id, *length, note, *wait, call),
-        TrackerCommand::Unpark { id, note } => unpark(id, note, call),
-        TrackerCommand::Undo { id, note } => undo(call.unit(id)?, note, call),
-        TrackerCommand::Done {
+        }) => park(id, *length, note, *wait, call),
+        TrackerCommand::Unpark(UnparkArgs { id, note }) => unpark(id, note, call),
+        TrackerCommand::Undo(UndoArgs { id, note }) => undo(call.unit(id)?, note, call),
+        TrackerCommand::Done(DoneArgs {
             id,
             note,
             on_my_word,
-        } => done(call.unit(id)?, note, *on_my_word, call),
-        TrackerCommand::Drop { id, note, wait } => drop_unit(call.unit(id)?, note, *wait, call),
+        }) => done(call.unit(id)?, note, *on_my_word, call),
+        TrackerCommand::Drop(DropArgs { id, note, wait }) => {
+            drop_unit(call.unit(id)?, note, *wait, call)
+        }
     };
     shown.map(|()| ExitCode::SUCCESS)
 }

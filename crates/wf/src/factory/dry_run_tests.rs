@@ -415,3 +415,24 @@ fn a_dry_run_counts_only_the_left_down_lanes_and_landers_up_starts_again() {
     world.upped(&factory, &drops_both).unwrap();
     assert_eq!(started_again(&[]), None);
 }
+
+#[test]
+fn a_dry_run_leaves_500_kib_of_a_test_threads_stack_free() {
+    const DEFAULT: usize = 2048 * 1024;
+    const TO_SPARE: usize = 500 * 1024;
+    let deepest =
+        "a_dry_run_refuses_each_request_up_refuses_in_the_same_words_and_neither_changes_anything";
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let ran = std::process::Command::new(os::executable().unwrap())
+        .args([&format!("{module}::{deepest}"), "--exact"])
+        .env("RUST_MIN_STACK", (DEFAULT - TO_SPARE).to_string())
+        .output()
+        .unwrap();
+    let said = [ran.stdout, ran.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(
+        ran.status.success() && said.contains("1 passed"),
+        "{deepest} needs more than {} KiB of stack. If it overflowed, clap's derive makes one frame of all the arguments written inline in a subcommand enum: move those of the largest enum, such as FactoryCommand, into clap::Args structs.\n{said}",
+        (DEFAULT - TO_SPARE) / 1024
+    );
+}
