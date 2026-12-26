@@ -180,9 +180,10 @@ impl Vitest {
 impl Run for Vitest {
     const PRINTS_ALL_BETWEEN_ITS_ENDS: bool = false;
 
-    fn begins(line: &str) -> bool {
+    fn begun_by(line: &str) -> Option<Vitest> {
         line.strip_prefix(" RUN  v")
             .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
+            .then(Vitest::default)
     }
 
     fn ends_with(&mut self, number: usize, line: &str) -> bool {

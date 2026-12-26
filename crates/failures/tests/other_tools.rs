@@ -208,7 +208,7 @@ E   KeyError: 'k'
 
 t/test_b.py:9: KeyError
 =================================== FAILURES ===================================
-_______________________________ test_a[x - y] ________________________________
+________________________________ test_a[x - y] _________________________________
 
     def test_a(v):
         print(\"error: printed\")
@@ -470,6 +470,121 @@ fn pytest_is_read_without_its_tracebacks_and_without_its_summary() {
         named,
         ["ERROR at setup of test_fx", "test_a[x - y]", "TestC.test_m"]
     );
+}
+
+fn drawn(mark: &str, title: &str) -> String {
+    let around = 80 - title.len() - 2;
+    let before = mark.repeat(around / 2);
+    let after = mark.repeat(around - around / 2);
+    format!("{before} {title} {after}\n")
+}
+
+fn pytest_with_two_failures_and_an_error(printed: &str, summary: &str) -> String {
+    [
+        &drawn("=", "test session starts"),
+        "collected 4 items\n\nt/test_a.py FE                 [ 50%]\nt/test_b.py Fs                 [100%]\n\n",
+        &drawn("=", "ERRORS"),
+        &drawn("_", "ERROR at setup of test_fx"),
+        "\n>   def fx(): raise KeyError(\"k\")\nE   KeyError: 'k'\n\nt/test_a.py:9: KeyError\n",
+        &drawn("=", "FAILURES"),
+        &drawn("_", "test_a"),
+        "\n>       assert 1 == 2\nE       assert 1 == 2\n\nt/test_a.py:4: AssertionError\n",
+        &drawn("-", "Captured stdout call"),
+        printed,
+        &drawn("_", "test_b"),
+        "\n>       assert 3 == 4\nE       assert 3 == 4\n\nt/test_b.py:9: AssertionError\n",
+        summary,
+        &drawn("=", "2 failed, 1 skipped, 1 error in 0.02s"),
+    ]
+    .concat()
+}
+
+const SKIPPED: &str = "SKIPPED [1] t/test_b.py:3: later\n";
+const FAILED: &str =
+    "FAILED t/test_a.py::test_a - assert 1 == 2\nFAILED t/test_b.py::test_b - assert 3 == 4\n";
+const ERROR: &str = "ERROR t/test_a.py::test_fx - KeyError: 'k'\n";
+
+fn assert_two_failures_and_an_error(output: &str, [error, a, b]: [&str; 3]) {
+    assert_failures(
+        output,
+        &[
+            (error, Some(("t/test_a.py", 9)), &["KeyError: 'k'"]),
+            (a, Some(("t/test_a.py", 4)), &["assert 1 == 2"]),
+            (b, Some(("t/test_b.py", 9)), &["assert 3 == 4"]),
+        ],
+    );
+    assert_counted(output, 2, 1);
+}
+
+#[test]
+fn pytest_gives_the_failures_its_summary_was_not_asked_to_list() {
+    for (listed, names) in [
+        (SKIPPED, ["ERROR at setup of test_fx", "test_a", "test_b"]),
+        (
+            FAILED,
+            [
+                "ERROR at setup of test_fx",
+                "t/test_a.py::test_a",
+                "t/test_b.py::test_b",
+            ],
+        ),
+        (ERROR, ["t/test_a.py::test_fx", "test_a", "test_b"]),
+    ] {
+        let summary = drawn("=", "short test summary info") + listed;
+        let output = pytest_with_two_failures_and_an_error("", &summary);
+        assert_two_failures_and_an_error(&output, names);
+    }
+}
+
+#[test]
+fn a_heading_a_failed_test_printed_hides_no_later_failure_of_pytest_and_is_none() {
+    let of_other_widths = "===== step 1 =====\n____ step 2 ____\n=== FAILURES ===\n==== PASSES ====\n==== short test summary info ====\nFAILED t/x.py::no - no\n==== 1 failed in 0.02s ====\n1 failed in 0.02s\n";
+    let as_wide = drawn("=", "step 1") + &drawn("_", "step 2");
+    let summary = drawn("=", "short test summary info");
+    for printed in ["===== step 1 =====\n", of_other_widths, &as_wide] {
+        for (summary, names) in [
+            (
+                format!("{summary}{FAILED}{ERROR}"),
+                [
+                    "t/test_a.py::test_fx",
+                    "t/test_a.py::test_a",
+                    "t/test_b.py::test_b",
+                ],
+            ),
+            (
+                format!("{summary}{SKIPPED}"),
+                ["ERROR at setup of test_fx", "test_a", "test_b"],
+            ),
+            (
+                String::new(),
+                ["ERROR at setup of test_fx", "test_a", "test_b"],
+            ),
+        ] {
+            let output = pytest_with_two_failures_and_an_error(printed, &summary);
+            assert_two_failures_and_an_error(&output, names);
+        }
+    }
+}
+
+#[test]
+fn a_failure_of_pytest_without_a_traceback_is_kept_and_a_printed_heading_is_not() {
+    let without_a_traceback = drawn("_", "test_c") + "just words\n";
+    let output = pytest_with_two_failures_and_an_error(&drawn("_", "step 2"), &without_a_traceback)
+        .replace("= 2 failed", "= 3 failed");
+    let read = known(&output);
+    let named: Vec<_> = read.failures.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(
+        named,
+        ["ERROR at setup of test_fx", "test_a", "test_b", "test_c"]
+    );
+}
+
+#[test]
+fn a_report_a_plugin_adds_after_the_failures_of_pytest_is_no_failure() {
+    let report =
+        drawn("=", "a report") + &drawn("_", "of a plugin") + "t/test_a.py   3   0   100%\n";
+    let output = pytest_with_two_failures_and_an_error("", &report);
+    assert_two_failures_and_an_error(&output, ["ERROR at setup of test_fx", "test_a", "test_b"]);
 }
 
 #[test]

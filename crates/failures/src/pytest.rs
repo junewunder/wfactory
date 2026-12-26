@@ -16,19 +16,42 @@ pub struct Pytest {
     section: Section,
     blocks: Vec<Block>,
     listed: Vec<Listed>,
-    lists_failures: bool,
-    counted: Option<Counted>,
+    beginning_was_seen: bool,
+    width: Option<usize>,
+    totals: Option<Totals>,
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Default)]
 enum Section {
     #[default]
     Other,
-    Failures,
+    Blocks(Kind),
     Summary,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Failed,
+    Error,
+}
+
+struct Totals {
+    counted: Counted,
+    failed: usize,
+    errors: usize,
+}
+
+impl Totals {
+    fn of(&self, kind: Kind) -> usize {
+        match kind {
+            Kind::Failed => self.failed,
+            Kind::Error => self.errors,
+        }
+    }
+}
+
 struct Block {
+    kind: Kind,
     heading: String,
     first_line: usize,
     last_line: usize,
@@ -40,7 +63,7 @@ struct Block {
 
 struct Listed {
     on: usize,
-    is_an_error: bool,
+    kind: Kind,
     name: String,
     file: String,
     headings: [String; 2],
@@ -58,8 +81,31 @@ fn banner(line: &str, drawn: char) -> Option<&str> {
     .filter(|title| !title.trim_matches([drawn, ' ']).is_empty())
 }
 
-fn totals(number: usize, line: &str) -> Option<Counted> {
-    let said = banner(line, '=').unwrap_or(line);
+fn fills(line: &str, title: &str, width: usize) -> bool {
+    let drawn = line.trim_end().chars().count();
+    let at_its_shortest = title.chars().count() + "= ".len() + " =".len();
+    drawn == width.max(at_its_shortest)
+}
+
+fn section_titled(title: &str) -> Option<Section> {
+    match title {
+        "FAILURES" => Some(Section::Blocks(Kind::Failed)),
+        "ERRORS" => Some(Section::Blocks(Kind::Error)),
+        "short test summary info" => Some(Section::Summary),
+        "XFAILURES"
+        | "PASSES"
+        | "XPASSES"
+        | "warnings summary"
+        | "warnings summary (final)"
+        | "rerun test summary info"
+        | "tests coverage"
+        | "Sending information to Paste Service" => Some(Section::Other),
+        _ => (title.starts_with("slowest ") && title.ends_with("durations"))
+            .then_some(Section::Other),
+    }
+}
+
+fn totals(number: usize, said: &str) -> Option<Totals> {
     let (counts, time) = said.rsplit_once(" in ")?;
     let (seconds, hundredths) = time.split('s').next()?.split_once('.')?;
     seconds.parse::<u64>().ok()?;
@@ -74,8 +120,21 @@ fn totals(number: usize, line: &str) -> Option<Counted> {
                     || what.starts_with("rerun"))
         })
     };
-    (counts == "no tests ran" || counts.split(", ").all(is_a_count))
-        .then(|| Counted::from_words(number, counts.split(", "), &RAN, &SKIPPED))
+    (counts == "no tests ran" || counts.split(", ").all(is_a_count)).then(|| {
+        let sum = |of: &[&str]| {
+            counts
+                .split(", ")
+                .filter_map(|count| count.split_once(' '))
+                .filter(|(_, what)| of.contains(what))
+                .filter_map(|(count, _)| count.parse::<usize>().ok())
+                .sum()
+        };
+        Totals {
+            counted: Counted::from_words(number, counts.split(", "), &RAN, &SKIPPED),
+            failed: sum(&["failed", "subtests failed"]),
+            errors: sum(&["error", "errors"]),
+        }
+    })
 }
 
 fn place_in_a_file(line: &str) -> Option<Place> {
@@ -108,8 +167,9 @@ fn frame(line: &str) -> Option<Place> {
 }
 
 impl Block {
-    fn headed(heading: &str, number: usize) -> Block {
+    fn headed(kind: Kind, heading: &str, number: usize) -> Block {
         Block {
+            kind,
             heading: heading.to_owned(),
             first_line: number,
             last_line: number,
@@ -120,9 +180,19 @@ impl Block {
         }
     }
 
+    fn is_only_a_heading(&self) -> bool {
+        self.first_line == self.last_line
+    }
+
+    fn has_a_traceback(&self) -> bool {
+        self.indent.is_some() || !self.frames.is_empty()
+    }
+
     fn goes_on(&mut self, number: usize, line: &str) {
         self.last_line = number;
-        if banner(line, '-').is_some_and(|title| title.starts_with("Captured ")) {
+        if banner(line, '-').is_some_and(|title| title.starts_with("Captured "))
+            || banner(line, '=').is_some()
+        {
             self.is_past_the_traceback = true;
         }
         if self.is_past_the_traceback {
@@ -190,7 +260,11 @@ impl Listed {
         };
         Some(Listed {
             on: number,
-            is_an_error: line.starts_with("ERROR "),
+            kind: if line.starts_with("ERROR ") {
+                Kind::Error
+            } else {
+                Kind::Failed
+            },
             name: joined(id, subtest),
             file: file.to_owned(),
             headings,
@@ -199,14 +273,15 @@ impl Listed {
     }
 
     fn is_of(&self, block: &Block) -> bool {
+        if self.kind != block.kind {
+            return false;
+        }
         let around_the_test = block
             .heading
             .strip_prefix("ERROR at ")
             .and_then(|at| at.split_once(" of "));
         let heading = match around_the_test {
-            Some((_, test)) if self.is_an_error => test,
-            Some(_) => return false,
-            None if self.is_an_error && self.name.contains("::") => return false,
+            Some((_, test)) => test,
             None => &block.heading,
         };
         self.headings.iter().any(|expected| expected == heading)
@@ -263,35 +338,75 @@ impl Block {
     }
 }
 
+fn leave_out_headings_a_test_printed(blocks: &mut Vec<Block>, kind: Kind, totals: &Totals) {
+    let read = blocks.iter().filter(|block| block.kind == kind).count();
+    for _ in totals.of(kind)..read {
+        let last = |fits: fn(&Block) -> bool| {
+            blocks
+                .iter()
+                .rposition(|block| block.kind == kind && fits(block))
+        };
+        let printed =
+            last(Block::is_only_a_heading).or_else(|| last(|block| !block.has_a_traceback()));
+        let Some(printed) = printed else {
+            return;
+        };
+        blocks.remove(printed);
+    }
+}
+
+impl Pytest {
+    fn heading<'l>(&self, line: &'l str, drawn: char) -> Option<&'l str> {
+        banner(line, drawn).filter(|title| self.width.is_none_or(|width| fills(line, title, width)))
+    }
+
+    fn listed_and_unlisted(&mut self) -> (Vec<Block>, Vec<Block>) {
+        let (listed, mut unlisted): (Vec<_>, Vec<_>) = std::mem::take(&mut self.blocks)
+            .into_iter()
+            .partition(|block| self.listed.iter().any(|listed| listed.kind == block.kind));
+        if let Some(totals) = &self.totals {
+            for kind in [Kind::Failed, Kind::Error] {
+                leave_out_headings_a_test_printed(&mut unlisted, kind, totals);
+            }
+        }
+        (listed, unlisted)
+    }
+}
+
 impl Run for Pytest {
     const PRINTS_ALL_BETWEEN_ITS_ENDS: bool = true;
 
-    fn begins(line: &str) -> bool {
-        banner(line, '=') == Some("test session starts")
+    fn begun_by(line: &str) -> Option<Pytest> {
+        (banner(line, '=') == Some("test session starts")).then(|| Pytest {
+            beginning_was_seen: true,
+            width: Some(line.trim_end().chars().count()),
+            ..Pytest::default()
+        })
     }
 
     fn ends_with(&mut self, number: usize, line: &str) -> bool {
-        if let Some(counted) = totals(number, line) {
-            self.counted = Some(counted);
+        let title = self.heading(line, '=');
+        let without_a_banner = (!self.beginning_was_seen).then_some(line);
+        if let Some(totals) = title
+            .or(without_a_banner)
+            .and_then(|said| totals(number, said))
+        {
+            self.totals = Some(totals);
             return true;
         }
-        if let Some(title) = banner(line, '=') {
-            self.section = match title {
-                "FAILURES" | "ERRORS" => Section::Failures,
-                "short test summary info" => {
-                    self.lists_failures = true;
-                    Section::Summary
-                }
-                _ => Section::Other,
-            };
+        if let Some(section) = title.and_then(section_titled) {
+            self.width
+                .get_or_insert_with(|| line.trim_end().chars().count());
+            self.section = section;
             return false;
         }
         match self.section {
             Section::Other => {}
+            Section::Summary if title.is_some() => self.section = Section::Other,
             Section::Summary => self.listed.extend(Listed::parse(number, line)),
-            Section::Failures => {
-                if let Some(heading) = banner(line, '_') {
-                    self.blocks.push(Block::headed(heading, number));
+            Section::Blocks(kind) => {
+                if let Some(heading) = self.heading(line, '_') {
+                    self.blocks.push(Block::headed(kind, heading, number));
                 } else if let Some(block) = self.blocks.last_mut() {
                     block.goes_on(number, line);
                 }
@@ -301,17 +416,20 @@ impl Run for Pytest {
     }
 
     fn found(mut self) -> Option<Found> {
-        let failures: Vec<Shown> = if self.lists_failures {
-            self.listed
-                .into_iter()
-                .map(|listed| listed.into_failure(&mut self.blocks))
-                .collect()
-        } else {
-            self.blocks.into_iter().map(Block::into_failure).collect()
-        };
-        (!failures.is_empty() || self.counted.is_some()).then(|| Found {
+        let (mut listed, unlisted) = self.listed_and_unlisted();
+        let mut failures: Vec<Shown> = self
+            .listed
+            .into_iter()
+            .map(|one| one.into_failure(&mut listed))
+            .collect();
+        failures.extend(unlisted.into_iter().map(Block::into_failure));
+        (!failures.is_empty() || self.totals.is_some()).then(|| Found {
             failures,
-            counted: self.counted.into_iter().collect(),
+            counted: self
+                .totals
+                .into_iter()
+                .map(|totals| totals.counted)
+                .collect(),
             ..Found::default()
         })
     }

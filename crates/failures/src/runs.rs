@@ -5,7 +5,7 @@ use crate::{Format, Found};
 pub trait Run: Default {
     const PRINTS_ALL_BETWEEN_ITS_ENDS: bool;
 
-    fn begins(line: &str) -> bool;
+    fn begun_by(line: &str) -> Option<Self>;
 
     fn ends_with(&mut self, number: usize, line: &str) -> bool;
 
@@ -41,11 +41,11 @@ impl<R> Default for Runs<R> {
 }
 
 impl<R: Run> Open<R> {
-    fn at(first_line: usize, beginning_was_seen: bool) -> Open<R> {
+    fn at(first_line: usize, begun: Option<R>) -> Open<R> {
         Open {
             first_line,
-            beginning_was_seen,
-            run: R::default(),
+            beginning_was_seen: begun.is_some(),
+            run: begun.unwrap_or_default(),
             ended_inside: Vec::new(),
         }
     }
@@ -75,15 +75,16 @@ impl<R: Run> Runs<R> {
 
 impl<R: Run> Format for Runs<R> {
     fn line(&mut self, number: usize, line: &str) {
-        if R::begins(line) {
+        let begun = R::begun_by(line);
+        if begun.is_some() {
             if self.open.last().is_some_and(|run| !run.beginning_was_seen) {
                 self.end_the_last(number);
             }
-            self.open.push(Open::at(number, true));
+            self.open.push(Open::at(number, begun));
             return;
         }
         if self.open.is_empty() {
-            self.open.push(Open::at(number, false));
+            self.open.push(Open::at(number, None));
         }
         if let Some(last) = self.open.last_mut()
             && last.run.ends_with(number, line)
