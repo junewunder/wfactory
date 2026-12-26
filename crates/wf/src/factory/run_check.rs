@@ -7,8 +7,8 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use lane::{
-    CheckRunner, Clock, HoldsBy, Judged, OwnerCheckRun, OwnerChecks, OwnerScope, RunAsk, SharedRun,
-    StoppedOrLeft, Unanswered,
+    CheckRunner, Clock, HoldsBy, Judged, OwnerCheckRun, OwnerChecks, OwnerScope, Restart, RunAsk,
+    SharedRun, StoppedOrLeft, Unanswered,
 };
 use serde::Serialize;
 
@@ -156,23 +156,24 @@ fn run_to_its_end(
     let mut ask = RunAsk {
         check: args.check.clone(),
         wait: PATIENCE,
-        restart: args.restart,
+        restart: Restart::from(args.restart.then_some(true)),
     };
     loop {
-        let run =
-            scope.run_check_telling(runner, &ask, &mut checks, &mut unanswered, &|started| {
+        let run = scope
+            .run_check_telling(runner, &ask, &mut checks, &mut unanswered, &|started| {
                 shown.set(out.show(&Began {
                     check: args.check.clone(),
                     job: started.job.id,
                     output: started.job.spec.output.clone(),
                     started_by: started.shared.map(SharedRun::whose),
                 }));
-            })?;
+            })?
+            .run;
         shown.replace(Ok(()))?;
         if !matches!(run, OwnerCheckRun::Running { .. }) || runner.clock.is_called_off() {
             return Ok(run);
         }
-        ask.restart = false;
+        ask.restart = Restart::Never;
     }
 }
 

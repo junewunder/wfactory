@@ -59,11 +59,16 @@ fn tries(
     let ask = RunAsk {
         check: String::from(GATE),
         wait,
-        restart,
+        restart: if restart {
+            lane::Restart::Always
+        } else {
+            lane::Restart::WhenFilesChanged
+        },
     };
     session.with_runner(|scope, runner, checks, unanswered| {
         scope
             .run_check_on(runner, &ask, target, checks, unanswered)
+            .map(|answer| answer.run)
             .map_err(|error| error.to_string())
     })
 }

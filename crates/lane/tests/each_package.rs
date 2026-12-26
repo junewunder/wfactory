@@ -203,10 +203,11 @@ fn each_package_runs_as_a_job_of_its_own_whose_verdict_is_its_alone() {
         let ask = RunAsk {
             check: check.to_owned(),
             wait,
-            restart: false,
+            restart: lane::Restart::WhenFilesChanged,
         };
         session.with_runner(|scope, runner, checks, unanswered| {
-            scope.run_check(runner, &ask, checks, unanswered)
+            let answer = scope.run_check(runner, &ask, checks, unanswered);
+            answer.map(|answer| answer.run)
         })
     };
     let started = asks("tests:b", SignedDuration::ZERO).unwrap();
@@ -290,12 +291,17 @@ fn asks_on(
     let ask = RunAsk {
         check: String::from("tests:b"),
         wait,
-        restart,
+        restart: if restart {
+            lane::Restart::Always
+        } else {
+            lane::Restart::WhenFilesChanged
+        },
     };
     session.with_runner(|scope, runner, checks, unanswered| {
         scope
             .run_check_on(runner, &ask, target, checks, unanswered)
             .unwrap()
+            .run
     })
 }
 
@@ -474,7 +480,7 @@ fn needed_checks_what_is_staged_and_what_was_verified_take_the_pass_and_say_by_w
     let of_c = RunAsk {
         check: String::from("tests:c"),
         wait: FIVE_MINUTES,
-        restart: false,
+        restart: lane::Restart::WhenFilesChanged,
     };
     session.with_runner(|scope, runner, checks, unanswered| {
         scope.run_check(runner, &of_c, checks, unanswered).unwrap()
@@ -681,7 +687,7 @@ fn a_units_session_whose_run_fails_on_the_same_files_of_the_package_ends_its_pas
     let asked = RunAsk {
         check: String::from("tests:b"),
         wait: FIVE_MINUTES,
-        restart: false,
+        restart: lane::Restart::WhenFilesChanged,
     };
     let ran = scope
         .run_check(

@@ -3,8 +3,8 @@ use std::path::Path;
 
 use jiff::SignedDuration;
 use lane::{
-    CheckRunner, Clock, FinishedCheck, Judged, OnTheseFiles, OwnerCheckRun, OwnerChecks,
-    OwnerScope, Repo, Reuse, Run, RunAsk, RunCheck, Unanswered,
+    CheckRunner, Clock, FinishedCheck, Judged, OnTheseFiles, OwnerCheckAnswer, OwnerCheckRun,
+    OwnerChecks, OwnerScope, Repo, Restart, Reuse, Run, RunAsk, RunCheck, Unanswered,
 };
 use os::Observed;
 use serde_json::{Value, json};
@@ -113,6 +113,11 @@ impl<'a> OwnerSession<'a> {
     }
 
     pub fn asks(&mut self, wait: SignedDuration, restart: bool) -> OwnerCheckRun {
+        let said = restart.then_some(true);
+        self.answers(wait, said.into()).run
+    }
+
+    pub fn answers(&mut self, wait: SignedDuration, restart: Restart) -> OwnerCheckAnswer {
         let ask = RunAsk {
             check: self.scope.may_run[0].run.name.clone(),
             wait,

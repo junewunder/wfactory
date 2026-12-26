@@ -251,9 +251,13 @@ impl CheckRunner<'_> {
     }
 
     pub(crate) fn stop_to_restart(&mut self, job: JobId) -> Result<(), Error> {
+        self.stop_since(job, RESTARTED)
+    }
+
+    pub(crate) fn stop_since(&mut self, job: JobId, why: &str) -> Result<(), Error> {
         let now = self.clock.now();
         self.jobs()
-            .stop_within_reach(job, SESSION_ACTOR, RESTARTED, now)?;
+            .stop_within_reach(job, SESSION_ACTOR, why, now)?;
         Ok(())
     }
 
@@ -453,11 +457,29 @@ impl Unanswered {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Restart {
+    #[default]
+    WhenFilesChanged,
+    Never,
+    Always,
+}
+
+impl From<Option<bool>> for Restart {
+    fn from(said: Option<bool>) -> Restart {
+        match said {
+            None => Restart::WhenFilesChanged,
+            Some(false) => Restart::Never,
+            Some(true) => Restart::Always,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunAsk {
     pub check: String,
     pub wait: SignedDuration,
-    pub restart: bool,
+    pub restart: Restart,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -640,6 +662,7 @@ impl SessionScope {
         ask: &RunAsk,
         unanswered: &mut Unanswered,
     ) -> Result<CheckRun, Error> {
+        let restart = ask.restart == Restart::Always;
         let budget = Budget::start(runner.clock, ask.wait);
         let prefix = CheckRunTag::of_check(self.unit.id, self.attempt, self.effect, index);
         let mut last_run = 0;
@@ -659,7 +682,7 @@ impl SessionScope {
                 latest = Some(job);
             }
         }
-        if !ask.restart
+        if !restart
             && in_flight.is_none()
             && let Some(job) = latest
             && unanswered.open.contains(&job.id)
@@ -669,7 +692,7 @@ impl SessionScope {
             return Ok(self.answered(answer, unanswered));
         }
         let job = match in_flight {
-            Some(job) if !ask.restart => {
+            Some(job) if !restart => {
                 tracing::info!(
                     name: "check.run_attached",
                     unit = self.unit.id.0,
@@ -698,7 +721,7 @@ impl SessionScope {
                     Some(_) => None,
                     None => self.tree_if_read(&tag.to_string()),
                 };
-                if !ask.restart
+                if !restart
                     && let Some(tree) = &started_on
                     && let Some(earlier) = already_passed(runner.store, check, OnFiles::Here(tree))?
                 {
@@ -1240,6 +1263,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         output_tail: output_tail(&job.spec.output)?,
         tests_ran,
         reuse: Some(Reuse::AdvisoryOnly),
+        changed_since: None,
         fix: None,
         shared: None,
     }))

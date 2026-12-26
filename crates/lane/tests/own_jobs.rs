@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use jiff::SignedDuration;
 use jobs::{JobId, Jobs, Request};
 use lane::{
-    Ask, CheckRunner, JobStop, OwnerCheckRun, RunAsk, SessionScope, Unanswered, own_jobs_in_words,
+    Ask, CheckRunner, JobStop, OwnerCheckRun, Restart, RunAsk, SessionScope, Unanswered,
+    own_jobs_in_words,
 };
 use os::Observed;
 use support::owner_session::{GATE, OwnerSession, RUNNING};
@@ -78,7 +79,7 @@ fn checks(harness: &Harness, scope: &SessionScope, unanswered: &mut Unanswered) 
     let ask = RunAsk {
         check: String::from("tests"),
         wait: SignedDuration::ZERO,
-        restart: false,
+        restart: Restart::Never,
     };
     let ran = with_runner(harness, |runner| scope.run_check(runner, &ask, unanswered));
     ran.unwrap().in_words()

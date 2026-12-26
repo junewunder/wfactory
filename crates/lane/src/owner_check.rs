@@ -1,4 +1,5 @@
 mod all_needed;
+mod earlier_files;
 pub(crate) mod target;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,12 +33,14 @@ use crate::owner::{EarlierRuns, OwnerJobTag, OwnerScope};
 use crate::ready_first::{NotReady, Readiness};
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tests_ran::MustRunTests;
-use crate::tools::{Budget, CheckRunner, RESTARTED, RunAsk, Unanswered};
+use crate::tools::{Budget, CheckRunner, RESTARTED, Restart, RunAsk, Unanswered};
 use crate::tree_asked::tree_mark;
 use crate::unsteady::unsteady_among;
+use earlier_files::FILES_CHANGED;
 use target::{ONLY_THE_TARGET, ToRun};
 
 pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
+pub use earlier_files::{Became, ChangedFiles, OwnerCheckAnswer, RunOnEarlierFiles};
 pub use target::CheckTarget;
 
 pub(crate) const BY_THEIR_PACKAGES_FILES: &str = "by the files of their packages, the packages those depend on and the files outside every package";
@@ -453,7 +456,7 @@ impl OwnerCheckRun {
                 goes,
                 shared,
             } => format!(
-                "the check {} is still running: {}. Call run_check with {} to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} Its output so far ends:\n{output_tail}",
+                "the check {} is still running: {}. Call run_check with {} to keep waiting for this run, or, once files have changed, to run the check on them in its place; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} Its output so far ends:\n{output_tail}",
                 check_and_target(check, target.as_deref()),
                 how_long_it_goes_on(*since, *ran, *time_limit, shared.as_deref()),
                 the_same(target.as_deref()),
@@ -572,7 +575,7 @@ impl OwnerScope {
         ask: &RunAsk,
         checks: &mut OwnerChecks,
         unanswered: &mut Unanswered,
-    ) -> Result<OwnerCheckRun, Error> {
+    ) -> Result<OwnerCheckAnswer, Error> {
         self.run_check_telling(runner, ask, checks, unanswered, &|_| {})
     }
 
@@ -583,7 +586,7 @@ impl OwnerScope {
         target: Option<&str>,
         checks: &mut OwnerChecks,
         unanswered: &mut Unanswered,
-    ) -> Result<OwnerCheckRun, Error> {
+    ) -> Result<OwnerCheckAnswer, Error> {
         self.run_part_telling(runner, (ask, target), checks, unanswered, &|_| {})
     }
 
@@ -594,7 +597,7 @@ impl OwnerScope {
         checks: &mut OwnerChecks,
         unanswered: &mut Unanswered,
         started: &dyn Fn(RunToHear<'_>),
-    ) -> Result<OwnerCheckRun, Error> {
+    ) -> Result<OwnerCheckAnswer, Error> {
         self.run_part_telling(runner, (ask, None), checks, unanswered, started)
     }
 
@@ -605,7 +608,7 @@ impl OwnerScope {
         checks: &mut OwnerChecks,
         unanswered: &mut Unanswered,
         started: &dyn Fn(RunToHear<'_>),
-    ) -> Result<OwnerCheckRun, Error> {
+    ) -> Result<OwnerCheckAnswer, Error> {
         let (index, check) = self.check_asked_for(&ask.check)?;
         self.run_offered(
             runner,
@@ -623,7 +626,7 @@ impl OwnerScope {
         (ask, target): (&RunAsk, Option<&str>),
         (checks, unanswered): (&mut OwnerChecks, &mut Unanswered),
         started: &dyn Fn(RunToHear<'_>),
-    ) -> Result<OwnerCheckRun, Error> {
+    ) -> Result<OwnerCheckAnswer, Error> {
         let span = tracing::info_span!(
             "owner_check",
             owner_session = self.server,
@@ -646,8 +649,8 @@ impl OwnerScope {
             owner_session = self.server,
             check = check.run.name,
             target,
-            job = answer.job().map(|job| job.0),
-            verdict = answer.verdict(),
+            job = answer.run.job().map(|job| job.0),
+            verdict = answer.run.verdict(),
             "check.tried_by_owner_session"
         );
         Ok(answer)
@@ -679,23 +682,18 @@ impl OwnerScope {
         &self,
         runner: &mut CheckRunner<'_>,
         asked: &Asked<'_>,
-        restart: bool,
+        restart: Restart,
         checks: &mut OwnerChecks,
         unanswered: &mut Unanswered,
-    ) -> Result<OwnerCheckRun, Error> {
+    ) -> Result<OwnerCheckAnswer, Error> {
         let check = &asked.to_run.check;
-        let run = Run::from(check);
         let now = runner.clock.now();
         let so_far =
             self.runs_so_far((runner.store, runner.os), now, asked.offered, check, checks)?;
-        if restart {
-            let here = (Leaves::ThisCheckout, RESTARTED);
+        let mut on_earlier_files = None;
+        if restart == Restart::Always {
             if let Some(job) = so_far.earlier.live {
-                let found = load_job(runner.store.sql()?, job)?;
-                runner.jobs().refuse_one_under_another_runner(&found)?;
-                if !self.leaves_it_to_others(runner.store, job, here, now)? {
-                    runner.stop_to_restart(job)?;
-                }
+                self.lets_go_of(runner, job, RESTARTED)?;
             }
             for job in [so_far.earlier.live, so_far.unreported]
                 .into_iter()
@@ -712,8 +710,62 @@ impl OwnerScope {
                 unanswered.ran.remove(&job);
             }
         } else if let Some(job) = so_far.to_hear() {
-            return self.follow_check(runner, asked, job, checks, unanswered);
+            let outdated = match restart {
+                Restart::WhenFilesChanged if so_far.earlier.live == Some(job) => {
+                    self.on_earlier_files(runner, job)?
+                }
+                _ => None,
+            };
+            let Some(outdated) = outdated else {
+                let run = self.follow_check(runner, asked, job, checks, unanswered)?;
+                let on_earlier_files = match run {
+                    OwnerCheckRun::Running { .. } => self.on_earlier_files(runner, job)?,
+                    _ => None,
+                };
+                return Ok(OwnerCheckAnswer {
+                    run,
+                    on_earlier_files,
+                });
+            };
+            let became = self.lets_go_of(runner, job, FILES_CHANGED)?;
+            checks.hears_no_more_of(job, &tree_mark(&self.checkout));
+            unanswered.ran.remove(&job);
+            on_earlier_files = Some(RunOnEarlierFiles { became, ..outdated });
         }
+        let nth = so_far.earlier.last_run + 1;
+        let restart = restart == Restart::Always;
+        Ok(OwnerCheckAnswer {
+            run: self.start_check(runner, asked, (restart, nth), checks, unanswered)?,
+            on_earlier_files,
+        })
+    }
+
+    fn lets_go_of(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        job: JobId,
+        why: &str,
+    ) -> Result<Became, Error> {
+        let now = runner.clock.now();
+        let found = load_job(runner.store.sql()?, job)?;
+        runner.jobs().refuse_one_under_another_runner(&found)?;
+        if self.leaves_it_to_others(runner.store, job, (Leaves::ThisCheckout, why), now)? {
+            return Ok(Became::LeftToOthers);
+        }
+        runner.stop_since(job, why)?;
+        Ok(Became::Stopped)
+    }
+
+    fn start_check(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        asked: &Asked<'_>,
+        (restart, nth): (bool, u32),
+        checks: &mut OwnerChecks,
+        unanswered: &mut Unanswered,
+    ) -> Result<OwnerCheckRun, Error> {
+        let check = &asked.to_run.check;
+        let run = Run::from(check);
         let started_on = self.tree_of(&self.checkout);
         let package_files = match (&started_on, asked.pass_holds_for) {
             (Some(files), Some(of)) => package_files_in(files, &self.checkout, check, of)?,
@@ -751,7 +803,6 @@ impl OwnerScope {
                 not_ready,
             });
         }
-        let nth = so_far.earlier.last_run + 1;
         let to_join = started_on.as_deref().filter(|_| !restart);
         let given_up = to_join.map(|files| checks.given_up_on(check, files));
         let mut joined = None;
@@ -877,6 +928,7 @@ impl OwnerScope {
         self.told_the_end(runner.store, id, now)?;
         unanswered.ran.remove(&id);
         checks.hears_no_more_of(id, &tree_mark(&self.checkout));
+        let files_now = self.tree_of(&self.checkout);
         let elsewhere = shared.as_ref().is_some_and(|run| run.elsewhere.is_some());
         let shared = shared.map(|mut run| {
             run.files_changed_there = elsewhere && kept.ended_on != kept.started_on;
@@ -888,8 +940,8 @@ impl OwnerScope {
             job: id,
             what_failed,
             unsteady: unsteady_among(runner.store, check, &judged, &ran.output, None),
-            reuse: (judged == Judged::Pass)
-                .then(|| kept.reuse_on(self.tree_of(&self.checkout).as_deref())),
+            reuse: (judged == Judged::Pass).then(|| kept.reuse_on(files_now.as_deref())),
+            changed_since: self.changed_between(kept.started_on.as_deref(), files_now.as_deref()),
             fix: asked
                 .fix
                 .filter(|_| matches!(judged, Judged::Fail { .. }))

@@ -48,6 +48,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "branch_fetch.failed",
     "case.leaks",
     "check.call_not_ended",
+    "check.changed_files_unread",
     "check.checkout_tree_unread",
     "check.compared_with_before",
     "check.kept_for_every_session",

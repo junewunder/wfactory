@@ -702,7 +702,7 @@ pub fn ran_checks(
                     &lane::RunAsk {
                         check: name.clone(),
                         wait: SignedDuration::from_mins(5),
-                        restart: false,
+                        restart: lane::Restart::WhenFilesChanged,
                     },
                     &mut unanswered,
                 )

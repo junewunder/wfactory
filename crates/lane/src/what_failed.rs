@@ -265,6 +265,14 @@ pub(crate) fn shown_then_tail(shown: Option<&str>, output_tail: &str) -> String 
     said
 }
 
+pub(crate) fn failures_so_far(output: &Path) -> Result<Option<String>, Error> {
+    let failed = read_from(output)?.map(|read| WhatFailed {
+        started_and_not_finished: Vec::new(),
+        ..read
+    });
+    Ok(failed.and_then(|failed| in_short(&failed, &[])))
+}
+
 pub(crate) fn failures_in_short(read: Option<&ReadForASession>) -> Option<String> {
     read.and_then(|read| in_short(&read.what_failed, &[]))
 }

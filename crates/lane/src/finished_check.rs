@@ -9,7 +9,7 @@ use crate::check::Judged;
 use crate::check_answer::check_and_target;
 use crate::check_fix::{self, CheckFix};
 use crate::check_wait::SharedRun;
-use crate::owner_check::target;
+use crate::owner_check::{ChangedFiles, target};
 use crate::tests_ran::{self, TestsRan};
 use crate::unsteady::UnsteadyTest;
 use crate::what_failed::{
@@ -26,11 +26,16 @@ const NOTES: &[Note] = &[
     failures_in_a_pass,
     tests_ran::note,
     reuse::note,
+    not_covered,
     check_fix::note,
 ];
 
 fn whose_run(finished: &FinishedCheck) -> Option<String> {
     finished.shared.as_deref().map(SharedRun::note)
+}
+
+fn not_covered(finished: &FinishedCheck) -> Option<String> {
+    finished.changed_since.as_ref().map(ChangedFiles::note)
 }
 
 fn failures_in_a_pass(finished: &FinishedCheck) -> Option<String> {
@@ -52,6 +57,7 @@ pub struct FinishedCheck {
     pub output_tail: String,
     pub tests_ran: TestsRan,
     pub reuse: Option<Reuse>,
+    pub changed_since: Option<ChangedFiles>,
     pub fix: Option<Box<CheckFix>>,
     pub shared: Option<Box<SharedRun>>,
 }

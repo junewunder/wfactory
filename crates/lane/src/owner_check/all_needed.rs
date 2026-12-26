@@ -19,7 +19,7 @@ use crate::each_package::PackagesUnread;
 use crate::finished_check::FinishedCheck;
 use crate::needed_checks::{FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles};
 use crate::owner::OwnerScope;
-use crate::tools::{Budget, CheckRunner, RunAsk, SESSION_ACTOR, Unanswered};
+use crate::tools::{Budget, CheckRunner, Restart, RunAsk, SESSION_ACTOR, Unanswered};
 use crate::tree_asked::tree_mark;
 use crate::{Error, Repo};
 
@@ -324,7 +324,7 @@ impl OwnerScope {
             let one = RunAsk {
                 check: next.clone(),
                 wait: budget.left(runner.clock),
-                restart: false,
+                restart: Restart::Never,
             };
             let ran = match needed.checks.iter().find(|needed| needed.check == next) {
                 Some(needed) => self.run_offered(
@@ -336,7 +336,7 @@ impl OwnerScope {
                 )?,
                 None => self.run_check(runner, &one, checks, unanswered)?,
             };
-            match ran {
+            match ran.run {
                 OwnerCheckRun::Ended(finished) => ended.push(finished),
                 OwnerCheckRun::AlreadyPassed { .. } => {}
                 waits_for_the_remedy @ OwnerCheckRun::NotReady { .. } => {
