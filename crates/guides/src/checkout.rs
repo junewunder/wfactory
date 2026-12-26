@@ -51,6 +51,12 @@ pub fn tree_around(root: &Path) -> anyhow::Result<WorkTree> {
 }
 
 pub fn files_in(tree: &WorkTree) -> anyhow::Result<Vec<PathBuf>> {
+    let mut files = files_and_links_in(tree)?;
+    files.retain(|file| tree.folder().join(file).is_file());
+    Ok(files)
+}
+
+pub fn files_and_links_in(tree: &WorkTree) -> anyhow::Result<Vec<PathBuf>> {
     let listed = tree.git(
         &[
             "ls-files",
@@ -65,7 +71,10 @@ pub fn files_in(tree: &WorkTree) -> anyhow::Result<Vec<PathBuf>> {
     let files: BTreeSet<PathBuf> = listed
         .split(|byte| *byte == 0)
         .map(|file| PathBuf::from(OsStr::from_bytes(file)))
-        .filter(|file| tree.folder().join(file).is_file())
+        .filter(|file| {
+            let file = tree.folder().join(file);
+            file.is_file() || file.is_symlink()
+        })
         .collect();
     Ok(files.into_iter().collect())
 }

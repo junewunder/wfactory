@@ -17,6 +17,7 @@ mod personal;
 mod private;
 mod quotes;
 mod ranking;
+mod tested;
 mod tried;
 mod used;
 

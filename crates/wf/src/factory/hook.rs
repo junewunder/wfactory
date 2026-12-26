@@ -582,6 +582,7 @@ impl Factory {
     pub(super) fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {
         let (gh, scopes) = (self.gh.clone(), self.scoped.clone());
         let (owner_checks, owner_jobs) = (self.owner_checks.clone(), self.owner_jobs.clone());
+        let default_worker = self.default_worker();
         let default_branch = self.default_branch();
         let issue_queues = self.issue_queues();
         let memory_reserve = *self.memory_reserve;
@@ -599,6 +600,7 @@ impl Factory {
             guards: guards.clone(),
             answer_by: None,
             owner_jobs: owner_jobs.clone(),
+            default_worker: Some(default_worker.clone()),
             issue_queues: issue_queues.clone(),
         }
     }

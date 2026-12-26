@@ -194,6 +194,19 @@ impl Install {
     }
 }
 
+pub(crate) fn have_claude_ask(program: &str, top: &Path) -> anyhow::Result<()> {
+    let asks = lane::shell_join(&[program, "hook", "claude-code"].map(String::from));
+    let hook = json!({ "type": "command", "command": format!("{asks} || :") });
+    HookFile {
+        path: CLAUDE_SETTINGS,
+        launchers: vec![asks],
+        listed: Listed::InGroups,
+        hooks: CLAUDE_EVENTS.map(|event| (event, hook.clone())).to_vec(),
+    }
+    .plan(top)?
+    .write()
+}
+
 impl HookFile {
     pub(super) fn plan(&self, top: &Path) -> anyhow::Result<Planned> {
         let path = top.join(self.path);

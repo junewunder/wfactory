@@ -458,6 +458,7 @@ mod tests {
             answer_by: None,
             guards: Vec::new(),
             owner_jobs: Vec::new(),
+            default_worker: None,
             out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {
@@ -551,6 +552,7 @@ mod tests {
             answer_by: None,
             guards: Vec::new(),
             owner_jobs: Vec::new(),
+            default_worker: None,
             out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {
@@ -665,6 +667,7 @@ mod tests {
             answer_by: None,
             guards: Vec::new(),
             owner_jobs: Vec::new(),
+            default_worker: None,
             out: crate::output::Output::of(false),
         };
         let seen = crate::status::QueueSeen {
@@ -818,6 +821,7 @@ mod tests {
             answer_by: None,
             guards: Vec::new(),
             owner_jobs: Vec::new(),
+            default_worker: None,
             out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {

@@ -298,6 +298,7 @@ impl World {
             answer_by: None,
             guards: Vec::new(),
             owner_jobs: Vec::new(),
+            default_worker: None,
             out: Output::of(false),
         };
         hand.issue_needs(QUEUE).unwrap();

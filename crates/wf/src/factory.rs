@@ -910,6 +910,14 @@ impl Factory {
         env
     }
 
+    fn default_worker(&self) -> crate::on_a_copy::DefaultWorker {
+        crate::on_a_copy::DefaultWorker {
+            worker: (*self.worker).clone(),
+            env: self.passed_env(),
+            gets_tools: *self.session_tools,
+        }
+    }
+
     fn default_branch(&self) -> crate::hand::DefaultBranch {
         crate::hand::DefaultBranch {
             remote: self.remote.clone(),
