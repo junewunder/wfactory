@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use jiff::Timestamp;
-use lane::CheckAnswer;
+use lane::{CheckAnswer, OwnerCheck, Run};
 use serde::Serialize;
 use serde_json::Value;
 use wf::Hand;
@@ -53,8 +53,7 @@ impl From<(OfferKind, String)> for Piece {
 }
 
 fn check_asked_for(name: &str) -> Piece {
-    let without_its_package = name.split(':').next().unwrap_or(name);
-    Piece::new(PieceKind::Check, without_its_package)
+    Piece::new(PieceKind::Check, name)
 }
 
 impl Piece {
@@ -109,8 +108,18 @@ impl Piece {
             .collect()
     }
 
-    pub(crate) fn may_be_an_agent_cut_off(tool: &str, input: &str) -> bool {
-        AGENT_TOOLS.contains(&tool) && serde_json::from_str::<Value>(input).is_err()
+    pub(crate) fn kind_named_by(tool: &str) -> Option<PieceKind> {
+        if tool == SKILL_TOOL {
+            return Some(PieceKind::Skill);
+        }
+        if AGENT_TOOLS.contains(&tool) {
+            return Some(PieceKind::Agent);
+        }
+        match tool.strip_prefix(&lane::served_name(""))? {
+            lane::RUN_CHECK_TOOL => Some(PieceKind::Check),
+            lane::START_JOB_TOOL => Some(PieceKind::Job),
+            _ => None,
+        }
     }
 }
 
@@ -126,18 +135,9 @@ pub(crate) struct RepoPieces {
     pub kept_in_files: Vec<Stands>,
     pub shadowed_by_the_persons_own: Vec<String>,
     pub history_is_whole: bool,
+    checks: Vec<OwnerCheck>,
     tree: Option<WorkTree>,
     tracked: BTreeSet<PathBuf>,
-}
-
-fn fixed_words(run: &lane::RunCheck) -> Vec<String> {
-    let has_a_place =
-        |word: &&String| word.contains(lane::PACKAGE_PLACE) || word.contains(lane::DIRECTORY_PLACE);
-    run.command
-        .iter()
-        .take_while(|word| !has_a_place(word))
-        .cloned()
-        .collect()
 }
 
 struct InItsFolder {
@@ -206,15 +206,28 @@ fn is_the_persons_own_too(skill: &str) -> bool {
 
 impl RepoPieces {
     pub fn of(hand: &Hand<'_>) -> anyhow::Result<RepoPieces> {
-        let checks = hand.owner_checks().iter().map(|check| NamedCommand {
+        let root = hand.root().ok();
+        RepoPieces::offered_in(root, hand.owner_checks(), hand.owner_jobs())
+    }
+
+    pub fn offered_in(
+        root: Option<&Path>,
+        owner_checks: &[OwnerCheck],
+        owner_jobs: &[Run],
+    ) -> anyhow::Result<RepoPieces> {
+        let checks = owner_checks.iter().map(|check| NamedCommand {
             name: check.run.name.clone(),
-            command: fixed_words(&check.run),
+            command: check.run.command.clone(),
         });
-        let jobs = hand.owner_jobs().iter().map(|job| NamedCommand {
-            name: job.name.clone(),
-            command: job.command.clone(),
-        });
-        let tree = hand.root().ok().and_then(WorkTree::around);
+        let fixes = owner_checks.iter().filter_map(OwnerCheck::fix);
+        let jobs = owner_jobs
+            .iter()
+            .chain(fixes.map(|fix| &fix.run))
+            .map(|job| NamedCommand {
+                name: job.name.clone(),
+                command: job.command.clone(),
+            });
+        let tree = root.and_then(WorkTree::around);
         let mut found = RepoPieces {
             commands: Offered {
                 checks: checks.collect(),
@@ -224,6 +237,7 @@ impl RepoPieces {
             kept_in_files: Vec::new(),
             shadowed_by_the_persons_own: Vec::new(),
             history_is_whole: true,
+            checks: owner_checks.to_vec(),
             tracked: match &tree {
                 Some(tree) => tree.tracked()?,
                 None => BTreeSet::new(),
@@ -232,6 +246,24 @@ impl RepoPieces {
         };
         found.read_files()?;
         Ok(found)
+    }
+
+    pub fn the_one_asked_for(&self, asked: &Piece) -> Piece {
+        let is_offered = |check: &&OwnerCheck| check.run.name == asked.name;
+        let on_a_package = |check: &&OwnerCheck| check.is_asked_for_by(&asked.name);
+        let mut checks = self.checks.iter();
+        let found = (asked.kind == PieceKind::Check)
+            .then(|| {
+                checks
+                    .clone()
+                    .find(is_offered)
+                    .or_else(|| checks.find(on_a_package))
+            })
+            .flatten();
+        found.map_or_else(
+            || asked.clone(),
+            |check| Piece::new(PieceKind::Check, &check.run.name),
+        )
     }
 
     fn read_files(&mut self) -> anyhow::Result<()> {

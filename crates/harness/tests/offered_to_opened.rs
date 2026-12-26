@@ -436,6 +436,83 @@ fn a_session_with_a_line_that_cannot_be_read_is_not_judged() {
 }
 
 #[test]
+fn a_period_does_not_make_an_old_piece_look_new() {
+    let checkout = Checkout::new();
+    let told_of = || is_told_of(&["old", "new"], &[]);
+    checkout.adds_skill("old", LONG_AGO);
+    checkout.adds_skill("new", 1);
+    checkout.opens(&Opens {
+        told_of: told_of(),
+        ..Opens::new("long-ago", 20)
+    });
+    for session in TEN {
+        checkout.opens(&Opens {
+            told_of: told_of(),
+            ..Opens::new(session, 0)
+        });
+    }
+    let of_a_week = checkout.run(&[&OPENED[..], &["--since", "7d", "--json"]].concat());
+    let found = answers(of_a_week);
+    let old = piece(&found, "skill", "old");
+    assert_eq!(counts(&old), json!(["unused", 10, 0, null]));
+    let retire = old["retire"].as_str().unwrap();
+    let today = days_ago(0).strftime("%Y-%m-%d").to_string();
+    assert!(retire.contains(&format!("from {today}")), "{retire}");
+    let new = piece(&found, "skill", "new");
+    assert_eq!(counts(&new), json!(["too_new_to_say", 10, 0, null]));
+}
+
+#[test]
+fn a_call_of_a_lane_whose_input_the_log_cut_leaves_the_use_of_its_kind_unknown() {
+    let checkout = ten_sessions(|n| Opens {
+        told_of: is_told_of(&["ship"], &["finder"]),
+        ..Opens::new(TEN[n], 20)
+    });
+    checkout.adds_skill("ship", LONG_AGO);
+    checkout.adds(".claude/agents/finder.md", "Look.\n", LONG_AGO);
+    let calls = |tools: &[(&str, &str)]| {
+        checkout.logs(|| {
+            for (tool, field) in tools {
+                let whole = json!({"a": "x".repeat(lane::TOOL_INPUT_CHARS), *field: "one"});
+                let input = &whole.to_string()[..lane::TOOL_INPUT_CHARS];
+                tracing::debug!(
+                    name: "session.tool",
+                    unit = 1, attempt = 1, job = 1, n = 0, tool, input,
+                    "session.tool"
+                );
+            }
+        });
+    };
+    let used_in_lanes = || {
+        let found = checkout.offered();
+        [
+            ("skill", "ship"),
+            ("job", "clippy"),
+            ("check", "tests"),
+            ("agent", "finder"),
+        ]
+        .map(|(kind, name)| {
+            let unused = piece(&found, kind, name);
+            assert_eq!(unused["standing"], "unused", "{unused}");
+            unused["sessions_of_lanes_that_used_it"].clone()
+        })
+    };
+    calls(&[("Skill", "skill")]);
+    assert_eq!(used_in_lanes(), [Value::Null, json!(0), json!(0), json!(0)]);
+    calls(&[
+        ("mcp__wf__start_job", "name"),
+        ("mcp__wf__run_check", "check"),
+        ("Agent", "subagent_type"),
+    ]);
+    assert_eq!(used_in_lanes(), [const { Value::Null }; 4]);
+    let words = checkout.says();
+    assert!(
+        words.contains("whether a lane's session used it is not known"),
+        "{words}"
+    );
+}
+
+#[test]
 fn a_period_shorter_than_the_days_a_verdict_needs_and_such_days_for_lanes_are_refused() {
     let checkout = Checkout::new();
     let short = checkout.refuses(&[&OPENED[..], &["--since", "2d"]].concat());

@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use anyhow::ensure;
+use anyhow::{Context, ensure};
+use facts::ToldOf;
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use serde_json::Value;
@@ -11,15 +12,17 @@ use crate::judged::{Coverage, Reason};
 use crate::offered::counted;
 use crate::offered_commands::run_by_hand;
 use crate::offers::Offer;
-use crate::opened::PiecesMet;
 use crate::repo_pieces::{Piece, PieceKind, RepoPieces, Stands, quoted};
 use crate::state_lookups::asks_the_tracker_in_the_shell;
+
+#[cfg(test)]
+mod tests;
 
 const MOST_FILES_NAMED: usize = 5;
 const FILE_TO_FILL_IN: &str = "DEFINED_IN";
 
 const OFFERED_TO_OPENED: &str = "
-SELECT opened.session, json_extract(offered.fields, '$.tools'),
+SELECT opened.session, offered.at, json_extract(offered.fields, '$.tools'),
   json_extract(offered.fields, '$.checks'), json_extract(offered.fields, '$.jobs')
 FROM event AS offered
 LEFT JOIN event AS started ON started.name = 'mcp.owner_session_started'
@@ -82,13 +85,13 @@ impl Enough {
         let days = self.days;
         ensure!(
             since.is_none_or(|since| since >= SignedDuration::from_hours(24 * days)),
-            "in a period shorter than --min-days, here {days} days, nothing can be called unused: give a longer --since or a smaller --min-days"
+            "a period shorter than --min-days, here {days} days, is too short to call a piece unused: give a longer --since or a smaller --min-days"
         );
         Ok(())
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Served {
     named: BTreeSet<Piece>,
     before_checks_and_jobs_were_named: bool,
@@ -98,17 +101,19 @@ struct Served {
 struct ToolsServed {
     newest: BTreeSet<Piece>,
     by_session: HashMap<String, Served>,
+    each_time: Vec<(Timestamp, Served)>,
 }
 
 #[derive(Default)]
 struct UsedInLanes {
     sessions: BTreeMap<Piece, BTreeSet<Session>>,
-    an_agent_was_cut_off: bool,
+    cut_off: BTreeSet<PieceKind>,
 }
 
 struct Met<'a> {
     at: Timestamp,
-    pieces: &'a PiecesMet,
+    told_of: &'a ToldOf,
+    used: Vec<(Piece, Timestamp)>,
     served: Option<&'a Served>,
     by_hand: BTreeSet<Piece>,
 }
@@ -161,24 +166,31 @@ impl StateLog {
     fn tools_served(&self) -> anyhow::Result<ToolsServed> {
         let mut found = ToolsServed::default();
         for row in self.reader.query(OFFERED_TO_OPENED)?.rows {
-            let [session, tools, checks, jobs] = row.as_slice() else {
-                anyhow::bail!("an offer has {} columns, not 4", row.len());
+            let [session, at, tools, checks, jobs] = row.as_slice() else {
+                anyhow::bail!("an offer has {} columns, not 5", row.len());
             };
             let Some(tools) = named_in(PieceKind::Tool, tools) else {
                 continue;
             };
             found.newest = tools.iter().cloned().collect();
-            let Some(session) = session.as_str() else {
-                continue;
-            };
-            let served = found.by_session.entry(session.to_owned()).or_default();
-            served.named.extend(tools);
             let checks = named_in(PieceKind::Check, checks);
             let jobs = named_in(PieceKind::Job, jobs);
-            served.before_checks_and_jobs_were_named |= checks.is_none() || jobs.is_none();
-            served
-                .named
-                .extend(checks.into_iter().chain(jobs).flatten());
+            let offer = Served {
+                before_checks_and_jobs_were_named: checks.is_none() || jobs.is_none(),
+                named: tools
+                    .into_iter()
+                    .chain(checks.into_iter().chain(jobs).flatten())
+                    .collect(),
+            };
+            if let Some(session) = session.as_str() {
+                let served = found.by_session.entry(session.to_owned()).or_default();
+                served.named.extend(offer.named.iter().cloned());
+                served.before_checks_and_jobs_were_named |= offer.before_checks_and_jobs_were_named;
+            }
+            let at = at.as_i64().context("the time of an offer is no integer")?;
+            found
+                .each_time
+                .push((Timestamp::from_microsecond(at)?, offer));
         }
         Ok(found)
     }
@@ -203,16 +215,22 @@ impl StateLog {
         Ok(first)
     }
 
-    fn used_in_lanes(&self, since_micros: Option<i64>) -> anyhow::Result<UsedInLanes> {
+    fn used_in_lanes(
+        &self,
+        here: &RepoPieces,
+        since_micros: Option<i64>,
+    ) -> anyhow::Result<UsedInLanes> {
         let mut used = UsedInLanes::default();
         for session in sessions_of(&self.sources()?, since_micros) {
             for call in &session.calls {
                 let (tool, input) = (&call.logged.tool, &call.logged.input);
-                used.an_agent_was_cut_off |= Piece::may_be_an_agent_cut_off(tool, input);
-                let input = serde_json::from_str(input).unwrap_or(Value::Null);
+                let input = serde_json::from_str(input).unwrap_or_else(|_| {
+                    used.cut_off.extend(Piece::kind_named_by(tool));
+                    Value::Null
+                });
                 for piece in Piece::used_by(tool, &input) {
                     used.sessions
-                        .entry(piece)
+                        .entry(here.the_one_asked_for(&piece))
                         .or_default()
                         .insert(session.session);
                 }
@@ -230,25 +248,46 @@ impl StateLog {
         retires_with: Option<&str>,
     ) -> anyhow::Result<OfferedToOpened> {
         let served = self.tools_served()?;
+        let since = since_micros.map(Timestamp::from_microsecond).transpose()?;
         let mut not_whole = Vec::new();
         let mut met = Vec::new();
+        let mut only_had = Vec::new();
         for session in &calls.sessions {
             let Some(opened) = calls.opened.get(&session.session) else {
                 continue;
             };
-            if session.is_from_the_log() || session.calls_missing() {
-                not_whole.push(Reason::CallsMissing);
-                continue;
-            }
-            met.push(Met {
+            let used = opened.pieces.used.iter();
+            let mut one = Met {
                 at: Timestamp::from_microsecond(session.last_at_micros)?,
-                pieces: &opened.pieces,
+                told_of: &opened.pieces.told_of,
+                used: used
+                    .map(|(piece, at)| (here.the_one_asked_for(piece), *at))
+                    .collect(),
                 served: served.by_session.get(&opened.id),
-                by_hand: done_by_hand(calls, here, session),
-            });
+                by_hand: BTreeSet::new(),
+            };
+            if since.is_some_and(|since| one.at < since) {
+                only_had.push(one);
+            } else if session.is_from_the_log() || session.calls_missing() {
+                not_whole.push(Reason::CallsMissing);
+                only_had.push(one);
+            } else {
+                one.by_hand = done_by_hand(calls, here, session);
+                met.push(one);
+            }
         }
+        let first_had = |stands: &Stands| {
+            let by_sessions = met.iter().chain(&only_had);
+            let by_sessions = by_sessions.filter(|one| one.had_or_used(stands));
+            let by_offers = served.each_time.iter();
+            let by_offers = by_offers.filter(|(at, offer)| offer.names(stands, *at));
+            by_sessions
+                .map(|one| one.at)
+                .chain(by_offers.map(|(at, _)| *at))
+                .min()
+        };
         let first_in_lanes = self.first_offered_in_lanes()?;
-        let lanes = self.used_in_lanes(since_micros)?;
+        let lanes = self.used_in_lanes(here, since_micros)?;
         let checks = here.commands.checks.iter();
         let checks = checks.map(|check| Piece::new(PieceKind::Check, &check.name));
         let jobs = here.commands.jobs.iter();
@@ -263,7 +302,8 @@ impl StateLog {
             })
             .chain(here.kept_in_files.iter().cloned())
             .map(|stands| {
-                let found = PieceUse::of(&stands, &met, &lanes, (until, enough));
+                let found =
+                    PieceUse::of(&stands, first_had(&stands), &met, &lanes, (until, enough));
                 match found.standing {
                     Standing::Unused => found.with_how_to_retire(&stands, here, &met, retires_with),
                     _ => found,
@@ -290,8 +330,7 @@ impl StateLog {
 impl Met<'_> {
     fn last_use(&self, stands: &Stands) -> Option<Timestamp> {
         let stood = |at: &Timestamp| !stands.is_kept_in_a_file() || stands.stood_at(*at);
-        self.pieces
-            .used
+        self.used
             .iter()
             .filter(|(piece, _)| *piece == stands.piece)
             .map(|(_, at)| *at)
@@ -301,24 +340,36 @@ impl Met<'_> {
 
     fn had(&self, stands: &Stands) -> bool {
         let piece = &stands.piece;
-        let told_of = &self.pieces.told_of;
-        match piece.kind {
-            PieceKind::Skill => told_of.skills.contains(&piece.name) && stands.stood_at(self.at),
-            PieceKind::Agent => told_of.agents.contains(&piece.name) && stands.stood_at(self.at),
-            PieceKind::Tool => self
-                .served
-                .is_some_and(|served| served.named.contains(piece)),
-            PieceKind::Check | PieceKind::Job => self.served.is_some_and(|served| {
-                let runs_it = match piece.kind {
-                    PieceKind::Check => lane::RUN_CHECK_TOOL,
-                    _ => lane::START_JOB_TOOL,
-                };
-                served.named.contains(piece)
-                    || (served.before_checks_and_jobs_were_named
-                        && served.named.contains(&tool(runs_it))
-                        && stands.since.is_some_and(|since| since <= self.at))
-            }),
-        }
+        let told_of = match piece.kind {
+            PieceKind::Skill => &self.told_of.skills,
+            PieceKind::Agent => &self.told_of.agents,
+            PieceKind::Check | PieceKind::Job | PieceKind::Tool => {
+                return self
+                    .served
+                    .is_some_and(|served| served.names(stands, self.at));
+            }
+        };
+        told_of.contains(&piece.name) && stands.stood_at(self.at)
+    }
+
+    fn had_or_used(&self, stands: &Stands) -> bool {
+        self.had(stands) || self.last_use(stands).is_some()
+    }
+}
+
+impl Served {
+    fn names(&self, stands: &Stands, at: Timestamp) -> bool {
+        let runs_it = match stands.piece.kind {
+            PieceKind::Check => lane::RUN_CHECK_TOOL,
+            PieceKind::Job => lane::START_JOB_TOOL,
+            PieceKind::Tool | PieceKind::Skill | PieceKind::Agent => {
+                return self.named.contains(&stands.piece);
+            }
+        };
+        self.named.contains(&stands.piece)
+            || (self.before_checks_and_jobs_were_named
+                && self.named.contains(&tool(runs_it))
+                && stands.since.is_some_and(|since| since <= at))
     }
 }
 
@@ -335,18 +386,14 @@ impl Stands {
 impl PieceUse {
     fn of(
         stands: &Stands,
+        first_had: Option<Timestamp>,
         met: &[Met<'_>],
         lanes: &UsedInLanes,
         (until, enough): (Timestamp, &Enough),
     ) -> PieceUse {
         let piece = stands.piece.clone();
         let uses: Vec<Timestamp> = met.iter().filter_map(|one| one.last_use(stands)).collect();
-        let had: Vec<Timestamp> = met
-            .iter()
-            .filter(|one| one.had(stands) || one.last_use(stands).is_some())
-            .map(|one| one.at)
-            .collect();
-        let first_had = had.iter().min().copied();
+        let had = met.iter().filter(|one| one.had_or_used(stands)).count();
         let sessions_by_hand = is_seen_by_hand(&piece).then(|| {
             met.iter()
                 .filter(|one| first_had.is_none_or(|first| one.at >= first))
@@ -356,18 +403,18 @@ impl PieceUse {
         let is_new = |first: Timestamp| {
             until.duration_since(first) < SignedDuration::from_hours(24 * enough.days)
         };
-        let standing = match first_had {
+        let standing = match first_had.filter(|_| had > 0) {
             _ if !uses.is_empty() => Standing::Used,
             _ if sessions_by_hand.is_some_and(|sessions| sessions > 0) => Standing::DoneByHand,
             None => Standing::NotKnownToBeOffered,
             Some(first) if is_new(first) => Standing::TooNewToSay,
-            Some(_) if had.len() < enough.sessions => Standing::TooFewSessionsToSay,
+            Some(_) if had < enough.sessions => Standing::TooFewSessionsToSay,
             Some(_) => Standing::Unused,
         };
-        let is_unread = piece.kind == PieceKind::Agent && lanes.an_agent_was_cut_off;
+        let is_unread = lanes.cut_off.contains(&piece.kind);
         let used_in_lanes = lanes.sessions.get(&piece).map(BTreeSet::len);
         PieceUse {
-            sessions_that_had_it: had.len(),
+            sessions_that_had_it: had,
             sessions_that_used_it: uses.len(),
             last_use: uses.into_iter().max(),
             sessions_by_hand,
@@ -394,13 +441,12 @@ impl PieceUse {
         let is_used_in_lanes = self
             .sessions_of_lanes_that_used_it
             .is_some_and(|sessions| sessions > 0);
-        let last = met
-            .iter()
-            .filter(|one| one.had(stands))
-            .map(|one| one.at)
-            .max();
+        let had_at = || {
+            let had = met.iter().filter(|one| one.had(stands));
+            had.map(|one| one.at)
+        };
         let retire = retires_with
-            .zip(self.first_had.zip(last))
+            .zip(had_at().min().zip(had_at().max()))
             .filter(|_| !is_used_in_lanes && !defined_in.is_empty())
             .map(|(command, period)| self.retirement(command, stands, &defined_in, period));
         PieceUse {
@@ -451,19 +497,18 @@ impl PieceUse {
     }
 
     fn in_words(&self) -> String {
-        let since = || {
-            let first = self.first_had.map(day_of).unwrap_or_default();
-            format!(
-                "{} had it since {first}",
-                counted(self.sessions_that_had_it, "session")
-            )
-        };
+        let had = counted(self.sessions_that_had_it, "session");
         match self.standing {
             Standing::Used => String::from("used"),
             Standing::DoneByHand => String::from("done by hand"),
-            Standing::NotKnownToBeOffered => String::from("no session is known to have had it"),
-            Standing::TooNewToSay => format!("too new to say: {}", since()),
-            Standing::TooFewSessionsToSay => format!("too few sessions to say: {}", since()),
+            Standing::NotKnownToBeOffered => {
+                String::from("no session in this period is known to have had it")
+            }
+            Standing::TooNewToSay => {
+                let first = self.first_had.map(day_of).unwrap_or_default();
+                format!("too new to say: {had} had it since {first}")
+            }
+            Standing::TooFewSessionsToSay => format!("too few sessions to say: {had} had it"),
             Standing::Unused => String::from("unused"),
         }
     }
@@ -489,7 +534,7 @@ impl PieceUse {
                 return words;
             }
             None => words.push_str(
-                "\n    whether a lane's session used it is not known: the log cut the input of a call that starts an agent",
+                "\n    whether a lane's session used it is not known: the log cut the input of a call that may name it",
             ),
         }
         let files: Vec<String> = self
@@ -567,7 +612,7 @@ impl OfferedToOpened {
             .map(PieceUse::how_to_retire)
             .collect();
         lines.push(format!(
-            "\nUnused (had by at least {}, the first at least {} ago)",
+            "\nUnused (had by at least {}, and first had at least {} ago)",
             counted(self.min_sessions, "session"),
             counted(usize::try_from(self.min_days).unwrap_or_default(), "day")
         ));

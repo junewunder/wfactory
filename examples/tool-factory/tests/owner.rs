@@ -1762,6 +1762,21 @@ fn mcp_with_a_fix(checkout: &Checkout) -> Mcp {
     mcp_from(command, &checkout.root, None)
 }
 
+#[test]
+fn the_fix_of_a_check_is_logged_among_the_jobs_an_owners_session_was_offered() {
+    let checkout = Checkout::new();
+    let mut mcp = mcp_with_a_fix(&checkout);
+    mcp.request("tools/list", json!({}));
+    mcp.end_session();
+    let logged = checkout.factory(&["--json", "log", "--name", "tools.offered"]);
+    let offered: Vec<Value> = serde_json::from_slice(&logged.stdout).unwrap();
+    let names = |field: &str| -> Vec<String> {
+        serde_json::from_str(offered[0]["fields"][field].as_str().unwrap()).unwrap()
+    };
+    assert!(names("checks").contains(&String::from("no_trailing_spaces")));
+    assert!(names("jobs").contains(&String::from("cut_trailing_spaces")));
+}
+
 fn names_the_fix_for(tree: &Path, answer: &str) -> bool {
     answer.contains("start_job with name cut_trailing_spaces")
         && answer.contains(&format!("give start_job the directory {}", tree.display()))

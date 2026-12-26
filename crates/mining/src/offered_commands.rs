@@ -33,6 +33,18 @@ struct OfferedCommand<'a> {
     words: Vec<String>,
 }
 
+impl OfferedCommand<'_> {
+    fn begins(&self, typed: &[String]) -> bool {
+        !self.words.is_empty()
+            && self.words.len() <= typed.len()
+            && self
+                .words
+                .iter()
+                .zip(typed)
+                .all(|(word, typed)| lane::is_the_word_with_its_places_filled(word, typed))
+    }
+}
+
 #[derive(Default)]
 struct Use {
     offered: BTreeSet<Session>,
@@ -53,9 +65,17 @@ fn commands_of(offered: &Offered) -> impl Iterator<Item = OfferedCommand<'_>> {
                 name: &command.name,
                 asked_with,
             },
-            words: words_that_run(&command.command),
+            words: words_with_their_places(&command.command),
         })
     })
+}
+
+fn words_with_their_places(command: &[String]) -> Vec<String> {
+    let words = words_that_run(command);
+    if lane::has_a_place(command) && !lane::has_a_place(&words) {
+        return command.to_vec();
+    }
+    words
 }
 
 pub(crate) fn detours(calls: &Calls, call: &Call) -> Vec<String> {
@@ -149,12 +169,17 @@ fn run_in_shell<'a>(calls: &Calls, offered: &'a Offered, call: &Call) -> BTreeSe
 
 fn most_specific<'a>(offered: &'a Offered, typed: &[String]) -> Vec<OfferedName<'a>> {
     let begun_with: Vec<OfferedCommand<'a>> = commands_of(offered)
-        .filter(|command| !command.words.is_empty() && typed.starts_with(&command.words))
+        .filter(|command| command.begins(typed))
         .collect();
-    let longest = begun_with.iter().map(|command| command.words.len()).max();
+    let how_specific = |command: &OfferedCommand<'_>| {
+        let words = command.words.iter().zip(typed);
+        let as_typed = words.filter(|(word, typed)| word == typed).count();
+        (command.words.len(), as_typed)
+    };
+    let most = begun_with.iter().map(how_specific).max();
     begun_with
         .into_iter()
-        .filter(|command| Some(command.words.len()) == longest)
+        .filter(|command| Some(how_specific(command)) == most)
         .map(|command| command.named)
         .collect()
 }
