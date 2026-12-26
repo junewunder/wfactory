@@ -16,6 +16,7 @@ const RUN_BY_THE_SHELL: [&str; 2] = ["$(", "`"];
 const EVERYTHING_IN_IT: &str = "*";
 const HOME: &str = "HOME";
 const FOLDER_OF_THE_SHELL: &str = "PWD";
+const MOST_BYTES_IN_AN_EXPANDED_FOLDER: usize = 4096;
 const SET_ANYTHING: [&str; 3] = [".", "source", "eval"];
 const SET_WHAT_THEY_NAME: [&str; 2] = ["printf", "getopts"];
 const SET_BY_THE_SHELL_OR_THE_APP: [&str; 24] = [
@@ -314,8 +315,9 @@ pub fn targets(command: &str, ran: &[RanIn], environment: Environment<'_>) -> Ve
     let shell = Shell::that_runs(command, ran, environment);
     let mut targets = Vec::new();
     for (found, words) in removed {
+        let folder = shell.folder_of(found);
         for word in words {
-            for target in shell.leads_to(&word, found) {
+            for target in shell.leads_to(&word, &folder, found) {
                 if !targets.contains(&target) {
                     targets.push(target);
                 }
@@ -641,15 +643,25 @@ impl<'a> Shell<'a> {
     }
 
     fn folder_of(&self, found: &RanIn) -> Folder {
-        let Some(named) = &found.folder else {
-            return Folder::Unknown;
-        };
+        found
+            .folders_as_named()
+            .into_iter()
+            .fold(Folder::Unknown, |before, named| {
+                self.folder_after_cd(named, before.path())
+            })
+    }
+
+    fn folder_after_cd(&self, named: &Path, before: Option<&Path>) -> Folder {
         let text = named.to_string_lossy();
         if named.is_absolute() && (!text.contains('$') || named.is_dir()) {
-            return Folder::Known(named.clone());
+            return Folder::Known(named.to_path_buf());
         }
-        match self.expanded(&text, None) {
+        match self.expanded(&text, before) {
+            Expanded::To(text) if text.len() > MOST_BYTES_IN_AN_EXPANDED_FOLDER => Folder::Unknown,
             Expanded::To(text) if text.starts_with('/') => Folder::Known(PathBuf::from(text)),
+            Expanded::To(text) if !text.is_empty() => {
+                before.map_or(Folder::Unknown, |folder| Folder::Known(folder.join(text)))
+            }
             Expanded::BeginsWithUnset {
                 variable,
                 comes_out,
@@ -661,11 +673,10 @@ impl<'a> Shell<'a> {
         }
     }
 
-    fn leads_to(&self, word: &Word, found: &RanIn) -> Vec<Target> {
-        let folder = self.folder_of(found);
+    fn leads_to(&self, word: &Word, folder: &Folder, found: &RanIn) -> Vec<Target> {
         with_braces_filled_in(&word.text)
             .iter()
-            .filter_map(|text| self.one_leads_to(text, word, &folder, found))
+            .filter_map(|text| self.one_leads_to(text, word, folder, found))
             .collect()
     }
 

@@ -226,6 +226,28 @@ fn the_home_folder_and_the_checkout_and_all_above_them_are_refused() {
 }
 
 #[test]
+fn a_variable_in_cd_is_resolved_from_the_folder_before_it() {
+    let world = World::new();
+    let b = world.at("trees/b");
+    let place = b.display().to_string();
+    let through_parent = ["cd \"$PWD/..\" && rm -rf b", "cd ${S:-..} && rm -rf b"];
+    for command in through_parent {
+        world.passes(command);
+    }
+    std::fs::write(b.join("draft"), "a").unwrap();
+    for command in through_parent {
+        world.refused(command, &[&place, "uncommitted files (draft)"]);
+    }
+    world.refused("cd \"$PWD\" && rm -rf *", &["the checkout of this session"]);
+    std::fs::create_dir(world.at("trees/repo/target")).unwrap();
+    world.passes("cd target && cd \"$PWD\" && rm -rf *");
+    world.refused(
+        "cd target && cd ${S:-..} && rm -rf *",
+        &["the checkout of this session"],
+    );
+}
+
+#[test]
 fn another_repository_is_refused_only_while_it_holds_work_found_nowhere_else() {
     let world = World::new();
     let b = world.at("trees/b");

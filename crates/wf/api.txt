@@ -3653,6 +3653,7 @@ fn report::shell::Ran::changes_directory_to(&self) -> Option<&str>, in impl repo
 fn report::shell::Ran::file_given_to_a_shell_and_its_args(&self) -> Option<(&str, &[String])>, in impl report::shell::Ran
 fn report::shell::Ran::reads(&self) -> Vec<String>, in impl report::shell::Ran
 fn report::shell::Ran::searches_in(&self) -> Vec<String>, in impl report::shell::Ran
+fn report::shell::RanIn::folders_as_named(&self) -> Vec<&std::path::Path>, in impl report::shell::RanIn
 fn report::shell::Scope::enter(&mut self, &report::shell::Simple), in impl report::shell::Scope
 fn report::shell::Scope::follow(&mut self, &report::shell::Simple), in impl report::shell::Scope
 fn report::shell::Scope::given_to(&self, &report::shell::Simple) -> report::shell::Scope, in impl report::shell::Scope
