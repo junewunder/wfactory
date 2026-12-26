@@ -1220,6 +1220,8 @@ field lane::error::Error::BadResolverPattern::resolver: String
 field lane::error::Error::BadResolverPattern::why: String
 field lane::error::Error::BadScopeName::name: String
 field lane::error::Error::BadSeenPath::path: String
+field lane::error::Error::BadTouchesEverythingPattern::pattern: String
+field lane::error::Error::BadTouchesEverythingPattern::why: String
 field lane::error::Error::BringsBack::why: String
 field lane::error::Error::BuildUnread::0: os::build::BuildUnread
 field lane::error::Error::BuildUsesItself::cycle: String
@@ -7309,6 +7311,7 @@ variant lane::error::Error::BadReadiness {}
 variant lane::error::Error::BadResolverPattern {}
 variant lane::error::Error::BadScopeName {}
 variant lane::error::Error::BadSeenPath {}
+variant lane::error::Error::BadTouchesEverythingPattern {}
 variant lane::error::Error::BegunMeanwhile
 variant lane::error::Error::BlankFinding
 variant lane::error::Error::BringsBack {}

@@ -155,6 +155,8 @@ pub enum Error {
         "the pattern {pattern:?} of the files that decide what the checks do does not parse: {why}"
     )]
     BadDecidingPattern { pattern: String, why: String },
+    #[error("the pattern {pattern:?} of the paths that touch everything does not parse: {why}")]
+    BadTouchesEverythingPattern { pattern: String, why: String },
     #[error(
         "the pattern {pattern:?} of the ignored files a build makes again does not parse: {why}"
     )]

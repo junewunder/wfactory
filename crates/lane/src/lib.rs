@@ -183,6 +183,7 @@ mod text_as_of;
 mod threads_shown;
 mod told;
 mod tools;
+mod touches_everything;
 mod tree_asked;
 mod tree_at_start;
 mod trees;
@@ -564,6 +565,7 @@ pub use crate::tools::{
     StartsLater, TOOLS_SERVER, Unanswered, VERIFIED_TOOL, all_served_tools, no_room_within,
     past_its_limit, served_name, session_scope,
 };
+pub use crate::touches_everything::TouchesEverything;
 pub use crate::tree_asked::TreeAsked;
 pub use crate::trees::{
     BUILDS_GO_AFTER, Cleaned, IgnoredPath, MadeAgain, SessionInTree, Tree, TreeFate, Trees,

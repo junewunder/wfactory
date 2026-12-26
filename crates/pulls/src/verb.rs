@@ -74,6 +74,7 @@ fn quoted(text: &str) -> String {
 pub struct Chosen {
     pub merging: Merging,
     pub own_checks: &'static [ChangeCheck],
+    pub touches_everything: &'static [&'static str],
 }
 
 impl Chosen {
@@ -81,6 +82,7 @@ impl Chosen {
         Chosen {
             merging,
             own_checks: C::CHECKS,
+            touches_everything: C::TOUCHES_EVERYTHING,
         }
     }
 }

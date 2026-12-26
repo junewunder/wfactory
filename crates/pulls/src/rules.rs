@@ -1,4 +1,4 @@
-mod branch;
+pub mod branch;
 pub mod files;
 mod merged;
 pub mod release_notes;

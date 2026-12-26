@@ -14,7 +14,28 @@ const RULES: &str = "query=query RulesOfTheBranch($owner:String!,$name:String!,$
     rules(first:100,after:$rules){totalCount pageInfo{hasNextPage endCursor} nodes{type parameters{__typename \
     ...on PullRequestParameters{requiredApprovingReviewCount requireCodeOwnerReview requiredReviewThreadResolution allowedMergeMethods} \
     ...on MergeQueueParameters{mergeMethod} \
-    ...on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}}}";
+    ...on RequiredStatusChecksParameters{strictRequiredStatusChecksPolicy requiredStatusChecks{context}}}}}}}}";
+
+const PROTECTION: &str = "query=query ProtectionOfTheBranch($owner:String!,$name:String!,$ref:String!){\
+    repository(owner:$owner,name:$name){ref(qualifiedName:$ref){branchProtectionRule{requiresStrictStatusChecks}}}}";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProtectionRule {
+    requires_strict_status_checks: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProtectedBranch {
+    branch_protection_rule: Option<ProtectionRule>,
+}
+
+#[derive(Deserialize)]
+struct Protecting {
+    #[serde(rename = "ref")]
+    branch: Option<ProtectedBranch>,
+}
 
 #[derive(Deserialize)]
 struct Holding {
@@ -56,6 +77,7 @@ struct Parameters {
     allowed_merge_methods: Option<Vec<MergeMethod>>,
     merge_method: Option<MergeMethod>,
     required_status_checks: Vec<RequiredCheck>,
+    strict_required_status_checks_policy: bool,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +99,23 @@ struct Enabled {
 pub struct OfTheBranch {
     pub requires: Requires,
     pub methods: Vec<MergeMethod>,
+    a_rule_wants_it_up_to_date: bool,
+    protection_requires_checks: bool,
+}
+
+pub fn wants_it_up_to_date(gh: &Gh, root: &Path, base: &str) -> anyhow::Result<bool> {
+    let rules = read(gh, root, base)?;
+    if rules.a_rule_wants_it_up_to_date || !rules.protection_requires_checks {
+        return Ok(rules.a_rule_wants_it_up_to_date);
+    }
+    let of = format!("ref=refs/heads/{base}");
+    let answer: OfRepository<Protecting> = asked(gh, root, PROTECTION, &["-f", &of], &[])?;
+    let protection = answer
+        .repository
+        .branch
+        .and_then(|branch| branch.branch_protection_rule)
+        .context("the branch is protected, and GitHub shows only its admins whether it takes nothing but up-to-date branches")?;
+    Ok(protection.requires_strict_status_checks)
 }
 
 fn protected(gh: &Gh, root: &Path, base: &str) -> anyhow::Result<Protected> {
@@ -130,6 +169,8 @@ fn joined(protection: Option<Protection>, rules: Vec<Rule>) -> OfTheBranch {
             .checks
             .extend(contexts.into_iter().flatten().flatten());
     }
+    let protection_requires_checks = !requires.checks.is_empty();
+    let mut a_rule_wants_it_up_to_date = false;
     for rule in rules {
         match rule.kind.as_str() {
             "REQUIRED_LINEAR_HISTORY" => requires.linear_history = true,
@@ -143,6 +184,8 @@ fn joined(protection: Option<Protection>, rules: Vec<Rule>) -> OfTheBranch {
             .max(asks.required_approving_review_count);
         requires.review_by_a_code_owner |= asks.require_code_owner_review;
         requires.threads_resolved |= asks.required_review_thread_resolution;
+        a_rule_wants_it_up_to_date |=
+            asks.strict_required_status_checks_policy && !asks.required_status_checks.is_empty();
         let contexts = asks.required_status_checks.into_iter();
         requires.checks.extend(contexts.map(|check| check.context));
         if let Some(allowed) = asks.allowed_merge_methods {
@@ -157,5 +200,10 @@ fn joined(protection: Option<Protection>, rules: Vec<Rule>) -> OfTheBranch {
     }
     requires.checks.sort();
     requires.checks.dedup();
-    OfTheBranch { requires, methods }
+    OfTheBranch {
+        requires,
+        methods,
+        a_rule_wants_it_up_to_date,
+        protection_requires_checks,
+    }
 }
