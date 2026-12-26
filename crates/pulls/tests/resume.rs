@@ -21,6 +21,7 @@ const LONG_AGO: &str = "2026-01-01T12:00:00Z";
 const SINCE: &str = "2026-01-20T12:00:00Z";
 const TODAY: &str = "2026-01-30T09:00:00Z";
 const BRANCH: &str = "fix-lamp";
+const UNITS_BRANCH: &str = "wf/unit-lamp";
 const URL: &str = "https://github.com/o/r/pull/7";
 
 struct World {
@@ -28,6 +29,7 @@ struct World {
     gh: Gh,
     shown: Value,
     behind: Value,
+    branch: &'static str,
 }
 
 fn git_at(dir: &Path, at: &str, args: &[&str]) -> String {
@@ -86,6 +88,10 @@ fn closes(issue: &Value) -> Value {
 
 impl World {
     fn new() -> World {
+        World::on(BRANCH)
+    }
+
+    fn on(branch: &'static str) -> World {
         let dir = tempfile::tempdir().unwrap();
         let top = dir.path();
         std::fs::create_dir(top.join("state")).unwrap();
@@ -96,9 +102,9 @@ impl World {
         commit(&writer, LONG_AGO, "lamp.txt", "dark\n", "Start");
         commit(&writer, LONG_AGO, "other.txt", "one\n", "Another file");
         git(&writer, &["push", "-q", "origin", "main"]);
-        git(&writer, &["switch", "-q", "-c", BRANCH]);
+        git(&writer, &["switch", "-q", "-c", branch]);
         let head = commit(&writer, LONG_AGO, "lamp.txt", "lit\n", "Light the lamp");
-        git(&writer, &["push", "-q", "origin", BRANCH]);
+        git(&writer, &["push", "-q", "origin", branch]);
         git(top, &["clone", "-q", "origin.git", "here"]);
         let github = "https://github.com/o/r.git";
         git(
@@ -124,7 +130,7 @@ impl World {
             shown: json!({
                 "id": "PR_7", "number": 7, "url": URL, "title": "Fix the lamp", "state": "OPEN", "isDraft": true,
                 "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": null, "headRefOid": head,
-                "headRefName": BRANCH, "baseRefName": "main", "author": user("ada"), "reviewRequests": page(&[]),
+                "headRefName": branch, "baseRefName": "main", "author": user("ada"), "reviewRequests": page(&[]),
                 "latestOpinionatedReviews": page(&[]), "reviewThreads": page(&[]), "commits": {"nodes": []},
             }),
             behind: json!({
@@ -135,6 +141,7 @@ impl World {
             }),
             dir,
             gh,
+            branch,
         };
         world.answers(
             "RequiredChecks",
@@ -214,15 +221,15 @@ impl World {
 
     fn others_replace_the_branch(&self) -> String {
         let writer = self.at("writer");
-        git(&writer, &["switch", "-q", BRANCH]);
+        git(&writer, &["switch", "-q", self.branch]);
         git(&writer, &["reset", "-q", "--hard", "main"]);
         let made = commit(&writer, SINCE, "lamp.txt", "bright\n", "Light it anew");
-        git(&writer, &["push", "-q", "--force", "origin", BRANCH]);
+        git(&writer, &["push", "-q", "--force", "origin", self.branch]);
         made
     }
 
     fn has_a_local_commit(&self) -> String {
-        self.here(&["switch", "-q", BRANCH]);
+        self.here(&["switch", "-q", self.branch]);
         let made = commit(
             &self.at("here"),
             SINCE,
@@ -300,12 +307,24 @@ impl World {
         self.shown["headRefOid"].as_str().unwrap().to_owned()
     }
 
-    fn unit_on(&self, branch: &str) -> i64 {
-        let mut store = store::Store::open(
+    fn store(&self) -> store::Store {
+        store::Store::open(
             &self.at("state").join(wf::DATABASE_FILE),
             uuid::Uuid::now_v7(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn drops_the_unit(&self, unit: i64) {
+        let mut store = self.store();
+        let dropped = wf::Tracker::new(&mut store)
+            .drop_unit(wf::UnitId(unit), "not wanted", LONG_AGO.parse().unwrap())
+            .unwrap();
+        assert_eq!(dropped.state.to_string(), "dropped");
+    }
+
+    fn unit_on(&self, branch: &str) -> i64 {
+        let mut store = self.store();
         let at: Timestamp = LONG_AGO.parse().unwrap();
         let unit = wf::Tracker::new(&mut store)
             .add("Mend it", "", "issue-work", at)
@@ -543,6 +562,7 @@ fn a_pull_request_from_a_fork_is_described_and_never_checked_out() {
 fn an_unpushed_branch_of_a_unit_is_refused_with_take_as_the_way_to_go_on() {
     let world = World::new();
     let unit = world.unit_on("wf/unit-mine");
+    world.has_open_ones(&[]);
     world.here(&["branch", "-q", "wf/unit-mine", "main"]);
     let take = format!("call take with unit {unit}");
     let refused = world.called(json!({"branch": "wf/unit-mine"})).unwrap_err();
@@ -573,6 +593,106 @@ fn an_unpushed_branch_of_a_unit_is_refused_with_take_as_the_way_to_go_on() {
         &[&format!("call take with unit {unit}")],
     );
     world.stays_on_main();
+}
+
+const OF_THE_FORCED_PUSH: &str =
+    "origin/wf/unit-lamp was pushed with force since it was last fetched here";
+
+fn each_way_to_ask() -> [Value; 3] {
+    [
+        json!({"number": 7}),
+        json!({"branch": UNITS_BRANCH}),
+        json!({}),
+    ]
+}
+
+#[test]
+fn a_forced_push_to_a_units_branch_is_told_by_number_and_by_branch() {
+    for arguments in [json!({"number": 7}), json!({"branch": UNITS_BRANCH})] {
+        let world = World::on(UNITS_BRANCH);
+        let unit = world.unit_on(UNITS_BRANCH);
+        let old = world.head_on_github();
+        world.others_replace_the_branch();
+        let said = world.resumed(arguments);
+        says(
+            &said,
+            &[
+                OF_THE_FORCED_PUSH,
+                &format!("- {} Light the lamp", &old[..9]),
+                &format!("call take with unit {unit}"),
+            ],
+        );
+        world.stays_on_main();
+    }
+}
+
+#[test]
+fn a_forced_push_to_a_units_branch_is_told_when_no_pull_request_is_found() {
+    let world = World::on(UNITS_BRANCH);
+    world.unit_on(UNITS_BRANCH);
+    world.has_open_ones(&[]);
+    let old = world.head_on_github();
+    world.others_replace_the_branch();
+    let refused = world.called(json!({"branch": UNITS_BRANCH})).unwrap_err();
+    says(
+        &refused,
+        &[
+            "no open pull request comes from the branch wf/unit-lamp",
+            OF_THE_FORCED_PUSH,
+            &format!("- {} Light the lamp", &old[..9]),
+        ],
+    );
+}
+
+#[test]
+fn a_units_local_branch_at_the_commit_a_forced_push_replaced_is_not_called_unpushed() {
+    for arguments in each_way_to_ask() {
+        let world = World::on(UNITS_BRANCH);
+        let unit = world.unit_on(UNITS_BRANCH);
+        let old = world.head_on_github();
+        world.here(&["switch", "-q", UNITS_BRANCH]);
+        world.others_replace_the_branch();
+        for told in [true, false] {
+            let refused = world.called(arguments.clone()).unwrap_err();
+            says(
+                &refused,
+                &[
+                    &format!("call take with unit {unit}"),
+                    &format!("- {} Light the lamp", &old[..9]),
+                ],
+            );
+            assert_eq!(refused.contains(OF_THE_FORCED_PUSH), told, "{refused}");
+            assert!(!refused.contains("never pushed"), "{refused}");
+        }
+        assert_eq!(world.head(), (UNITS_BRANCH.to_owned(), old));
+    }
+}
+
+#[test]
+fn a_branch_of_a_unit_that_is_over_is_the_sessions_to_choose_from() {
+    for arguments in each_way_to_ask() {
+        let world = World::on(UNITS_BRANCH);
+        let unit = world.unit_on(UNITS_BRANCH);
+        world.drops_the_unit(unit);
+        let mine = world.has_a_local_commit();
+        world.here(&["switch", "-q", UNITS_BRANCH]);
+        let said = world.resumed(arguments.clone());
+        says(
+            &said,
+            &[
+                &format!("- {} Never pushed", &mine[..9]),
+                "from: local or from: remote",
+            ],
+        );
+        assert!(!said.contains("call take"), "{said}");
+        let mut chosen = arguments;
+        chosen["from"] = json!("remote");
+        world.resumed(chosen);
+        assert_eq!(
+            world.head(),
+            (UNITS_BRANCH.to_owned(), world.head_on_github())
+        );
+    }
 }
 
 #[test]

@@ -125,7 +125,7 @@ fn commits_among(root: &Path, revisions: &[&str]) -> Result<Vec<CommitSeen>, Too
 }
 
 impl BranchStands {
-    pub fn was_never_pushed_whole(&self) -> bool {
+    pub fn has_here_what_the_remote_lacks(&self) -> bool {
         self.local
             .as_ref()
             .is_some_and(|local| self.on_the_remote.is_none() || !local.remote_lacks.is_empty())

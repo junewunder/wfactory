@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::{Context, bail};
 use lane::{
     BranchStands, CommitSeen, EarlierBranch, PickedUp, Repo, UnitOfBranch, WhoseCommits,
@@ -134,27 +136,27 @@ fn of_the_issues(issues: &[IssueBehind], now: Timestamp) -> Vec<String> {
     reasons
 }
 
+fn of_the_forced_push(stands: &BranchStands, remote: &str, branch: &str) -> Option<String> {
+    let forced = stands.pushed_with_force.as_ref()?;
+    let only_here = match forced.only_here.len() {
+        0 => String::from("No commit is left that only this checkout has."),
+        count => format!(
+            "Only this checkout still has {}:{}",
+            commits(count),
+            listed(&forced.only_here)
+        ),
+    };
+    Some(format!(
+        "{remote}/{branch} was pushed with force since it was last fetched here, when it was at {}. {only_here}",
+        short(&forced.was_at)
+    ))
+}
+
 fn of_the_branch(stands: &BranchStands, remote: &str, branch: &str) -> Vec<String> {
     let there = format!("{remote}/{branch}");
-    let mut reasons = Vec::new();
-    if let Some(forced) = &stands.pushed_with_force {
-        let only_here = match forced.only_here.len() {
-            0 => String::from("No commit is left that only this checkout has."),
-            count => format!(
-                "Only this checkout still has {}:{}",
-                commits(count),
-                listed(&forced.only_here)
-            ),
-        };
-        reasons.push(format!(
-            "{there} was pushed with force since it was last fetched here, when it was at {}. {only_here}",
-            short(&forced.was_at)
-        ));
-    }
+    let mut reasons = Vec::from_iter(of_the_forced_push(stands, remote, branch));
     if stands.on_the_remote.is_none() {
-        reasons.push(format!(
-            "The remote {remote} has no branch {branch} any more."
-        ));
+        reasons.push(format!("The remote {remote} has no branch {branch}."));
     }
     if let Some(local) = stands
         .local
@@ -189,14 +191,55 @@ fn of_the_branch(stands: &BranchStands, remote: &str, branch: &str) -> Vec<Strin
     reasons
 }
 
-fn never_pushed(unit: &UnitOfBranch, branch: &str) -> anyhow::Error {
-    anyhow::anyhow!(
-        "the branch {branch} belongs to unit {} \"{}\" ({}) and holds commits that were never pushed, so it is not picked up here. To go on with it, take the unit: call take with unit {}",
+fn take_instead(
+    unit: &UnitOfBranch,
+    stands: &BranchStands,
+    remote: &str,
+    branch: &str,
+) -> Option<anyhow::Error> {
+    if unit.is_over || !stands.has_here_what_the_remote_lacks() {
+        return None;
+    }
+    Some(anyhow::anyhow!(
+        "the branch {branch} belongs to unit {} \"{}\" ({}), and the remote does not have all that this checkout has of it, so it is not picked up here. To go on with it, take the unit: call take with unit {}\n{}",
         unit.id,
         one_line(&unit.title),
         unit.state,
-        unit.id
-    )
+        unit.id,
+        of_the_branch(stands, remote, branch).join("\n")
+    ))
+}
+
+fn pull_request_or_unit_of(
+    checkout: &Checkout<'_>,
+    database: &Path,
+    remote: &str,
+    branch: &str,
+) -> anyhow::Result<u64> {
+    let not_found = match pull_request_of(checkout, branch) {
+        Ok(number) => return Ok(number),
+        Err(error) => error,
+    };
+    let named = earlier_branch(checkout, remote, branch);
+    if named.works_in_a_units_tree() {
+        return Err(not_found);
+    }
+    let Some(unit) = named.unit(database)?.filter(|unit| !unit.is_over) else {
+        return Err(not_found);
+    };
+    let stands = named.looked_at().with_context(|| {
+        format!(
+            "{not_found:#}. The branch belongs to unit {}, and it could not be fetched",
+            unit.id
+        )
+    })?;
+    if let Some(refused) = take_instead(&unit, &stands, remote, branch) {
+        return Err(refused);
+    }
+    Err(match of_the_forced_push(&stands, remote, branch) {
+        Some(forced) => anyhow::anyhow!("{not_found:#}\n{forced}"),
+        None => not_found,
+    })
 }
 
 fn remote_of(repo: &Repo, behind: &Behind) -> anyhow::Result<Option<String>> {
@@ -315,14 +358,7 @@ pub fn resumed(checkout: &Checkout<'_>, asked: &Resuming) -> anyhow::Result<Resu
                 Some(branch) => branch.clone(),
                 None => branch_checked_out(root)?,
             };
-            let named = earlier_branch(checkout, repo.pushes_to(), &branch);
-            if !named.works_in_a_units_tree()
-                && let Some(unit) = named.unit(&database)?
-                && named.looked_at()?.was_never_pushed_whole()
-            {
-                return Err(never_pushed(&unit, &branch));
-            }
-            pull_request_of(checkout, &branch)?
+            pull_request_or_unit_of(checkout, &database, repo.pushes_to(), &branch)?
         }
     };
     let (read, stands) = read_and_judged(checkout.gh, root, number)?;
@@ -346,16 +382,15 @@ pub fn resumed(checkout: &Checkout<'_>, asked: &Resuming) -> anyhow::Result<Resu
             root.display()
         );
     }
-    let looked = earlier.as_ref().map(EarlierBranch::looked_at).transpose();
     let unit = match &earlier {
         Some(earlier) => earlier.unit(&database)?,
         None => None,
     };
-    if let (Ok(Some(looked)), Some(unit)) = (&looked, &unit)
-        && !unit.is_over
-        && looked.was_never_pushed_whole()
+    let looked = earlier.as_ref().map(EarlierBranch::looked_at).transpose();
+    if let (Some(earlier), Ok(Some(looked)), Some(unit)) = (&earlier, &looked, &unit)
+        && let Some(refused) = take_instead(unit, looked, earlier.remote, branch)
     {
-        return Err(never_pushed(unit, branch));
+        return Err(refused);
     }
 
     let mut reasons = of_the_issues(&behind.issues, now);
