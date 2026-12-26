@@ -1169,3 +1169,77 @@ impl Merge<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::latest_checks::tests::{GATE, listed};
+    use crate::{Gh, Repo, VirtualClock};
+
+    #[test]
+    fn a_settlement_survives_unrelated_changes_but_each_new_conflict_costs_a_try() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path();
+        let clock = VirtualClock::new(Timestamp::UNIX_EPOCH);
+        let plans = StackLander::new(Gh::on(clock), Repo::new(tree), &tree.join(".git"), GATE);
+        let git = plans.git;
+        git.run(tree, &["init", "-q"]).unwrap();
+        let commit = |file: &str, text: &str| {
+            std::fs::write(tree.join(file), text).unwrap();
+            git.commit_all(tree, text).unwrap();
+            git.head(tree).unwrap()
+        };
+        let base = commit("list", "first");
+        let mut one: Finished = serde_json::from_value(listed(vec![])).unwrap();
+        one.viewed.head_ref_oid = commit("list", "two");
+        git.restore(tree, &base).unwrap();
+        let branch = commit("list", "one");
+        let conflicts = Conflicts::new();
+        let mut settler = ConflictSettler::new(plans, conflicts.clone());
+        let try_on =
+            |settler: &mut ConflictSettler, onto: &str, by: fn(&ToSettle<'_>) -> Settling| {
+                settler
+                    .settles(
+                        (tree, onto),
+                        &one,
+                        (onto.to_owned(), vec![onto.to_owned()]),
+                        &mut |asked| Ok::<_, Error>(by(asked)),
+                    )
+                    .unwrap()
+            };
+        for _ in 2..MOST_TRIES_AT_A_CONFLICT {
+            let ended = try_on(&mut settler, &branch, |_| Settling::Interrupted {
+                why: String::new(),
+            });
+            assert!(matches!(ended, Turn::Interrupted { .. }), "{ended:?}");
+        }
+        let mut tip = branch;
+        for again in ["another", "one more"] {
+            let ended = try_on(&mut settler, &tip, |asked| {
+                std::fs::write(asked.tree.join("list"), "both").unwrap();
+                crate::git::Git::limited_to(crate::DEFAULT_GIT_LIMIT)
+                    .run(asked.tree, &["add", "list"])
+                    .unwrap();
+                Settling::BothSidesKept
+            });
+            assert_eq!(ended, Turn::Settled { pull_request: 1 });
+            let made = conflicts.made_for(&one.key()).remove(0);
+            git.restore(tree, &tip).unwrap();
+            let other = commit("other", again);
+            let plans = &settler.plans;
+            assert!(
+                plans.may_fit_again(tree, &other, &made).unwrap(),
+                "keep the settlement across unrelated changes"
+            );
+            tip = commit("list", again);
+            assert!(
+                !plans.may_fit_again(tree, &tip, &made).unwrap(),
+                "forget the settlement when the branch conflicts with it"
+            );
+        }
+        assert!(matches!(
+            try_on(&mut settler, &tip, |_| panic!("it is tried once more")),
+            Turn::LeftToItsLane { .. }
+        ));
+    }
+}
