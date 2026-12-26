@@ -64,6 +64,7 @@ impl Factory {
                     memory_reserve,
                     offers,
                     owner_jobs,
+                    stack_gates,
                     issue_queues,
                     guards,
                     default_worker,
@@ -79,6 +80,7 @@ impl Factory {
                     *self.memory_reserve,
                     self.tools_offered(),
                     self.owner_jobs.clone(),
+                    self.stack_gates(),
                     self.issue_queues(),
                     self.guards.in_force().to_vec(),
                     self.default_worker(),
@@ -105,6 +107,7 @@ impl Factory {
                             guards,
                             owner_jobs,
                             default_worker: Some(default_worker),
+                            stack_gates,
                             issue_queues,
                             out,
                         };

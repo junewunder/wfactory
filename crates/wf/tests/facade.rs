@@ -1,7 +1,7 @@
 use wf::{
-    Answer, Ask, CandidateId, Check, Cx, Factory, JobId, MergeMethod, Merges, On, Outcome,
-    PullRequest, QuestionId, QuestionOption, Reply, RunCheck, Said, SignedDuration, Stop, Unit,
-    Verdict,
+    Answer, Ask, CandidateId, Check, Cx, Factory, JobId, MergeMethod, Merges, MustRunTests, On,
+    Outcome, PullRequest, QuestionId, QuestionOption, Reply, RunCheck, Said, SignedDuration, Stop,
+    Unit, Verdict,
 };
 
 fn ask(prompt: &str) -> Ask {
@@ -32,6 +32,7 @@ fn gate() -> Vec<Check> {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     })]
 }
 

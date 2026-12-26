@@ -55,6 +55,7 @@ pub struct FactoryKnows<'a> {
     pub machine_file: Option<&'a Path>,
     pub scopes: Option<&'a lane::Scopes>,
     pub levels: Option<&'a crate::usage::Levels>,
+    pub stack_gates: &'a [lane::RunCheck],
 }
 
 pub fn execute(
@@ -103,7 +104,12 @@ pub fn execute(
                 None => crate::checks::default_at(&root, factory.branch)?,
             };
             let mut store = open_store(state_dir, now)?;
-            out.show(&crate::checks::checks_at(&mut store, &root, &rev)?)
+            out.show(&crate::checks::checks_at(
+                &mut store,
+                &root,
+                &rev,
+                factory.stack_gates,
+            )?)
         }
         Command::SuperviseJob { folder, detached } => Ok(os::supervise_job(folder, *detached)?),
         Command::RepoChecks(asked) => out.show(&repo_checks::list(&asked.folder)?),

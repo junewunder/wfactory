@@ -4,16 +4,18 @@ mod support;
 
 use jiff::SignedDuration;
 use lane::{
-    Ask, AskedAbout, CheckRun, CheckedLine, Clock, Cx, DecidingFiles, Error, OwnerCheck,
-    PATH_OUTSIDE_THE_CHECKOUT, Places, Repo, RunAsk, VERIFIED_PARTS, Verified, VerifiedLine,
-    VerifiedPart, session_scope,
+    Ask, AskedAbout, CheckRun, CheckedLine, Clock, Cx, DecidingFiles, Error, MustRunTests,
+    NO_TEST_RAN, OwnerCheck, PATH_OUTSIDE_THE_CHECKOUT, Places, Repo, RunAsk, VERIFIED_PARTS,
+    Verified, VerifiedLine, VerifiedPart, session_scope,
 };
 use serde_json::{Value, json};
 use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING, unit_judged};
 use support::{Harness, ask, exited, git, open_session, run_check};
 use tracker::Claim;
 
+const CUT_NOTE: &str = "wf took 9000 bytes out of the start of this output at 2027-01-15T08:00:00Z, and its last 4000 bytes follow\n";
 const NOTHING: &str = "Nothing about these changes was checked";
+const OUTPUT_GONE: &str = "exit 0, but no pass was kept of it, and its output was cut or deleted since, so whether a test ran can no longer be told";
 
 fn verified_by(session: &OwnerSession<'_>, parts: &[VerifiedPart]) -> Verified {
     session
@@ -1011,4 +1013,99 @@ fn an_edit_of_the_same_length_in_the_second_git_last_wrote_its_index_is_seen() {
         session.scope.files_as_they_stand().unwrap(),
         git(root, &["rev-parse", "HEAD^{tree}"])
     );
+}
+
+#[test]
+fn a_run_in_which_no_test_ran_is_no_verdict_even_once_its_output_was_cut() {
+    let harness = Harness::new();
+    let none_ran = "test result: ok. 0 passed; 0 failed; 0 ignored\n";
+    harness.check_does(GATE, move |spec| {
+        std::fs::write(&spec.output, none_ran).unwrap();
+        vec![exited(0)]
+    });
+    let mut session = OwnerSession::of(&harness);
+    session.scope.may_run[0].run.must_run_tests = MustRunTests::Always;
+    session.writes(NOTES, "one\n");
+    let lane::OwnerCheckRun::Ended(finished) = session.runs() else {
+        panic!("the check did not end");
+    };
+    assert!(jobs::is_cut_note(CUT_NOTE.trim_end()));
+    for kept in [none_ran.to_owned(), format!("{CUT_NOTE}{none_ran}")] {
+        std::fs::write(&finished.output, kept).unwrap();
+        let reason = only_reason(&verified(&session));
+        assert_eq!(reason["reason"], "no_verdict", "{reason}");
+        assert_eq!(reason["why"], NO_TEST_RAN, "{reason}");
+    }
+}
+
+#[test]
+fn a_unit_sessions_run_in_which_no_test_ran_is_never_told_as_a_pass_once_its_output_is_gone() {
+    let none_ran = "test result: ok. 0 passed; 0 failed; 0 ignored\n";
+    let one_ran = "test result: ok. 1 passed; 0 failed; 0 ignored\n";
+    for (printed, has_passed) in [(none_ran, false), (one_ran, true)] {
+        let harness = Harness::new();
+        harness.check_does(GATE, move |spec| {
+            std::fs::write(&spec.output, printed).unwrap();
+            vec![exited(0)]
+        });
+        let claim = harness.claim("fix the greeting");
+        let work_tree = {
+            let mut store = harness.store();
+            let mut setup = harness.setup(&mut store, &harness.worker);
+            Cx::new(&mut setup, &claim).workspace().unwrap().path
+        };
+        let mut check = run_check(GATE, GATE);
+        check.must_run_tests = MustRunTests::Always;
+        let asked = Ask {
+            may_run: vec![check],
+            ..ask("fix it")
+        };
+        let effect = open_session(&harness, &claim, &asked);
+        let mut session = OwnerSession::of(&harness);
+        session.scope.checkout.clone_from(&work_tree);
+        session.scope.may_run[0].run.must_run_tests = MustRunTests::Always;
+        session.writes(NOTES, "one\n");
+        let to_its_end = SignedDuration::from_mins(5);
+        runs_in_its_unit(&mut session, &claim, effect, to_its_end);
+        let output = harness.os.starts()[0].output.clone();
+        let says = |why: &str| {
+            let said = verified(&session);
+            if has_passed {
+                assert_eq!(listed(&said), [1, 0, 0], "{said:?}");
+            } else {
+                let reason = only_reason(&said);
+                assert_eq!(reason["reason"], "no_verdict", "{reason}");
+                assert_eq!(reason["why"], why, "{reason}");
+            }
+        };
+        says(NO_TEST_RAN);
+        std::fs::write(&output, format!("{CUT_NOTE}{none_ran}")).unwrap();
+        says(OUTPUT_GONE);
+        std::fs::remove_file(&output).unwrap();
+        says(OUTPUT_GONE);
+    }
+}
+
+#[test]
+fn a_run_nobody_heard_to_its_end_is_no_pass_once_its_output_is_gone() {
+    let harness = Harness::new();
+    let mut session = OwnerSession::of(&harness);
+    session.scope.may_run[0].run.must_run_tests = MustRunTests::Always;
+    session.writes(NOTES, "one\n");
+    harness.check_ends(GATE, vec![RUNNING, RUNNING, exited(0)]);
+    let job = session.looks().job().unwrap();
+    let mut store = harness.store();
+    let mut jobs = jobs::Jobs::new(&mut store, &*harness.os);
+    let ended = (0..3).any(|_| {
+        let seen = jobs.observe(job, harness.clock.now()).unwrap();
+        seen.ended_at.is_some()
+    });
+    assert!(ended, "somebody else saw the job end");
+    let output = &harness.os.starts()[0].output;
+    std::fs::write(output, CUT_NOTE).unwrap();
+    let mut another_server = OwnerSession::of(&harness);
+    another_server.scope.may_run[0].run.must_run_tests = MustRunTests::Always;
+    let reason = only_reason(&verified(&another_server));
+    assert_eq!(reason["reason"], "no_verdict", "{reason}");
+    assert_eq!(reason["why"], OUTPUT_GONE, "{reason}");
 }

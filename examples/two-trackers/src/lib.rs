@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
 use wf::{
-    Ask, Check, Cx, Factory, Gh, IssueRef, Issues, LabelFilter, Outcome, Outside, Ran, Run,
-    RunCheck, Said, SignedDuration, Stop, Take, TakeFailed, TakeWait, Took, Unit, Verdict,
-    Workspace,
+    Ask, Check, Cx, Factory, Gh, IssueRef, Issues, LabelFilter, MustRunTests, Outcome, Outside,
+    Ran, Run, RunCheck, Said, SignedDuration, Stop, Take, TakeFailed, TakeWait, Took, Unit,
+    Verdict, Workspace,
 };
 
 pub const QUEUE_LANE: &str = "grind";
@@ -205,6 +205,7 @@ fn tests() -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 

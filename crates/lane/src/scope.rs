@@ -282,6 +282,7 @@ mod tests {
                         slots: Vec::new(),
                         keyed: Some(Keyed::reads(["fighters/link/frames/**"]).unwrap()),
                         red_at_base: None,
+                        must_run_tests: crate::MustRunTests::OnATarget,
                     }),
             ],
             unit_scope,

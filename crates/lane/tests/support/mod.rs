@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, Once};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    Ask, Check, Checked, ClaudeCode, Clock, Landed, Outcome, Refusal, Repo, RunCheck, Said,
-    SessionEnv, Settings, Setup, Stop, Submitted, Transcript, Verdict, VirtualClock, Worker,
+    Ask, Check, Checked, ClaudeCode, Clock, Landed, MustRunTests, Outcome, Refusal, Repo, RunCheck,
+    Said, SessionEnv, Settings, Setup, Stop, Submitted, Transcript, Verdict, VirtualClock, Worker,
     Workspace,
 };
 use os::{End, How, JobSpec, Observed};
@@ -898,6 +898,7 @@ pub fn run_check(name: &str, command: &str) -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 

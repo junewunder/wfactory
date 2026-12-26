@@ -300,6 +300,7 @@ impl World {
             guards: Vec::new(),
             owner_jobs: Vec::new(),
             default_worker: None,
+            stack_gates: Vec::new(),
             out: Output::of(false),
         };
         hand.issue_needs(QUEUE).unwrap();

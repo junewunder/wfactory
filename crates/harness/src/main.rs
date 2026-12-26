@@ -66,8 +66,8 @@ use std::process::ExitCode;
 use wf::hook::Limits;
 use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED, WORK};
 use wf::{
-    Factory, Gh, IssueHold, IssueQueue, ListedIssues, OwnerCheck, Run, RunCheck, SignedDuration,
-    WordsFrom,
+    Factory, Gh, IssueHold, IssueQueue, ListedIssues, MustRunTests, OwnerCheck, Run, RunCheck,
+    SignedDuration, WordsFrom,
 };
 
 use crate::chosen_tests::ChosenTests;
@@ -384,6 +384,7 @@ fn check() -> RunCheck {
         slots: vec![String::from(FULL_CHECK_SLOT)],
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 

@@ -130,6 +130,7 @@ struct Found {
     printed_by_passing_tests: Vec<RangeInclusive<usize>>,
     started_and_not_finished: Vec<String>,
     counted: Vec<Counted>,
+    a_binary_gave_no_totals: bool,
     passed: Vec<Named>,
     ignored: Vec<Named>,
     binaries_run: Vec<String>,
@@ -163,9 +164,17 @@ pub fn results(output: impl BufRead) -> std::io::Result<Option<Results>> {
     Ok(read_whole(output)?.map(|read| read.results))
 }
 
+pub fn tests_ran(output: impl BufRead) -> std::io::Result<Option<u64>> {
+    Ok(read_whole(output)?.and_then(|read| {
+        let ran = read.what_failed.tests_ran?;
+        (ran > 0 || !read.a_binary_gave_no_totals).then_some(ran)
+    }))
+}
+
 struct Whole {
     what_failed: WhatFailed,
     results: Results,
+    a_binary_gave_no_totals: bool,
     failed_without_a_name: u64,
 }
 
@@ -224,6 +233,7 @@ struct Together {
     shown: Vec<Shown>,
     all: WhatFailed,
     results: Results,
+    a_binary_gave_no_totals: bool,
     failed_without_a_name: u64,
 }
 
@@ -268,6 +278,7 @@ impl Together {
                 .started_and_not_finished
                 .extend(format.started_and_not_finished);
             self.failed_without_a_name += format.failed_without_a_name;
+            self.a_binary_gave_no_totals |= format.a_binary_gave_no_totals;
             self.results.passed.extend(format.passed);
             self.results.ignored.extend(format.ignored);
             self.results.binaries_run.extend(format.binaries_run);
@@ -292,6 +303,7 @@ impl Together {
         self.recognised.then_some(Whole {
             what_failed: self.all,
             results: self.results,
+            a_binary_gave_no_totals: self.a_binary_gave_no_totals,
             failed_without_a_name: self.failed_without_a_name,
         })
     }

@@ -226,6 +226,7 @@ fn a_kind_or_a_stack_lander_the_factory_no_longer_has_is_refused_with_the_option
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: lane::MustRunTests::OnATarget,
     };
     let lands_stacks = two_kinds().stack_lander(check, "gate");
     let first = ["--kind", "docs=1", "--stack-lander"];

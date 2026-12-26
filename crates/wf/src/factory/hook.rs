@@ -594,6 +594,7 @@ impl Factory {
         let (owner_checks, owner_jobs) = (self.owner_checks.clone(), self.owner_jobs.clone());
         let default_worker = self.default_worker();
         let checks_by_eye = self.checks_by_eye.clone();
+        let stack_gates = self.stack_gates();
         let default_branch = self.default_branch();
         let issue_queues = self.issue_queues();
         let memory_reserve = *self.memory_reserve;
@@ -613,6 +614,7 @@ impl Factory {
             answer_by: None,
             owner_jobs: owner_jobs.clone(),
             default_worker: Some(default_worker.clone()),
+            stack_gates: stack_gates.clone(),
             issue_queues: issue_queues.clone(),
         }
     }

@@ -589,6 +589,13 @@ impl Factory {
         &self.stack_lander_same_check
     }
 
+    pub(crate) fn stack_gates(&self) -> Vec<lane::RunCheck> {
+        let gate = self.stack_lander.iter().map(|(gate, _)| gate);
+        gate.chain(&self.stack_lander_quick_check)
+            .cloned()
+            .collect()
+    }
+
     pub fn stack_lander_toolchain(mut self, printed_by: &[&str]) -> Factory {
         self.stack_lander_toolchain = printed_by.iter().map(|arg| (*arg).to_owned()).collect();
         self
@@ -1348,6 +1355,7 @@ mod tests {
             slots: Vec::new(),
             keyed: None,
             red_at_base: None,
+            must_run_tests: lane::MustRunTests::OnATarget,
         };
         let keyed = lane::RunCheck {
             keyed: lane::Keyed::reads(["src/**"]).ok(),

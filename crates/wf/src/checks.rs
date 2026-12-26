@@ -58,7 +58,12 @@ impl ChecksAt {
     }
 }
 
-pub fn checks_at(store: &mut Store, root: &Path, rev: &str) -> anyhow::Result<ChecksAt> {
+pub fn checks_at(
+    store: &mut Store,
+    root: &Path,
+    rev: &str,
+    stack_gates: &[lane::RunCheck],
+) -> anyhow::Result<ChecksAt> {
     let commit = resolve(root, rev)?.with_context(|| {
         format!(
             "{rev:?} does not resolve to a commit in {}: name a branch, tag or commit id that git rev-parse finds there",
@@ -77,7 +82,11 @@ pub fn checks_at(store: &mut Store, root: &Path, rev: &str) -> anyhow::Result<Ch
     )?;
     let newest_first: Vec<CommitTree<'_>> = commit_trees(&listed).collect();
     let checks = Tracker::new(store).latest_checks(newest_first.iter().copied())?;
-    let stack_gates = latest_stack_gates(root, lane::judged_stack_gates(store)?, &newest_first)?;
+    let stack_gates = latest_stack_gates(
+        root,
+        lane::judged_stack_gates(store, stack_gates)?,
+        &newest_first,
+    )?;
     let owner_checks = latest_owner_checks(lane::judged_owner_checks(store)?, &newest_first)?;
     Ok(ChecksAt {
         asked: rev.to_owned(),
@@ -440,7 +449,7 @@ mod tests {
         ran(&mut store, oldest, oldest_tree, "pass", 5);
         ran(&mut store, second, second_tree, "no_verdict", 6);
         let line = |store: &mut Store| {
-            let at = checks_at(store, &root, "main").unwrap();
+            let at = checks_at(store, &root, "main", &[]).unwrap();
             at.human().lines().last().unwrap().to_owned()
         };
         assert_eq!(
@@ -460,7 +469,7 @@ mod tests {
                 short(oldest)
             )
         );
-        let at = checks_at(&mut store, &root, "main").unwrap();
+        let at = checks_at(&mut store, &root, "main", &[]).unwrap();
         assert!(at.at_this_commit("suite").is_none());
         let json = serde_json::to_value(&at).unwrap();
         let suite = &json["checks"][0];
@@ -501,7 +510,7 @@ mod tests {
         );
         let (tip, tip_tree) = &commits[0];
         ran(&mut store, tip, tip_tree, "no_verdict", 5);
-        let at = checks_at(&mut store, &root, "main").unwrap();
+        let at = checks_at(&mut store, &root, "main", &[]).unwrap();
         assert!(at.check("suite").is_some());
         assert!(at.at_this_commit("suite").is_none());
         assert_eq!(
@@ -537,7 +546,7 @@ mod tests {
         );
         ran(&mut store, &head, &tree, "pass", 5);
 
-        let at = checks_at(&mut store, &root, "main").unwrap();
+        let at = checks_at(&mut store, &root, "main", &[]).unwrap();
         let suite = at.at_this_commit("suite").unwrap();
         assert_eq!(suite.verdict, Some(CheckVerdict::Pass));
         assert_eq!((&suite.commit, &suite.holds_at), (&head, &merge));
@@ -549,7 +558,7 @@ mod tests {
             )
         );
         assert!(
-            checks_at(&mut store, &root, "work")
+            checks_at(&mut store, &root, "work", &[])
                 .unwrap()
                 .human()
                 .contains("suite: pass on this commit")
@@ -562,7 +571,7 @@ mod tests {
         std::fs::write(root.join("made.txt"), "changed").unwrap();
         git(&root, &["commit", "-q", "-a", "-m", "other files"]);
         let same_files = git(&root, &["rev-parse", "HEAD~1"]);
-        let later = checks_at(&mut store, &root, "main").unwrap();
+        let later = checks_at(&mut store, &root, "main", &[]).unwrap();
         assert!(later.at_this_commit("suite").is_none());
         assert_eq!(
             later.human().lines().last().unwrap(),
@@ -616,7 +625,7 @@ mod tests {
         let suite = format!("  suite: pass on {}, 3 commits before", short(oldest));
         let gate = "  stack lander's gate, suite: pass";
         let said = |store: &mut Store| -> Vec<String> {
-            let at = checks_at(store, &root, "main").unwrap();
+            let at = checks_at(store, &root, "main", &[]).unwrap();
             at.human().lines().skip(1).map(str::to_owned).collect()
         };
         assert_eq!(
@@ -636,7 +645,7 @@ mod tests {
                 format!("{gate} on this commit (job 2)"),
             ]
         );
-        let at = checks_at(&mut store, &root, "main").unwrap();
+        let at = checks_at(&mut store, &root, "main", &[]).unwrap();
         assert!(at.at_this_commit("suite").is_none());
         let json = serde_json::to_value(&at).unwrap();
         assert_eq!(
@@ -677,7 +686,7 @@ mod tests {
             stack_gate_ran(&store, "suite", commit, exit, at);
         }
         let last = |store: &mut Store| {
-            let at = checks_at(store, &root, "main").unwrap();
+            let at = checks_at(store, &root, "main", &[]).unwrap();
             at.human().lines().last().unwrap().to_owned()
         };
         assert!(last(&mut store).starts_with("No check has a verdict at"));
@@ -734,14 +743,14 @@ mod tests {
         ] {
             ran_with_no_unit(&store, (on, ended_on), 0, at);
         }
-        let at = checks_at(&mut store, &root, "main").unwrap();
+        let at = checks_at(&mut store, &root, "main", &[]).unwrap();
         assert_eq!(at.owner_checks, []);
         assert!(at.human().contains("3 commits before, none since"));
 
         ran_with_no_unit(&store, (second_tree, second_tree), 0, 9);
         ran_with_no_unit(&store, (second_tree, elsewhere), 1, 10);
         ran_with_no_unit(&store, (oldest_tree, oldest_tree), 0, 11);
-        let at = checks_at(&mut store, &root, "main").unwrap();
+        let at = checks_at(&mut store, &root, "main", &[]).unwrap();
         assert!(!at.human().contains("none since"), "{}", at.human());
         assert_eq!(
             at.human().lines().last().unwrap(),
@@ -753,7 +762,7 @@ mod tests {
 
         let one_target = "[\"suite\",\"one\"]";
         ran_as(&store, one_target, (second_tree, second_tree), 0, 12);
-        let at = checks_at(&mut store, &root, "main").unwrap();
+        let at = checks_at(&mut store, &root, "main", &[]).unwrap();
         let verdicts: Vec<_> = at
             .owner_checks
             .iter()

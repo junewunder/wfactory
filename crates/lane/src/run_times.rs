@@ -45,6 +45,7 @@ mod tests {
     use crate::command::{HowItRan, Ran};
     use crate::finished_check::FinishedCheck;
     use crate::session_jobs::JobNow;
+    use crate::tests_ran::TestsRan;
     use crate::tools::CheckRun;
 
     const AT: Timestamp = Timestamp::UNIX_EPOCH;
@@ -85,6 +86,7 @@ mod tests {
             .map(|judged| {
                 FinishedCheck {
                     check: String::from("gate"),
+                    tests_ran: TestsRan::NotAsked,
                     target: None,
                     job: JobId(7),
                     judged,

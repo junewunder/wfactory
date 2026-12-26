@@ -123,6 +123,7 @@ impl Factory {
                             undoes_with: self.undoes_with.as_deref(),
                             scopes: self.scoped.as_ref(),
                             levels: self.levels().as_ref(),
+                            stack_gates: &self.stack_gates(),
                         },
                         &acting,
                         out,
@@ -468,6 +469,7 @@ impl Factory {
             guards: self.guards.in_force().to_vec(),
             owner_jobs: self.owner_jobs.clone(),
             default_worker: Some(self.default_worker()),
+            stack_gates: self.stack_gates(),
             issue_queues: self.issue_queues(),
             out,
         }

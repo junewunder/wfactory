@@ -4,8 +4,8 @@ mod support;
 
 use jiff::SignedDuration;
 use lane::{
-    AllNeededAsk, CheckTarget, FollowedWith, Judged, OnTheseFiles, OwnerCheck, OwnerCheckRun, Repo,
-    RunAsk,
+    AllNeededAsk, CheckTarget, FollowedWith, Judged, MustRunTests, NO_TEST_RAN, OnTheseFiles,
+    OwnerCheck, OwnerCheckRun, Repo, RunAsk, TESTS_NOT_COUNTED,
 };
 use os::{JobSpec, Observed};
 use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING, passed, reused};
@@ -114,10 +114,11 @@ fn a_pass_of_one_target_never_answers_for_the_check_or_another_target() {
 }
 
 #[test]
-fn a_pass_of_the_whole_check_answers_for_each_target_and_is_named() {
+fn a_pass_of_the_whole_check_answers_for_each_target_that_need_not_run_tests_and_is_named() {
     let harness = Harness::new();
     does(&harness, |_| vec![exited(0)]);
     let mut session = session(&harness);
+    says_of_tests(&mut session, MustRunTests::Never);
     let (whole, _) = passed(&session.runs());
     let answer = on(&mut session, GOOD);
     assert_eq!(reused(&answer), whole);
@@ -141,6 +142,7 @@ fn a_restart_on_a_target_sets_every_pass_that_answers_for_it_aside_and_no_pass_o
     let harness = Harness::new();
     does(&harness, |_| vec![exited(0)]);
     let mut session = session(&harness);
+    says_of_tests(&mut session, MustRunTests::Never);
     passed(&on(&mut session, GOOD));
     let (whole, _) = passed(&session.runs());
     does(&harness, |_| vec![exited(127)]);
@@ -221,4 +223,143 @@ fn a_run_of_a_target_under_way_is_followed_by_that_target_alone() {
     );
     assert_eq!(passed(&on(&mut session, GOOD)).0, looked.job().unwrap());
     assert_eq!(session.started(), 2);
+}
+
+const NONE_RAN: &str = "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n";
+const ONE_IGNORED: &str = "\nrunning 1 test\ntest a ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+const THREE_RAN: &str = "\nrunning 3 tests\ntest a ... ok\ntest b ... ok\ntest c ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+
+fn prints(harness: &Harness, output: &str) {
+    for command in [String::from(GATE), format!("{GATE} --only {GOOD}")] {
+        let output = output.to_owned();
+        harness.check_does(&command, move |spec| {
+            std::fs::write(&spec.output, &output).unwrap();
+            vec![exited(0)]
+        });
+    }
+}
+
+fn says_of_tests(session: &mut OwnerSession<'_>, must_run_tests: MustRunTests) {
+    let mut check = takes_a_target();
+    check.run.must_run_tests = must_run_tests;
+    session.scope = session.scope.clone().with_checks([check]);
+}
+
+#[test]
+fn a_target_on_which_no_test_ran_gives_no_verdict_and_is_not_kept_as_a_pass() {
+    for output in [NONE_RAN, ONE_IGNORED] {
+        let harness = Harness::new();
+        prints(&harness, output);
+        let mut session = session(&harness);
+        let run = on(&mut session, GOOD);
+        assert_eq!(run.verdict(), "no_verdict", "{output}");
+        let words = run.in_words();
+        assert!(
+            words.starts_with(&format!(
+                "the check gate on `good` alone gave no verdict: {NO_TEST_RAN}."
+            )),
+            "{words}"
+        );
+        assert_eq!(on(&mut session, GOOD).verdict(), "no_verdict");
+        assert_eq!(session.started(), 2, "nothing was kept to answer with");
+        let kept: Vec<String> = harness
+            .sql()
+            .prepare("SELECT verdict FROM owner_check_run")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(kept, ["no_verdict", "no_verdict"]);
+    }
+}
+
+#[test]
+fn a_target_passes_when_any_part_of_it_ran_a_test() {
+    let harness = Harness::new();
+    prints(&harness, &format!("{NONE_RAN}{THREE_RAN}{NONE_RAN}"));
+    let mut session = session(&harness);
+    let run = on(&mut session, GOOD);
+    let (job, _) = passed(&run);
+    let words = run.in_words();
+    assert!(!words.contains(TESTS_NOT_COUNTED), "{words}");
+    assert_eq!(reused(&on(&mut session, GOOD)), job);
+}
+
+#[test]
+fn a_target_whose_tests_cannot_be_counted_passes_and_says_so() {
+    let harness = Harness::new();
+    prints(&harness, "all good\n");
+    let mut session = session(&harness);
+    let run = on(&mut session, GOOD);
+    passed(&run);
+    let words = run.in_words();
+    assert!(words.contains(TESTS_NOT_COUNTED), "{words}");
+}
+
+#[test]
+fn a_whole_check_must_run_tests_only_if_its_factory_says_so_and_a_target_unless_it_says_not() {
+    for (said, whole, target) in [
+        (MustRunTests::OnATarget, "pass", "no_verdict"),
+        (MustRunTests::Always, "no_verdict", "no_verdict"),
+        (MustRunTests::Never, "pass", "pass"),
+    ] {
+        let harness = Harness::new();
+        prints(&harness, NONE_RAN);
+        let mut session = session(&harness);
+        says_of_tests(&mut session, said);
+        assert_eq!(on(&mut session, GOOD).verdict(), target, "{said:?}");
+        let run = session.runs();
+        assert_eq!(run.verdict(), whole, "{said:?}");
+        let words = run.in_words();
+        assert!(!words.contains(TESTS_NOT_COUNTED), "{words}");
+        assert_eq!(
+            matches!(session.needs(), OnTheseFiles::Passed(_)),
+            whole == "pass"
+        );
+
+        session.writes(NOTES, "changed again\n");
+        assert_eq!(session.runs().verdict(), whole, "{said:?}");
+        assert_eq!(
+            on(&mut session, GOOD).verdict(),
+            target.replace("pass", "already_passed"),
+            "{said:?}: the whole check ran first"
+        );
+    }
+}
+
+#[test]
+fn a_target_that_matches_no_test_gives_no_verdict_even_after_the_whole_check_ran_tests_and_passed()
+{
+    for said in [MustRunTests::OnATarget, MustRunTests::Always] {
+        let harness = Harness::new();
+        does(&harness, |spec| {
+            let output = match is_on(spec, GOOD) {
+                true => NONE_RAN,
+                false => THREE_RAN,
+            };
+            std::fs::write(&spec.output, output).unwrap();
+            vec![exited(0)]
+        });
+        let mut session = session(&harness);
+        says_of_tests(&mut session, said);
+        let (whole, _) = passed(&session.runs());
+        assert_eq!(on(&mut session, GOOD).verdict(), "no_verdict", "{said:?}");
+        let (matched, _) = passed(&on(&mut session, BAD));
+        assert_ne!(matched, whole);
+        assert_eq!(session.started(), 3);
+        assert_eq!(reused(&session.runs()), whole, "the check keeps its pass");
+        assert_eq!(reused(&on(&mut session, BAD)), matched);
+    }
+}
+
+#[test]
+fn a_pass_kept_before_the_check_had_to_run_tests_does_not_answer_once_it_must() {
+    let harness = Harness::new();
+    prints(&harness, NONE_RAN);
+    let mut session = session(&harness);
+    passed(&session.runs());
+    says_of_tests(&mut session, MustRunTests::Always);
+    assert_eq!(session.needs(), OnTheseFiles::NeverRan);
+    assert_eq!(session.runs().verdict(), "no_verdict");
 }
