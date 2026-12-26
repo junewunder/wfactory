@@ -221,6 +221,7 @@ pub(crate) fn read_job_of_process(pid: u32) -> Option<JobName> {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
+    use std::os::unix::fs::MetadataExt;
 
     use super::{
         FlockHolders, flock_holders, named_in_any_of, openers_told_by_lsof, parse_flock_holders,
@@ -313,6 +314,39 @@ mod tests {
         );
         held.unlock().unwrap();
         assert!(holding_when_every_reading_skips_it().is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads who holds a lock from /proc")]
+    fn a_scoped_lander_is_found_when_every_reading_names_only_another_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        let release = dir.path().join("release");
+        std::fs::create_dir(&main).unwrap();
+        std::fs::create_dir(&release).unwrap();
+        let elsewhere = File::create(release.join("link.lock")).unwrap();
+        elsewhere.lock().unwrap();
+        let zelda = File::create(main.join("zelda.lock")).unwrap();
+        zelda.lock().unwrap();
+        let _only_opened = File::create(main.join("link.lock")).unwrap();
+
+        let pid = std::process::id();
+        let inode = elsewhere.metadata().unwrap().ino();
+        let only_release = format!("1: FLOCK ADVISORY WRITE {pid} fd:01:{inode} 0 EOF\n");
+        let holding_on_main = |scope: &str| {
+            let path = main.join(format!("{scope}.lock"));
+            let readings = (0..super::READINGS_OF_LOCKS).map(|_| Ok(only_release.clone()));
+            flock_holders(&path, readings).unwrap().holding
+        };
+        assert_eq!(
+            holding_on_main("zelda"),
+            [pid],
+            "check the open files for the missing lock even when another lock names its holder"
+        );
+        assert!(
+            holding_on_main("link").is_empty(),
+            "a lock on another branch or scope must leave this scope waiting"
+        );
     }
 
     #[test]
