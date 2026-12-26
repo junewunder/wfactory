@@ -4292,6 +4292,43 @@ fn an_issue_written_or_edited_by_an_account_the_factory_does_not_read_is_held_ba
 }
 
 #[test]
+fn the_queue_and_its_saved_titles_follow_the_writers_and_last_editors_current_access() {
+    let held = queue_of_other_peoples_issues(WordsFrom::WhoCanPush);
+    let gh = Gh {
+        words_from: held.words_from,
+        ..held.fake.shared()
+    };
+    let issues = Issues::new(&gh, &held.harness.root, REPO);
+    let queue = held.kind.issue_queue().unwrap();
+    held.fake.gives_role("keeper", "write", "write");
+    held.fake.gives_role("stranger", "read", "read");
+    for (role, allowed) in [("write", true), ("read", false)] {
+        held.fake.gives_role("partner", role, role);
+        let holds = listed(&held).unwrap().factory_holds;
+        assert!(!holds.contains_key(&61));
+        assert!(holds.contains_key(&62));
+        assert_eq!(holds.contains_key(&63), !allowed, "{role}");
+        let listing = queue
+            .listed_to_show(&issues, SignedDuration::from_mins(5))
+            .unwrap();
+        let edited = listing
+            .issues
+            .iter()
+            .find(|issue| issue.number == 63)
+            .unwrap();
+        assert_eq!(
+            edited.title == "issue 63",
+            allowed,
+            "recheck before sharing a title"
+        );
+    }
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.state_of(61), Some(State::Done));
+    assert_eq!(held.work_once(), 0);
+    assert_eq!(held.state_of(63), None);
+}
+
+#[test]
 fn a_listing_to_show_leaves_out_every_body_and_the_titles_other_accounts_wrote() {
     for (words_from, kept) in [
         (WordsFrom::SignedInAccount, vec![61]),

@@ -1,0 +1,2 @@
+What changed: A factory can set Gh::words_from to WordsFrom::WhoCanPush to read text only when the author and any last editor can push to the repository. Each reading checks permissions afresh. When GitHub withholds a permission, wf logs that it falls back to GitHub's owner, member or collaborator association. That association covers the author alone. A different editor and the accounts behind a run still need verified write access.
+What to do: Add a case for WordsFrom::WhoCanPush where you match every value of WordsFrom. The default remains Everyone.
