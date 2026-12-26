@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde::Serialize;
 
-use super::{Planned, Written, plain};
+use super::json_in_place::Unfit;
+use super::mcp_entry::starts_the_pinned_server;
+use super::{MCP_JSON, Planned, Written, plain};
 use crate::cli::WriteLauncherAsked;
 use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::output::Render;
@@ -162,6 +164,43 @@ pub(crate) fn write_pinned_launcher(asked: &WriteLauncherAsked) -> anyhow::Resul
     Pinned::from_checksums(&listed)
         .with_context(|| format!("{} pins nothing", asked.checksums.display()))?
         .write_at(&top)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PinnedServer {
+    Stands,
+    NoEntry,
+    AnotherEntry,
+    NoLauncher,
+    NotJson,
+    Unread(String),
+}
+
+impl PinnedServer {
+    pub(crate) fn in_checkout(top: &Path) -> PinnedServer {
+        let text = match std::fs::read_to_string(top.join(MCP_JSON)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return PinnedServer::NoEntry;
+            }
+            Err(error) => return PinnedServer::Unread(error.to_string()),
+        };
+        match starts_the_pinned_server(&text) {
+            Err(Unfit::NotJson(_)) => PinnedServer::NotJson,
+            Err(unfit) => PinnedServer::Unread(unfit.to_string()),
+            Ok(None) => PinnedServer::NoEntry,
+            Ok(Some(false)) => PinnedServer::AnotherEntry,
+            Ok(Some(true)) => match std::fs::read(top.join(PINNED_LAUNCHER)) {
+                Ok(bytes)
+                    if String::from_utf8_lossy(&bytes).lines().nth(1)
+                        == Some(PINNED_LAUNCHER_MARK) =>
+                {
+                    PinnedServer::Stands
+                }
+                _ => PinnedServer::NoLauncher,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]

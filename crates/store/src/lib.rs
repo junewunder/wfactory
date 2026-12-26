@@ -36,7 +36,7 @@ pub use crate::schema::{
 pub use crate::schema::{
     copy_a_new_store_to, create_as_of, newest_migration_but_one, rewrite_as_of,
 };
-pub use crate::untouched::Untouched;
+pub use crate::untouched::{Untouched, opened_by_untouched};
 pub use crate::version_in_source::schema_version_in;
 
 pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
@@ -215,15 +215,18 @@ pub struct NotOpened {
 }
 
 pub fn opened_by(live: &Path) -> Result<OpenedBy, Error> {
-    let conn = open_read_only(live)?;
-    let found = version_of(&conn)?;
+    opened_by_over(&open_read_only(live)?)
+}
+
+fn opened_by_over(conn: &Connection) -> Result<OpenedBy, Error> {
+    let found = version_of(conn)?;
     if found < 0 {
         return Err(Error::MovingBack);
     }
     if found == schema::VERSION {
         return Ok(OpenedBy::ThisBuild);
     }
-    let run = schema::standing_run(&conn)?;
+    let run = schema::standing_run(conn)?;
     let would_migrate = found < schema::VERSION;
     let is_this_builds = |hex: &str| os::Build::running().is_ok_and(|build| build.hex() == hex);
     let strands_no_run = run
@@ -232,7 +235,7 @@ pub fn opened_by(live: &Path) -> Result<OpenedBy, Error> {
     if would_migrate && strands_no_run {
         return Ok(OpenedBy::ThisBuild);
     }
-    Ok(match runs_build_in(&conn, found)? {
+    Ok(match runs_build_in(conn, found)? {
         Some(of) if of.opens_the_store => OpenedBy::TheRunsBuild(of),
         _ => OpenedBy::Neither(NotOpened {
             found,

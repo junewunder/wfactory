@@ -140,7 +140,9 @@ fn weighs_it_by_earlier_runs<H: Heavy>(
         Ok(runner) if runner.runner_name() == os::SERVICE_MANAGER => {
             runner.manager_answers().err().map(|none| match none {
                 NoManager::Missing { why } => why,
-                NoManager::NoAnswer(unreachable) => unreachable.why,
+                NoManager::Refused(unreachable) | NoManager::NoAnswer(unreachable) => {
+                    unreachable.why
+                }
             })
         }
         Ok(_) => None,

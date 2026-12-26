@@ -340,9 +340,11 @@ impl Os for AsksBriefly<'_> {
             || self.os.manager_answers(),
             |answer| match answer {
                 Ok(()) => None,
-                Err(NoManager::Missing { why } | NoManager::NoAnswer(Unreachable { why, .. })) => {
-                    Some(why.clone())
-                }
+                Err(
+                    NoManager::Missing { why }
+                    | NoManager::Refused(Unreachable { why, .. })
+                    | NoManager::NoAnswer(Unreachable { why, .. }),
+                ) => Some(why.clone()),
             },
             |why| Err(NoManager::NoAnswer(Unreachable { runner, why })),
         )

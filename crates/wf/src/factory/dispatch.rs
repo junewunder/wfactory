@@ -168,6 +168,7 @@ impl Factory {
             FactoryCommand::Describe { group } => Output::of(cli.global.json)
                 .show(&self.describe(*group))
                 .map(|()| ExitCode::SUCCESS),
+            FactoryCommand::Doctor => self.doctor(&cli.global),
             FactoryCommand::TryTools(args) => crate::run(&cli.global, "try-tools", |_, _, out| {
                 self.try_tools(args, out)
             }),

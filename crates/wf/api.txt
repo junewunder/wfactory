@@ -1633,6 +1633,7 @@ field os::JobSpec::time_limit: Option<std::time::Duration>
 field os::JobSpec::until_stopped: bool
 field os::NoManager::Missing::why: String
 field os::NoManager::NoAnswer::0: os::Unreachable
+field os::NoManager::Refused::0: os::Unreachable
 field os::Observed::Ended::0: os::End
 field os::Observed::Lost::why: String
 field os::Observed::Running::memory_in_use: Option<os::held::InUse>
@@ -3741,6 +3742,7 @@ fn store::Store::tell_build(&self, &os::build::Build) -> Result<(), store::error
 fn store::Store::transitions(&self, &str, i64) -> Result<Vec<store::Transition>, store::error::Error>, in impl store::Store
 fn store::Store::undo_an_unfinished_change(&self) -> Result<bool, store::error::Error>, in impl store::Store
 fn store::Unlogged::field(self) -> &'static str, in impl store::Unlogged, const
+fn store::error::Error::is_damage(&self) -> bool, in impl store::error::Error
 fn table::table<R: AsRef<[String]>>(&[R]) -> String
 fn tracker::acting::Acting::is_owner(&self) -> bool, in impl tracker::acting::Acting
 fn tracker::acting::Acting::name(&self) -> &str, in impl tracker::acting::Acting
@@ -7733,6 +7735,7 @@ variant os::How::OutOfMemory
 variant os::How::Signaled {}
 variant os::NoManager::Missing {}
 variant os::NoManager::NoAnswer()
+variant os::NoManager::Refused()
 variant os::Observed::Absent
 variant os::Observed::Ended()
 variant os::Observed::Lost {}

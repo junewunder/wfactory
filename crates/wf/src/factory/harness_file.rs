@@ -194,6 +194,7 @@ fn goes_on_without_the_file(command: &FactoryCommand) -> bool {
         FactoryCommand::Wf(_)
         | FactoryCommand::Hook(_)
         | FactoryCommand::GitHook(_)
+        | FactoryCommand::Doctor
         | FactoryCommand::Guards(_)
         | FactoryCommand::Down(_)
         | FactoryCommand::CopyCalls { .. }
