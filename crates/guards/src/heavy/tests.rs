@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::process::Command;
 
 use jiff::Timestamp;
 use jobs::{Jobs, Request};
@@ -265,30 +266,6 @@ fn the_line_offered_keeps_the_pipes_the_folder_and_what_goes_to_the_background()
         ),
         ("cargo build &> log &", "/bin/zsh -c 'cargo build &> log' &"),
         (
-            "cargo build >log 2>&1 & echo began",
-            "/bin/zsh -c 'cargo build >log 2>&1 & echo began\nwait'",
-        ),
-        (
-            "cargo build --release && echo built & echo began",
-            "/bin/zsh -c 'cargo build --release && echo built & echo began\nwait'",
-        ),
-        (
-            "(cargo build; echo done) & echo began",
-            "/bin/zsh -c '(cargo build; echo done) & echo began\nwait'",
-        ),
-        (
-            "{ cargo build; echo done; } & echo began",
-            "/bin/zsh -c '{ cargo build; echo done; } & echo began\nwait'",
-        ),
-        (
-            "for a in 1 2; do cargo build; done & echo began",
-            "/bin/zsh -c 'for a in 1 2; do cargo build; done & echo began\nwait'",
-        ),
-        (
-            "cargo build &&\necho built & echo began",
-            "/bin/zsh -c 'cargo build &&\necho built & echo began\nwait'",
-        ),
-        (
             "cargo build; ./server & curl localhost",
             "/bin/zsh -c 'cargo build; ./server & curl localhost'",
         ),
@@ -314,6 +291,38 @@ fn the_line_offered_keeps_the_pipes_the_folder_and_what_goes_to_the_background()
     }
     let fish = behind_the_job_line(LINE, "make sim | tail", &[], "/usr/bin/fish");
     assert_eq!(fish, Some(format!("{LINE} bash -c 'make sim | tail'")));
+}
+
+#[test]
+fn the_line_offered_waits_for_heavy_work_in_the_background() {
+    for command in [
+        "cargo build >log 2>&1 & echo began",
+        "cargo build --release && echo built & echo began",
+        "(cargo build; echo done) & echo began",
+        "{ cargo build; echo done; } & echo began",
+        "for a in 1 2; do cargo build; done & echo began",
+        "cargo build &&\necho built & echo began",
+    ] {
+        let ran = ran_by(command);
+        let heavy: Vec<&Ran> = ran.iter().filter(|ran| ran.program == "cargo").collect();
+        assert_eq!(
+            behind_the_job_line(LINE, command, &heavy, "/bin/zsh"),
+            Some(format!(
+                "{LINE} /bin/zsh -c '{command}\nwf_code=$?; wait; exit \"$wf_code\"'"
+            )),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn waiting_for_background_work_keeps_the_foreground_exit_code() {
+    for (command, code) in [("true & (exit 101)", 101), ("false & true", 0)] {
+        let ran = ran_by(command);
+        let offered = behind_the_job_line("exec", command, &[&ran[0]], "bash").unwrap();
+        let status = Command::new("sh").args(["-c", &offered]).status().unwrap();
+        assert_eq!(status.code(), Some(code), "{offered}");
+    }
 }
 
 #[test]
