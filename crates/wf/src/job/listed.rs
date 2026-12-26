@@ -189,6 +189,8 @@ mod tests {
                 memory_max: None,
                 memory_needed: None,
                 slots: Vec::new(),
+                held_for: None,
+                inside_hold: None,
                 cpu_weight: None,
                 stop_timeout: SignedDuration::from_secs(1),
                 time_limit: None,

@@ -4,10 +4,11 @@ use jiff::SignedDuration;
 
 use super::{Chosen, ChosenBy, Factory};
 use crate::describe::{
-    Amount, BuiltFrom, CheckShown, Description, DevServerShown, FixShown, FunctionShown, Functions,
-    Group, JobShown, KindShown, Kinds, Landing, LaneShown, LeftToCiShown, LimitShown, NewsMoved,
-    OwnersSession, PROGRAMS_CHOOSE, Printable, ReadinessShown, ResolverShown, ScopeShown, Setup,
-    StackLanderShown, Time, ToolShown, Tools, Unprinted, WorkerShown, names_a_secret, wf_tools,
+    Amount, AskedPortShown, BuiltFrom, CheckShown, Description, DevServerShown, FixShown,
+    FunctionShown, Functions, Group, JobShown, KindShown, Kinds, Landing, LaneShown, LeftToCiShown,
+    LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE, Printable, ReadinessShown,
+    ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown, Tools, Unprinted,
+    WorkerShown, names_a_secret, wf_tools,
 };
 use crate::guard::Answer;
 use crate::guard::packs::{InForce, Way};
@@ -222,6 +223,7 @@ impl Factory {
             command: Some(unprinted.command(&run.command)),
             time_limit: Some(Time::from(run.time_limit)),
             target: self.target_shown(&run.name, unprinted),
+            belongs_to_the_checkout: self.checkout_jobs.contains(&run.name),
         });
         let only_in_programs = self
             .job_targets
@@ -233,6 +235,7 @@ impl Factory {
                 command: None,
                 time_limit: None,
                 target: self.target_shown(&target.job, unprinted),
+                belongs_to_the_checkout: false,
             });
         owners.chain(only_in_programs).collect()
     }
@@ -244,6 +247,14 @@ impl Factory {
                 server: unprinted.prose(server.name()),
                 command: unprinted.command(server.command()),
                 memory_max: server.memory_max(),
+                ports: server
+                    .ports()
+                    .map(|(env, from)| AskedPortShown {
+                        env: unprinted.prose(env),
+                        first: *from.start(),
+                        last: *from.end(),
+                    })
+                    .collect(),
             })
             .collect()
     }

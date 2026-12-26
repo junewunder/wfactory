@@ -48,7 +48,7 @@ mod verified;
 mod why;
 mod work_lane;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::SignedDuration;
 use lane::{
@@ -101,6 +101,7 @@ pub struct Factory {
     explains_failures: Vec<ExplainsFailures>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
+    checkout_jobs: BTreeSet<String>,
     dev_servers: Vec<lane::DevServer>,
     owner_checks: Vec<lane::OwnerCheck>,
     checks_by_eye: Vec<lane::CheckByEye>,
@@ -191,6 +192,7 @@ impl Factory {
             explains_failures: Vec::new(),
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
+            checkout_jobs: BTreeSet::new(),
             dev_servers: Vec::new(),
             owner_checks: Vec::new(),
             checks_by_eye: Vec::new(),
@@ -740,6 +742,11 @@ impl Factory {
     pub fn owner_job(mut self, run: lane::Run) -> Factory {
         self.owner_jobs.push(run);
         self
+    }
+
+    pub fn checkout_job(mut self, run: lane::Run) -> Factory {
+        self.checkout_jobs.insert(run.name.clone());
+        self.owner_job(run)
     }
 
     pub fn names_factories_within(

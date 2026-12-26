@@ -7,6 +7,7 @@ mod calls;
 mod check_reruns;
 mod command;
 mod comparison;
+mod cost;
 mod count;
 mod detectors;
 mod draft;
@@ -28,6 +29,8 @@ mod offered_commands;
 mod offers;
 mod opened;
 mod owners;
+mod past;
+mod phrases;
 mod picked;
 mod queued;
 mod review_findings;
@@ -44,6 +47,7 @@ mod spent_trend;
 mod subcommands;
 mod telling;
 mod unit_work;
+mod waited;
 
 pub use crate::added_lines::{ADDED_LINES_FORMAT, AddedLine, added_lines};
 pub use crate::assignment::AssignmentFiles;
@@ -52,17 +56,20 @@ pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
 pub use crate::check_reruns::{
     After, CHECK_RERUN_UNCHANGED, CheckRerun, CheckReruns, RerunTotal, RunsNotJudged,
 };
-pub use crate::command::{register, register_with_assignment_in};
+pub use crate::command::{
+    assignment_files, assignment_files_arg, register, register_with_assignment_in,
+};
 pub use crate::comparison::{
     Asked, Comparison, Period, Side, SideOf, Sides, ToolName, ToolRead, ToolSide, ToolVerdict,
     Verdict,
 };
+pub use crate::cost::{Cost, CountedIn, EACH_CALL, FailedCheck, LONGEST_CALL, Pattern};
 pub use crate::count::{Counted, FrictionName, NoFrictionName};
 pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
 pub use crate::draft::{Draft, MAX_DRAFTED_EXAMPLES};
 pub use crate::empty_inputs::{EmptyInput, GatherUnit};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
-pub use crate::fix::{Fix, MARK, Refused, Remedy, Written};
+pub use crate::fix::{Fix, InSessions, MARK, Refused, Remedy, Written};
 pub use crate::friction::{
     Detour, Example, Friction, FrictionList, InSession, Kind, MAX_EXAMPLES, friction,
     friction_and_the_everyday,
@@ -82,6 +89,7 @@ pub use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, OfferedCommandUse};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
 pub use crate::opened::{ByGroup, CallResult, InGroup, Opened, Picked};
 pub use crate::owners::{OwnerJobUse, OwnerSessions, OwnerToolUse};
+pub use crate::past::Past;
 pub use crate::review_findings::{
     MIN_SHARE_OF_WORDS_IN_COMMON, MIN_UNITS_TO_RECUR, ReviewFinding, ReviewFindings,
     review_findings,

@@ -13,9 +13,11 @@ const PROCESS_OF_A_JOB_ENV: &str = "WF_TEST_PROCESS_OF_A_JOB";
 const JOBS_ENDED_ENV: &str = "WF_TEST_JOBS_ENDED";
 const SUPERVISES_ENV: &str = "WF_TEST_SUPERVISES_ITS_JOBS";
 const HAS_NO_MANAGER_ENV: &str = "WF_TEST_HAS_NO_MANAGER";
+const ROOM_ONCE_THERE_IS_ENV: &str = "WF_TEST_ROOM_ONCE_THERE_IS";
 const GUARD_THAT_ASKS_THE_RUNNER: &str = "killing";
 const BUILD_FOLDER: &str = "the-build-folder";
 const DEV_SERVER_ENV: &str = "WF_TEST_DEV_SERVER";
+const DEV_SERVER_PORTS_ENV: &str = "WF_TEST_DEV_SERVER_PORTS";
 const RUNNER: &str = "the runner of this test";
 
 const FAILED: os::End = os::End {
@@ -76,6 +78,22 @@ fn go_on_with_what_was_started(runner: &Scripted) {
     }
 }
 
+fn has_memory(runner: &Scripted, bytes: u64) {
+    runner.set_available(os::Memory::Known { bytes });
+}
+
+fn frees_memory_later(runner: &Arc<Scripted>) {
+    let Some(file) = std::env::var_os(ROOM_ONCE_THERE_IS_ENV).map(std::path::PathBuf::from) else {
+        return;
+    };
+    has_memory(runner, 0);
+    let runner = runner.clone();
+    std::thread::spawn(move || {
+        test_services::until("the test to make room", || file.exists());
+        has_memory(&runner, 64 << 30);
+    });
+}
+
 fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::Cant {
         why: String::from("this factory only starts jobs for its tests"),
@@ -94,7 +112,20 @@ fn scripted() -> JobRunner {
                 message: format!("{STARTS_ENV} names no file to write: {error}"),
             })
     });
-    Arc::new(runner)
+    let runner = Arc::new(runner);
+    frees_memory_later(&runner);
+    runner
+}
+
+fn dev_server(script: &str) -> DevServer {
+    let server = DevServer::new("web", ["sh", "-c", script], 1 << 30);
+    let first = std::env::var(DEV_SERVER_PORTS_ENV)
+        .ok()
+        .and_then(|first| first.parse().ok());
+    match first {
+        Some(first) => server.port("PORT", first..=u16::MAX),
+        None => server,
+    }
 }
 
 fn main() -> ExitCode {
@@ -120,7 +151,7 @@ fn main() -> ExitCode {
         session_ends: limit,
     });
     let factory = match std::env::var(DEV_SERVER_ENV) {
-        Ok(script) => factory.dev_server(DevServer::new("web", ["sh", "-c", &script], 1 << 30)),
+        Ok(script) => factory.dev_server(dev_server(&script)),
         Err(_) => factory,
     };
     guards::all()
@@ -137,6 +168,22 @@ fn main() -> ExitCode {
             name: String::from("build"),
             command: vec![String::from("asked-by-the-tool-server")],
             time_limit: SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        })
+        .owner_job(Run {
+            name: String::from("heavy"),
+            command: vec![String::from("asked-while-there-was-no-room")],
+            time_limit: SignedDuration::from_mins(30),
+            memory_max: None,
+            memory_needed: Some(1 << 30),
+            slots: Vec::new(),
+        })
+        .checkout_job(Run {
+            name: String::from("load"),
+            command: vec![String::from("asked-for-the-checkout")],
+            time_limit: SignedDuration::from_mins(30),
             memory_max: None,
             memory_needed: None,
             slots: Vec::new(),

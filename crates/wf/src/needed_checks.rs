@@ -10,6 +10,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     says: "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand.",
     lanes_sessions: false,
     owners_sessions: |owners| owners.has_checks || owners.has_checks_by_eye,
+    waits: false,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => None,

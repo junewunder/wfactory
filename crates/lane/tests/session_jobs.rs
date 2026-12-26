@@ -502,7 +502,7 @@ fn one_offered_job_runs_on_two_targets_at_once_and_on_the_same_target_once() {
     assert_ne!(one, two);
     let again = start("one");
     assert!(
-        matches!(&again, lane::JobStart::Started { name, job, began: lane::Began::Before { .. } } if name == "build one" && *job == one),
+        matches!(&again, lane::JobStart::Started { name, job, began: lane::Began::Before { .. }, .. } if name == "build one" && *job == one),
         "{again:?}"
     );
     let now = scope
@@ -862,4 +862,60 @@ fn a_launch_the_service_manager_never_answered_is_not_called_started_and_a_secon
     };
     assert_ne!(job, lost.id);
     assert_eq!(log.named("job.started_by_session").len(), 1);
+}
+
+#[test]
+fn a_job_that_waits_for_room_is_not_started_once_its_unit_is_submitted() {
+    let harness = Harness::new();
+    let claim = harness.claim("build the thing");
+    let mut ask = jobs_ask();
+    for run in &mut ask.may_start {
+        run.memory_needed = Some(1 << 30);
+    }
+    let effect = open_session(&harness, &claim, &ask);
+    let mut store = harness.store();
+    let scope = lane::session_scope(
+        &store,
+        &harness.state_dir,
+        claim.unit.id,
+        claim.attempt,
+        effect,
+    )
+    .unwrap();
+    let env = std::collections::BTreeMap::new();
+    let mut runner = support::runner(&mut store, &harness, &env);
+    let memory = |bytes| harness.os.set_available(os::Memory::Known { bytes });
+    memory(0);
+    let submits_as_room_appears = |_: &jobs::NoRoom| {
+        lane::submit(
+            &mut harness.store(),
+            claim.unit.id,
+            claim.attempt,
+            effect,
+            lane::Submitted::Done,
+            "done",
+            lane::Clock::now(&*harness.clock),
+        )
+        .unwrap();
+        memory(64 << 30);
+    };
+    let refused = scope
+        .start_job_later(
+            &mut runner,
+            "build",
+            &[],
+            &lane::StartsLater {
+                asked_at: lane::Clock::now(&*harness.clock),
+                numbered_after: &|last_run| last_run + 1,
+                hears_no_room: &submits_as_room_appears,
+                withdrawn: &|| None,
+            },
+            &mut lane::Unanswered::new(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(refused, lane::Error::SubmittedMeanwhile),
+        "{refused:?}"
+    );
+    assert!(harness.os.starts().is_empty());
 }

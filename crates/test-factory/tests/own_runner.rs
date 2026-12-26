@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use os::Os;
 use serde_json::{Value, json};
@@ -49,9 +49,10 @@ impl World {
         self.told_with(&[], args, line)
     }
 
-    fn told_with(&self, vars: &[(&str, &str)], args: &[&str], line: Option<&Value>) -> Output {
+    fn factory(&self, vars: &[(&str, &str)], args: &[&str]) -> Command {
         let path = std::env::var("PATH").unwrap();
-        let mut factory = command_in_world(env!("CARGO_BIN_EXE_own-runner"), self.dir.path())
+        let mut factory = command_in_world(env!("CARGO_BIN_EXE_own-runner"), self.dir.path());
+        factory
             .args(args)
             .current_dir(self.at("repo"))
             .env("WF_STATE_DIR", self.at("state"))
@@ -64,7 +65,13 @@ impl World {
             .env("PATH", format!("{}:{path}", self.at("bin").display()))
             .env_remove("WF_UNIT")
             .env_remove("WF_ATTEMPT")
-            .env_remove("WF_EFFECT")
+            .env_remove("WF_EFFECT");
+        factory
+    }
+
+    fn told_with(&self, vars: &[(&str, &str)], args: &[&str], line: Option<&Value>) -> Output {
+        let mut factory = self
+            .factory(vars, args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -142,6 +149,180 @@ fn the_tool_server_starts_a_job_through_the_machines_one_job_runner() {
     assert!(served.status.success(), "{served:?}");
     assert_eq!(world.starts(), ["asked-by-the-tool-server"], "{served:?}");
     assert_eq!(world.systemd_calls(), "");
+}
+
+struct Session {
+    server: Child,
+    says: Option<ChildStdin>,
+    hears: BufReader<ChildStdout>,
+}
+
+impl Session {
+    fn opened_in(world: &World) -> Session {
+        Session::called(world, SESSION, "repo")
+    }
+
+    fn called(world: &World, id: &str, checkout: &str) -> Session {
+        let mut server = world
+            .factory(&[("CLAUDE_CODE_SESSION_ID", id)], &["mcp"])
+            .current_dir(world.at(checkout))
+            .env("WF_TEST_ROOM_ONCE_THERE_IS", world.at("room"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Session {
+            says: server.stdin.take(),
+            hears: BufReader::new(server.stdout.take().unwrap()),
+            server,
+        }
+    }
+
+    fn calls(&mut self, tool: &str, arguments: &Value) -> String {
+        let (refused, said) = self.hears_of(tool, arguments);
+        assert!(!refused, "{said}");
+        said
+    }
+
+    fn hears_of(&mut self, tool: &str, arguments: &Value) -> (bool, String) {
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        });
+        writeln!(self.says.as_mut().unwrap(), "{call}").unwrap();
+        let mut line = String::new();
+        self.hears.read_line(&mut line).unwrap();
+        let answer: Value = serde_json::from_str(&line).unwrap();
+        let said = answer["result"]["content"][0]["text"].as_str().unwrap();
+        (answer["result"]["isError"] == true, said.to_owned())
+    }
+
+    fn ends(mut self) {
+        drop(self.says.take());
+        self.server.wait().unwrap();
+    }
+}
+
+fn waiting_in_job_room(world: &World) -> Vec<String> {
+    let room = world.told(&["--json", "job", "room"], None);
+    assert!(room.status.success(), "{room:?}");
+    let shown: Value = serde_json::from_slice(&room.stdout).unwrap();
+    let listed = shown["waiting"].as_array().unwrap();
+    assert_eq!(shown["refused"], json!([]), "a wait is no refusal");
+    listed
+        .iter()
+        .map(|waiting| {
+            let argv: Vec<String> =
+                serde_json::from_str(waiting["argv"].as_str().unwrap()).unwrap();
+            argv.join(" ")
+        })
+        .collect()
+}
+
+#[test]
+fn a_job_that_finds_no_room_is_shown_as_one_wait_and_starts_once_there_is_room() {
+    let world = World::new();
+    let mut session = Session::opened_in(&world);
+    let heavy = json!({"name": "heavy"});
+    let first = session.calls("start_job", &heavy);
+    assert!(
+        first.starts_with("the job heavy waits for room since "),
+        "{first}"
+    );
+    let again = session.calls("start_job", &heavy);
+    assert_eq!(first, again, "the same call answers with the wait there is");
+    test_services::until("the wait to be logged", || {
+        !waiting_in_job_room(&world).is_empty()
+    });
+    assert_eq!(
+        waiting_in_job_room(&world),
+        ["asked-while-there-was-no-room"]
+    );
+    assert!(world.starts().is_empty());
+
+    std::fs::write(world.at("room"), "").unwrap();
+    test_services::until("the job to start with no further call", || {
+        !world.starts().is_empty()
+    });
+    let found = session.calls("job", &json!({"name": "heavy", "wait_seconds": 0}));
+    assert!(found.contains("the job heavy (job 1)"), "{found}");
+    session.ends();
+    assert_eq!(world.starts(), ["asked-while-there-was-no-room"]);
+    assert_eq!(world.systemd_calls(), "");
+}
+
+#[test]
+fn a_wait_for_room_ends_with_its_session_and_starts_nothing() {
+    let world = World::new();
+    let mut session = Session::opened_in(&world);
+    session.calls("start_job", &json!({"name": "heavy"}));
+    session.ends();
+    std::fs::write(world.at("room"), "").unwrap();
+    test_services::until("the wait to be gone from job room", || {
+        waiting_in_job_room(&world).is_empty()
+    });
+    assert!(world.starts().is_empty());
+}
+
+#[test]
+fn a_later_session_finds_the_checkouts_job_by_name_and_one_in_another_work_tree_does_not() {
+    let world = World::new();
+    let commit = ["commit", "-q", "--allow-empty", "-m", "first"];
+    for args in [&commit[..], &["worktree", "add", "-q", "../tree"]] {
+        let ran = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(args)
+            .current_dir(world.at("repo"))
+            .status()
+            .unwrap();
+        assert!(ran.success());
+    }
+    std::fs::write(world.at("room"), "").unwrap();
+    let load = json!({"name": "load"});
+    let look = json!({"name": "load", "wait_seconds": 0});
+    let mut first = Session::opened_in(&world);
+    let plain = first.calls("start_job", &json!({"name": "build"}));
+    assert!(plain.contains("as job 1."), "{plain}");
+    let started = first.calls("start_job", &load);
+    assert!(started.contains("as job 2."), "{started}");
+    first.ends();
+
+    let mut later = Session::called(&world, "0193b3c4-later", "repo");
+    let found = later.calls("job", &look);
+    assert!(
+        found.starts_with("the job load (job 2) is still running"),
+        "{found}"
+    );
+    let again = later.calls("start_job", &load);
+    assert!(again.starts_with("not started again"), "{again}");
+    let (refused, said) = later.hears_of("job", &json!({"name": "build", "wait_seconds": 0}));
+    assert!(refused, "{said}");
+    later.ends();
+
+    let mut elsewhere = Session::called(&world, "0193b3c4-elsewhere", "tree");
+    let (refused, said) = elsewhere.hears_of("job", &look);
+    assert!(refused, "{said}");
+    let own = elsewhere.calls("start_job", &load);
+    assert!(own.starts_with("started the job load as job 3"), "{own}");
+    elsewhere.ends();
+    assert_eq!(
+        world.starts(),
+        [
+            "asked-by-the-tool-server",
+            "asked-for-the-checkout",
+            "asked-for-the-checkout"
+        ]
+    );
+    let state = |job: &str| -> Value {
+        let shown = world.told(&["--json", "job", "observe", job], None);
+        let shown: Value = serde_json::from_slice(&shown.stdout).unwrap();
+        shown["state"].clone()
+    };
+    assert_ne!(state("1"), "running", "the plain job ends with its session");
+    assert_eq!([state("2"), state("3")], ["running", "running"]);
 }
 
 #[test]
@@ -228,6 +409,7 @@ fn a_factorys_own_program_supervises_a_job_on_a_machine_without_systemd() {
         .by_the_program(env!("CARGO_BIN_EXE_own-runner"))
         .admitting_apart_in(dir.path());
     let spec = os::JobSpec {
+        slot_use: Default::default(),
         name: os::JobName::new("wf-1").unwrap(),
         command: ["sh", "-c", "echo ran; exit 3"].map(String::from).to_vec(),
         dir: dir.path().to_owned(),

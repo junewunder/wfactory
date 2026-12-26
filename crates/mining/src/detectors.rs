@@ -193,7 +193,7 @@ pub(crate) fn inline_scripts(_: &Calls, call: &Call) -> Vec<String> {
         .collect()
 }
 
-fn reads(calls: &Calls, call: &Call) -> Vec<String> {
+pub(crate) fn reads(calls: &Calls, call: &Call) -> Vec<String> {
     let by_tool = (call.logged.tool == READ_TOOL)
         .then(|| read_path(&call.logged.input))
         .flatten();

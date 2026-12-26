@@ -11,6 +11,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     says: "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository.",
     lanes_sessions: true,
     owners_sessions: |_| true,
+    waits: false,
     place: |_| Place::AfterTheFactorys,
     offer: |_| Some(github_read_tool()),
     call: |server, arguments| server.github_read(arguments),
@@ -41,7 +42,7 @@ impl Server<'_> {
             Ok(Some(kept)) => {
                 return kept
                     .answer(args.kind, args.number)
-                    .map_or_else(Answer::refused, Answer::ok);
+                    .map_or_else(Answer::refused, Answer::in_parts);
             }
             Err(why) => return Answer::refused(why),
         }
@@ -50,8 +51,8 @@ impl Server<'_> {
             Served::Owner(owner) => &owner.scope.checkout,
         };
         match lane::github_read(&self.gh, dir, args.kind, args.number) {
-            Ok(log) if args.kind == GithubRead::Job => Answer::log(log),
-            Ok(text) => Answer::ok(text),
+            Ok(log) if args.kind == GithubRead::Job => Answer::in_parts(log).keeping_its_end(),
+            Ok(read) => Answer::in_parts(read),
             Err(error) => Answer::refused(error.to_string()),
         }
     }

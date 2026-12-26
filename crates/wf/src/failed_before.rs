@@ -15,6 +15,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     says: "Say which failures of a check that failed here were there before the change, without stashing anything.",
     lanes_sessions: false,
     owners_sessions: |owners| owners.has_checks,
+    waits: true,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => None,

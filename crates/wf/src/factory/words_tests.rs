@@ -151,6 +151,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         panics: crate::mcp::ToolPanics::default(),
         guards: crate::mcp::GuardsHere::default(),
         explainers: crate::mcp::Explainers::default(),
+        room_waits: None,
     };
     let asked = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call});
     let mut answered = Vec::new();

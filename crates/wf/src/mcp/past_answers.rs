@@ -12,6 +12,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     says: "Search the questions the owner has already answered or withdrawn, and those that took their default because nobody answered, by words in their title, detail and note.",
     lanes_sessions: true,
     owners_sessions: |_| true,
+    waits: false,
     place: |session| match session {
         Served::Owner(owner) if owner.taking.is_none() => Place::First,
         Served::Owner(_) | Served::Lane(_) => Place::BeforeTheFactorys,

@@ -1005,7 +1005,7 @@ fn is_subcommand(word: &Word) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
-fn is_number(text: &str) -> bool {
+pub(super) fn is_number(text: &str) -> bool {
     !text.is_empty()
         && text.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
         && text

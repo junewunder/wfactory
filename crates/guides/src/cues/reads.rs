@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use wf::hook::{Ended, Event, Moment};
 
@@ -86,6 +86,10 @@ pub fn read_in_the_shell(event: &Event) -> Vec<Read> {
 }
 
 impl Read {
+    pub fn matched(&self) -> &Path {
+        &self.matched
+    }
+
     pub fn of_a_file(file: PathBuf, in_a_tree: InATree<'_>) -> Option<Read> {
         in_a_tree(file).map(Read::of_the_file)
     }

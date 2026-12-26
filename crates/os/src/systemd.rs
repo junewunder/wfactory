@@ -1020,6 +1020,7 @@ mod tests {
     #[test]
     fn start_keeps_the_result_caps_memory_carries_its_promise_and_passes_dollars_through() {
         let spec = JobSpec {
+            slot_use: Default::default(),
             cpu_weight: Some(400),
             name: JobName::new("wf-1").unwrap(),
             command: vec![
@@ -1127,6 +1128,7 @@ mod tests {
 
     fn fenced_spec() -> JobSpec {
         JobSpec {
+            slot_use: Default::default(),
             cpu_weight: None,
             name: JobName::new("wf-2").unwrap(),
             command: vec![String::from("make"), String::from("all")],

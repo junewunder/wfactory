@@ -163,6 +163,7 @@ pub struct JobShown {
     pub command: Option<Printable>,
     pub time_limit: Option<Time>,
     pub target: Option<Printable>,
+    pub belongs_to_the_checkout: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -170,6 +171,14 @@ pub struct DevServerShown {
     pub server: Printable,
     pub command: Printable,
     pub memory_max: u64,
+    pub ports: Vec<AskedPortShown>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AskedPortShown {
+    pub env: Printable,
+    pub first: u16,
+    pub last: u16,
 }
 
 #[derive(Debug, Serialize)]
@@ -528,9 +537,15 @@ fn dev_servers_human(servers: &[DevServerShown]) -> String {
     let rows: Vec<_> = servers
         .iter()
         .map(|server| {
+            let ports: Vec<String> = server
+                .ports
+                .iter()
+                .map(|asked| format!("{} from {} to {}", asked.env, asked.first, asked.last))
+                .collect();
             vec![
                 server.server.to_string(),
                 format!("at most {}", jobs::bytes_in_words(server.memory_max)),
+                ports.join(", "),
                 server.command.to_string(),
             ]
         })
@@ -554,10 +569,14 @@ fn jobs_human(jobs: &[JobShown]) -> String {
                 .target
                 .as_ref()
                 .map(|target| format!("; target: {target}"));
+            let runs_on = match job.belongs_to_the_checkout {
+                true => "; belongs to the checkout, so it runs on after its session ends",
+                false => "",
+            };
             vec![
                 job.job.to_string(),
                 limit.unwrap_or_default(),
-                format!("{command}{}", target.unwrap_or_default()),
+                format!("{command}{}{runs_on}", target.unwrap_or_default()),
             ]
         })
         .collect();

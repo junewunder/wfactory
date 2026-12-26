@@ -126,7 +126,7 @@ mod tests {
             }],
         };
         let not_kept = kept.answer(GithubRead::Issue, 13).unwrap_err();
-        let is_kept = kept.answer(GithubRead::Issue, 12).unwrap();
+        let is_kept = format!("{:?}", kept.answer(GithubRead::Issue, 12).unwrap());
         for (tool, failed, answer, refusals) in [
             (BASH, true, format!("Exit code 1\n{gh}"), "gh_in_a_trial"),
             (BASH, false, format!("a.rs\n{gh}\nb.rs"), "gh_in_a_trial"),

@@ -14,6 +14,7 @@ use crate::machine_folder::create_for_owner_alone;
 use crate::reservation::{
     Reservation, Reserved, clear_in, reservations_beside, reserve_at, reserve_in,
 };
+use crate::slot_use::{HOLDS_ENV, INSIDE_HOLD_ENV, SlotUse};
 use crate::{JobName, JobSpec, Memory, Unreachable};
 
 pub const JOB_PREFIX: &str = "wf-";
@@ -31,6 +32,8 @@ pub const PROMISE_ENV: &[&str] = &[
     MEMORY_EARLIER_HELD_ENV,
     LAUNCHED_AT_ENV,
     SLOTS_ENV,
+    HOLDS_ENV,
+    INSIDE_HOLD_ENV,
     ADMITTED_IN_ENV,
 ];
 pub const PROMISED_PROPERTIES: &str =
@@ -47,6 +50,7 @@ pub struct Promised {
     pub started: bool,
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
+    pub slot_use: SlotUse,
     pub held: Memory,
     pub held_unread: Option<String>,
     pub peak: Option<HeldPeak>,
@@ -172,6 +176,7 @@ impl JobSpec {
         }
         if !self.slots.is_empty() {
             env.push((SLOTS_ENV.to_owned(), self.slots.join(",")));
+            env.extend(self.slot_use.env());
         }
         env
     }
@@ -266,6 +271,7 @@ impl Promised {
             started: true,
             memory_needed,
             slots,
+            slot_use: SlotUse::of_env(entry),
             held,
             held_unread,
             peak: None,
@@ -578,6 +584,7 @@ Environment=PATH=/usr/bin WF_LAUNCHED_AT=1800000000000
             promised,
             vec![
                 Promised {
+                    slot_use: Default::default(),
                     name: JobName::new("wf-0a1b2c3d-1").unwrap(),
                     started: true,
                     memory_needed: Some(123),
@@ -597,6 +604,7 @@ Environment=PATH=/usr/bin WF_LAUNCHED_AT=1800000000000
                     launched_at: Some(jiff::Timestamp::from_second(1_800_000_000).unwrap()),
                 },
                 Promised {
+                    slot_use: Default::default(),
                     name: JobName::new("wf-0a1b2c3d-3").unwrap(),
                     started: true,
                     memory_needed: None,
@@ -617,6 +625,7 @@ Environment=PATH=/usr/bin WF_LAUNCHED_AT=1800000000000
                     launched_at: None,
                 },
                 Promised {
+                    slot_use: Default::default(),
                     name: JobName::new("wf-0a1b2c3d-6").unwrap(),
                     started: false,
                     memory_needed: Some(9),
@@ -636,6 +645,7 @@ Environment=PATH=/usr/bin WF_LAUNCHED_AT=1800000000000
                     launched_at: None,
                 },
                 Promised {
+                    slot_use: Default::default(),
                     name: JobName::new("wf-0a1b2c3d-8").unwrap(),
                     started: true,
                     memory_needed: None,

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,6 +13,9 @@ use store::Store;
 
 use crate::check::output_tail;
 use crate::clock::{Clock, Stopwatch};
+use crate::dev_ports::{
+    AskedPort, DevServerPort, HeldPort, PortsWanted, addresses_in_words, kept_for,
+};
 use crate::session::WF_STATE_DIR;
 use crate::tree_asked::{real, tree_mark};
 use crate::{Error, JOBS_DIR};
@@ -25,6 +29,7 @@ pub struct DevServer {
     name: String,
     command: Vec<String>,
     memory_max: u64,
+    ports: Vec<AskedPort>,
 }
 
 impl DevServer {
@@ -37,7 +42,26 @@ impl DevServer {
             name: name.to_owned(),
             command: command.into_iter().map(Into::into).collect(),
             memory_max,
+            ports: Vec::new(),
         }
+    }
+
+    pub fn port(mut self, env: &str, from: RangeInclusive<u16>) -> DevServer {
+        self.ports.push(AskedPort {
+            env: env.to_owned(),
+            from,
+        });
+        self
+    }
+
+    pub fn ports(&self) -> impl Iterator<Item = (&str, RangeInclusive<u16>)> {
+        self.ports
+            .iter()
+            .map(|asked| (asked.env.as_str(), asked.from.clone()))
+    }
+
+    pub(crate) fn asked_ports(&self) -> &[AskedPort] {
+        &self.ports
     }
 
     pub fn name(&self) -> &str {
@@ -73,10 +97,15 @@ impl DevServer {
                 "the dev server {name:?} has no command: give the program that serves and its arguments"
             ));
         }
-        (self.memory_max == 0).then(|| {
-            format!(
+        if self.memory_max == 0 {
+            return Some(format!(
                 "the dev server {name:?} has a memory cap of 0, so it could never run: give the most bytes it may use, such as 2 << 30"
-            )
+            ));
+        }
+        self.ports.iter().enumerate().find_map(|(n, asked)| {
+            asked
+                .refused(&self.ports[..n])
+                .map(|why| format!("the dev server {name:?} {why}"))
         })
     }
 }
@@ -107,7 +136,7 @@ fn is_up(job: &Job) -> bool {
 }
 
 impl DevServers<'_> {
-    pub fn start(&mut self, name: &str) -> Result<StartedDevServer, Error> {
+    pub fn start(&mut self, name: &str, held: HeldPort) -> Result<StartedDevServer, Error> {
         let server = self.called(name)?.clone();
         let _entered = self.span("start", name).entered();
         let every_run = tag_of_every_run(name, self.checkout);
@@ -132,7 +161,10 @@ impl DevServers<'_> {
                     run + 1
                 }
             };
-            let request = self.request(&server, format!("{every_run}{next}"))?;
+            let Some(ports) = self.ports_for(&server, held, (&every_run, next))? else {
+                continue;
+            };
+            let request = self.request(&server, &ports, format!("{every_run}{next}"))?;
             let now = self.clock.now();
             let actor = self.actor;
             match self.jobs().launch_until_stopped(&request, actor, now) {
@@ -186,6 +218,45 @@ impl DevServers<'_> {
             was_running: true,
             now: self.now(&server, Some(ended))?,
         })
+    }
+
+    fn ports_for(
+        &mut self,
+        server: &DevServer,
+        held: HeldPort,
+        (every_run, next): (&str, u64),
+    ) -> Result<Option<Vec<DevServerPort>>, Error> {
+        if server.ports.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let asked = server
+            .ports
+            .iter()
+            .flat_map(|asked| asked.from.clone())
+            .collect();
+        let listening = self
+            .os
+            .who_listens(&asked)
+            .map_err(|why| Error::PortsUnread {
+                server: server.name.clone(),
+                why,
+            })?;
+        let another_started = self
+            .latest(every_run)?
+            .is_some_and(|latest| latest.run >= next);
+        if another_started {
+            return Ok(None);
+        }
+        PortsWanted {
+            server,
+            named: self.named,
+            checkout: &real(self.checkout),
+            listening: &listening,
+            held,
+            now: self.clock.now(),
+        }
+        .give(self.store)
+        .map(Some)
     }
 
     fn called(&self, name: &str) -> Result<&DevServer, Error> {
@@ -254,7 +325,12 @@ impl DevServers<'_> {
         Ok(job)
     }
 
-    fn request(&self, server: &DevServer, tag: String) -> Result<Request, Error> {
+    fn request(
+        &self,
+        server: &DevServer,
+        ports: &[DevServerPort],
+        tag: String,
+    ) -> Result<Request, Error> {
         let output_dir = self.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
             what: "create",
@@ -262,6 +338,11 @@ impl DevServers<'_> {
             source,
         })?;
         let mut env = self.env.clone();
+        env.extend(
+            ports
+                .iter()
+                .map(|kept| (kept.env.clone(), kept.port.to_string())),
+        );
         env.insert(
             String::from(WF_STATE_DIR),
             self.state_dir.to_string_lossy().into_owned(),
@@ -284,6 +365,7 @@ impl DevServers<'_> {
 
     fn now(&mut self, server: &DevServer, latest: Option<Job>) -> Result<DevServerNow, Error> {
         let checkout = real(self.checkout);
+        let ports = kept_for(self.store, &checkout, server)?;
         let jobs = self.jobs();
         let last_run = latest
             .map(|job| {
@@ -306,6 +388,7 @@ impl DevServers<'_> {
         Ok(DevServerNow {
             server: server.name.clone(),
             checkout,
+            ports,
             last_run,
         })
     }
@@ -333,6 +416,7 @@ pub struct DevServerRun {
 pub struct DevServerNow {
     pub server: String,
     pub checkout: PathBuf,
+    pub ports: Vec<DevServerPort>,
     pub last_run: Option<DevServerRun>,
 }
 
@@ -380,7 +464,10 @@ impl DevServerNow {
             self.checkout.display()
         );
         let Some(run) = &self.last_run else {
-            return format!("{place} has not been started.");
+            return format!(
+                "{place} has not been started.{}",
+                addresses_in_words(&self.ports)
+            );
         };
         let DevServerRun { job, since, .. } = run;
         let stands = match (&run.ended, run.state) {
@@ -395,7 +482,11 @@ impl DevServerNow {
             .not_followed
             .as_ref()
             .map_or_else(String::new, |why| format!(" It may have ended: {why}."));
-        format!("{place} {stands}.{not_followed} {}", run.log_in_words())
+        format!(
+            "{place} {stands}.{not_followed}{} {}",
+            addresses_in_words(&self.ports),
+            run.log_in_words()
+        )
     }
 }
 

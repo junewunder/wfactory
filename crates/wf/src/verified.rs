@@ -11,6 +11,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     says: "Say what was and was not verified about this checkout's change, from the harness's record.",
     lanes_sessions: false,
     owners_sessions: |owners| owners.has_checks || owners.has_checks_by_eye,
+    waits: false,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => None,

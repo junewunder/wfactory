@@ -16,10 +16,12 @@ use crate::SystemClock;
 use crate::commands::open_store;
 use crate::mcp::OwnerSession;
 use crate::opened::Opened;
+use crate::room_waits::RoomWaits;
 use crate::session_input::{Closed, SessionInput};
 
 pub const COPY_CALLS: &str = "copy-calls";
 const A_CALL_MAY_STILL_ANSWER_FOR: Duration = Duration::from_millis(80);
+const SESSION_ENDED: &str = "the session that asked for it has ended";
 const THIS_BUILD_ALSO_ONCE_REPLACED: &str = "/proc/self/exe";
 const NOT_REACHED_BY_SIGNALS_TO_THE_SERVERS_GROUP: i32 = 0;
 
@@ -105,6 +107,7 @@ pub struct SessionEnd {
     pub opened: Option<Opened>,
     pub handover: Option<Arc<Handover>>,
     pub serves_from: Timestamp,
+    pub room_waits: Option<RoomWaits>,
 }
 
 impl SessionEnd {
@@ -135,6 +138,9 @@ impl SessionEnd {
         closed: Closed,
     ) -> anyhow::Result<()> {
         let ended_at = SystemClock.now();
+        if let Some(waits) = &self.room_waits {
+            waits.end(SESSION_ENDED);
+        }
         let (stopped, store) = match store {
             Ok(store) => (
                 os.and_then(|os| {

@@ -4,3 +4,9 @@ stateDiagram-v2
     waits --> waits: wait_alone
     waits --> none_waits: over
     waits --> none_waits: lander_ended
+    none_waits --> waits_for_settling: wait_for_settling
+    waits --> waits_for_settling: wait_for_settling
+    waits_for_settling --> waits_for_settling: wait_for_settling
+    waits_for_settling --> waits: wait_alone
+    waits_for_settling --> none_waits: over
+    waits_for_settling --> none_waits: lander_ended

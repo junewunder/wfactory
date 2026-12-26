@@ -38,7 +38,7 @@ use self::factory_tool::factory_tool_json;
 use crate::new_tests::Proving;
 
 pub use self::conversation::CallNamingTheSession;
-pub use self::factory_tool::{Checkout, SessionTool, ToolFn, ToolScope, check_tools};
+pub use self::factory_tool::{Checkout, InParts, SessionTool, ToolFn, ToolScope, check_tools};
 pub use self::failed_run::{Explainers, ExplainsFailures, FailedHere, FailedRun};
 pub use self::harness_tool::{HarnessTool, Place};
 pub(crate) use self::instructions::holds_line;
@@ -117,6 +117,7 @@ pub struct Server<'a> {
     pub panics: ToolPanics,
     pub guards: GuardsHere,
     pub explainers: Explainers,
+    pub room_waits: Option<crate::room_waits::RoomWaits>,
 }
 
 struct RpcError {
@@ -172,6 +173,7 @@ impl Server<'_> {
             if line.trim().is_empty() {
                 continue;
             }
+            self.remember_what_started_after_a_wait();
             let reply = match serde_json::from_str::<Value>(&line) {
                 Ok(message) if is_tool_call(&message) => match self.store.moved() {
                     Ok(Some(moved)) => {
@@ -366,6 +368,7 @@ impl Server<'_> {
             }
         };
         let _entered = span.enter();
+        let began = self.clock.awake();
         self.opened_session_was(ServerWas::Called);
         let another = self.another_conversation(params);
         let answer = another
@@ -379,6 +382,8 @@ impl Server<'_> {
         if !answer.refused && another.is_none() {
             self.note_a_wanted_call(&name);
         }
+        let took_ms = (self.clock.awake() - began).as_millis() as i64;
+        let why = answer.why_refused();
         match &self.session {
             Served::Lane(scope) => tracing::info!(
                 name: "tool.called",
@@ -389,6 +394,8 @@ impl Server<'_> {
                 refused = answer.refused,
                 bytes = answer.text.len(),
                 left_out_bytes = answer.left_out_bytes,
+                took_ms,
+                why,
                 "tool.called"
             ),
             Served::Owner(owner) => tracing::info!(
@@ -398,6 +405,8 @@ impl Server<'_> {
                 refused = answer.refused,
                 bytes = answer.text.len(),
                 left_out_bytes = answer.left_out_bytes,
+                took_ms,
+                why,
                 "tool.called"
             ),
         }
@@ -415,6 +424,7 @@ impl Server<'_> {
 
     pub(crate) fn runner(&mut self) -> CheckRunner<'_> {
         CheckRunner {
+            inside_hold: None,
             store: &mut self.store,
             os: self.os,
             clock: self.clock,
@@ -456,7 +466,7 @@ mod tests {
     use lane::Submitter;
 
     use super::for_tests::{job, lane_session, owner_session, serving};
-    use super::harness_tools;
+    use super::{HARNESS_TOOLS, harness_tools};
     use crate::describe::{OwnersSession, wf_tools};
 
     #[test]
@@ -513,6 +523,13 @@ mod tests {
                     "{kind} must list {name} exactly when it answers it"
                 );
                 if let Some(tool) = tool {
+                    let waits = HARNESS_TOOLS
+                        .iter()
+                        .any(|known| known.name == name && known.waits);
+                    assert!(
+                        waits || tool["inputSchema"]["properties"]["wait_seconds"].is_null(),
+                        "{name} takes wait_seconds, so report served-tools would call it slow: set waits in its HarnessTool"
+                    );
                     never_offered.retain(|left| *left != name);
                     served.push((
                         name,

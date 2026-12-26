@@ -66,6 +66,7 @@ pub struct CallResult {
     pub exit: Option<i32>,
     pub said: String,
     pub fails_with: Option<String>,
+    pub at_micros: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +238,7 @@ impl Reading {
                         exit,
                         said,
                         fails_with: None,
+                        at_micros: event.at.as_microsecond(),
                     });
                 }
             }
