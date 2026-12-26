@@ -913,6 +913,7 @@ impl Factory {
             holder.clone().filter(|_| holds_the_lock),
         )
         .with_checks(self.owner_checks.clone())
+        .with_deciding_files(self.deciding_files.clone())
         .with_checks_by_eye(self.checks_by_eye.clone())
         .taking_over_from(took_over_from);
         let repo = self.repo(scope.checkout.clone());

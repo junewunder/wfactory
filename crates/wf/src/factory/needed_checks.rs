@@ -22,6 +22,7 @@ impl Factory {
         let repo = self.repo(checkout.clone());
         let scope = OwnerScope::new(checkout, Vec::new(), None)
             .with_checks(self.owner_checks.clone())
+            .with_deciding_files(self.deciding_files.clone())
             .with_checks_by_eye(self.checks_by_eye.clone());
         Ok((scope, repo, store))
     }

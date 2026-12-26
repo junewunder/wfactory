@@ -603,6 +603,13 @@ impl Factory {
                 .map(|name| Printable::name_of_a_variable(name))
                 .collect(),
             prepares_work_trees: self.prepare.is_some(),
+            deciding_files: self.deciding_files.as_ref().map(|files| {
+                files
+                    .patterns()
+                    .iter()
+                    .map(|pattern| unprinted.setting(pattern))
+                    .collect()
+            }),
             ground_rules: self
                 .ground_rules
                 .iter()

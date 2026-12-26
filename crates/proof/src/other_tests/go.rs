@@ -1,5 +1,5 @@
 use super::Language;
-use super::words::{Word, after_group, block, joined, text, words};
+use super::words::{Word, after_group, block, joined, place, text, words};
 use crate::marks::{Mark, Stops};
 use crate::tests_seen::ReadTest;
 
@@ -58,6 +58,7 @@ fn skips(body: &[Word<'_>], given: &str) -> Vec<Mark> {
             found.push(Mark::new(
                 format!("t.{does}"),
                 Stops::always_if(blocks == 1),
+                place(body, at + 2),
             ));
         }
     }

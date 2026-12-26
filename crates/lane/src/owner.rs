@@ -10,6 +10,7 @@ use store::Store;
 use crate::check_by_eye::CheckByEye;
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
+use crate::deciding_files::DecidingFiles;
 use crate::files_copy::FilesCopy;
 use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
@@ -134,6 +135,7 @@ pub struct OwnerScope {
     pub checkout: PathBuf,
     pub may_start: Vec<Run>,
     pub may_run: Vec<OwnerCheck>,
+    pub deciding_files: Option<DecidingFiles>,
     pub by_eye: Vec<CheckByEye>,
 }
 
@@ -155,6 +157,7 @@ impl OwnerScope {
             checkout,
             may_start,
             may_run: Vec::new(),
+            deciding_files: None,
             by_eye: Vec::new(),
         }
     }
@@ -165,6 +168,13 @@ impl OwnerScope {
     ) -> OwnerScope {
         OwnerScope {
             may_run: checks.into_iter().map(Into::into).collect(),
+            ..self
+        }
+    }
+
+    pub fn with_deciding_files(self, deciding_files: Option<DecidingFiles>) -> OwnerScope {
+        OwnerScope {
+            deciding_files,
             ..self
         }
     }

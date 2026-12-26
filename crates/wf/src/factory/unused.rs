@@ -105,6 +105,7 @@ impl Factory {
     fn makes_the_call(&self, method: &str) -> Option<bool> {
         Some(match method {
             "check_by_eye" => !self.checks_by_eye.is_empty(),
+            "deciding_files" => self.deciding_files.is_some(),
             "deletes_landed_remote_branches_every" => self
                 .scheduled
                 .iter()
@@ -248,6 +249,9 @@ mod tests {
         ("check_by_eye", |f| f.check_by_eye(by_eye())),
         ("deletes_landed_remote_branches_every", |f| {
             f.deletes_landed_remote_branches_every(SignedDuration::from_hours(1))
+        }),
+        ("deciding_files", |f| {
+            f.deciding_files(lane::DecidingFiles::new(["fold/**"]).unwrap())
         }),
         ("drops_guard", |f| f.drops_guard("no-fold")),
         ("explains_failures", |f| {

@@ -32,6 +32,7 @@ mod codex_hooks;
 mod command;
 mod commit_title;
 mod company;
+mod deciding_files;
 mod divergence;
 mod draft_close;
 mod ending;
@@ -252,6 +253,7 @@ pub use crate::company::{
     COMPANY_WAIT_FILE, LoneChange, WaitsForCompany, branch_is_broken, company_may_come,
     landing_limit, waits_for_company,
 };
+pub use crate::deciding_files::DecidingFiles;
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
@@ -483,8 +485,9 @@ pub use crate::usage::{
     take_sign_in_refused, usage_file, used_percent,
 };
 pub use crate::verified::{
-    AskedAbout, CheckedLine, FailedLine, KeptRun, NotCheckedLine, NotCheckedSince, RanTo,
-    SettledNothing, VERIFIED_PARTS, Verified, VerifiedLine, VerifiedPart,
+    AskedAbout, CheckedLine, FailedLine, KeptRun, LoosenedBy, LoosenedLine, NotCheckedLine,
+    NotCheckedSince, PARTS_AT_A_STOP, QuotedLine, RanTo, SettledNothing, VERIFIED_PARTS, Verified,
+    VerifiedLine, VerifiedPart,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::what_else::{WhatElse, what_else_prompt};

@@ -4,6 +4,7 @@ use std::process::Command;
 use mining::{ADDED_LINES_FORMAT, AddedLine, added_lines};
 use proof::{TestAt, TestChanges, test_changes};
 use serde::{Deserialize, Serialize};
+use wf::DecidingFiles;
 
 pub const GATHERED: &str = "judge-changes.txt";
 pub const OBSERVED: &str = "judge_changes";
@@ -21,6 +22,8 @@ const JUDGE_PATHS: [&str; 10] = [
     ":(top,glob)rust-toolchain.toml",
     ":(top,glob)**/tests/snapshots/**",
 ];
+const FROM_THE_TOP: &str = ":(top,glob)";
+const CI_FILES: &str = ".github/workflows/**";
 const RUST_FILES: &str = ":(top,glob)**/*.rs";
 const LETS_A_LINT_PASS: [&str; 4] = ["#[allow(", "#[expect(", "#![allow(", "#![expect("];
 
@@ -31,6 +34,11 @@ pub struct JudgeChanges {
     paths: Vec<String>,
     lints_let_pass: Vec<AddedLine>,
     tests: Option<TestChanges>,
+}
+
+pub fn deciding_files() -> Result<DecidingFiles, String> {
+    let judges = JUDGE_PATHS.map(|path| path.trim_start_matches(FROM_THE_TOP));
+    DecidingFiles::new(judges.into_iter().chain([CI_FILES])).map_err(|error| error.to_string())
 }
 
 impl JudgeChanges {
@@ -233,6 +241,15 @@ mod tests {
                 .contains(&String::from("xtask/src/main.rs")),
             "List a judge file the candidate deleted"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_with_no_unit_hears_of_the_same_files_and_of_ci() -> Result<()> {
+        let files = deciding_files().map_err(Error::msg)?;
+        let named = files.patterns();
+        assert_eq!(named.len(), JUDGE_PATHS.len() + 1);
+        assert!(named.iter().all(|path| !path.starts_with(':')), "{named:?}");
         Ok(())
     }
 
