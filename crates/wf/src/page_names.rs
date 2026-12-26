@@ -5,7 +5,7 @@ use std::path::Path;
 
 use public_api::Api;
 
-const PAGES: [&str; 2] = ["README.md", "docs/harness.md"];
+const PAGES: &[&str] = &["README.md", "docs/harness.md", "crates/wf/by-hand.txt"];
 
 fn faults(page: &str, text: &str, api: &Api) -> Vec<String> {
     let factory = commands::factory();
