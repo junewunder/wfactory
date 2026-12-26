@@ -48,6 +48,7 @@ use crate::last_look::AskedBy;
 use crate::mcp::ToolsOffered;
 use crate::opened::{Mark, Opened};
 use crate::output;
+use crate::panics::caught;
 use crate::start::{self, Asked, LINES_WAIT, LeftOut, START_TEXT, Start, StartLine, StartText};
 use crate::unit_stands::AskingSession;
 
@@ -405,7 +406,7 @@ impl Factory {
             }
             let standings = Standings::of(state_dir, &event);
             let left_out = standings.left_out();
-            let asked: Vec<&Hooked> = concerned
+            let asked_of_the_factory: Vec<&Hooked> = concerned
                 .into_iter()
                 .filter(|hooked| !left_out.contains(&hooked.name))
                 .collect();
@@ -427,7 +428,7 @@ impl Factory {
                 .filter(|_| !left_out.contains(BRANCH_NEWS))
                 .map(|work| ask_branch_news(work, &event, state_dir, clock(), limit));
             let wfs_own = issue_news.into_iter().chain(branch_news);
-            let hearing = hearing::hear(&asked, wfs_own, &event, &surroundings, limit);
+            let hearing = hearing::hear(&asked_of_the_factory, wfs_own, &event, &surroundings, limit);
             let start_text = start_lines.map(|asked| asked.text(*self.start_text_bytes));
             let told_at_the_start = start_text
                 .iter()
@@ -479,6 +480,9 @@ impl Factory {
                 }
             }
             let is_refused = is_refused && !is_too_late;
+            if is_refused && matches!(event.moment, Moment::BeforeTool(_)) {
+                tell_of_the_refusal(&asked_of_the_factory, &event, &surroundings);
+            }
             let untold: &[Untold] = if is_too_late {
                 &[Untold::ForAgent, Untold::ForPerson]
             } else {
@@ -738,6 +742,17 @@ impl Factory {
             state_dir: state_dir.to_path_buf(),
         }));
         Some(start::ask(&self.start_lines, &start, wait))
+    }
+}
+
+fn tell_of_the_refusal(hooked: &[&Hooked], event: &Event, surroundings: &Surroundings) {
+    for Hooked { name, handler, .. } in hooked {
+        let hand = surroundings.hand();
+        let heard = caught(|| handler.hears_that_the_call_was_refused(event, &hand))
+            .unwrap_or_else(|panicked| Err(anyhow::anyhow!("it panicked: {}", panicked.words)));
+        if let Err(error) = heard {
+            tracing::warn!(name: "hook.refusal_not_heard", handler = name, error = format!("{error:#}"), "hook.refusal_not_heard");
+        }
     }
 }
 

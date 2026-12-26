@@ -487,12 +487,12 @@ pub use crate::script::Script;
 pub use crate::sent_back::{SentBack, SentBackFor};
 pub use crate::server_readiness::{Readiness as ServerReadiness, ReadyWhen};
 pub use crate::session::{
-    Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, SESSION_STEP, Said,
-    SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
-    WF_ATTEMPT, WF_BASE_OF, WF_EFFECT, WF_PROMPT_FILE, WF_REVIEW, WF_STARTED_OUTSIDE_A_UNIT,
-    WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice, fresh_session_id, log_session_ended,
-    prompt_with_footer, prompt_with_tools_footer, sent_prompt_path, shell_join,
-    unit_of_sent_prompt,
+    APPS_OWN_ID_IN_A_RESULT, Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink,
+    SESSION_STEP, Said, SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall,
+    Transcript, WF_ATTEMPT, WF_BASE_OF, WF_EFFECT, WF_PROMPT_FILE, WF_REVIEW,
+    WF_STARTED_OUTSIDE_A_UNIT, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
+    fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer,
+    sent_prompt_path, shell_join, unit_of_sent_prompt,
 };
 pub use crate::session_build::WrittenBy;
 pub use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SaidOrDid, SessionEntry};

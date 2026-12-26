@@ -27,6 +27,7 @@ const ONLY_MAY_RUN_DIFFERS: &str
 const PLAIN_WF_RUNS_NO_PROBES: &str
 const PROBES_FUNCTION: &str
 const QUEUE_KIND: &str
+const SET_BY_AN_AGENT_APP: &[&str]
 const SHARED_SCOPE: &str
 const Submitter::ALL: [Submitter; _], in impl Submitter
 const first_look::HANDLER: hook::Handler
@@ -956,6 +957,8 @@ field hook::Event::step: Option<hook::Step>
 field hook::Event::subagent: Option<String>
 field hook::Handler::WithStore::0: fn(&hook::Event, &mut Hand<'_>) -> anyhow::Result<hook::Answer>
 field hook::Handler::WithoutStore::0: fn(&hook::Event, &Hand<'_, ()>) -> anyhow::Result<hook::Answer>
+field hook::Handler::WithoutStoreAndHearsRefusals::answers: fn(&hook::Event, &Hand<'_, ()>) -> anyhow::Result<hook::Answer>
+field hook::Handler::WithoutStoreAndHearsRefusals::call_was_refused: fn(&hook::Event, &Hand<'_, ()>) -> anyhow::Result<()>
 field hook::KeptForSession::dir: std::path::PathBuf
 field hook::KeptForSession::file: std::path::PathBuf
 field hook::Limits::after_tool: jiff::SignedDuration
@@ -3328,6 +3331,7 @@ fn hook::App::removed_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl
 fn hook::App::session_process(self) -> Option<os::process::Process>, in impl hook::App
 fn hook::App::shell_command(self, &hook::Call) -> Option<&str>, in impl hook::App
 fn hook::Event::agent_can_be_told_now(&self) -> bool, in impl hook::Event
+fn hook::Event::ends_every_call_of(&self, Option<&str>) -> bool, in impl hook::Event
 fn hook::KeptForSession::in_folder(&std::path::Path, &str, &str) -> hook::KeptForSession, in impl hook::KeptForSession
 fn hook::KeptForSession::lock(&self) -> anyhow::Result<std::fs::File>, in impl hook::KeptForSession
 fn hook::KeptForSession::read<T: Default + serde::de::DeserializeOwned>(&self) -> anyhow::Result<T>, in impl hook::KeptForSession
@@ -3581,6 +3585,7 @@ fn secrets::Secrets::hide(&self, &str) -> String, in impl secrets::Secrets
 fn secrets::Secrets::hide_in(&self, &mut serde_json::Value), in impl secrets::Secrets
 fn secrets::Secrets::hide_listed(&self, &str) -> String, in impl secrets::Secrets
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
+fn set_by_an_agent_app(impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<&'static str>
 fn shell_join(&[String]) -> String
 fn since_micros(jiff::Timestamp, Option<jiff::SignedDuration>) -> anyhow::Result<Option<i64>>
 fn start::Start::folder(&self) -> &std::path::Path, in impl start::Start
@@ -7170,6 +7175,7 @@ variant hook::Ended::Answered(), open
 variant hook::Ended::Failed(), open
 variant hook::Handler::WithStore(), open
 variant hook::Handler::WithoutStore(), open
+variant hook::Handler::WithoutStoreAndHearsRefusals {}, open
 variant hook::Moment::AfterTool {}, open
 variant hook::Moment::BeforeTool(), open
 variant hook::Moment::PromptSent {}, open

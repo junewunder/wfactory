@@ -114,8 +114,8 @@ fn path_of(folder: &Path, app: &str, session: &str) -> PathBuf {
     folder.join(format!("{app}.{session}.{KEPT}"))
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {
-    let unread = || format!("cannot read the recap {}", path.display());
+pub fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {
+    let unread = || format!("cannot read {}", path.display());
     match std::fs::read(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         read => serde_json::from_slice(&read.with_context(unread)?)
@@ -141,14 +141,17 @@ pub fn every_kept(state_dir: &Path) -> anyhow::Result<Vec<Recap>> {
         .collect())
 }
 
-fn lock(folder: &Path) -> anyhow::Result<File> {
+pub fn lock(folder: &Path) -> anyhow::Result<File> {
     File::open(folder)
         .and_then(|opened| opened.lock().map(|()| opened))
         .with_context(|| format!("cannot lock {}", folder.display()))
 }
 
 fn folder_in(state_dir: &Path) -> anyhow::Result<PathBuf> {
-    let folder = state_dir.join(FOLDER);
+    made(state_dir.join(FOLDER))
+}
+
+pub fn made(folder: PathBuf) -> anyhow::Result<PathBuf> {
     DirBuilder::new()
         .recursive(true)
         .mode(OWNER_ONLY_FOLDER)
@@ -157,7 +160,7 @@ fn folder_in(state_dir: &Path) -> anyhow::Result<PathBuf> {
     Ok(folder)
 }
 
-fn write(folder: &Path, path: &Path, kept: &impl Serialize) -> anyhow::Result<()> {
+pub fn write(folder: &Path, path: &Path, kept: &impl Serialize) -> anyhow::Result<()> {
     let unwritten = || format!("cannot write {}", path.display());
     let mut partial = tempfile::NamedTempFile::new_in(folder).with_context(unwritten)?;
     partial
@@ -189,7 +192,7 @@ pub fn keep(state_dir: &Path, recap: &Recap) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn files_in(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
+pub fn files_in(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let unread = || format!("cannot list {}", folder.display());
     let entries = match folder.read_dir() {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -200,7 +203,7 @@ fn files_in(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
         .collect()
 }
 
-fn is_a(kind: &str, path: &Path) -> bool {
+pub fn is_a(kind: &str, path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == kind)
 }
 

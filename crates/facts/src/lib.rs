@@ -21,7 +21,7 @@ pub use crate::harness::{Harness, INSTRUCTION_FILES, Kind, Part};
 pub use crate::kept::{
     COPIED_CALLS, COPIED_EVENTS, Goes, Held, JOB_OUTPUT, Keeping, LANE_OUTPUT, LOGGED_WORDS,
     PRINTED, PROMPTS, Place, REFUSALS, REFUSED_CALLS, SharedRow, Threads, WORDS_IN_EVENTS,
-    WORDS_IN_SPANS,
+    WORDS_IN_SPANS, unit_a_lanes_session_ran_for,
 };
 pub use crate::line::{
     ASKED_FOR_ANOTHER_ROUND, CLOSED_BY_A_CHAT_MESSAGE, FROM_THE_APP, PersonsAnswers,
