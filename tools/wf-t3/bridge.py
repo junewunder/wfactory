@@ -40,6 +40,9 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
                                            Each wait is read as of its limit, so a question or a break that
                                            ended before then is told only if another item woke that wait first. The
                                            trend is left out
+  python3 bridge.py outside-check ROOT FACTORY
+                                           print how to be told when the machine that watches the runs of ROOT
+                                           goes quiet itself, with the script to put on a timer. It changes nothing
   python3 bridge.py install [DIR]          copy bridge.py, test_bridge.py and docs/overseer.md into DIR
                                            (default ~/.local/share/wf-t3), backing up the old bridge.py
   python3 bridge.py remote HOST DIR PROG [ARGS...]
@@ -70,7 +73,7 @@ Each factory listed for a root is another machine of its runs: its command is an
 factory arguments are appended, often bridge.py remote HOST DIR PROG.
 """
 import datetime as dt, queue, threading
-import argparse, fcntl, hashlib, itertools, json, math, os, pathlib, secrets, shlex, shutil, signal, socket, subprocess, sys, time, urllib.parse
+import argparse, fcntl, hashlib, itertools, json, math, os, pathlib, re, secrets, shlex, shutil, signal, socket, subprocess, sys, time, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from mmap import ACCESS_READ, mmap
@@ -89,6 +92,44 @@ NEWS_GRACE = 2*60
 WAIT_MINUTES = (20, 40, 80, 110)
 DAILY_REPORT_AT = '09:00'
 BACKSTOP_EVERY = 60*60
+
+
+OUTSIDE_CHECK = '''All that watches a run is on one machine, so when that machine sleeps or loses its network, only something off it can tell the owner.
+That is a dead man's switch: a service that expects a ping at intervals and alerts when none comes.
+Setting it up is the owner's choice: an agent signs up for no service and sends no pings unless they ask.
+
+1. Make a check at a service such as Healthchecks.io, or host one on another machine that is always on.
+   Let it expect a ping every 10 minutes and alert after 90 without: any shorter, and a failed turn that the hourly backstop mends raises an alert.
+2. Send its alert somewhere the owner sees away from the desk.
+3. Put its ping URL in a file only the owner can read, such as `~/.config/wf/outside-check-url`, since whoever has it can keep the check quiet.
+4. Save this script.
+   It pings while the attending overseer waits or no run is open here, and needs `jq` and `curl`.
+
+   ```sh
+   #!/bin/sh
+   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+   cd ROOT || exit 1
+   status=$(FACTORY status --json) || exit 1
+   if [ "$(printf '%s' "$status" | jq -r '.run == null')" != true ]; then
+     name=$(printf '%s' "$status" | jq -r '.attended.by // empty')
+     [ -n "$name" ] || exit 1
+     python3 BRIDGE waiting ROOT FACTORY --attended-by "$name" | grep -q '^waiting:' || exit 1
+   fi
+   curl -fsS -m 20 -o /dev/null "$(cat ~/.config/wf/outside-check-url)"
+   ```
+5. Run it every 10 minutes from a timer, such as the crontab line `*/10 * * * * /bin/sh PATH-TO-SCRIPT`.
+6. Try it once: stop the timer until the alert arrives, then start it again.
+7. Say in the project's `docs/overseeing-a-run.md` that the check exists and on which machine its timer runs.
+   The timer moves with the overseer when another machine takes over.
+
+When the alert comes, the owner wakes the machine or asks a thread on another one to take over.
+If the stack lander went down with it, run `merge-here --from` with that machine's name too.
+'''
+
+
+def outside_check(root, factory):
+    named = {'ROOT': Path(root).resolve(), 'FACTORY': Path(factory).absolute(), 'BRIDGE': Path(__file__).resolve()}
+    print(re.sub(r'\b(ROOT|FACTORY|BRIDGE)\b', lambda found: shlex.quote(str(named[found[0]])), OUTSIDE_CHECK), end='')
 
 
 def superseded_line(by):
@@ -1355,6 +1396,12 @@ if __name__ == '__main__':
         print(__doc__)
     elif argv[0] == 'install':
         install(*argv[1:2])
+    elif argv[0] == 'outside-check':
+        parser = argparse.ArgumentParser(prog='bridge.py outside-check')
+        parser.add_argument('root')
+        parser.add_argument('factory')
+        a = parser.parse_args(argv[1:])
+        outside_check(a.root, a.factory)
     elif argv[0] == 'remote':
         if len(argv) < 4:
             sys.exit('usage: bridge.py remote HOST DIR PROGRAM [ARGS...]')
