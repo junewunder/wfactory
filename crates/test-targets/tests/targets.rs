@@ -7,7 +7,7 @@ use wf::{JobTarget, anyhow};
 
 const PASSES_WITH_NOTHING_RUN: &str = "A name that matches no test skips them all and still passes, so check in the output that the test ran";
 const GO_TESTS: &str = "package sums\n\nfunc TestAdds(t *testing.T) {\n}\n\nfunc TestTakesAway(t *testing.T) {\n}\n\nfunc helps() {}\n";
-const GO_MAIN_AND_HELPERS: &str = "package sums\n\nfunc TestMain(m *testing.M) {\n}\n\nfunc Testdata() {\n}\n\nfunc ExampleSilent() {\n}\n\nfunc ExampleShort() {}\n\nfunc ExampleAdds() {\n\tfmt.Println(1 + 1)\n\t// Output: 2\n}\n";
+const GO_MAIN_AND_HELPERS: &str = "package sums\n\nfunc TestMain(m *testing.M) {\n}\n\nfunc Testdata() {\n}\n\nfunc ExampleSilent() {\n}\n\nfunc ExampleShort() {}\n\nfunc ExampleAdds() {\n\tfmt.Println(1 + 1)\n\t// Output: 2\n}\n\nfunc ExampleParses() {\n\tparse(`{\n  \"a\": 1\n}\nfunc inside() {\n}`)\n\t// Output: 1\n}\n";
 
 fn checkout_of(files: &[&str]) -> anyhow::Result<TempDir> {
     let dir = tempfile::tempdir()?;
@@ -210,11 +210,24 @@ fn go_refuses_what_is_no_package_with_tests_and_a_test_the_package_does_not_have
     let dir = checkout_of(&["go.mod", "sums/sums_test.go", "words/words.go"])?;
     write(dir.path(), "sums/main_test.go", GO_MAIN_AND_HELPERS)?;
     let takes = go_test("test");
-    gives(
-        &takes,
-        dir.path(),
-        "./sums::ExampleAdds",
-        &["-run", "^ExampleAdds$", "./sums"],
+    for example in [
+        "ExampleAdds",
+        "ExampleParses",
+        "ExampleSilent",
+        "ExampleShort",
+    ] {
+        gives(
+            &takes,
+            dir.path(),
+            &format!("./sums::{example}"),
+            &["-run", &format!("^{example}$"), "./sums"],
+        );
+    }
+    assert!(
+        takes
+            .description
+            .contains("an Example with no Output comment, is not run and still passes"),
+        "such an Example is accepted, so the description has to say that it is not run"
     );
     for (target, why, near) in [
         ("sums/sums_test.go", "is a file", "are ./sums"),
@@ -233,12 +246,6 @@ fn go_refuses_what_is_no_package_with_tests_and_a_test_the_package_does_not_have
             "no test named",
             "are TestAdds, TestTakesAway, ExampleAdds",
         ),
-        (
-            "./sums::ExampleSilent",
-            "no test named",
-            "are ExampleAdds, ",
-        ),
-        ("./sums::ExampleShort", "no test named", "are ExampleAdds, "),
         (
             "./sums::TestAdds|TestTakesAway",
             "no test named",

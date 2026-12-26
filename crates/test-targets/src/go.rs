@@ -6,17 +6,15 @@ use crate::checkout::{Checkout, as_a_pattern, asked, nearest};
 
 const TOP: &str = ".";
 const MODULE_FILE: &str = "go.mod";
-const EXAMPLE: &str = "Example";
-const RUN_BY_NAME: [&str; 3] = ["Test", EXAMPLE, "Fuzz"];
+const RUN_BY_NAME: [&str; 3] = ["Test", "Example", "Fuzz"];
 const SETS_UP_THE_PACKAGE: &str = "TestMain";
 const SETS_UP_WITH: [&str; 2] = [".M", "*M"];
-const EXPECTS: [&str; 2] = ["output:", "unordered output:"];
 
 pub fn go_test(job_without_flags: &str) -> JobTarget {
     JobTarget {
         job: job_without_flags.to_owned(),
         description: String::from(
-            "one Go package by its folder from the top of the checkout, as ./internal/NAME, or one test in it, as ./internal/NAME::TestNAME or ./internal/NAME::TestNAME/SUBTEST. A SUBTEST that matches none still passes, so check in the output that it ran. The job must be go test with no flag of its own, because Go takes the -C that a module below the top needs only as the first flag: set the job's flags in GOFLAGS",
+            "one Go package by its folder from the top of the checkout, as ./internal/NAME, or one test in it, as ./internal/NAME::TestNAME or ./internal/NAME::TestNAME/SUBTEST. A SUBTEST that matches none, or an Example with no Output comment, is not run and still passes, so check in the output that the test ran. The job must be go test with no flag of its own, because Go takes the -C that a module below the top needs only as the first flag: set the job's flags in GOFLAGS",
         ),
         args,
     }
@@ -81,7 +79,7 @@ fn one_test(checkout: &Checkout, package: &str, test: &str) -> Result<String, St
     for file in test_files_in(checkout, package)? {
         let source = std::fs::read_to_string(&file)
             .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
-        tests.extend(tests_run_in(&source));
+        tests.extend(tests_named_in(&source));
     }
     if !tests.iter().any(|declared| declared == named) {
         return Err(format!(
@@ -97,18 +95,15 @@ fn one_test(checkout: &Checkout, package: &str, test: &str) -> Result<String, St
     Ok(each.join("/"))
 }
 
-fn tests_run_in(source: &str) -> Vec<String> {
-    let lines: Vec<&str> = source.lines().collect();
-    lines
-        .iter()
-        .enumerate()
-        .filter_map(|(at, line)| {
+fn tests_named_in(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .filter_map(|line| {
             let (name, takes) = line.strip_prefix("func ")?.split_once('(')?;
             let name = name.trim_end();
-            let is_run = is_named_as_a_test(name)
-                && !(name == SETS_UP_THE_PACKAGE && takes_the_whole_run(takes))
-                && (!name.starts_with(EXAMPLE) || expects_output(&lines[at..]));
-            is_run.then(|| name.to_owned())
+            let is_a_test = is_named_as_a_test(name)
+                && !(name == SETS_UP_THE_PACKAGE && takes_the_whole_run(takes));
+            is_a_test.then(|| name.to_owned())
         })
         .collect()
 }
@@ -126,25 +121,6 @@ fn takes_the_whole_run(takes: &str) -> bool {
             .iter()
             .any(|kind| takes.trim_end().ends_with(kind))
     })
-}
-
-fn expects_output(from_its_first_line: &[&str]) -> bool {
-    let is_on_one_line = from_its_first_line
-        .first()
-        .is_some_and(|line| line.trim_end().ends_with('}'));
-    !is_on_one_line
-        && from_its_first_line
-            .iter()
-            .skip(1)
-            .take_while(|line| !line.starts_with('}'))
-            .any(|line| {
-                let said = line
-                    .trim_start()
-                    .trim_start_matches(['/', '*'])
-                    .trim_start()
-                    .to_lowercase();
-                EXPECTS.iter().any(|expects| said.starts_with(expects))
-            })
 }
 
 fn test_files_in(checkout: &Checkout, package: &str) -> Result<Vec<PathBuf>, String> {
