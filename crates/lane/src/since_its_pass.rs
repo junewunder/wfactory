@@ -22,6 +22,8 @@ use crate::what_failed::words_of_the_failure;
 use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
 
 const LISTED_ONE_BY_ONE: usize = 20;
+const NOT_KNOWN_TO_HAVE_STAYED: &str =
+    "Files changed after this run started, or could not be read at its end";
 const TOP_FOLDER: &str = "the top folder";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -51,6 +53,7 @@ pub struct SinceItsPass {
     pub at: Timestamp,
     pub job: Option<JobId>,
     pub passed_on: PassedOn,
+    pub files_stayed: bool,
     pub named_by_the_failure: Vec<String>,
     pub others: Vec<String>,
 }
@@ -67,11 +70,24 @@ impl SinceItsPass {
             self.passed_on.in_words()
         );
         let changed = self.named_by_the_failure.len() + self.others.len();
+        if changed == 0 && !self.files_stayed {
+            return format!(
+                "{passed} This run started on the same files. {NOT_KNOWN_TO_HAVE_STAYED}, so such a change may be the cause."
+            );
+        }
         if changed == 0 {
             return format!(
                 "{passed} Nothing changed between the files it passed on and those it failed on, so the cause lies elsewhere, such as in a file git ignores or outside this checkout."
             );
         }
+        let (until, left_out) = if self.files_stayed {
+            ("this failure", String::new())
+        } else {
+            (
+                "the start of this run",
+                format!(" {NOT_KNOWN_TO_HAVE_STAYED}, so this may leave out the cause."),
+            )
+        };
         if changed <= LISTED_ONE_BY_ONE {
             let files: Vec<&str> = self
                 .named_by_the_failure
@@ -80,7 +96,7 @@ impl SinceItsPass {
                 .map(String::as_str)
                 .collect();
             return format!(
-                "{passed} Changed between that pass and this failure: {}.",
+                "{passed} Changed between that pass and {until}: {}.{left_out}",
                 files.join(", ")
             );
         }
@@ -89,7 +105,7 @@ impl SinceItsPass {
             named => format!(" The failure names {}.", first_of(named)),
         };
         format!(
-            "{passed}{named} Changed between that pass and this failure: {changed} files, in {}.",
+            "{passed}{named} Changed between that pass and {until}: {changed} files, in {}.{left_out}",
             first_of(&self.folders())
         )
     }
@@ -233,7 +249,7 @@ impl Here<'_> {
         check: &RunCheck,
         finished: &FinishedCheck,
     ) -> Result<Option<SinceItsPass>, Error> {
-        let Some(failed_on) = files_it_ran_on(store, finished.job)? else {
+        let Some((failed_on, files_stayed)) = files_it_ran_on(store, finished.job)? else {
             return Ok(None);
         };
         let Some(failed_at) = load_job(store.sql()?, finished.job)?.ended_at else {
@@ -281,6 +297,7 @@ impl Here<'_> {
                 at: pass.at,
                 job: pass.job,
                 passed_on,
+                files_stayed,
                 named_by_the_failure,
                 others,
             }));
@@ -316,18 +333,18 @@ fn unread(check: &RunCheck, job: JobId, error: &Error) {
     );
 }
 
-fn files_it_ran_on(store: &Store, job: JobId) -> Result<Option<String>, Error> {
-    let kept: Option<Option<String>> = store
+fn files_it_ran_on(store: &Store, job: JobId) -> Result<Option<(String, bool)>, Error> {
+    Ok(store
         .sql()?
         .query_row(
-            "SELECT started_on FROM session_check_tree WHERE job = ?1
+            "SELECT started_on, failed_on IS started_on FROM session_check_tree WHERE job = ?1
              UNION ALL
-             SELECT started_on FROM owner_check_run WHERE job = ?1",
+             SELECT started_on, ended_on IS started_on FROM owner_check_run
+             WHERE job = ?1 AND started_on IS NOT NULL",
             params![job.0],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()?;
-    Ok(kept.flatten())
+        .optional()?)
 }
 
 fn passes_of(store: &mut Store, check: &RunCheck, failed_on: &str) -> Result<Vec<Pass>, Error> {
@@ -465,6 +482,7 @@ mod tests {
                 at: Timestamp::UNIX_EPOCH,
                 job: None,
                 passed_on: PassedOn::ThisBranchOrWorkTree,
+                files_stayed: true,
                 named_by_the_failure,
                 others,
             }

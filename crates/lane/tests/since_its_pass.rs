@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use jiff::SignedDuration;
 use jobs::JobId;
 use lane::{
-    Ask, CheckRun, CheckRunner, FinishedCheck, Judged, OwnerCheckRun, PassedOn, Repo, RunAsk,
-    SinceItsPass, Unanswered, session_scope, work_tree,
+    Ask, CheckRun, CheckRunner, FinishedCheck, Judged, OwnerCheckRun, PassedOn, Repo, Restart,
+    RunAsk, SinceItsPass, Unanswered, session_scope, work_tree,
 };
 use support::owner_session::{GATE, OwnerSession, passed};
 use support::{Harness, ask, exited, git, open_session, run_check};
@@ -234,6 +234,10 @@ impl<'a> UnitSession<'a> {
     }
 
     fn runs(&self) -> (FinishedCheck, Option<SinceItsPass>) {
+        self.asks(Restart::WhenFilesChanged)
+    }
+
+    fn asks(&self, restart: Restart) -> (FinishedCheck, Option<SinceItsPass>) {
         self.harness.clock.suspend(SignedDuration::from_secs(60));
         let mut store = self.harness.store();
         let scope = session_scope(
@@ -263,7 +267,7 @@ impl<'a> UnitSession<'a> {
         let ask = RunAsk {
             check: String::from(GATE),
             wait: SignedDuration::from_mins(5),
-            restart: lane::Restart::WhenFilesChanged,
+            restart,
         };
         let ran = scope.run_check(&mut runner, &ask, &mut Unanswered::new());
         let CheckRun::Ended(finished) = ran.unwrap() else {
@@ -297,4 +301,70 @@ fn a_units_session_is_told_what_changed_since_its_own_units_pass() {
     let since = other.runs().1.unwrap();
     assert_ne!(since.job, Some(own.job));
     assert_eq!(changed(&since), [BROKEN]);
+}
+
+fn fails_on_an_edit_made_while_it_runs(harness: &Harness) {
+    harness.check_does(GATE, |spec| {
+        std::fs::write(spec.dir.join("b.rs"), "edited\n").unwrap();
+        vec![exited(1)]
+    });
+}
+
+fn blames_no_other_cause_than_an_edit_after_the_start(since: &SinceItsPass, before: &[&str]) {
+    assert!(!since.files_stayed);
+    assert_eq!(changed(since), before);
+    let said = since.in_words();
+    assert!(
+        said.contains("Files changed after this run started"),
+        "{said}"
+    );
+    for wrong in ["Nothing changed", "lies elsewhere", "and this failure"] {
+        assert!(!said.contains(wrong), "{said}");
+    }
+    let listed = said.contains("Changed between that pass and the start of this run: a.rs.");
+    assert_eq!(listed, !before.is_empty(), "{said}");
+}
+
+#[test]
+fn an_owner_whose_files_changed_while_the_check_failed_is_not_told_that_the_list_is_whole() {
+    for before in [&[][..], &["a.rs"]] {
+        let harness = fails_where_a_file_is_broken();
+        on_a_branch(&harness);
+        let mut session = OwnerSession::of(&harness);
+        session.writes("a.rs", "one\n");
+        let pass = passes(&mut session);
+        for file in before {
+            session.writes(file, "two\n");
+        }
+        fails_on_an_edit_made_while_it_runs(&harness);
+        harness.clock.suspend(SignedDuration::from_secs(60));
+        let OwnerCheckRun::Ended(finished) = session.restarts() else {
+            panic!("the check did not end");
+        };
+        let repo = Repo::new(&harness.root);
+        let since = session
+            .scope
+            .since_its_pass(&mut harness.store(), &repo, &finished)
+            .unwrap();
+        assert_eq!(since.job, Some(pass));
+        blames_no_other_cause_than_an_edit_after_the_start(&since, before);
+    }
+}
+
+#[test]
+fn a_unit_whose_files_changed_while_the_check_failed_is_not_told_that_the_list_is_whole() {
+    for before in [&[][..], &["a.rs"]] {
+        let harness = fails_where_a_file_is_broken();
+        let session = UnitSession::of(&harness, "mine");
+        std::fs::write(session.tree.join("a.rs"), "one\n").unwrap();
+        let pass = session.runs().0;
+        assert_eq!(pass.judged, Judged::Pass);
+        for file in before {
+            std::fs::write(session.tree.join(file), "two\n").unwrap();
+        }
+        fails_on_an_edit_made_while_it_runs(&harness);
+        let since = session.asks(Restart::Always).1.unwrap();
+        assert_eq!(since.job, Some(pass.job));
+        blames_no_other_cause_than_an_edit_after_the_start(&since, before);
+    }
 }
