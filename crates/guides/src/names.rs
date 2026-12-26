@@ -1,5 +1,5 @@
 mod commands;
-mod history;
+pub mod history;
 mod spans;
 
 use std::collections::{BTreeMap, BTreeSet};

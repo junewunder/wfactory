@@ -78,7 +78,7 @@ fn guide(report: &Value) -> &Value {
 fn as_an_arm_offered_it(report: &Value) -> Value {
     let mut row = guide(report).clone();
     let fields = row.as_object_mut().unwrap();
-    for of_every_session in ["gone", "got", "only_named"] {
+    for of_every_session in ["gone", "got", "only_named", "effect"] {
         assert!(fields.remove(of_every_session).is_some());
     }
     row
@@ -283,6 +283,8 @@ fn this_repos_guides_are_listed_and_checked() {
 const WRITTEN: &str = "greet";
 const REMOVED: &str = "part";
 const BEGAN_HOURS_AGO: i64 = 48;
+const RUN_CHECK: &str = "mcp__wf__run_check";
+const CHECK_PASSED: &str = "the check tests passed. Full output for job 3 is kept.";
 
 #[allow(clippy::disallowed_methods)]
 fn now() -> wf::Timestamp {
@@ -298,7 +300,8 @@ impl Checkout {
     fn new() -> Checkout {
         let checkout = Checkout {
             dir: tempfile::tempdir().unwrap(),
-            began: now() - wf::SignedDuration::from_hours(BEGAN_HOURS_AGO),
+            began: wf::Timestamp::from_second(now().as_second()).unwrap()
+                - wf::SignedDuration::from_hours(BEGAN_HOURS_AGO),
         };
         git(&checkout.root(), &["init", "-q", "-b", "main"]);
         std::fs::create_dir(checkout.root().join("guides")).unwrap();
@@ -312,6 +315,31 @@ impl Checkout {
         checkout
     }
 
+    fn measures(&self, measure: &str) {
+        std::fs::write(
+            self.root().join(format!("guides/{WRITTEN}.md")),
+            format!(
+                "+++\ncue = \"This greets.\"\npaths = [\"src/**\"]\n{measure}\n+++\nBe kind.\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn edits_then(&self, session: &str, minute: i64, then: &[&str]) {
+        self.runs_and_edits_then(session, minute, "ls", then);
+    }
+
+    fn runs_and_edits_then(&self, session: &str, minute: i64, first: &str, then: &[&str]) {
+        let edit = json!({"file_path": self.root().join("src/a.rs")});
+        let mut calls = vec![runs(minute - 1, first), (minute, "Edit", edit)];
+        calls.extend(
+            (minute + 1..)
+                .zip(then)
+                .map(|(at, command)| runs(at, command)),
+        );
+        self.writes_transcript(session, &calls);
+    }
+
     fn root(&self) -> PathBuf {
         self.dir.path().canonicalize().unwrap()
     }
@@ -321,6 +349,11 @@ impl Checkout {
     }
 
     fn log_one_a_minute(&self, events: &[Value]) {
+        let events: Vec<(i64, Value)> = (1..).zip(events.iter().cloned()).collect();
+        self.log_at_minutes(&events);
+    }
+
+    fn log_at_minutes(&self, events: &[(i64, Value)]) {
         std::fs::create_dir_all(self.state()).unwrap();
         let path = wf::log_path(&self.state());
         let (layer, guard) =
@@ -332,10 +365,10 @@ impl Checkout {
         });
         drop(guard);
         let log = rusqlite::Connection::open(&path).unwrap();
-        for (minute, event) in (1..).zip(events) {
+        for (id, (minute, event)) in (1_i64..).zip(events) {
             let mut fields = event.clone();
             let name = fields["event"].take();
-            let at = self.began + wf::SignedDuration::from_mins(minute);
+            let at = self.began + wf::SignedDuration::from_mins(*minute);
             let changed = log
                 .execute(
                     "UPDATE event SET at = ?1, name = ?2, fields = ?3 WHERE id = ?4",
@@ -343,7 +376,7 @@ impl Checkout {
                         at.as_microsecond(),
                         name.as_str().unwrap(),
                         fields.to_string(),
-                        minute
+                        id
                     ],
                 )
                 .unwrap();
@@ -357,6 +390,7 @@ impl Checkout {
 
     fn writes_transcript_of(&self, worked_in: &Path, file: &str, calls: &[(i64, &str, Value)]) {
         let is_a_subagents = file.contains("subagents");
+        let session = file;
         let file = self
             .state()
             .join(APPS_FILES)
@@ -374,12 +408,25 @@ impl Checkout {
             format!("{line}\n")
         };
         let began = json!({"type": "user", "message": {"content": "Go on."}});
-        let called = calls.iter().map(|(minute, tool, input)| {
-            let content = json!([{"type": "tool_use", "id": "c", "name": tool, "input": input}]);
+        let called = calls.iter().flat_map(|(minute, tool, input)| {
+            let id = format!("{session}-{minute}");
+            let content = json!([{"type": "tool_use", "id": id, "name": tool, "input": input}]);
             let message = json!({
                 "id": "r", "model": "m", "stop_reason": "tool_use", "content": content,
             });
-            line(*minute, json!({"type": "assistant", "message": message}))
+            let said = if *tool == RUN_CHECK {
+                CHECK_PASSED
+            } else {
+                "Done."
+            };
+            let result = json!([{"type": "tool_result", "tool_use_id": id, "content": said}]);
+            [
+                line(*minute, json!({"type": "assistant", "message": message})),
+                line(
+                    *minute,
+                    json!({"type": "user", "message": {"content": result}}),
+                ),
+            ]
         });
         let lines: String = std::iter::once(line(0, began)).chain(called).collect();
         std::fs::write(&file, lines).unwrap();
@@ -403,6 +450,10 @@ impl Checkout {
             .unwrap()
             .clone()
     }
+}
+
+fn runs(minute: i64, command: &str) -> (i64, &'static str, Value) {
+    (minute, "Bash", json!({"command": command}))
 }
 
 fn given(session: &str, guide: &str, more: Value) -> Value {
@@ -630,4 +681,210 @@ fn since_leaves_out_the_sessions_told_before_it() {
         );
         assert_eq!(row["cue"], "This greets.");
     }
+}
+
+const MAKES: &str = "followed = { command = \"make check\" }";
+const FIRST_GIVEN: i64 = 1000;
+
+fn given_at(minute: i64, session: &str) -> (i64, Value) {
+    (minute, given(session, WRITTEN, json!({"path": "src/a.rs"})))
+}
+
+fn three_of_ten_before_it(checkout: &Checkout) {
+    for nth in 0..10 {
+        let after = if nth < 3 { "make check" } else { "ls" };
+        checkout.runs_and_edits_then(
+            &format!("before-{nth}"),
+            10 + nth * 10,
+            "make check",
+            &[after, "ls"],
+        );
+    }
+}
+
+fn side(side: &Value) -> Value {
+    json!([
+        side["did"],
+        side["sessions"],
+        side["ended_within_one_call"],
+        side["not_known"]
+    ])
+}
+
+#[test]
+fn only_what_came_after_the_guide_counts_as_following_it_beside_the_same_count_from_before_it() {
+    let checkout = Checkout::new();
+    checkout.measures(MAKES);
+    three_of_ten_before_it(&checkout);
+    checkout.edits_then("short-before", 200, &["make check"]);
+    checkout.writes_transcript("never-matched", &[1, 2, 3].map(|at| runs(at, "make check")));
+    checkout.edits_then("across", FIRST_GIVEN - 1, &["make check", "ls"]);
+    let mut events = Vec::new();
+    for nth in 0..10 {
+        let (session, minute) = (format!("after-{nth}"), FIRST_GIVEN + nth * 10);
+        if nth < 8 {
+            checkout.edits_then(&session, minute, &["ls", "cd . && make check -k"]);
+        } else {
+            checkout.runs_and_edits_then(&session, minute, "make check", &["ls", "make", "ls"]);
+        }
+        events.push(given_at(minute, &session));
+    }
+    checkout.edits_then("short", 1200, &["make check"]);
+    events.extend([given_at(1200, "short"), given_at(1201, "no-transcript")]);
+    checkout.log_at_minutes(&events);
+
+    let effect = &checkout.reports(WRITTEN, &[])["effect"];
+    assert_eq!(side(&effect["got"]), json!([8, 10, 1, 1]), "{effect}");
+    assert_eq!(side(&effect["before"]), json!([3, 10, 1, 0]), "{effect}");
+    let comparison = &effect["comparison"];
+    assert_eq!(
+        json!([comparison["got_percent"], comparison["before_percent"]]),
+        json!([80, 30])
+    );
+    let shown = checkout.shows();
+    for part in [
+        "followed: command make check",
+        "8 of 10 sessions that got it did so afterwards; 1 ended within one call and is left out; 1 is not known",
+        "3 of 10 sessions from before it existed",
+        "80% with it, 30% before it. Other things changed too",
+        "Nothing does this. (unused)\n  0 offered, 0 opened, 0 delivered\n  came to no session\n  not measured",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    assert!(!shown.contains("Got and not followed"), "{shown}");
+}
+
+#[test]
+fn with_fewer_than_ten_sessions_on_a_side_the_counts_stand_without_a_comparison() {
+    let checkout = Checkout::new();
+    checkout.measures(MAKES);
+    three_of_ten_before_it(&checkout);
+    let events = [0, 1, 2, 3].map(|nth| {
+        let (session, minute) = (format!("after-{nth}"), FIRST_GIVEN + nth * 10);
+        checkout.edits_then(&session, minute, &["make check", "ls"]);
+        given_at(minute, &session)
+    });
+    checkout.log_at_minutes(&events);
+    let effect = &checkout.reports(WRITTEN, &[])["effect"];
+    assert_eq!(side(&effect["got"]), json!([4, 4, 0, 0]));
+    assert_eq!(side(&effect["before"]), json!([3, 10, 0, 0]));
+    assert_eq!(effect["comparison"], Value::Null);
+    let shown = checkout.shows();
+    assert!(shown.contains("4 of 4 sessions that got it"), "{shown}");
+    assert!(
+        shown.contains("too few sessions to compare: each side needs 10"),
+        "{shown}"
+    );
+    assert!(!shown.contains('%'), "{shown}");
+}
+
+#[test]
+fn a_path_a_check_or_a_command_to_avoid_measures_a_guide_too() {
+    let edit = |checkout: &Checkout, file: &str| {
+        let input = json!({"file_path": checkout.root().join(file)});
+        (FIRST_GIVEN + 1, "Edit", input)
+    };
+    let check = |name: &str| (FIRST_GIVEN + 1, RUN_CHECK, json!({"check": name}));
+    let path = "followed = { path = \"docs/**\" }";
+    let passes = "followed = { check = \"tests\" }";
+    let avoided = "avoided = { command = \"git stash\" }";
+    let checkout = Checkout::new();
+    checkout.log_at_minutes(&[given_at(FIRST_GIVEN, "s")]);
+    for (measure, call, did) in [
+        (path, edit(&checkout, "docs/a.md"), 1),
+        (path, runs(FIRST_GIVEN + 1, "echo a > docs/a.md"), 1),
+        (path, edit(&checkout, "src/docs/a.md"), 0),
+        (passes, check("tests"), 1),
+        (passes, check("lints"), 0),
+        (avoided, runs(FIRST_GIVEN + 1, "git status"), 1),
+        (avoided, runs(FIRST_GIVEN + 1, "git stash pop"), 0),
+    ] {
+        checkout.measures(measure);
+        let called = call.2.to_string();
+        let first = runs(FIRST_GIVEN - 1, "git stash");
+        checkout.writes_transcript("s", &[first, call, runs(FIRST_GIVEN + 2, "ls")]);
+        let effect = &checkout.reports(WRITTEN, &[])["effect"];
+        assert_eq!(
+            side(&effect["got"]),
+            json!([did, 1, 0, 0]),
+            "{measure}: {called}"
+        );
+    }
+}
+
+#[test]
+fn a_guide_began_with_the_commit_that_added_it_under_whatever_name() {
+    let checkout = Checkout::new();
+    checkout.measures(MAKES);
+    let root = checkout.root();
+    let commit = |minute: i64, message: &str| {
+        let at = checkout.began + wf::SignedDuration::from_mins(minute);
+        let date = format!("--date=@{} +0000", at.as_second());
+        git(&root, &["add", "guides"]);
+        git(&root, &["commit", "-qm", message, &date]);
+    };
+    let (now, first) = (
+        root.join(format!("guides/{WRITTEN}.md")),
+        root.join("guides/first.md"),
+    );
+    std::fs::rename(&now, &first).unwrap();
+    commit(500, "add");
+    std::fs::rename(&first, &now).unwrap();
+    commit(700, "rename");
+    checkout.edits_then("before", 400, &["make check", "ls"]);
+    checkout.edits_then("between", 600, &["make check", "ls"]);
+    checkout.log_at_minutes(&[given_at(FIRST_GIVEN, "s")]);
+    let effect = &checkout.reports(WRITTEN, &[])["effect"];
+    assert_eq!(side(&effect["before"]), json!([1, 1, 0, 0]));
+}
+
+#[test]
+fn a_guide_five_sessions_did_not_follow_is_listed_apart_also_when_lanes_ran_them() {
+    let checkout = Checkout::new();
+    checkout.measures(MAKES);
+    let mut events = Vec::new();
+    for nth in 0..5 {
+        let (session, minute) = (format!("lane-{nth}"), FIRST_GIVEN + nth * 10);
+        let of_unit = json!({"unit": nth, "attempt": 1, "job": nth, "session": session});
+        let with = |event: &str, mut more: Value| {
+            more["event"] = json!(event);
+            for (name, value) in of_unit.as_object().unwrap() {
+                more[name] = value.clone();
+            }
+            more
+        };
+        let work_tree = lane::work_tree(&checkout.state(), wf::UnitId(nth), 1);
+        let calls = [
+            runs(minute - 1, "make check"),
+            runs(minute + 1, "ls"),
+            runs(minute + 2, "ls"),
+        ];
+        checkout.writes_transcript_of(&work_tree, &session, &calls);
+        events.extend([
+            (minute - 2, with("worker.selected", json!({}))),
+            given_at(minute, &session),
+            (
+                minute + 5,
+                with(
+                    "session.tool",
+                    json!({"n": 0, "tool": "Bash", "input": "make check"}),
+                ),
+            ),
+        ]);
+    }
+    let listed = |events: &[(i64, Value)]| {
+        let _ = std::fs::remove_file(wf::log_path(&checkout.state()));
+        checkout.log_at_minutes(events);
+        answers(checkout.used(&["--json"]))["a_check_or_a_guard_should_hold"].clone()
+    };
+    assert_eq!(listed(&events[..12]), json!([]));
+    assert_eq!(
+        listed(&events),
+        json!([{"guide": WRITTEN, "did_not": 5, "sessions": 5}])
+    );
+    let shown = checkout.shows();
+    assert!(
+        shown.ends_with("greet: 5 of 5 sessions did not follow it\n"),
+        "{shown}"
+    );
 }

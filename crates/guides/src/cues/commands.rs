@@ -28,7 +28,7 @@ pub fn words_of(written: &str) -> Vec<&str> {
     written.split_whitespace().collect()
 }
 
-fn fault(written: &str) -> Option<String> {
+pub fn fault(written: &str) -> Option<String> {
     let ran = everything_ran_from(written, Path::new("/"));
     let is_filled_in = written.contains(FILLED_IN_BY_THE_SHELL);
     let is_read_as_written = !is_filled_in
@@ -146,14 +146,20 @@ impl Started {
     }
 
     fn calls_with(&self, guide: &Guide, place: &Below) -> Option<By> {
-        if !place.place.starts_with(guide.folder()) {
-            return None;
-        }
-        let stands_in = place.top.join(guide.folder());
         let mut commands = guide.called_for_by(KIND.key).iter();
         commands
-            .find(|written| self.is_what_is_meant_by(written, &stands_in))
+            .find(|written| self.runs(written, guide.folder(), place))
             .map(|written| By::Command(written.clone()))
+    }
+
+    fn runs(&self, written: &str, guides_folder: &Path, place: &Below) -> bool {
+        place.place.starts_with(guides_folder)
+            && self.is_what_is_meant_by(written, &place.top.join(guides_folder))
+    }
+
+    pub fn runs_for(&self, guide: &Guide, written: &str) -> bool {
+        let mut places = self.places.iter();
+        places.any(|place| self.runs(written, guide.folder(), place))
     }
 
     fn is_what_is_meant_by(&self, written: &str, guides_stand_in: &Path) -> bool {

@@ -14,6 +14,7 @@ use wf::report::checkout::folders_of;
 use crate::check::NamedChecks;
 use crate::facts::Facts;
 use crate::logged::Log;
+use crate::past::Of;
 use crate::reading::facts_of;
 
 const SUBAGENTS_DIR: &str = "subagents";
@@ -144,7 +145,14 @@ impl Sessions {
         Ok(())
     }
 
-    fn found(&self, of: impl Fn(&str) -> bool) -> anyhow::Result<Vec<OpenedTranscripts>> {
+    pub(crate) fn whose(&self, session: &str) -> Of {
+        self.log.whose(session)
+    }
+
+    pub(crate) fn found(
+        &self,
+        of: impl Fn(&str) -> bool,
+    ) -> anyhow::Result<Vec<OpenedTranscripts>> {
         let mut of_subagents: BTreeMap<String, BTreeMap<OsString, PathBuf>> = BTreeMap::new();
         for path in &self.of_subagents {
             if let Some((session, name)) = session_that_started(path)?.zip(path.file_name()) {

@@ -1,12 +1,13 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use jiff::Timestamp;
+use lane::{ALL_NEEDED, CheckAnswer, RUN_CHECK_TOOL, served_name};
 use logdb::Reader;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -82,6 +83,7 @@ pub struct PastCall {
     pub asked_as: Vec<Event>,
     pub end: End,
     pub was_refused: bool,
+    pub checks_passed: Vec<String>,
     pub at: Option<Timestamp>,
 }
 
@@ -121,7 +123,7 @@ impl PastSession {
         }
     }
 
-    fn goes_on_since(&self, since: Timestamp) -> bool {
+    pub fn goes_on_since(&self, since: Timestamp) -> bool {
         let calls = self.calls.iter().filter_map(|call| call.at);
         let requests = self.requests.iter().map(|request| request.at);
         calls.chain(requests).max().is_none_or(|last| last >= since)
@@ -155,7 +157,7 @@ pub fn each_session<S>(
         |session: &PastSession| since.is_none_or(|since| session.goes_on_since(since));
     let mut copied = Copied::default();
     for found in &opened {
-        let session = in_transcripts(found, &mut copied);
+        let session = in_transcripts(found, Of::SomeoneOpened, &mut copied);
         if is_asked_for(&session) {
             take(session)?;
         }
@@ -200,14 +202,92 @@ fn listed_today<S>(hand: &Hand<'_, S>, root: &Path) -> anyhow::Result<Vec<PathBu
         .collect())
 }
 
+pub struct Transcripts {
+    sessions: Sessions,
+}
+
+impl Transcripts {
+    pub fn find<S>(hand: &Hand<'_, S>) -> anyhow::Result<Transcripts> {
+        Ok(Transcripts {
+            sessions: Sessions::find(hand, &[])?,
+        })
+    }
+
+    pub fn each_of(
+        &self,
+        wanted: &BTreeSet<&str>,
+        mut take: impl FnMut(PastSession) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        for found in self.sessions.transcripts_of(wanted)? {
+            let of = self.sessions.whose(&found.session);
+            take(in_transcripts(&found, of, &mut Copied::default()))?;
+        }
+        Ok(())
+    }
+
+    pub fn each_that_ended_before(
+        &self,
+        end: Timestamp,
+        mut take: impl FnMut(PastSession) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let mut copied = Copied::default();
+        for found in self.sessions.found(|_| true)? {
+            if began(&found.own).is_some_and(|began| began >= end) {
+                continue;
+            }
+            let of = self.sessions.whose(&found.session);
+            let session = in_transcripts(&found, of, &mut copied);
+            if !session.goes_on_since(end) {
+                take(session)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn began(transcript: &Path) -> Option<Timestamp> {
+    BufReader::new(File::open(transcript).ok()?)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .find_map(|line| {
+            let line: Value = serde_json::from_slice(&line).ok()?;
+            line["timestamp"].as_str()?.parse().ok()
+        })
+}
+
+fn checks_passed(asked_as: &[Event], said: &str) -> Vec<String> {
+    let asked = asked_as.iter().find_map(|event| match &event.moment {
+        Moment::BeforeTool(call) if call.tool == served_name(RUN_CHECK_TOOL) => {
+            call.input["check"].as_str()
+        }
+        _ => None,
+    });
+    let answers = match asked {
+        None => Vec::new(),
+        Some(ALL_NEEDED) => CheckAnswer::each_in_words(said),
+        Some(check) => vec![(check, said)],
+    };
+    let passed = |answer: &str| {
+        matches!(
+            CheckAnswer::in_words(answer),
+            Some(CheckAnswer::Passed | CheckAnswer::AlreadyPassed)
+        )
+    };
+    answers
+        .into_iter()
+        .filter(|(_, answer)| passed(answer))
+        .map(|(check, _)| check.to_owned())
+        .collect()
+}
+
 #[derive(Default)]
 struct Copied {
     calls: HashSet<String>,
     requests: HashSet<(Timestamp, String)>,
 }
 
-fn in_transcripts(found: &OpenedTranscripts, copied: &mut Copied) -> PastSession {
-    let mut session = PastSession::new(found.session.clone(), Of::SomeoneOpened);
+fn in_transcripts(found: &OpenedTranscripts, of: Of, copied: &mut Copied) -> PastSession {
+    let mut session = PastSession::new(found.session.clone(), of);
     for path in found.files() {
         let subagent = (path != found.own).then(|| {
             path.file_stem()
@@ -221,6 +301,9 @@ fn in_transcripts(found: &OpenedTranscripts, copied: &mut Copied) -> PastSession
                 session.not_read.get_or_insert(error);
             }
         }
+    }
+    if of != Of::SomeoneOpened {
+        session.requests.clear();
     }
     session
 }
@@ -276,6 +359,7 @@ fn add_transcript(
                 }],
                 end: End::NotRecorded,
                 was_refused: false,
+                checks_passed: Vec::new(),
                 at: Some(event.at),
             });
         }
@@ -284,9 +368,13 @@ fn add_transcript(
             failed,
             refused,
             left_running,
+            said,
             ..
         } => {
             if let Some(made) = by_id.get(&call).and_then(|at| calls.get_mut(*at)) {
+                if !failed {
+                    made.checks_passed = checks_passed(&made.asked_as, &said);
+                }
                 made.was_refused = refused;
                 made.end = match (failed, left_running) {
                     (true, _) => End::Failed,
@@ -385,6 +473,7 @@ fn in_the_log(
                 End::NotRecorded
             },
             was_refused: told.refused,
+            checks_passed: Vec::new(),
             at: logged
                 .at_micros
                 .and_then(|micros| Timestamp::from_microsecond(micros).ok()),

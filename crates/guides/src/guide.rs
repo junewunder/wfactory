@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::asked::{self, Asked};
 use crate::cues::failed::{self, Failed};
 use crate::cues::finished::{self, Finished};
 use crate::cues::{KINDS, paths, words};
@@ -31,6 +32,8 @@ pub struct Guide {
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quotes: Vec<Quote>,
+    #[serde(flatten)]
+    pub asked: Option<Asked>,
     pub body: String,
     #[serde(skip)]
     file: PathBuf,
@@ -45,6 +48,8 @@ struct Front {
     from: Option<String>,
     areas: Option<Vec<Area>>,
     quotes: Option<toml::Value>,
+    followed: Option<toml::Value>,
+    avoided: Option<toml::Value>,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, toml::Value>,
 }
@@ -186,6 +191,7 @@ impl Guide {
         let quotes = front
             .quotes
             .map_or_else(Vec::new, |written| quotes::read(written, &mut faults));
+        let asked = asked::read(front.followed, front.avoided, &mut faults);
         let written = match front.areas {
             None => vec![Written {
                 called_for_by,
@@ -206,6 +212,7 @@ impl Guide {
                 failed,
                 from: None,
                 quotes,
+                asked,
                 body,
                 file: file.to_path_buf(),
             };
@@ -225,6 +232,7 @@ impl Guide {
             failed: None,
             from: None,
             quotes: Vec::new(),
+            asked: None,
             body,
             file: PathBuf::from(path),
         }
@@ -295,8 +303,10 @@ fn called_for_by(
     for (key, value) in written {
         let Some(kind) = KINDS.iter().find(|kind| kind.key == key) else {
             faults.push(format!(
-                "its front matter has {key:?}, which means nothing: it takes cue, reason, from, areas, {}, {}",
+                "its front matter has {key:?}, which means nothing: it takes cue, reason, from, areas, {}, {}, {}, {}",
                 quotes::KEY,
+                asked::FOLLOWED,
+                asked::AVOIDED,
                 every_key()
             ));
             continue;
@@ -352,6 +362,15 @@ mod tests {
         assert!(read(FILE, "cue = \"a\"\nwords = [\"b\"]", "c").is_ok());
         let finished = "cue = \"a\"\nfinished = { changed = [\"b\"], untouched = [\"c\"] }";
         assert!(read(FILE, finished, "c").is_ok());
+        for asked in [
+            "followed = { command = \"make all\" }",
+            "followed = { path = \"src/**\" }",
+            "followed = { check = \"tests\" }",
+            "avoided = { command = \"git stash\" }",
+        ] {
+            let guide = read(FILE, &format!("{FRONT}\n{asked}"), "c").unwrap();
+            assert!(guide.asked.is_some(), "{asked}");
+        }
         let too_long = format!("{longest} word");
         for (file, front, body, says) in [
             ("guides/README.md", FRONT, "a", "\"README\" is no name"),
@@ -439,6 +458,50 @@ mod tests {
                 &format!("{FRONT}\nquotes = [{{ file = \"../a.rs\", words = \"b\" }}]"),
                 "a",
                 "in quotes, ",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nfollowed = \"make\""),
+                "a",
+                "its followed is not one command, path or check",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nfollowed = {{ command = \"make\", path = \"b\" }}"),
+                "a",
+                "its followed is not one command, path or check",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nfollowed = {{ command = \"cd a && make\" }}"),
+                "a",
+                "in followed, ",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nfollowed = {{ path = \"../b\" }}"),
+                "a",
+                "in followed, ",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nfollowed = {{ check = \" \" }}"),
+                "a",
+                "in followed, ",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\navoided = {{ path = \"b\" }}"),
+                "a",
+                "its avoided is not one command",
+            ),
+            (
+                FILE,
+                &format!(
+                    "{FRONT}\nfollowed = {{ check = \"b\" }}\navoided = {{ command = \"c\" }}"
+                ),
+                "a",
+                "both followed and avoided",
             ),
             (FILE, FRONT, " ", "has 0 words"),
             (FILE, FRONT, &too_long, "has 201 words"),
