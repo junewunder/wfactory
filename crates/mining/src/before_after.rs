@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use facts::harness::{Around, Change, Side, Sought, Which};
+use facts::harness::{Around, Change, Side, Sought, Turned, Which};
 use facts::{Facts, Keeping, Kind, Sessions, StartedBy, View, folders, since_arg, transcripts_arg};
 use jiff::Timestamp;
 use recaps::LeftWork;
@@ -228,7 +228,7 @@ fn run<K: Keeping>(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Ex
         Sought {
             piece: Which::At(piece),
             since,
-            changed_from: None,
+            turned: Turned::AtItsLastChange,
         },
     )?;
     let how = (AssignmentFiles::default(), IfNoneHasIt::SayWhereNamesAre);

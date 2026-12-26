@@ -29,6 +29,8 @@ pub struct Answer {
     pub until: Option<Date>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     pub cost: Cost,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drafted: Option<InSessions>,
@@ -58,6 +60,12 @@ pub struct Refused {
     state: State,
     last: String,
     way_on: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed<'a> {
+    pub piece: &'a str,
+    pub commit: Option<&'a str>,
 }
 
 pub struct Accepted<'a> {
@@ -118,6 +126,7 @@ impl Answer {
             why: None,
             until: None,
             piece: None,
+            commit: None,
             cost,
             drafted: None,
             looked: None,
@@ -151,11 +160,16 @@ impl<'a> Accepted<'a> {
         self.since_it_was_accepted().first()?.drafted
     }
 
-    pub fn placed(&self) -> Option<&'a str> {
+    pub fn placed(&self) -> Option<Placed<'a>> {
         self.since_it_was_accepted()
             .iter()
             .rev()
-            .find_map(|answer| answer.piece.as_deref())
+            .find_map(|answer| {
+                Some(Placed {
+                    piece: answer.piece.as_deref()?,
+                    commit: answer.commit.as_deref(),
+                })
+            })
     }
 
     pub fn looked(&self) -> Option<(Event, &'a Looked)> {

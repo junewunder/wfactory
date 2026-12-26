@@ -245,6 +245,14 @@ pub(crate) fn hashed_name_of(kind: Kind, shape: &str) -> String {
     format!("{}:{hash}", kind.as_str())
 }
 
+pub(crate) fn id_of(kind: Kind, name: &str, title: &str) -> String {
+    if kind == Kind::EmptyInput {
+        hashed_name_of(kind, &one_line(title))
+    } else {
+        name.to_owned()
+    }
+}
+
 pub(crate) fn title_of(kind: Kind, shape: String) -> String {
     if kind.is_sleep_poll(&shape) {
         String::from(sleep_poll::TITLE)

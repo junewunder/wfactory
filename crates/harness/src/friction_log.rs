@@ -22,7 +22,7 @@ impl InRepository for Keeping {
 
     fn how_to_retire(out: &ToTakeOut<'_>) -> String {
         let kept_text = if out.is_new_there { "" } else { " --text TEXT" };
-        let listed = if out.is_a_guide {
+        let listed = if out.is_a_guide && out.is_new_there {
             format!("\nthen add the guide to {LIST}")
         } else {
             String::new()

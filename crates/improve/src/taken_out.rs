@@ -44,7 +44,7 @@ impl ToTakeOut<'_> {
             format!("the file: {}", self.piece)
         } else {
             format!(
-                "the file {} also holds what was there before. What came with it: git show {} -- {}",
+                "the file {} also holds what was there before. What came with it: git show --first-parent {} -- {}",
                 self.piece, self.commit, self.piece
             )
         }

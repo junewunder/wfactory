@@ -22,7 +22,7 @@ use crate::calls::{Call, Calls, Session};
 use crate::count::FrictionName;
 use crate::detectors::requested;
 use crate::draft::{Draft, Failure};
-use crate::friction::{Kind, title_of};
+use crate::friction::{Kind, id_of, title_of};
 use crate::offered::{OfferKind, counted};
 use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, offered_and_used, words_of_those_run};
 use crate::review_findings::review_findings;
@@ -40,6 +40,7 @@ const MOST_COMMANDS_OF_A_GUIDE: usize = 5;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
     name: String,
+    drafted_as: String,
     situation: String,
     they_do: String,
     failure: Option<Failure>,
@@ -79,6 +80,7 @@ pub struct InSessions {
 struct OfUnits<'a> {
     kind: Kind,
     name: &'a str,
+    drafted_as: String,
     units: usize,
     times: String,
     they_do: &'a str,
@@ -105,11 +107,11 @@ pub fn names_of_the_draft(name: &str) -> [String; 2] {
 
 impl Seen {
     fn name_in_rust(&self) -> String {
-        written_with(&self.name, '_')
+        written_with(&self.drafted_as, '_')
     }
 
     fn name_of_a_file(&self) -> String {
-        written_with(&self.name, '-')
+        written_with(&self.drafted_as, '-')
     }
 }
 
@@ -128,6 +130,7 @@ impl Fix {
         let entry = entry_of(found.kind, name)?;
         let seen = Seen {
             name: name.to_owned(),
+            drafted_as: name.to_owned(),
             situation: draft.situation(),
             they_do: friction.sessions_do().to_owned(),
             failure: draft
@@ -239,6 +242,7 @@ impl Fix {
             &OfUnits {
                 kind: found.kind,
                 name,
+                drafted_as: name.to_owned(),
                 units: found.units,
                 times: counted(found.findings, "finding"),
                 they_do: "get the same finding from a reviewer",
@@ -264,6 +268,7 @@ impl Fix {
             &OfUnits {
                 kind: found.kind,
                 name,
+                drafted_as: name.to_owned(),
                 units: found.units,
                 times: counted(found.failures, "failed check step"),
                 they_do: "fail the same check in the same way",
@@ -287,6 +292,7 @@ impl Fix {
             &OfUnits {
                 kind: found.kind,
                 name,
+                drafted_as: id_of(found.kind, name, &found.title),
                 units: found.units.iter().filter(|unit| unit.empty > 0).count(),
                 times: format!(
                     "{} of {}",
@@ -309,6 +315,7 @@ impl Fix {
             &OfUnits {
                 kind: Kind::Detour,
                 name: &found.name,
+                drafted_as: found.name.clone(),
                 units: units.len(),
                 times: format!(
                     "{} of {}",
@@ -333,6 +340,7 @@ impl Fix {
             &OfUnits {
                 kind: found.kind,
                 name: &found.name,
+                drafted_as: found.name.clone(),
                 units: found.units.len(),
                 times: counted(found.lines.len(), "added line"),
                 they_do: "add the same lines to the same file",
@@ -510,6 +518,7 @@ impl Seen {
             .unwrap_or_default();
         Ok(Seen {
             name: of.name.to_owned(),
+            drafted_as: of.drafted_as.clone(),
             situation: format!(
                 "{} {}: {}.{title} {}",
                 counted(of.units, "unit"),

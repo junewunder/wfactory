@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Context;
-use facts::harness::{Around, Change, Holds, NoTurn, Side, Sought, Which};
+use facts::harness::{Around, Change, Holds, NoTurn, Side, Sought, Turned, Which};
 use facts::{Facts, Keeping, Sessions};
 use guides::Guide;
 use jiff::civil::Date;
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use wf::Hand;
 use wf::guard::Guard;
 
-use crate::answers::Accepted;
+use crate::answers::{Accepted, Placed};
 use crate::cost_before::LOOKS_BACK;
 
 pub const ENOUGH: usize = 20;
@@ -93,50 +93,52 @@ impl Looking {
         })
     }
 
-    pub fn is_there(&self, piece: &str, hand: &Hand<'_>) -> anyhow::Result<()> {
+    pub fn is_there(
+        &self,
+        accepted: &Accepted<'_>,
+        placed: Placed<'_>,
+        hand: &Hand<'_>,
+    ) -> anyhow::Result<()> {
         let sought = Sought {
-            piece: Which::At(piece),
+            piece: Which::At(placed.piece),
             since: hand.now(),
-            changed_from: None,
+            turned: Turned::AtItsLastChange,
         };
+        if let Err(why @ NoTurn::NoSuchPiece { .. }) = self.around(sought, hand)? {
+            return Err(why.into());
+        }
+        if placed.commit.is_none() {
+            return Ok(());
+        }
+        let names = names_of_the_draft(accepted.id);
+        self.around(since_it_was_accepted(accepted, Some(placed), &names)?, hand)?
+            .map(drop)
+            .map_err(|why| anyhow::anyhow!(not_there(&why, accepted.id)))
+    }
+
+    fn around(
+        &self,
+        sought: Sought<'_>,
+        hand: &Hand<'_>,
+    ) -> anyhow::Result<Result<Around, NoTurn>> {
         match self.sessions.around(hand, sought) {
-            Err(error)
-                if !matches!(
-                    error.downcast_ref::<NoTurn>(),
-                    Some(NoTurn::DidNotChange { .. })
-                ) =>
-            {
-                Err(error)
-            }
-            _ => Ok(()),
+            Ok(around) => Ok(Ok(around)),
+            Err(error) => error.downcast::<NoTurn>().map(Err),
         }
     }
 
     pub fn at(
         &self,
         accepted: &Accepted<'_>,
-        placed: Option<&str>,
+        placed: Option<Placed<'_>>,
         hand: &Hand<'_>,
     ) -> anyhow::Result<Look> {
         let id = accepted.id;
         let names = names_of_the_draft(id);
-        let on = accepted
-            .on()
-            .with_context(|| format!("nothing says when {id} was accepted"))?;
-        let accepted_at = TimeZone::UTC.to_timestamp(on.at(0, 0, 0, 0))?;
-        let sought = Sought {
-            piece: placed.map_or(Which::CalledOneOf(&names), Which::At),
-            since: accepted_at.checked_sub(LOOKS_BACK)?,
-            changed_from: Some(accepted_at),
-        };
-        let around = match self.sessions.around(hand, sought) {
+        let sought = since_it_was_accepted(accepted, placed, &names)?;
+        let around = match self.around(sought, hand)? {
             Ok(around) => around,
-            Err(error) => {
-                return match error.downcast_ref::<NoTurn>() {
-                    Some(why) => Ok(Look::TooEarly(not_there(why, id))),
-                    None => Err(error),
-                };
-            }
+            Err(why) => return Ok(Look::TooEarly(not_there(&why, id))),
         };
         let with_it: Vec<&Facts> = around
             .sessions
@@ -234,6 +236,26 @@ impl Looking {
     }
 }
 
+fn since_it_was_accepted<'a>(
+    accepted: &Accepted<'_>,
+    placed: Option<Placed<'a>>,
+    names: &'a [String],
+) -> anyhow::Result<Sought<'a>> {
+    let on = accepted
+        .on()
+        .with_context(|| format!("nothing says when {} was accepted", accepted.id))?;
+    let accepted_at = TimeZone::UTC.to_timestamp(on.at(0, 0, 0, 0))?;
+    let commit = placed.and_then(|placed| placed.commit);
+    Ok(Sought {
+        piece: placed.map_or(Which::CalledOneOf(names), |placed| Which::At(placed.piece)),
+        since: accepted_at.checked_sub(LOOKS_BACK)?,
+        turned: commit.map_or(Turned::WhenAddedSince(accepted_at), |commit| Turned::In {
+            commit,
+            since: accepted_at,
+        }),
+    })
+}
+
 fn not_there(why: &NoTurn, id: &str) -> String {
     match why {
         NoTurn::NoSuchPiece { named, branch, .. } => format!(
@@ -242,6 +264,15 @@ fn not_there(why: &NoTurn, id: &str) -> String {
         NoTurn::DidNotChange { piece, branch, .. } => {
             format!("{piece} did not change on {branch} since it was accepted")
         }
+        NoTurn::WhichChange {
+            piece,
+            branch,
+            not_in: None,
+            landed,
+        } => format!(
+            "{piece} was on {branch} before this was accepted, so a change of it may be about something else. Say which one brought this: improve look {id} --piece {piece} --commit COMMIT. Since then it changed in {landed}"
+        ),
+        NoTurn::WhichChange { .. } => why.to_string(),
     }
 }
 

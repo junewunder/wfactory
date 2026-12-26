@@ -11,7 +11,7 @@ use mining::{AssignmentFiles, Cost, Past, Pattern};
 use serde_json::{Value, json};
 use wf::{Factory, Hand};
 
-use crate::answers::{Answer, Answers, FILE};
+use crate::answers::{Answer, Answers, FILE, Placed};
 use crate::cost_before::{CostBefore, LOOKS_BACK};
 use crate::covered::{GithubIssues, Here, offered_in};
 use crate::listed::{as_json, line};
@@ -23,6 +23,7 @@ use crate::words::times;
 
 pub const DRAFTS: &str = "improvement-drafts";
 const MIN_SESSIONS: usize = 5;
+const SHORTEST_COMMIT: usize = 7;
 const LOOKS_BACK_DAYS: i64 = LOOKS_BACK.as_hours() / 24;
 
 struct Asked {
@@ -112,7 +113,7 @@ fn command(assignment_files: &[&str]) -> Command {
             Command::new("list")
                 .about("Show each accepted piece as too early, worked, no clear effect or made things worse")
                 .after_help(format!(
-                    "The pattern is counted in the sessions that ran without the piece, from {LOOKS_BACK_DAYS} days before it was accepted, and in those that ran with it, as facts before-after does. A pattern found in review findings, failed checks, empty inputs or check runs is counted in units.\n\nA verdict is taken once, when {ENOUGH} sessions have run with the piece, and written to {FILE}. If no clear difference shows by then, or it cannot be told, more sessions are waited for, and after {CANNOT_TELL_STANDS_AT} \"no clear effect\" stands, with the reason. A pattern that had stopped before the piece was there gives \"no clear effect\" too. Later sessions count only when improve look asks again.\n\nWhat a piece costs is its words, and how often sessions were given them. The time a check takes to run is not in it."
+                    "The pattern is counted in the sessions that ran without the piece, from {LOOKS_BACK_DAYS} days before it was accepted, and in those that ran with it, as facts before-after does. A pattern found in review findings, failed checks, empty inputs or check runs is counted in units.\n\nA verdict is taken once, when {ENOUGH} sessions have run with the piece, and written to {FILE}. If no clear difference shows by then, or it cannot be told, more sessions are waited for, and after {CANNOT_TELL_STANDS_AT} \"no clear effect\" stands, with the reason. A pattern that had stopped before the piece was there gives \"no clear effect\" too. Later sessions count only when improve look asks again. For a piece that went into a file that was there before, no verdict is taken until improve look was told the commit that brought it.\n\nWhat a piece costs is its words, and how often sessions were given them. The time a check takes to run is not in it."
                 )),
         )
         .subcommand(
@@ -124,6 +125,14 @@ fn command(assignment_files: &[&str]) -> Command {
                         .long("piece")
                         .value_name("PATH")
                         .help("The file on the default branch the piece went to, as facts harness names it. Needed when the file is not named like the draft, and kept"),
+                )
+                .arg(
+                    Arg::new("commit")
+                        .long("commit")
+                        .value_name("COMMIT")
+                        .requires("piece")
+                        .value_parser(commit_id)
+                        .help("The commit on the default branch that brought the piece, which for a pull request is its merge commit. Needed when the file was there before, and kept"),
                 ),
         )
         .subcommand(
@@ -145,6 +154,13 @@ fn one_line_reason(text: &str) -> Result<String, String> {
         return Err(String::from("give the reason in one line of words"));
     }
     Ok(text.to_owned())
+}
+
+fn commit_id(text: &str) -> Result<String, String> {
+    let is_one = text.len() >= SHORTEST_COMMIT && text.bytes().all(|it| it.is_ascii_hexdigit());
+    is_one.then(|| text.to_ascii_lowercase()).ok_or_else(|| {
+        format!("give the commit by its id, at least {SHORTEST_COMMIT} digits of it")
+    })
 }
 
 fn run<R: InRepository>(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
@@ -220,7 +236,7 @@ fn accept(matches: &ArgMatches, asked: &Asked, hand: &Hand<'_>) -> anyhow::Resul
     answers.take(id, answer, &asked.root, &before)?;
     hand.show(
         &format!(
-            "The draft of the {} is in {}, and what it rests on in {}.\nNothing uses it yet: finish what it leaves open, move it to where it belongs, and commit it with {FILE}. Under the draft's name improve list finds it by itself.",
+            "The draft of the {} is in {}, and what it rests on in {}.\nNothing uses it yet: finish what it leaves open, move it to where it belongs, and commit it with {FILE}. Under the draft's name improve list finds it by itself. If it goes into a file that is there already, say so once it landed: improve look {id} --piece PATH --commit COMMIT",
             fix.remedy(),
             written.piece.display(),
             written.evidence.display()
@@ -352,20 +368,24 @@ fn look<K: Keeping>(
     let id = asked_id(matches)?;
     let mut answers = Answers::read(root)?;
     let accepted = answers.accepted_as(id)?;
-    let piece = matches.get_one::<String>("piece");
-    let as_before = accepted.placed().map(str::to_owned);
-    let placed = piece.or(as_before.as_ref());
+    let as_before = accepted.placed();
+    let commit = matches.get_one::<String>("commit").map(String::as_str);
+    let asked = matches.get_one::<String>("piece").map(|piece| Placed {
+        piece,
+        commit: commit.or_else(|| as_before.filter(|before| before.piece == piece)?.commit),
+    });
     let looking = Looking::of::<K>(hand, files)?;
-    if let Some(piece) = piece {
-        looking.is_there(piece, hand)?;
+    if let Some(asked) = asked {
+        looking.is_there(&accepted, asked, hand)?;
     }
-    let is_moved = piece.is_some() && piece != as_before.as_ref();
+    let is_moved = asked.is_some() && asked != as_before;
     let placing = Answer {
-        piece: piece.cloned(),
+        piece: asked.map(|asked| asked.piece.to_owned()),
+        commit: asked.and_then(|asked| Some(asked.commit?.to_owned())),
         ..answers.about_the_accepted(id, Event::Place, today)?
     };
     answers.may_take(id, &placing, &CostBefore::never_read())?;
-    let found = looking.at(&accepted, placed.map(String::as_str), hand)?;
+    let found = looking.at(&accepted, asked.or(as_before), hand)?;
     if is_moved {
         answers.take(id, placing, root, &CostBefore::never_read())?;
     }

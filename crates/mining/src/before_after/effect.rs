@@ -63,9 +63,10 @@ pub fn effect(
         .zip(values)
         .next()
         .context("one measure gives one comparison")?;
+    let (before, after_it) = (had_it(weighed.before), had_it(weighed.after));
     let effected = match weighed.verdict {
         Verdict::Worse => Effected::Worse,
-        _ if had_stopped(&before_it(around, &values)) => Effected::StoppedBefore,
+        _ if had_stopped_for_good(&before_it(around, &values), after_it) => Effected::StoppedBefore,
         Verdict::Better => Effected::Better,
         Verdict::NoClearDifference => Effected::NoClearDifference,
         Verdict::CannotTell(why) => Effected::CannotTell(why.in_words(after(around.change))),
@@ -73,8 +74,8 @@ pub fn effect(
     Ok(Effect {
         effected,
         counted_in,
-        before: had_it(weighed.before),
-        after: had_it(weighed.after),
+        before,
+        after: after_it,
     })
 }
 
@@ -99,6 +100,10 @@ fn before_it(around: &Around, values: &BTreeMap<String, Measured>) -> Vec<bool> 
     ran.into_iter().map(|(_, had_it)| had_it).collect()
 }
 
+fn had_stopped_for_good(before: &[bool], after: HadIt) -> bool {
+    after.sessions == 0 && had_stopped(before)
+}
+
 fn had_stopped(in_order: &[bool]) -> bool {
     let Some(last) = in_order.iter().rposition(|had_it| *had_it) else {
         return false;
@@ -113,7 +118,7 @@ fn had_stopped(in_order: &[bool]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::had_stopped;
+    use super::{HadIt, had_stopped, had_stopped_for_good};
 
     #[test]
     fn a_pattern_had_stopped_when_so_long_a_clean_run_is_unlikely_at_its_rate() {
@@ -128,6 +133,18 @@ mod tests {
             ("", false),
         ] {
             assert_eq!(had_stopped(&ran(written)), stopped, "{written}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_that_paused_and_came_back_with_the_piece_had_not_stopped() {
+        let paused = [[true; 12], [false; 12]].concat();
+        for (sessions, stopped) in [(0, true), (12, false)] {
+            let after = HadIt {
+                sessions,
+                judged: 20,
+            };
+            assert_eq!(had_stopped_for_good(&paused, after), stopped, "{sessions}");
         }
     }
 }
