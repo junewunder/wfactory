@@ -9,6 +9,7 @@ use crate::intake::tests::{from_raw, raw_answer};
 pub fn all_called_for() -> Vec<CalledFor> {
     GUIDES
         .iter()
+        .filter(|guide| !guide.called_for_by("words").is_empty())
         .map(|guide| CalledFor {
             name: guide.name.clone(),
             cue: guide.cue.clone(),

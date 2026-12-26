@@ -72,10 +72,24 @@ pub struct Offer {
     pub text: String,
 }
 
-const FILES: &[(&str, &str)] = &[(
-    "guides/machine-first.md",
-    include_str!("../../../guides/machine-first.md"),
-)];
+const FILES: &[(&str, &str)] = &[
+    (
+        "guides/machine-first.md",
+        include_str!("../../../guides/machine-first.md"),
+    ),
+    (
+        "guides/factory-in-a-test.md",
+        include_str!("../../../guides/factory-in-a-test.md"),
+    ),
+    (
+        "guides/log-schema.md",
+        include_str!("../../../guides/log-schema.md"),
+    ),
+    (
+        "guides/unit-program.md",
+        include_str!("../../../guides/unit-program.md"),
+    ),
+];
 
 static GUIDES: LazyLock<Vec<Guide>> = LazyLock::new(|| {
     FILES

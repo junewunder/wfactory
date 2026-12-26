@@ -259,8 +259,12 @@ fn this_repos_guides_are_listed_and_checked() {
         answers(command)
     };
     let listed = asked(&["list"]);
-    assert_eq!(listed["guides"][0]["file"], "guides/machine-first.md");
-    assert_eq!(listed["guides"][0]["guide"]["cue"], CUE);
+    let listed = listed["guides"].as_array().unwrap();
+    let machine_first = listed
+        .iter()
+        .find(|guide| guide["file"] == "guides/machine-first.md")
+        .unwrap();
+    assert_eq!(machine_first["guide"]["cue"], CUE);
     let checked = asked(&["check", "--instructions"]);
-    assert_eq!(checked["guides"], 1, "{checked}");
+    assert_eq!(checked["guides"], listed.len(), "{checked}");
 }

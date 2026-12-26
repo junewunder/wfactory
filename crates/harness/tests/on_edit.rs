@@ -311,3 +311,65 @@ fn an_arm_that_places_the_held_out_guide_gives_it_too_and_minimal_gives_none() {
     }
     assert_eq!(minimal.deliveries(), Vec::<Value>::new());
 }
+
+struct About {
+    guide: &'static str,
+    given_for: &'static [&'static str],
+    not_for: &'static [&'static str],
+}
+
+const EACH_GUIDE: &[About] = &[
+    About {
+        guide: "factory-in-a-test",
+        given_for: &["crates/wf/tests/end_to_end.rs", "examples/toy/tests/up.rs"],
+        not_for: &[
+            "crates/harness/src/rules/tests.rs",
+            "crates/test-services/src/lib.rs",
+            "examples/toy/src/main.rs",
+        ],
+    },
+    About {
+        guide: "log-schema",
+        given_for: &["crates/logdb/src/schema.rs"],
+        not_for: &["crates/logdb/src/read.rs", "crates/store/src/schema.rs"],
+    },
+    About {
+        guide: "machine-first",
+        given_for: &["crates/machines/src/lib.rs"],
+        not_for: &["crates/tracker/src/lib.rs"],
+    },
+    About {
+        guide: "unit-program",
+        given_for: &[
+            "crates/harness/src/issue_work.rs",
+            "crates/harness/src/issue_work/rounds.rs",
+            "crates/lane/src/observe.rs",
+        ],
+        not_for: &["crates/harness/src/rules.rs", "crates/lane/src/clock.rs"],
+    },
+];
+
+#[test]
+fn each_guide_of_this_repo_is_given_for_a_path_it_is_about_and_none_for_a_neighbor() {
+    let guides = guides::in_checkout(&root()).unwrap().guides;
+    let there: Vec<&str> = guides.iter().map(|guide| guide.name.as_str()).collect();
+    let tried: Vec<&str> = EACH_GUIDE.iter().map(|about| about.guide).collect();
+    assert_eq!(
+        there, tried,
+        "Give each guide of the repo its place in EACH_GUIDE, by name: files it is about, and files beside them that it is not"
+    );
+    let worked = Worked::under(None);
+    let edits = |session: &str, path: &str| {
+        let file = root().join(path);
+        assert!(file.is_file(), "{path} is gone: name a file that is there");
+        worked.hears(None, session, "Edit", &file)
+    };
+    for (guide, about) in guides.iter().zip(EACH_GUIDE) {
+        for path in about.given_for {
+            assert_eq!(context(&edits(path, path)), guide.body, "{path}");
+        }
+        for path in about.not_for {
+            assert_eq!(edits("beside", path), "", "{path}");
+        }
+    }
+}

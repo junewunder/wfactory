@@ -186,7 +186,8 @@ fn a_guide_up_front_is_in_every_prompt_and_takes_no_step() {
         );
         assert!(!prompt.contains(FILE), "{prompt}");
     }
-    assert!(up_front.given.iter().all(|given| given["guides"] == NAME));
+    let every = guide::tests::names().collect::<Vec<_>>().join(",");
+    assert!(up_front.given.iter().all(|given| given["guides"] == every));
     assert_eq!(
         up_front.steps, never.steps,
         "a guide up front takes no step"
