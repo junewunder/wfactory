@@ -156,6 +156,7 @@ mod settle;
 mod settle_command;
 mod shown_output;
 mod sign_in;
+mod since_its_pass;
 mod since_pass;
 mod slow_manager;
 mod stack_check;
@@ -491,6 +492,7 @@ pub use crate::settle_command::{
     settle_command,
 };
 pub use crate::sign_in::{GITHUB_HOST, HeldSignIn, SIGN_IN_ENV, WorkerSignIn};
+pub use crate::since_its_pass::{PassedOn, SinceItsPass};
 pub use crate::since_pass::{SincePass, StackGateRun, judged_stack_gates};
 pub use crate::slow_manager::{CLEARS_FAILED_UNITS, says_slow_manager, slow_manager};
 pub use crate::stack_check::{

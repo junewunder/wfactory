@@ -134,7 +134,7 @@ impl Server<'_> {
         }
     }
 
-    pub(crate) fn failed_before_words<'f>(
+    pub(crate) fn earlier_verdicts_words<'f>(
         &mut self,
         scope: &OwnerScope,
         repo: &Repo,
@@ -144,8 +144,16 @@ impl Server<'_> {
         let directory = tree.in_place_of.as_ref().map(|_| tree.tree.as_path());
         ended
             .into_iter()
-            .filter_map(|finished| scope.failed_before(&mut self.store, repo, finished))
-            .map(|before| format!("\n\n{}", before.in_words(directory)))
+            .flat_map(|finished| {
+                let since = scope.since_its_pass(&mut self.store, repo, finished);
+                let before = scope.failed_before(&mut self.store, repo, finished);
+                [
+                    since.map(|since| since.in_words()),
+                    before.map(|before| before.in_words(directory)),
+                ]
+            })
+            .flatten()
+            .map(|words| format!("\n\n{words}"))
             .collect()
     }
 }
