@@ -90,7 +90,8 @@ impl StackLander {
                 return Ok(self.they_fail_only_sometimes(stack, names));
             }
             Gated::Stopped { why } => return Ok(Split::NoVerdict { why }),
-            Gated::NoVerdict { .. } | Gated::DiskFull { .. } => return Ok(Split::Halve),
+            Gated::DiskFull { .. } => return Ok(Split::CheckWholeAgain),
+            Gated::NoVerdict { .. } => return Ok(Split::Halve),
         }
         Ok(match self.branch_passes_tests(&stack.base, names, gate)? {
             Base::Passes => Split::Sort(Some(FailedTests {
@@ -133,7 +134,7 @@ impl StackLander {
             .failed
             .get(&key)
             .is_some_and(|known| known.times < FAILURES_BELIEVED_ALONE);
-        if tests.is_empty() || !failed_once {
+        if tests.is_empty() || !failed_once || self.any_left_before_the_next_check(stack) {
             return Ok(None);
         }
         let again = self.tests_gated(stack, tests, gate)?;

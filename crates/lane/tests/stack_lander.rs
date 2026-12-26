@@ -1895,6 +1895,147 @@ fn one_that_fails_the_quick_check_alone_goes_back_before_any_full_check_and_is_s
     }
 }
 
+impl Stacks {
+    fn sends_back(&self, number: u64) {
+        let head = self.gh.head_of(number);
+        self.gh.has_status(&head, STACK_LANDER_STATUS, "failure");
+    }
+
+    fn quick_round_while(
+        &self,
+        happens_at: impl Fn(&ToGate<'_>) -> bool,
+        happens: impl Fn(&Stacks),
+    ) -> (StackRound, Vec<(StackGate, Vec<u64>)>, support::Capture) {
+        let mut checked = Vec::new();
+        let mut lander = self.quick_lander();
+        let (round, capture) = captured(|| {
+            lander
+                .round(&mut |asked: &ToGate<'_>| {
+                    checked.push((asked.check, asked.pull_requests.to_vec()));
+                    let gated = self.gate(asked);
+                    if happens_at(asked) {
+                        happens(self);
+                    }
+                    Ok::<_, lane::Error>(gated)
+                })
+                .unwrap()
+        });
+        (round, checked, capture)
+    }
+
+    fn refuses_to_list(&self) {
+        self.gh.hook_before("pr-list", "exit 1");
+    }
+}
+
+fn both_in_the_quick_check(asked: &ToGate<'_>) -> bool {
+    asked.check == StackGate::Quick && asked.pull_requests == [1, 2]
+}
+
+#[test]
+fn one_that_left_during_the_quick_check_is_not_in_the_full_check_and_the_other_lands() {
+    type Leaves = fn(&Stacks);
+    let leaves: [(&str, Leaves); 3] = [
+        ("sent back", |stacks| stacks.sends_back(1)),
+        ("closed", |stacks| {
+            stacks.gh.run(&["pr", "close", "1"]);
+        }),
+        ("another head", |stacks| {
+            let branch = "wf/part-1.txt";
+            let new = stacks.pushes(branch, &format!("origin/{branch}"), "more.txt", "text");
+            stacks.gh.has_status(&new, GATE, "success");
+        }),
+    ];
+    for (why, leaves) in leaves {
+        let stacks = Stacks::new();
+        stacks.finishes_parts(2, None);
+        support::git(&stacks.writer, &["fetch", "-q", "origin"]);
+        let (round, checked, capture) = stacks.quick_round_while(both_in_the_quick_check, leaves);
+        assert_eq!(
+            checked,
+            [
+                (StackGate::Quick, vec![1, 2]),
+                (StackGate::Quick, vec![2]),
+                (StackGate::Full, vec![2]),
+            ],
+            "{why}"
+        );
+        assert_eq!(landings(&round), [[2]], "{why}: {round:?}");
+        assert!(stacks.landed_as(1).is_empty(), "{why}");
+        assert_eq!(stacks.failures_posted(), 0, "{why}");
+        let left = capture.named("stack_lander.left_during_the_round");
+        assert_eq!(left.len(), 1, "{why}: {left:?}");
+        assert_eq!(left[0]["pull_request"], "1");
+        assert!(left[0]["why"].contains(why), "{why}: {left:?}");
+    }
+}
+
+#[test]
+fn one_sent_back_during_a_check_that_fails_is_neither_sorted_nor_checked_again() {
+    let stacks = Stacks::new();
+    stacks.finishes_as_number(1, DOES_NOT_COMPILE, 4);
+    let first = |asked: &ToGate<'_>| asked.pull_requests == [1, 2, 3, 4];
+    let (round, checked, _) = stacks.quick_round_while(first, |stacks| stacks.sends_back(1));
+    assert_eq!(
+        checked,
+        [
+            (StackGate::Quick, vec![1, 2, 3, 4]),
+            (StackGate::Quick, vec![2, 3, 4]),
+            (StackGate::Full, vec![2, 3, 4]),
+        ]
+    );
+    assert_eq!(landings(&round), [[2, 3, 4]], "{round:?}");
+    assert!(round.sent_back.is_empty(), "{round:?}");
+    assert!(stacks.comments().is_empty());
+}
+
+#[test]
+fn one_alone_sent_back_while_it_fails_is_not_checked_again_nor_told_twice() {
+    let stacks = Stacks::new();
+    stacks.finishes(BAD);
+    let full = |asked: &ToGate<'_>| asked.check == StackGate::Full;
+    let (round, checked, _) = stacks.quick_round_while(full, |stacks| stacks.sends_back(1));
+    assert_eq!(
+        checked,
+        [(StackGate::Quick, vec![1]), (StackGate::Full, vec![1])]
+    );
+    assert!(round.did_nothing(), "{round:?}");
+    assert!(stacks.comments().is_empty());
+}
+
+#[test]
+fn a_list_github_does_not_give_before_the_full_check_leaves_the_stack_as_it_was() {
+    let stacks = Stacks::new();
+    stacks.finishes_parts(2, None);
+    let (checked, capture) = captured(|| {
+        let mut checked = Vec::new();
+        let stopped = stacks
+            .quick_lander()
+            .round(&mut |asked: &ToGate<'_>| {
+                checked.push((asked.check, asked.pull_requests.to_vec()));
+                if asked.check == StackGate::Full {
+                    return Ok(Gated::Stopped {
+                        why: String::from("told to stop"),
+                    });
+                }
+                stacks.sends_back(1);
+                stacks.refuses_to_list();
+                Ok::<_, lane::Error>(stacks.gate(asked))
+            })
+            .unwrap();
+        assert_eq!(stopped.no_verdict.as_deref(), Some("told to stop"));
+        checked
+    });
+    assert_eq!(
+        checked,
+        [
+            (StackGate::Quick, vec![1, 2]),
+            (StackGate::Full, vec![1, 2])
+        ]
+    );
+    assert_eq!(capture.named("stack_lander.list_not_read_again").len(), 1);
+}
+
 fn holds_one_and_four(tree: &Path) -> bool {
     tree.join("one.txt").exists() && tree.join("four.txt").exists()
 }
@@ -3880,6 +4021,116 @@ fn a_gate_that_fills_the_disk_every_time_is_given_up_without_blame() {
     assert!(round.sent_back.is_empty());
     assert_eq!(stacks.gates(), 4);
     assert_eq!(stacks.failures_posted(), 0);
+}
+
+impl Stacks {
+    fn round_with_a_full_disk_while_one_is_sent_back(
+        &self,
+        lander: &mut StackLander,
+        full_at: impl Fn(&ToGate<'_>) -> bool,
+        sent_back: u64,
+    ) -> (StackRound, Vec<(StackGate, Vec<u64>)>) {
+        let mut checked = Vec::new();
+        let round = lander
+            .round(&mut |asked: &ToGate<'_>| {
+                checked.push((asked.check, asked.pull_requests.to_vec()));
+                Ok::<_, lane::Error>(if full_at(asked) {
+                    self.sends_back(sent_back);
+                    Gated::DiskFull {
+                        why: String::from("the disk was full"),
+                    }
+                } else {
+                    self.gate(asked)
+                })
+            })
+            .unwrap();
+        assert_eq!(round.no_verdict, None);
+        assert!(round.without_a_verdict.is_empty(), "{round:?}");
+        assert!(round.sent_back.is_empty(), "{round:?}");
+        assert!(self.comments().is_empty());
+        (round, checked)
+    }
+}
+
+#[test]
+fn one_sent_back_while_the_disk_fills_is_not_in_the_check_that_runs_again() {
+    for full_at in [StackGate::Quick, StackGate::Full] {
+        let stacks = Stacks::new();
+        stacks.finishes_parts(2, None);
+        let (round, checked) = stacks.round_with_a_full_disk_while_one_is_sent_back(
+            &mut stacks.quick_lander(),
+            |asked| asked.check == full_at && asked.pull_requests == [1, 2],
+            1,
+        );
+        let both = match full_at {
+            StackGate::Full => vec![StackGate::Quick, StackGate::Full],
+            _ => vec![StackGate::Quick],
+        };
+        let mut expected: Vec<_> = both.into_iter().map(|by| (by, vec![1, 2])).collect();
+        expected.extend([(StackGate::Quick, vec![2]), (StackGate::Full, vec![2])]);
+        assert_eq!(checked, expected);
+        assert_eq!(landings(&round), [[2]], "{round:?}");
+    }
+}
+
+#[test]
+fn one_alone_sent_back_while_the_disk_fills_is_not_checked_again() {
+    let stacks = Stacks::new();
+    stacks.finishes_parts(1, None);
+    let (round, checked) =
+        stacks.round_with_a_full_disk_while_one_is_sent_back(&mut stacks.lander(), |_| true, 1);
+    assert_eq!(checked, [(StackGate::Full, vec![1])]);
+    assert!(round.did_nothing(), "{round:?}");
+}
+
+#[test]
+fn one_sent_back_while_the_disk_fills_in_the_sort_leaves_the_rest_of_its_half_together() {
+    let stacks = Stacks::new();
+    stacks.finishes_parts(6, None);
+    stacks
+        .fails_quickly
+        .set(|tree| (1..=6).all(|number| tree.join(format!("part-{number}.txt")).exists()));
+    let (round, checked) = stacks.round_with_a_full_disk_while_one_is_sent_back(
+        &mut stacks.quick_lander(),
+        |asked| asked.pull_requests == [1, 2, 3],
+        1,
+    );
+    let on: Vec<Vec<u64>> = checked.into_iter().map(|(_, on)| on).collect();
+    let all: Vec<u64> = (1..=6).collect();
+    assert_eq!(
+        on,
+        [
+            all,
+            vec![],
+            vec![1, 2, 3],
+            vec![2, 3],
+            vec![2, 3, 4, 5, 6],
+            vec![2, 3, 4, 5, 6]
+        ]
+    );
+    assert_eq!(landings(&round), [[2, 3, 4, 5, 6]], "{round:?}");
+}
+
+#[test]
+fn one_sent_back_while_the_disk_fills_in_the_named_tests_leaves_the_rest_whole() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.finishes_parts(4, Some(1));
+    let (round, checked) = stacks.round_with_a_full_disk_while_one_is_sent_back(
+        &mut stacks.lander_that_sorts_by_tests(),
+        |asked| asked.check == StackGate::NamedTests,
+        1,
+    );
+    assert_eq!(
+        checked,
+        [
+            (StackGate::Quick, vec![1, 2, 3, 4]),
+            (StackGate::Full, vec![1, 2, 3, 4]),
+            (StackGate::NamedTests, vec![1, 2, 3, 4]),
+            (StackGate::Quick, vec![2, 3, 4]),
+            (StackGate::Full, vec![2, 3, 4]),
+        ]
+    );
+    assert_eq!(landings(&round), [[2, 3, 4]], "{round:?}");
 }
 
 impl Stacks {
