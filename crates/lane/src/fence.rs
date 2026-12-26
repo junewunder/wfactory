@@ -1215,6 +1215,7 @@ impl Site<'_> {
                 return Ok(Hold::Held);
             }
             if let Err(why) = self.holds(&key, &fence)? {
+                self.forget_its_remarks_unless_taken_over(&key, &fence)?;
                 return Ok(Hold::Lost {
                     by: EndedBy::ClaimedElsewhere,
                     why,
@@ -1292,9 +1293,7 @@ impl Site<'_> {
             return Ok(false);
         };
         if self.holds(key, fence)?.is_err() {
-            if self.taken_over(key, fence)?.is_none() {
-                self.forget_its_remarks(fence);
-            }
+            self.forget_its_remarks_unless_taken_over(key, fence)?;
             return Ok(false);
         }
         if !matches!(self.pull_state(recorded.number)?, PullState::Open { .. }) {
@@ -1307,6 +1306,17 @@ impl Site<'_> {
         self.gh.run(&self.repo.root, &args)?;
         self.forget_its_remarks(fence);
         Ok(true)
+    }
+
+    pub(crate) fn forget_its_remarks_unless_taken_over(
+        &self,
+        key: &str,
+        fence: &Fence,
+    ) -> Result<(), Error> {
+        if self.taken_over(key, fence)?.is_none() {
+            self.forget_its_remarks(fence);
+        }
+        Ok(())
     }
 
     fn forget_its_remarks(&self, fence: &Fence) {

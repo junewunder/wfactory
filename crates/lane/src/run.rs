@@ -200,14 +200,18 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
                 Some(used_up) => Err(used_up.stop()),
                 None => ended,
             };
-            match (cx.handed_back.take(), cx.suspended.take(), ended) {
+            let ended = match (cx.handed_back.take(), cx.suspended.take(), ended) {
                 (Some(back), _, _) => Err(back.stop()),
                 (None, Some(on), _) => Err(Stop::Suspended { on }),
                 (None, None, Err(Stop::Suspended { on })) => {
                     Err(Stop::Broken(Error::SuspendedWithoutWaiting { on }))
                 }
                 (None, None, ended) => ended,
+            };
+            if matches!(ended, Err(Stop::FenceLost { .. })) {
+                forget_remarks_of_a_lost_fence(setup, unit.id);
             }
+            ended
         }
         Ok(Hold::Lost { by, why }) => Err(Stop::FenceLost {
             why,
@@ -528,6 +532,28 @@ pub(crate) fn fence_site<'a>(
 fn hold_fence(setup: &mut Setup<'_>, claim: &Claim) -> Result<Hold, Error> {
     let now = setup.clock.now();
     fence_site(&setup.settings, &setup.repo, now).hold(setup.store, claim)
+}
+
+fn forget_remarks_of_a_lost_fence(setup: &Setup<'_>, unit: UnitId) {
+    let forgot = setup
+        .store
+        .sql()
+        .map_err(tracker::Error::from)
+        .and_then(|conn| tracker::fence_of(conn, unit))
+        .map_err(Error::from)
+        .and_then(|fence| match fence {
+            Some(fence) => fence_site(&setup.settings, &setup.repo, setup.clock.now())
+                .forget_its_remarks_unless_taken_over(&crate::fence::fence_key(&fence), &fence),
+            None => Ok(()),
+        });
+    if let Err(error) = forgot {
+        tracing::warn!(
+            name: "pull_request.remarks_heard_refs_left",
+            unit = unit.0,
+            error = %error,
+            "pull_request.remarks_heard_refs_left"
+        );
+    }
 }
 
 pub(crate) fn close_fence_pull_request(setup: &Setup<'_>, unit: UnitId, attempt: u32, how: &str) {
