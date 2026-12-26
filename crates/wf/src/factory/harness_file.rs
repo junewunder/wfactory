@@ -297,6 +297,14 @@ mod tests {
         }
     }
 
+    fn by_eye(name: &str) -> lane::CheckByEye {
+        let look = lane::WhatToLookAt {
+            do_this: String::from("Open the page."),
+            should_see: String::from("The title is centred."),
+        };
+        lane::CheckByEye::new(name, look, ["pages/**"]).unwrap()
+    }
+
     fn refused(factory: Factory) -> String {
         factory.rehearsed().err().unwrap_or_default()
     }
@@ -326,6 +334,22 @@ mod tests {
         assert!(twice_in_rust.checked().is_err());
         let no_crate = loaded().install().unwrap_err().to_string();
         assert!(no_crate.contains("add .built_from("), "{no_crate}");
+    }
+
+    #[test]
+    fn a_check_by_eye_with_the_name_of_a_check_of_the_file_is_refused_with_both_places() {
+        let top = holding(ONE_CHECK);
+        let loaded = || Factory::new("x").with_the_file_of(top.path());
+        assert_eq!(refused(loaded().check_by_eye(by_eye("look"))), "");
+        let line = line!() + 1;
+        let clashes = || loaded().check_by_eye(by_eye("lint"));
+        let both = format!("at wf.toml:3 and {}:{line}: rename one", file!());
+        let twice = refused(clashes());
+        assert!(twice.contains(&both), "{twice}");
+        let without_the_file = clashes().checked().unwrap();
+        assert!(check_names(&without_the_file).is_empty());
+        let why = without_the_file.refused_file().unwrap_err();
+        assert!(why.contains(&both), "{why}");
     }
 
     #[test]

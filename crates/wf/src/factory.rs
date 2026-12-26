@@ -916,7 +916,10 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    #[track_caller]
     pub fn check_by_eye(mut self, check: lane::CheckByEye) -> Factory {
+        let named_at = (check.name().to_owned(), std::panic::Location::caller());
+        self.checks_named_in_rust.push(named_at);
         self.checks_by_eye.push(check);
         self
     }
@@ -953,9 +956,17 @@ A declaration that cannot be used is named as the server starts, and the other t
                     "the check by eye {name:?} is named as the owner's check {each:?} is on one package, {each}:PACKAGE: rename one"
                 ));
             }
-            if name == lane::ALL_NEEDED || is_a_commands || is_another {
+            let places = || self.places_that_name_the_check(name).join(" and ");
+            if name == lane::ALL_NEEDED {
                 return Err(format!(
-                    "the check by eye {name:?} has a name that is taken, by another check or as the word for all of them: rename it where it is given to check_by_eye"
+                    "the check by eye {name:?}, at {}, has the word for all of the checks as its name: rename it",
+                    places()
+                ));
+            }
+            if is_a_commands || is_another {
+                return Err(format!(
+                    "the check by eye {name:?} has the name of another check, at {}: rename one",
+                    places()
                 ));
             }
         }
@@ -1609,9 +1620,10 @@ mod tests {
         let one = Factory::new("f").check_by_eye(by_eye("look"));
         assert_eq!(one.refused_checks_by_eye(), Ok(()));
         let as_the_word = Factory::new("f").check_by_eye(by_eye(lane::ALL_NEEDED));
-        for taken in [one.check_by_eye(by_eye("look")), as_the_word] {
+        for (taken, places) in [(one.check_by_eye(by_eye("look")), 2), (as_the_word, 1)] {
             let why = taken.refused_checks_by_eye().err().unwrap_or_default();
-            assert!(why.contains("rename it"), "{why}");
+            assert!(why.contains(": rename "), "{why}");
+            assert_eq!(why.matches("factory.rs:").count(), places, "{why}");
         }
     }
 

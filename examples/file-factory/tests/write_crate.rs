@@ -307,7 +307,36 @@ fn a_harness_or_a_change_that_is_not_committed_is_left_and_nothing_is_written() 
     let never_committed = World::holding(&[("wf.toml", FILE)]);
     never_committed.put(".mcp.json", STARTS_PLAIN_WF);
     let told = never_committed.refuses_and_writes_nothing("sample");
-    assert!(told.contains("changes that are not committed"), "{told}");
+    assert!(told.contains("was never committed"), "{told}");
+    never_committed.put(".git/info/exclude", ".mcp.json\n");
+    let told = never_committed.refuses_and_writes_nothing("sample");
+    assert!(told.contains("was never committed"), "{told}");
+    assert!(told.contains("git add --force"), "{told}");
+
+    let ignored = World::holding(&[("wf.toml", FILE), (".gitignore", ".wf/\n.mcp.json\n")]);
+    ignored.put(".mcp.json", STARTS_PLAIN_WF);
+    let told = ignored.refuses_and_writes_nothing("sample");
+    assert!(told.contains("was never committed"), "{told}");
+}
+
+#[test]
+fn a_change_git_is_told_to_overlook_is_left_and_nothing_is_written() {
+    for mark in ["skip-worktree", "assume-unchanged"] {
+        let world = World::ready();
+        let (set, clear) = (format!("--{mark}"), format!("--no-{mark}"));
+        world.git(&["update-index", &set, ".mcp.json"]);
+        world.put(
+            ".mcp.json",
+            r#"{"mcpServers": {"wf": {"command": "/opt/bin/wf", "args": ["mcp"]}}}"#,
+        );
+        let told = world.refuses_and_writes_nothing("sample");
+        assert!(told.contains(&clear), "{told}");
+        world.git(&["update-index", &clear, ".mcp.json"]);
+        let told = world.refuses_and_writes_nothing("sample");
+        assert!(told.contains("changes that are not committed"), "{told}");
+        world.git(&["commit", "-qam", "second"]);
+        world.writes_the_crate();
+    }
 }
 
 #[test]

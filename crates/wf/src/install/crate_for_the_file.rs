@@ -90,7 +90,26 @@ fn refuse_what_is_not_committed(top: &Path) -> anyhow::Result<()> {
             rewritten.display()
         );
     };
-    let changed = Git::limited_to(GIT_LIMIT).bytes(
+    let in_git = in_git.to_string_lossy();
+    let git = Git::limited_to(GIT_LIMIT);
+    let listed = git.bytes(
+        top,
+        &["--literal-pathspecs", "ls-files", "-v", "--", &in_git],
+        None,
+    )?;
+    if listed.is_empty() && rewritten.symlink_metadata().is_ok() {
+        bail!(
+            "{} was never committed, so git could not give it back, and write-crate would write over the file: commit it, with git add --force if git ignores it, or move it away, then run it again",
+            rewritten.display()
+        );
+    }
+    if let Some(mark) = mark_that_hides_changes(&listed) {
+        bail!(
+            "git is told to overlook changes to {}, and write-crate would write over the file: run git update-index --no-{mark} on it, commit what git status then shows of it or take that back, then run it again",
+            rewritten.display()
+        );
+    }
+    let changed = git.bytes(
         top,
         &[
             "--literal-pathspecs",
@@ -98,7 +117,7 @@ fn refuse_what_is_not_committed(top: &Path) -> anyhow::Result<()> {
             "--porcelain",
             "--untracked-files=all",
             "--",
-            &in_git.to_string_lossy(),
+            &in_git,
         ],
         None,
     )?;
@@ -109,6 +128,14 @@ fn refuse_what_is_not_committed(top: &Path) -> anyhow::Result<()> {
         "{} has changes that are not committed, and write-crate would write over the file: commit them or take them back, then run it again",
         rewritten.display()
     )
+}
+
+fn mark_that_hides_changes(listed: &[u8]) -> Option<&'static str> {
+    match listed.first()? {
+        b'S' | b's' => Some("skip-worktree"),
+        tag if tag.is_ascii_lowercase() => Some("assume-unchanged"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Serialize)]
