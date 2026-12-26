@@ -1,6 +1,7 @@
 mod apps;
 mod beside;
 mod carried;
+pub mod document;
 mod files;
 mod forbidding;
 mod front;

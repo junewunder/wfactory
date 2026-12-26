@@ -4,12 +4,21 @@ use std::path::{Component, Path, PathBuf};
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use crate::checkout::FOLDER;
-use crate::guide::BODY_MAX_WORDS;
+pub const EXTENSION: &str = "md";
+pub const FOLDER: &str = "guides";
+pub const BODY_MAX_WORDS: usize = 200;
 
 const FIRST_PARAGRAPH_MAX_WORDS: usize = 60;
 const THE_HEADINGS: &str = "Its headings:";
 const FRONT_MATTER_FENCES: [&str; 2] = ["---", "+++"];
+
+pub fn is_a_guides_file(file: &Path) -> bool {
+    file.extension().is_some_and(|found| found == EXTENSION)
+        && file
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|folder| folder == FOLDER)
+}
 
 pub fn without_its_anchor(from: &str) -> &str {
     from.split_once('#').map_or(from, |(document, _)| document)

@@ -9,8 +9,7 @@ use wf::first_look::WorkTree;
 
 use crate::guide::{Guide, Keeper, Read};
 
-pub const FOLDER: &str = "guides";
-const EXTENSION: &str = "md";
+pub use crate::document::{EXTENSION, FOLDER, is_a_guides_file};
 
 #[derive(Debug)]
 pub struct InCheckout {
@@ -150,14 +149,6 @@ fn whole_ones_in(top: &Path, folder: &Path) -> Vec<Guide> {
         .iter()
         .flat_map(|file| read(top, file, Keeper::Repo, |_| Ok(())).guides)
         .collect()
-}
-
-pub fn is_a_guides_file(file: &Path) -> bool {
-    file.extension().is_some_and(|found| found == EXTENSION)
-        && file
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|folder| folder == FOLDER)
 }
 
 pub fn has_a_file_of(files: &[PathBuf], name: &str) -> bool {

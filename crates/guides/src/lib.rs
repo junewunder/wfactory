@@ -9,7 +9,6 @@ mod correction;
 mod covering;
 mod cues;
 mod default_branch;
-mod document;
 mod examples;
 mod given;
 mod guide;
@@ -29,6 +28,7 @@ mod tested;
 mod tried;
 mod used;
 
+use instructions::document;
 use wf::Factory;
 use wf::hook::Handler;
 

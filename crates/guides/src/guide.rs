@@ -11,7 +11,7 @@ use crate::document::Named;
 use crate::examples::{Block, blocks_in, without_marks};
 use crate::quotes::{self, Quote};
 
-pub const BODY_MAX_WORDS: usize = 200;
+pub use crate::document::BODY_MAX_WORDS;
 pub const INSTRUCTIONS: &str = "Instructions kept beside the code they are about.";
 pub const PERSONS_OWN: &str =
     "A preference of the person who opened this session, from a guide of their own:\n\n";

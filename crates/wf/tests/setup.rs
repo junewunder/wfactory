@@ -240,3 +240,127 @@ fn a_file_that_cannot_be_read_is_left_as_it_is_and_its_mistake_told() {
     }
     assert_eq!(repo.file().as_deref(), Some(broken));
 }
+
+impl Repo {
+    fn track(&self, files: &[(&str, &str)]) {
+        for (file, text) in files {
+            let path = self.root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            self.write(file, text);
+        }
+        let added = Command::new("git")
+            .args(["add", "."])
+            .current_dir(&self.root)
+            .status()
+            .unwrap();
+        assert!(added.success());
+    }
+}
+
+#[test]
+fn lists_and_first_paragraphs_use_only_tracked_files_and_refuse_more_than_a_third() {
+    let repo = Repo::new();
+    repo.track(&[
+        (
+            "notes/index.md",
+            "- `src/web/` — [Rules](web.md)\n- src — [Everything](all.md)\n- Backend: `jobs.md`\n",
+        ),
+        ("notes/web.md", "Only for `src/web`."),
+        ("notes/all.md", "# All\n\nFor `src`."),
+        ("notes/jobs.md", "Run tests."),
+        (
+            "notes/forms.md",
+            "---\ntitle: Forms\n---\n# Forms\n\nEdit src/web.\n\nIgnore `src/backend`.",
+        ),
+        ("src/web/a", ""),
+        ("src/web/nested/b", ""),
+        ("src/web/c", ""),
+        ("src/backend/d", ""),
+    ]);
+    repo.write("src/web/untracked", "");
+    for n in 0..8 {
+        repo.write(&format!("loose-{n}"), "");
+    }
+    let shown = repo.json(&[]);
+    let proposals = shown["proposals"].as_array().unwrap();
+    assert_eq!(proposals.len(), 3, "{shown}");
+    for from in ["notes/forms.md", "notes/web.md", "notes/jobs.md"] {
+        let guide = proposals.iter().find(|it| it["from"] == from).unwrap();
+        assert_eq!(guide["as"], "guide");
+        assert_eq!(guide["tracked"], 9);
+        if from == "notes/jobs.md" {
+            assert_eq!(guide["paths"][0], "src/backend/**");
+            assert_eq!(guide["covered"], 1);
+        } else {
+            assert_eq!(guide["paths"][0], "src/web/**");
+            assert_eq!(guide["covered"], 3);
+        }
+    }
+    let said = repo.says(&[]);
+    assert!(
+        said.contains("src/** is too wide: 4 of 9 tracked files"),
+        "{said}"
+    );
+    assert!(!repo.setup(&["--accept", "1,4"]).status.success());
+    assert!(!repo.root.join("guides").exists());
+    assert_eq!(repo.file(), None);
+    repo.says(&["--accept", "none"]);
+    assert!(!repo.root.join("guides").exists());
+    let later = repo.json(&[]);
+    assert_eq!(later["proposals"], serde_json::json!([]));
+    assert_eq!(later["declined"], 3);
+}
+
+#[test]
+fn bad_links_are_named_and_no_guide_is_written_through_a_link() {
+    let repo = Repo::new();
+    let table = "| Area | Read |\n|---|---|\n| app | [A](../out.md) |\n| app | [B](https://outside.invalid/x) |\n| app | [C](gone.md) |\n| app | [D](rules.md#gone) |\n| app | [E](link.md) |\n| app | [F](rules.md) |\n";
+    let outside = repo.dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("other.md"), "Other.").unwrap();
+    std::os::unix::fs::symlink(outside.join("other.md"), repo.root.join("link.md")).unwrap();
+    repo.track(&[
+        ("AGENTS.md", table),
+        ("app/main", ""),
+        ("rules.md", "# Rules\n"),
+    ]);
+    let said = repo.says(&[]);
+    for link in [
+        "../out.md",
+        "https://outside.invalid/x",
+        "gone.md",
+        "rules.md#gone",
+        "link.md",
+    ] {
+        assert!(said.contains(&format!("AGENTS.md: {link}:")), "{said}");
+    }
+    assert_eq!(repo.json(&[])["proposals"].as_array().unwrap().len(), 1);
+    std::os::unix::fs::symlink(&outside, repo.root.join("guides")).unwrap();
+    assert!(!repo.setup(&["--accept", "1"]).status.success());
+    assert_eq!(std::fs::read_dir(outside).unwrap().count(), 1);
+    assert_eq!(repo.file(), None);
+}
+
+#[test]
+fn a_guide_keeps_its_number_with_all_and_accepting_it_does_not_decline_hidden_commands() {
+    let repo = Repo::with(&[
+        ("test:1", "jest"),
+        ("test:2", "jest"),
+        ("test:3", "jest"),
+        ("test:4", "jest"),
+        ("test:5", "jest"),
+        ("test:6", "jest"),
+        ("test:7", "jest"),
+    ]);
+    repo.track(&[("apps/web/a", ""), ("rules.md", "For apps/web.")]);
+    for args in [&[][..], &["--all"]] {
+        let preview = repo.json(args);
+        assert_eq!(preview["proposals"][6]["as"], "guide");
+        assert_eq!(preview["proposals"][6]["number"], 7);
+    }
+    let wrote = repo.json(&["--accept", "1,7"]);
+    assert_eq!(wrote["accepted"][1]["as"], "guide");
+    let read = HarnessFile::parse(&repo.file().unwrap()).unwrap();
+    assert_eq!((read.checks.len(), read.declined.len()), (1, 5));
+    assert_eq!(repo.proposed(), [one(1, "check", "npm run test:7")]);
+}

@@ -135,3 +135,79 @@ fn plain_wf_gives_no_guide_without_the_line_that_switches_them_on() {
         assert_eq!(listed.status.code(), Some(2), "{listed:?}");
     }
 }
+
+#[test]
+fn setup_writes_a_guide_the_library_can_read_and_keeps_the_document_and_table() {
+    let world = World::holding("format = 1\nguides = true\n");
+    let table = "| Area | Document |\n| --- | --- |\n| `apps/web` | [Rules](docs/page.md#layout) |\n| Lamps | [Light](docs/lights.md) |\n| Mobile layout | [Size](docs/size.md) |\n";
+    let page = "# Layout\n\nKeep the margins.\n\n# Icons\n\nUse squares.\n";
+    for folder in ["apps/web", "docs", "mobile"] {
+        std::fs::create_dir_all(world.repo().join(folder)).unwrap();
+    }
+    for (file, text) in [
+        ("AGENTS.md", table),
+        ("apps/web/index", ""),
+        ("mobile/main", ""),
+        ("docs/page.md", page),
+        ("docs/lights.md", "Keep them lit."),
+        ("docs/size.md", "Keep it small."),
+    ] {
+        world.put(file, text);
+    }
+    assert!(
+        world
+            .command("git", &["add", "."])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let setup = |args: &[&str]| {
+        let answer = world.wf(&[&["setup"][..], args].concat());
+        assert!(answer.status.success(), "{answer:?}");
+        String::from_utf8(answer.stdout).unwrap()
+    };
+    let shown = setup(&[]);
+    for expected in [
+        "1. guide from AGENTS.md",
+        "1 of 10 tracked files",
+        "paths = [\"apps/web/**\"]",
+        "2. guide from AGENTS.md",
+        "paths = [\"lamps/**\"]",
+        "docs/size.md: Mobile layout needs a path",
+    ] {
+        assert!(shown.contains(expected), "missing {expected} in {shown}");
+    }
+    assert!(!shown.contains("mobile/**"), "{shown}");
+    assert_eq!(
+        std::fs::read_dir(world.repo().join("guides"))
+            .unwrap()
+            .count(),
+        1
+    );
+    let wrote = setup(&["--accept", "1"]);
+    assert!(wrote.contains("docs/page.md#layout"), "{wrote}");
+    let found = guides::in_checkout(&world.repo()).unwrap();
+    assert!(found.faults.is_empty(), "{found:?}");
+    assert_eq!(found.guides.len(), 2);
+    let guide = found
+        .guides
+        .iter()
+        .find(|guide| guide.from.is_some())
+        .unwrap();
+    assert_eq!(guide.from.as_deref(), Some("docs/page.md#layout"));
+    assert_eq!(guide.body, "# Layout\n\nKeep the margins.");
+    for (file, before) in [
+        ("AGENTS.md", table),
+        ("docs/page.md", page),
+        ("guides/lamps.md", GUIDE),
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(world.repo().join(file)).unwrap(),
+            before
+        );
+    }
+    let again = setup(&["--json"]);
+    let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+    assert_eq!(again["proposals"], json!([]));
+    assert_eq!(again["declined"], 1);
+}

@@ -693,7 +693,7 @@ pub enum Command {
     )]
     TryChecks(TryChecksAsked),
     #[command(
-        about = "Propose checks and jobs for this repository's wf.toml from the commands it already has, and write those a person accepts. Or use a harness here without committing or changing any of its files, and share it later",
+        about = "Propose checks, jobs and guides from this repository's commands and documents, and write those a person accepts. Or use a harness here without committing or changing any of its files, and share it later",
         after_help = crate::setup::HELP.as_str()
     )]
     Setup(SetupAsked),
