@@ -113,6 +113,7 @@ impl Factory {
             covers: None,
             for_each_package: false,
             only_when_ready: None,
+            pass_holds_by_its_packages_files: false,
             target: None,
             new_tests_target: None,
             fix: None,
@@ -134,6 +135,7 @@ impl Factory {
                     lane::Remedy::Words(words) => Some(unprinted.prose(words)),
                 },
             }),
+            pass_holds_by_its_packages_files: check.pass_holds_by_its_packages_files(),
             target: check
                 .target()
                 .map(|target| unprinted.first_sentence(&target.description)),
@@ -165,6 +167,7 @@ impl Factory {
             ),
             for_each_package: false,
             only_when_ready: None,
+            pass_holds_by_its_packages_files: false,
             target: None,
             new_tests_target: None,
             fix: None,

@@ -10,7 +10,7 @@ use super::{
 use crate::Error;
 use crate::check::RunCheck;
 use crate::needed_checks::OnTheseFiles;
-use crate::owner_check::EarlierRun;
+use crate::owner_check::{EarlierRun, HoldsBy};
 use crate::wait::run_ms;
 
 pub(super) fn lines(about: &mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Error> {
@@ -73,6 +73,7 @@ impl AskedAbout<'_> {
             at: run.at,
             took: Some(SignedDuration::from_millis(run_ms(&job))),
             run: Some(kept(run)),
+            holds_by: Some(run.holds_by),
             seen: None,
         }))
     }
@@ -107,6 +108,7 @@ impl AskedAbout<'_> {
                     at,
                     took: None,
                     run,
+                    holds_by: Some(HoldsBy::ExactFiles),
                     seen: None,
                 }));
             }

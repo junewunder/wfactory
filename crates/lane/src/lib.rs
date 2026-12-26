@@ -380,8 +380,8 @@ pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
 pub use crate::owner::{OwnerJobTag, OwnerScope, StoppedOrLeft};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
-    ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, NeededWait, OwnerCheckRun,
-    OwnerChecks, RunNotCounted, RunToHear,
+    ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, HoldsBy, NeededWait,
+    OwnerCheckRun, OwnerChecks, RunNotCounted, RunToHear,
 };
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,

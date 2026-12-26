@@ -135,7 +135,7 @@ mod tests {
     use crate::check_wait::SharedRun;
     use crate::finished_check::{FinishedCheck, Reuse};
     use crate::how_it_goes::of_a_first_run;
-    use crate::owner_check::{EarlierRun, OwnerCheckRun};
+    use crate::owner_check::{EarlierRun, HoldsBy, OwnerCheckRun};
     use crate::ready_first::{NotReady, WhatToDo};
     use crate::session_build::WrittenBy;
     use crate::tests_ran::TestsRan;
@@ -291,10 +291,27 @@ mod tests {
         runs
     }
 
+    fn earlier(holds_by: HoldsBy) -> EarlierRun {
+        EarlierRun {
+            unit: None,
+            job: JOB,
+            at: AT,
+            output: "/out".into(),
+            holds_by,
+        }
+    }
+
     fn of_owners() -> Vec<OwnerCheckRun> {
+        let by_package = OwnerCheckRun::AlreadyPassed {
+            check: String::from("gate:a"),
+            target: None,
+            by_the_whole: false,
+            earlier: earlier(HoldsBy::PackageFiles),
+        };
         [None, Some("-p a --test b")]
             .into_iter()
             .flat_map(of_owners_on)
+            .chain([by_package])
             .collect()
     }
 
@@ -316,12 +333,7 @@ mod tests {
                 check: check(),
                 target: target(),
                 by_the_whole: false,
-                earlier: EarlierRun {
-                    unit: None,
-                    job: JOB,
-                    at: AT,
-                    output: "/out".into(),
-                },
+                earlier: earlier(HoldsBy::ExactFiles),
             },
             OwnerCheckRun::Running {
                 check: check(),

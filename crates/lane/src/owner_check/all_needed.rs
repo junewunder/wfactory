@@ -8,7 +8,9 @@ use rusqlite::params;
 use store::Store;
 use tracker::{CheckVerdict, Tracker};
 
-use super::{OwnerCheckRun, OwnerChecks, files_of, how_long_it_goes_on};
+use super::{
+    BY_THEIR_PACKAGES_FILES, HoldsBy, OwnerCheckRun, OwnerChecks, files_of, how_long_it_goes_on,
+};
 use crate::check::{Judged, RunCheck};
 use crate::check_answer::NOT_COUNTED_STARTED_ON;
 use crate::check_by_eye::NeededByEye;
@@ -91,6 +93,12 @@ impl AllNeededRun {
             .all(|needed| matches!(needed.on_these_files, OnTheseFiles::Passed(_)))
     }
 
+    fn some_hold_by_their_packages_files(&self) -> bool {
+        self.needed.checks.iter().any(|needed| {
+            matches!(&needed.on_these_files, OnTheseFiles::Passed(run) if run.holds_by == HoldsBy::PackageFiles)
+        })
+    }
+
     fn stands(&self) -> String {
         let again = format!("call run_check with {ALL_NEEDED}");
         match &self.waits {
@@ -119,6 +127,9 @@ impl AllNeededRun {
             || !self.not_ready.is_empty()
             || self.ended.iter().any(|run| run.judged != Judged::Pass);
         match (not_passed, self.left.is_empty()) {
+            (false, true) if self.some_hold_by_their_packages_files() => {
+                format!("All of them passed, some only {BY_THEIR_PACKAGES_FILES}.")
+            }
             (false, true) => String::from("All of them passed on the files as they stand."),
             (true, true) => String::from("Each has run, and not all of them passed."),
             (true, false) => format!(

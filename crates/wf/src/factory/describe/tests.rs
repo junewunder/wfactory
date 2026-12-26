@@ -547,6 +547,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "covers": null,
             "for_each_package": false,
             "only_when_ready": null,
+            "pass_holds_by_its_packages_files": false,
             "target": null,
             "new_tests_target": null,
             "fix": null,
@@ -687,6 +688,23 @@ fn a_check_for_each_package_is_shown_as_one() {
     let human = human_of(&factory);
     assert!(
         human.contains("run-folded '{package}'; for each package a change reaches\n"),
+        "{human}"
+    );
+}
+
+#[test]
+fn a_check_whose_pass_holds_by_its_packages_files_says_so() {
+    let mut folded = check("folded");
+    folded.command.push(String::from("{package}"));
+    let folded = lane::OwnerCheck::from(folded)
+        .for_each_package(lane::EachPackage::of_cargo().pass_holds_by_its_files())
+        .unwrap();
+    let factory = Factory::new("f").owner_check(folded);
+    let shown = &json_of(&factory)["checks"][0];
+    assert_eq!(shown["pass_holds_by_its_packages_files"], true);
+    let human = human_of(&factory);
+    assert!(
+        human.contains("a session's pass holds by the package's files\n"),
         "{human}"
     );
 }

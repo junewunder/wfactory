@@ -58,6 +58,13 @@ pub(crate) fn commit_files_checked_out_as(commit_tree: &str, files: &str) -> Res
     in_one_line(commit_tree, as_here.as_ref())
 }
 
+pub(crate) fn with_submodules_of(files: &str, tree: &str) -> String {
+    match files.split_once(SUBMODULES) {
+        Some((_, submodules)) => format!("{tree}{SUBMODULES}{submodules}"),
+        None => tree.to_owned(),
+    }
+}
+
 pub(crate) fn any_checkout_of(commit_tree: &str) -> String {
     format!("{commit_tree}{SUBMODULES}*")
 }

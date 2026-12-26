@@ -117,6 +117,7 @@ pub struct CheckShown {
     pub covers: Option<Vec<Printable>>,
     pub for_each_package: bool,
     pub only_when_ready: Option<ReadinessShown>,
+    pub pass_holds_by_its_packages_files: bool,
     pub target: Option<Printable>,
     pub new_tests_target: Option<Printable>,
     pub fix: Option<FixShown>,
@@ -466,9 +467,15 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 .covers
                 .as_ref()
                 .map(|paths| format!("; covers {}", listed(paths)));
-            let each = match check.for_each_package {
-                true => "; for each package a change reaches",
-                false => "",
+            let each = match (
+                check.for_each_package,
+                check.pass_holds_by_its_packages_files,
+            ) {
+                (true, true) => {
+                    "; for each package a change reaches, and a session's pass holds by the package's files"
+                }
+                (true, false) => "; for each package a change reaches",
+                (false, _) => "",
             };
             let limit = check
                 .time_limit
@@ -898,7 +905,7 @@ impl Setup {
         if self.refuses_commits_left_unchecked {
             rows.push(fact(
                 "commits",
-                "refused by git's pre-commit hook, once guards install-git-hooks wrote it, while a check the staged files call for has not passed on exactly them",
+                "refused by git's pre-commit hook, once guards install-git-hooks wrote it, while a check the staged files call for has no pass that counts for them",
             ));
         }
         rows.extend(self.news_moved.iter().map(|moved| {
