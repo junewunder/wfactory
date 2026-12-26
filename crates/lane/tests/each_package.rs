@@ -2,16 +2,17 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use jiff::SignedDuration;
 use lane::{
-    AllNeededAsk, Check, CheckTarget, Clock, Cx, EachPackage, HoldsBy, MustRunTests, NeededChecks,
-    OnTheseFiles, OwnerCheck, OwnerCheckRun, OwnerScope, PARTS_AT_A_STOP, Repo, RunAsk, RunCheck,
-    Said, Verdict,
+    AllNeededAsk, Ask, BeforeAsk, BeforeRun, Check, CheckTarget, Clock, Cx, EachPackage,
+    FilesCopies, HoldsBy, MustRunTests, NeededChecks, OnTheseFiles, OwnerCheck, OwnerCheckRun,
+    OwnerScope, PARTS_AT_A_STOP, Repo, RunAsk, RunCheck, Said, Unanswered, Verdict, session_scope,
 };
 use support::owner_session::{OwnerSession, RUNNING};
-use support::{Harness, SessionPlan, exited, git, run_check};
+use support::{Harness, SessionPlan, exited, git, open_session, run_check};
 
 const WORKSPACE: &str = "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n";
 const ON_A: &str = "[dependencies]\na = { path = \"../a\" }\n";
@@ -504,6 +505,16 @@ fn needed_checks_what_is_staged_and_what_was_verified_take_the_pass_and_say_by_w
         "{}",
         verified.in_words()
     );
+    assert_eq!(
+        verified.at_a_stop(),
+        "Checked on these files: tests:c. Checked only on the files of their packages, while other files differ: tests:b."
+    );
+    let mut many = verified.clone();
+    many.checked = [verified.checked.clone(), verified.checked, many.checked].concat();
+    assert_eq!(
+        many.at_a_stop(),
+        "Checked on these files: 3 of 6. Checked only on the files of their packages, while other files differ: 3."
+    );
 
     git(&harness.root, &["add", "-A"]);
     let staged = session.scope.files_staged_in_gits_index().unwrap();
@@ -564,4 +575,169 @@ fn an_edit_in_a_submodule_outside_every_package_ends_the_pass() {
     writes(&harness.root.join(support::SUBMODULE), "new.txt", "new\n");
     assert_ne!(b_passes(&mut session), job);
     assert_eq!(session.started(), 2);
+}
+
+fn of_b() -> RunCheck {
+    RunCheck {
+        name: String::from("tests:b"),
+        ..tests_with(&["tests-of", "b"])
+    }
+}
+
+fn b_must_run_after_an_edit_in_c(session: &mut OwnerSession<'_>, pass: jobs::JobId) {
+    let harness = session.harness;
+    writes(&harness.root, IN_C, "pub fn after_the_failure() {}\n");
+    git(&harness.root, &["add", "-A"]);
+    let staged = session.scope.files_staged_in_gits_index().unwrap();
+    let staged = staged.needed_checks(&mut harness.store()).unwrap();
+    assert!(
+        staged
+            .iter()
+            .all(|one| !matches!(one.on_these_files, OnTheseFiles::Passed(_))),
+        "{staged:?}"
+    );
+    harness.check_ends(OF_B, vec![exited(0)]);
+    let anew = b_passes(session);
+    assert_ne!(anew, pass);
+    writes(&harness.root, IN_C, "pub fn after_the_new_pass() {}\n");
+    assert_eq!(
+        answered_by(&b_is_asked_for(session)),
+        (anew, HoldsBy::PackageFiles),
+        "a pass later than the failure holds"
+    );
+}
+
+#[test]
+fn a_units_gate_that_fails_on_the_same_files_of_the_package_ends_its_pass() {
+    for on_the_files_of_the_pass in [true, false] {
+        let harness = b_on_a_and_c();
+        harness.check_ends(OF_B, vec![exited(0)]);
+        let mut session = session(&harness, vec![by_package()]);
+        writes(&harness.root, "crates/b/src/lib.rs", "pub fn new() {}\n");
+        git(&harness.root, &["commit", "-q", "-am", "change b"]);
+        git(&harness.root, &["push", "-q", "origin", "HEAD:main"]);
+        if on_the_files_of_the_pass {
+            writes(&harness.root, IN_C, "pub fn new() {}\n");
+        }
+        let pass = b_passes(&mut session);
+        git(&harness.root, &["checkout", "-q", "--", "."]);
+
+        harness.plan(SessionPlan::writes(IN_C, "pub fn new() {}\n"));
+        let claim = harness.claim("change c");
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        let Said::Done { candidate, .. } =
+            cx.session(&workspace, &support::ask("change c")).unwrap()
+        else {
+            panic!("the session did not finish");
+        };
+        harness.clock.advance(SignedDuration::from_secs(1));
+        harness.check_ends(OF_B, vec![exited(1)]);
+        let stricter = RunCheck {
+            time_limit: SignedDuration::from_secs(30),
+            ..of_b()
+        };
+        let verdict = cx
+            .check(&workspace, &candidate, &[Check::Run(stricter)])
+            .unwrap();
+        assert!(matches!(verdict, Verdict::Fail(_)), "{verdict:?}");
+        assert_eq!(starts_of_b(&harness), 2);
+        b_must_run_after_an_edit_in_c(&mut session, pass);
+    }
+}
+
+#[test]
+fn a_units_session_whose_run_fails_on_the_same_files_of_the_package_ends_its_pass() {
+    let harness = b_on_a_and_c();
+    harness.check_ends(OF_B, vec![exited(0)]);
+    let mut session = session(&harness, vec![by_package()]);
+    let pass = b_passes(&mut session);
+
+    let claim = harness.claim("change c");
+    let mut store = harness.store();
+    let workspace = {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &claim).workspace().unwrap()
+    };
+    writes(&workspace.path, IN_C, "pub fn new() {}\n");
+    let ask = Ask {
+        may_run: vec![of_b()],
+        ..support::ask("change c")
+    };
+    let effect = open_session(&harness, &claim, &ask);
+    let scope = session_scope(
+        &store,
+        &harness.state_dir,
+        claim.unit.id,
+        claim.attempt,
+        effect,
+    )
+    .unwrap();
+    harness.clock.advance(SignedDuration::from_secs(1));
+    harness.check_ends(OF_B, vec![exited(1)]);
+    let env = BTreeMap::new();
+    let asked = RunAsk {
+        check: String::from("tests:b"),
+        wait: FIVE_MINUTES,
+        restart: false,
+    };
+    let ran = scope
+        .run_check(
+            &mut support::runner(&mut store, &harness, &env),
+            &asked,
+            &mut Unanswered::new(),
+        )
+        .unwrap();
+    assert_eq!(ran.verdict(), "fail", "{ran:?}");
+    b_must_run_after_an_edit_in_c(&mut session, pass);
+}
+
+#[test]
+fn a_run_before_the_change_that_fails_on_the_same_files_of_the_package_ends_its_pass() {
+    let harness = b_on_a_and_c();
+    harness.check_ends(OF_B, vec![exited(0)]);
+    let mut session = session(&harness, vec![by_package()]);
+    let pass = b_passes(&mut session);
+    writes(&harness.root, IN_A, "pub fn new() {}\n");
+    harness.check_does(OF_B, |spec| {
+        std::fs::write(&spec.output, "test old ... FAILED\n").unwrap();
+        vec![exited(1)]
+    });
+    assert_eq!(b_is_asked_for(&mut session).verdict(), "fail");
+    let ask = BeforeAsk {
+        check: String::from("tests:b"),
+        wait: FIVE_MINUTES,
+        restart: true,
+    };
+    let repo = Repo::new(&harness.root);
+    let before = session.with_runner(|scope, runner, checks, unanswered| {
+        let copies = &mut FilesCopies::new();
+        scope
+            .run_before_the_change(runner, &repo, &ask, (checks, copies, unanswered), None)
+            .unwrap()
+    });
+    assert!(matches!(before, BeforeRun::Told(_)), "{before:?}");
+    assert_eq!(starts_of_b(&harness), 3);
+    writes(&harness.root, IN_A, "");
+    b_must_run_after_an_edit_in_c(&mut session, pass);
+}
+
+#[test]
+fn a_failure_on_other_files_of_the_package_leaves_its_pass() {
+    let harness = b_on_a_and_c();
+    harness.check_ends(OF_B, vec![exited(0)]);
+    let mut by_package = session(&harness, vec![by_package()]);
+    let pass = b_passes(&mut by_package);
+    writes(&harness.root, IN_A, "pub fn new() {}\n");
+    harness.check_ends(OF_B, vec![exited(1)]);
+    let mut exact = session(&harness, vec![tests()]);
+    assert_eq!(b_is_asked_for(&mut exact).verdict(), "fail");
+    writes(&harness.root, IN_A, "");
+    writes(&harness.root, IN_C, "pub fn new() {}\n");
+    assert_eq!(
+        answered_by(&b_is_asked_for(&mut by_package)),
+        (pass, HoldsBy::PackageFiles)
+    );
 }

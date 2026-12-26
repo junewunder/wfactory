@@ -7,6 +7,7 @@ use packages::{BothEnds, BuiltFrom, Files, Package, Reads, Workspace};
 use regex::Regex;
 use tempfile::TempDir;
 
+use crate::already_passed::OnFiles;
 use crate::check::{Globs, RunCheck};
 use crate::files_here::{git_tree_of, with_submodules_of};
 use crate::git::Git;
@@ -72,6 +73,26 @@ pub(crate) struct ForPackages {
 pub(crate) struct OnePackage {
     workspace: Workspace,
     directory: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PackageFiles<'a> {
+    pub(crate) files: OnFiles<'a>,
+    pub(crate) of: &'a OnePackage,
+    pub(crate) checkout: &'a Path,
+}
+
+impl PackageFiles<'_> {
+    pub(crate) fn may_be_those_in(&self, check: &RunCheck, ran_on: &str) -> Result<bool, Error> {
+        let tree = format!("{}^{{tree}}", git_tree_of(ran_on));
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+        let is_kept = git.ran(self.checkout, &["cat-file", "-e", &tree])?.code == Some(0);
+        if !is_kept {
+            return Ok(true);
+        }
+        let then = package_files_in(ran_on, self.checkout, check, self.of)?;
+        Ok(then.is_none_or(|then| self.files.may_be_those_of_a_run_on(&then)))
+    }
 }
 
 impl ForPackages {
@@ -208,6 +229,20 @@ impl PackagesUnread {
             self.check,
             self.why.trim_end_matches('.')
         )
+    }
+}
+
+impl CalledFor {
+    pub(crate) fn files_of_its_package<'a>(
+        &'a self,
+        checkout: &'a Path,
+        on: fn(&'a str) -> OnFiles<'a>,
+    ) -> Option<PackageFiles<'a>> {
+        Some(PackageFiles {
+            files: on(self.package_files.as_deref()?),
+            of: self.pass_holds_for.as_ref()?,
+            checkout,
+        })
     }
 }
 

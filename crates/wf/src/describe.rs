@@ -844,7 +844,7 @@ impl Setup {
         if self.refuses_commits_left_unchecked {
             rows.push(fact(
                 "commits",
-                "refused by git's pre-commit hook, once guards install-git-hooks wrote it, while a check the staged files call for has not passed on exactly them",
+                "refused by git's pre-commit hook, once guards install-git-hooks wrote it, while a check the staged files call for has no pass that counts for them",
             ));
         }
         rows.extend(self.news_moved.iter().map(|moved| {

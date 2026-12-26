@@ -94,7 +94,7 @@ fn without_a_pass(scope: &OwnerScope, state_dir: &StateDirFound) -> anyhow::Resu
 
 fn in_words(left: &Left) -> String {
     let mut lines = vec![String::from(
-        "Its staged files call for checks that have not passed on exactly these files:",
+        "Its staged files call for checks with no pass that counts for them:",
     )];
     lines.extend(
         left.checks
@@ -103,7 +103,7 @@ fn in_words(left: &Left) -> String {
     );
     lines.extend(left.packages_unread.iter().map(PackagesUnread::in_words));
     lines.push(format!(
-        "A pass counts only for the files it ran on, and {RUN_CHECK_TOOL} runs on the checkout as it stands, untracked files included: first stage or set aside what differs from the staged files."
+        "A pass counts only for the files it ran on. Where the factory lets a pass hold by its package's files, those are the files of the package, of the packages it depends on and outside every package. {RUN_CHECK_TOOL} runs on the checkout as it stands, untracked files included: first stage or set aside what differs from the staged files."
     ));
     lines.join("\n")
 }

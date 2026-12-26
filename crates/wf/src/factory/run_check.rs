@@ -7,7 +7,7 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use lane::{
-    CheckRunner, Clock, Judged, OwnerCheckRun, OwnerChecks, OwnerScope, RunAsk, Unanswered,
+    CheckRunner, Clock, HoldsBy, Judged, OwnerCheckRun, OwnerChecks, OwnerScope, RunAsk, Unanswered,
 };
 use serde::Serialize;
 
@@ -218,6 +218,8 @@ struct Answered {
     job: Option<JobId>,
     exit_code: u8,
     in_words: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holds_by: Option<HoldsBy>,
 }
 
 impl Answered {
@@ -253,6 +255,10 @@ impl Answered {
             job: run.job(),
             exit_code,
             in_words,
+            holds_by: match run {
+                OwnerCheckRun::AlreadyPassed { earlier, .. } => Some(earlier.holds_by),
+                _ => None,
+            },
         }
     }
 }
@@ -260,5 +266,36 @@ impl Answered {
 impl Render for Answered {
     fn human(&self) -> String {
         self.in_words.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lane::{EarlierRun, HoldsBy, OwnerCheckRun};
+
+    use super::Answered;
+
+    #[test]
+    fn json_says_by_which_files_an_earlier_pass_holds() {
+        for (holds_by, said) in [
+            (HoldsBy::ExactFiles, "exact_files"),
+            (HoldsBy::PackageFiles, "package_files"),
+        ] {
+            let run = OwnerCheckRun::AlreadyPassed {
+                check: String::from("tests:b"),
+                target: None,
+                by_the_whole: false,
+                earlier: EarlierRun {
+                    unit: None,
+                    job: jobs::JobId(1),
+                    at: jiff::Timestamp::UNIX_EPOCH,
+                    output: "/out".into(),
+                    holds_by,
+                },
+            };
+            let answered = serde_json::to_value(Answered::of("tests:b", &run)).unwrap();
+            assert_eq!(answered["verdict"], "already_passed");
+            assert_eq!(answered["holds_by"], said);
+        }
     }
 }

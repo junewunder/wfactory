@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, load_job};
 use os::Os;
@@ -6,6 +8,7 @@ use store::Store;
 use tracker::{CheckVerdict, OnTree, Tracker, UnitId, VerdictRun};
 
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
+use crate::each_package::PackageFiles;
 use crate::files_here::{a_commit_can_hold, any_checkout_of, git_tree_of, hold_submodules};
 use crate::git::Git;
 use crate::since_pass::stack_gate_runs;
@@ -71,6 +74,15 @@ impl<'a> OnFiles<'a> {
     pub(crate) fn as_kept(self) -> &'a str {
         match self {
             OnFiles::Commit(files) | OnFiles::Here(files) => files,
+        }
+    }
+
+    pub(crate) fn may_be_those_of_a_run_on(self, ran_on: &str) -> bool {
+        match self {
+            OnFiles::Commit(tree) => git_tree_of(ran_on) == tree,
+            OnFiles::Here(files) => {
+                ran_on == files || (!hold_submodules(ran_on) && ran_on == git_tree_of(files))
+            }
         }
     }
 
@@ -180,6 +192,55 @@ pub(crate) fn already_passed(
         .latest()
         .filter(|latest| latest.passed)
         .map(|latest| latest.run))
+}
+
+pub(crate) fn failed_elsewhere_on_package_files(
+    store: &mut Store,
+    check: &RunCheck,
+    package: PackageFiles<'_>,
+    since: Timestamp,
+) -> Result<bool, Error> {
+    let mut ran_on = BTreeSet::new();
+    let sessions: Vec<(i64, String)> = store
+        .sql()?
+        .prepare(
+            "SELECT run.job, run.started_on FROM (
+               SELECT job, started_on, check_name, command FROM session_check_tree
+               WHERE passed_on IS NULL
+               UNION ALL
+               SELECT job, started_on, check_name, command FROM owner_check_run
+               WHERE package_files IS NULL AND started_on IS NOT NULL
+             ) AS run JOIN job ON job.id = run.job
+             WHERE run.check_name = ?1 AND run.command = ?2 AND job.ended_at >= ?3",
+        )?
+        .query_map(
+            params![
+                check.name,
+                serde_json::to_string(&check.command)?,
+                since.as_millisecond()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    for (job, files) in sessions {
+        let job = load_job(store.sql()?, JobId(job))?;
+        if let Some((_, Judged::Fail { .. }, _)) = check_ended_as(store, check, &job)? {
+            ran_on.insert(files);
+        }
+    }
+    let of_units = Tracker::new(store).runs_on_trees(&check.name, &check.command)?;
+    ran_on.extend(
+        of_units
+            .into_iter()
+            .filter(|run| run.verdict == Some(CheckVerdict::Fail) && run.at >= since)
+            .map(|run| run.files.unwrap_or(run.tree)),
+    );
+    for files in ran_on {
+        if package.may_be_those_in(check, &files)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub struct StackChecks<'a> {

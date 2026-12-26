@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use jobs::{JobId, Jobs};
@@ -328,6 +328,7 @@ impl NeededChecks {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedFiles {
+    checkout: PathBuf,
     tree: String,
     call_for: Vec<CalledFor>,
     packages_unread: Vec<PackagesUnread>,
@@ -348,7 +349,7 @@ impl StagedFiles {
             .map(|called| {
                 let files = AskedFiles {
                     all: OnFiles::Commit(&self.tree),
-                    of_package: called.package_files.as_deref().map(OnFiles::Commit),
+                    of_package: called.files_of_its_package(&self.checkout, OnFiles::Commit),
                 };
                 let on_these_files = OwnerChecks::new().verdict_on(store, &called.check, files)?;
                 Ok(called.clone().needed(on_these_files))
@@ -374,6 +375,7 @@ impl OwnerScope {
         let Calls { checks, unread } =
             calls_of(&self.may_run, &self.checkout, (&from, &tree), &changed)?;
         Ok(StagedFiles {
+            checkout: self.checkout.clone(),
             tree,
             call_for: checks,
             packages_unread: unread,
@@ -453,7 +455,8 @@ impl OwnerScope {
                     started_on: files_of(store, job, &change.files)?,
                 },
                 None => {
-                    let files = AskedFiles::here(&change.files, called.package_files.as_deref());
+                    let of_package = called.files_of_its_package(&self.checkout, OnFiles::Here);
+                    let files = AskedFiles::here(&change.files, of_package);
                     known.verdict_on(store, &called.check, files)?
                 }
             };
