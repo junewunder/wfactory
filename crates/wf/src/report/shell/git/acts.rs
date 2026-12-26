@@ -573,7 +573,11 @@ pub(super) fn cleaning(args: &[String]) -> Option<Cleaning> {
         takes_ignored_files: words.has_any(&["x", "X"]),
         goes_into_folders: words.has("d"),
         is_forced: words.has("force") && !words.has("dry-run"),
-        spares_what_it_excludes: words.values("exclude").next().is_some() && !words.has("X"),
+        spares: words
+            .values("exclude")
+            .filter(|_| !words.has("X"))
+            .map(str::to_owned)
+            .collect(),
     })
 }
 

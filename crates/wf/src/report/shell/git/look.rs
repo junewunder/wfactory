@@ -22,6 +22,7 @@ const CHANGES_NOTHING_AND_PRINTS_PLAINLY: [&str; 9] = [
 const NO_LAZY_FETCH_ENV: &str = "GIT_NO_LAZY_FETCH";
 const NO_PROTOCOL: &str = "none";
 const IN_ENGLISH: (&str, &str) = ("LC_ALL", "C");
+const LEFT_SOME_OUT: i32 = 1;
 const WOULD_REMOVE: &str = "Would remove ";
 pub(super) const BRANCHES: &str = "refs/heads/";
 pub(super) const REMOTE_BRANCHES: &str = "refs/remotes/";
@@ -33,6 +34,7 @@ pub(super) struct Refused {
     asked: String,
     folder: PathBuf,
     code: i32,
+    printed: Vec<u8>,
     said: String,
 }
 
@@ -106,6 +108,7 @@ fn ask(folder: &Path, for_git: &[String], args: &[&str], paths: &[String]) -> As
             asked,
             folder: folder.to_owned(),
             code,
+            printed: output.stdout,
             said: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         })),
         None => bail!(
@@ -197,6 +200,7 @@ impl Look {
                 asked: String::from("rev-parse --show-toplevel"),
                 folder: self.folder.clone(),
                 code: 128,
+                printed: Vec::new(),
                 said: String::from("this operation must be run in a work tree"),
             }
             .into()
@@ -439,7 +443,16 @@ impl Look {
         paths: &[String],
     ) -> anyhow::Result<Vec<PathBuf>> {
         let work_tree = self.work_tree()?;
-        let answer = self.bytes(&[&["clean", "--dry-run"], options].concat(), paths)?;
+        let asked = [&["clean", "--dry-run"], options].concat();
+        let answer = match ask(&self.folder, &self.for_git, &asked, paths)? {
+            Ok(answer) => answer,
+            Err(Refused {
+                code: LEFT_SOME_OUT,
+                printed,
+                ..
+            }) => printed,
+            Err(refused) => return Err(refused.into()),
+        };
         let mut whole = Vec::new();
         for line in answer.split(|byte| *byte == b'\n') {
             if let Some(named) = line.strip_prefix(WOULD_REMOVE.as_bytes()) {

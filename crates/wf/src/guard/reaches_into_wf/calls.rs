@@ -68,7 +68,7 @@ pub struct Cleaned {
     folder: PathBuf,
     covers: Vec<Cover>,
     is_forced: bool,
-    spares_what_it_excludes: bool,
+    spares: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,7 +101,7 @@ impl Cleaned {
             folder: folder.to_path_buf(),
             covers,
             is_forced: cleaning.is_forced,
-            spares_what_it_excludes: cleaning.spares_what_it_excludes,
+            spares: cleaning.spares,
         })
     }
 
@@ -109,29 +109,44 @@ impl Cleaned {
         self.covers.iter().map(|cover| cover.under.as_path())
     }
 
-    pub fn takes_from(&self, state_dir: &Path, is_still_to_run: bool) -> anyhow::Result<bool> {
-        for Cover { under, matched_by } in &self.covers {
-            let there = if under.starts_with(state_dir) {
-                under
-            } else if state_dir.starts_with(under) {
+    pub fn goes_over<'a>(
+        &'a self,
+        state_dir: &'a Path,
+    ) -> impl Iterator<Item = (&'a Path, Option<&'a str>)> {
+        self.covers.iter().filter_map(move |cover| {
+            let there = if cover.under.starts_with(state_dir) {
+                cover.under.as_path()
+            } else if state_dir.starts_with(&cover.under) {
                 state_dir
             } else {
-                continue;
+                return None;
             };
             let is_in_a_tree_wf_keeps =
                 WorkTree::around(there).is_some_and(|tree| tree.folder().starts_with(state_dir));
-            if is_in_a_tree_wf_keeps {
-                continue;
-            }
+            (!is_in_a_tree_wf_keeps).then_some((there, cover.matched_by.as_deref()))
+        })
+    }
+
+    pub fn spares_by_its_words(&self, state_dir: &Path) -> bool {
+        let names_it = |pattern: &String| {
+            state_dir
+                .file_name()
+                .is_some_and(|name| name == pattern.trim_end_matches('/'))
+        };
+        let takes_some_back = self.spares.iter().any(|pattern| pattern.starts_with('!'));
+        !takes_some_back && self.spares.iter().any(names_it)
+    }
+
+    pub fn takes_from(&self, state_dir: &Path, is_still_to_run: bool) -> anyhow::Result<bool> {
+        for (there, matched_by) in self.goes_over(state_dir) {
             let is_taken = if is_still_to_run {
                 let asked = matched_by
-                    .clone()
-                    .unwrap_or_else(|| there.to_string_lossy().into_owned());
+                    .map_or_else(|| there.to_string_lossy().into_owned(), ToOwned::to_owned);
                 git::would_clean(&self.args, &self.folder, &[asked])?
                     .iter()
                     .any(|path| path.starts_with(state_dir) || state_dir.starts_with(path))
             } else {
-                self.is_forced && !self.spares_what_it_excludes && matched_by.is_none()
+                self.is_forced && self.spares.is_empty() && matched_by.is_none()
             };
             if is_taken {
                 return Ok(true);

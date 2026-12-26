@@ -4,20 +4,23 @@ mod services;
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use store::Store;
 use tracker::{Tracker, UnitId};
 
 use self::calls::{Cleaned, MovedRef, Reach, as_if_it_ran, reaches};
 use self::services::{Ended, Is, may_take_in};
 use super::{
-    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
-    where_it_is_or_would_be,
+    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, RefusedUnlooked,
+    WhatRan, where_it_is_or_would_be,
 };
 use crate::commands::DATABASE_FILE;
 use crate::factories_here::{FactoriesHere, Listed};
 use crate::first_look::work_tree::WorkTree;
 use crate::hand::Hand;
+use crate::hook::hearing::{Ask, Asking};
 use crate::hook::{App, Event, Moment, Step};
 use crate::logging::STATE_DIR_NAME;
 use crate::no_state::ChosenBy;
@@ -29,6 +32,8 @@ const PROJECT_FOLDER_VAR: &str = "CLAUDE_PROJECT_DIR";
 const NAMES_THE_STATE_DIR: &str = "WF_STATE_DIR";
 const HOLD_LANES_TREES: [&str; 3] = [lane::WORK_DIR, lane::LANDING_DIR, lane::BASE_DIR];
 const HOLD_TREES_WF_HANDS_OVER: [&str; 2] = [lane::OWN_WORK_DIR, UPDATES_DIR];
+const LONGEST_TIME_TO_REFUSE: Duration = Duration::from_millis(200);
+const SHARE_OF_THE_TIME_TO_REFUSE: u32 = 5;
 const ONLY_WF: &str = "wf's own state, services and refs, and the work trees of its lanes, change only through wf: it counts on finding them as it left them.";
 const THROUGH_ITS_COMMANDS: &str = "Read them as you like, and change them with the factory's own commands, such as job stop, down and tracker drop.";
 
@@ -152,6 +157,7 @@ struct Refused {
 
 struct ThisFactory<'a> {
     event: &'a Event,
+    answer_by: Option<Instant>,
     program: String,
     state_dir: Option<PathBuf>,
     repositories: Vec<String>,
@@ -215,6 +221,7 @@ impl<'a> ThisFactory<'a> {
         };
         ThisFactory {
             event: asked.event,
+            answer_by: asked.answer_by,
             program: os::executable().map_or_else(
                 |_| hand.offers.factory.clone(),
                 |program| lane::shell_join(&[program.to_string_lossy().into_owned()]),
@@ -253,20 +260,46 @@ impl<'a> ThisFactory<'a> {
         let Some(state_dir) = &self.state_dir else {
             return Ok(None);
         };
-        let is_still_to_run = matches!(self.event.moment, Moment::BeforeTool(_));
-        if !cleaned.takes_from(state_dir, is_still_to_run)? {
+        if cleaned.goes_over(state_dir).next().is_none() {
             return Ok(None);
         }
-        let name = state_dir.file_name().unwrap_or_default().to_string_lossy();
-        Ok(Some(Refused {
+        let is_taken = if self.is_still_to_run() {
+            let (cleaned, state_dir) = (cleaned.clone(), state_dir.clone());
+            in_time_to_refuse(
+                self.answer_by,
+                Box::new(move || cleaned.takes_from(&state_dir, true)),
+            )?
+        } else {
+            cleaned.takes_from(state_dir, false)?
+        };
+        Ok(is_taken.then(|| Refused {
             reason: format!(
                 "This git clean takes ignored files, and with them files in this factory's state directory, {}, which only wf writes.",
                 state_dir.display()
             ),
-            instead: format!(
-                "Name what to clean, such as `git clean -fdx target`, or leave the state directory out: `git clean -fdx -e {name}`. With -X, -e does not leave it out."
-            ),
+            instead: how_to_clean_beside(state_dir),
         }))
+    }
+
+    fn refuses_unlooked(&self, reach: &Reach) -> Option<Refused> {
+        let state_dir = self.state_dir.as_deref()?;
+        let Reach::Cleaned(cleaned) = reach else {
+            return None;
+        };
+        let may_take_it = self.is_still_to_run()
+            && cleaned.goes_over(state_dir).next().is_some()
+            && !cleaned.spares_by_its_words(state_dir);
+        may_take_it.then(|| Refused {
+            reason: format!(
+                "This git clean takes ignored files, and may take this factory's state directory, {}, which only wf writes: wf could not finish looking at what it removes.",
+                state_dir.display()
+            ),
+            instead: how_to_clean_beside(state_dir),
+        })
+    }
+
+    fn is_still_to_run(&self) -> bool {
+        matches!(self.event.moment, Moment::BeforeTool(_))
     }
 
     fn refuses_to_end(&self, ended: &Ended) -> Option<Refused> {
@@ -340,8 +373,7 @@ impl<'a> ThisFactory<'a> {
         if !self.repositories.contains(&tree.repository) {
             return Ok(None);
         }
-        let is_still_to_run = matches!(self.event.moment, Moment::BeforeTool(_));
-        if let Some(name) = name.filter(|_| is_still_to_run && !moved.is_on_a_remote) {
+        if let Some(name) = name.filter(|_| self.is_still_to_run() && !moved.is_on_a_remote) {
             let there = ["for-each-ref", "--count=1", "--format=%(refname)", name];
             if tree.git(&there, None, None)?.is_empty() {
                 return Ok(None);
@@ -461,6 +493,29 @@ impl<'a> ThisFactory<'a> {
     }
 }
 
+fn how_to_clean_beside(state_dir: &Path) -> String {
+    let name = state_dir.file_name().unwrap_or_default().to_string_lossy();
+    format!(
+        "Name what to clean, such as `git clean -fdx target`, or leave the state directory out: `git clean -fdx -e {name}`. With -X, -e does not leave it out."
+    )
+}
+
+fn in_time_to_refuse<T: Send + 'static>(
+    answer_by: Option<Instant>,
+    look: Ask<T>,
+) -> anyhow::Result<T> {
+    let Some(answer_by) = answer_by else {
+        return look();
+    };
+    let left = answer_by.saturating_duration_since(os::call_began());
+    let to_refuse = LONGEST_TIME_TO_REFUSE.min(left / SHARE_OF_THE_TIME_TO_REFUSE);
+    let limit = left.saturating_sub(to_refuse);
+    let asking = Asking::all_at_once([(format!("{NAME} look"), look)], limit);
+    let said = asking.said().pop().context("no look was started")?;
+    said.answer
+        .map_err(|failure| anyhow::anyhow!("the look at the call: {}", failure.why(limit)))
+}
+
 struct Held {
     is_a_lanes: bool,
     refused: Refused,
@@ -505,7 +560,12 @@ fn of_another_factory(unit: &str, is: Is, of: &str) -> Refused {
     }
 }
 
-fn all_refused(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Advice>> {
+struct Looked {
+    advice: Option<Advice>,
+    unfinished: Option<anyhow::Error>,
+}
+
+fn all_refused(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> Looked {
     let reaches = with_the_state_dir_filled_in(asked, reaches);
     let needs_ids = reaches
         .iter()
@@ -513,8 +573,13 @@ fn all_refused(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<
     let this = ThisFactory::around(asked, hand, needs_ids);
     let (mut reasons, mut instead) = (Vec::new(), Vec::new());
     let mut said = BTreeSet::new();
+    let mut unfinished = None;
     for reach in &reaches {
-        let Some(refused) = this.refuses(reach)? else {
+        let refused = this.refuses(reach).unwrap_or_else(|error| {
+            unfinished.get_or_insert(error);
+            this.refuses_unlooked(reach)
+        });
+        let Some(refused) = refused else {
             continue;
         };
         for (text, all) in [
@@ -526,27 +591,48 @@ fn all_refused(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<
             }
         }
     }
-    Ok((!reasons.is_empty()).then(|| Advice {
-        reason: reasons.join("\n"),
-        instead: instead.join("\n"),
-    }))
+    Looked {
+        advice: (!reasons.is_empty()).then(|| Advice {
+            reason: reasons.join("\n"),
+            instead: instead.join("\n"),
+        }),
+        unfinished,
+    }
 }
 
 fn names_the_command_that_does_it(
     asked: &Asked<'_>,
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Option<Found>> {
-    Ok(all_refused(asked, hand)?.map(|advice| Found {
-        answer: Answer::Refuse,
-        advice,
-    }))
+    match all_refused(asked, hand) {
+        Looked {
+            advice: Some(advice),
+            unfinished: Some(error),
+        } => Err(RefusedUnlooked {
+            advice,
+            why: format!("{error:#}"),
+        }
+        .into()),
+        Looked {
+            unfinished: Some(error),
+            ..
+        } => Err(error),
+        Looked { advice, .. } => Ok(advice.map(|advice| Found {
+            answer: Answer::Refuse,
+            advice,
+        })),
+    }
 }
 
 fn tells_what_it_changed(
     asked: &Asked<'_>,
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Option<WhatRan>> {
-    Ok(all_refused(asked, hand)?.map(|Advice { reason, instead }| WhatRan {
+    let Looked { advice, unfinished } = all_refused(asked, hand);
+    if let Some(error) = unfinished {
+        return Err(error);
+    }
+    Ok(advice.map(|Advice { reason, instead }| WhatRan {
         happened: format!("This reached past wf into what only wf changes. {reason}"),
         undo: String::from(
             "Do not repair it by hand: see what the factory's own status says, and tell the person what this changed.",

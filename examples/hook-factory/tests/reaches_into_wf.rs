@@ -88,6 +88,17 @@ impl World {
     }
 
     fn hears(&self, who: Who, settings: &[(&str, &str)], call: &Value) -> Option<String> {
+        let (refused, broke) = self.hears_and_logs(who, settings, call);
+        assert_eq!(broke, [Value::Null; 0]);
+        refused
+    }
+
+    fn hears_and_logs(
+        &self,
+        who: Who,
+        settings: &[(&str, &str)],
+        call: &Value,
+    ) -> (Option<String>, Vec<Value>) {
         let folder = match who {
             Who::SomeoneOpened => self.at(""),
             Who::TheLaneOf(unit) => self.at(&format!(".wf/work/unit-{unit}-a1")),
@@ -112,15 +123,16 @@ impl World {
         assert!(output.status.success(), "{output:?}");
         let log = self.command(who, settings, &["log", "--json"]).output();
         let log = String::from_utf8(log.unwrap().stdout).unwrap();
-        assert!(!log.contains("guard.broke"), "{log}");
+        let mut broke: Vec<Value> = serde_json::from_str(&log).unwrap();
+        broke.retain(|event| event["name"] == "guard.broke");
         if output.stdout.is_empty() {
-            return None;
+            return (None, broke);
         }
         let said: Value = serde_json::from_slice(&output.stdout).unwrap();
         let said = &said["hookSpecificOutput"];
         assert_eq!(said["permissionDecision"], "deny", "{said}");
         let reason = said["permissionDecisionReason"].as_str().unwrap();
-        Some(reason.to_owned())
+        (Some(reason.to_owned()), broke)
     }
 
     fn refusal(&self, who: Who, command: &str) -> Option<String> {
@@ -136,6 +148,24 @@ impl World {
     fn passes(&self, who: Who, command: &str) {
         assert_eq!(self.refusal(who, command), None, "{command}");
     }
+}
+
+fn put_git_in_front(world: &World, when_it_cleans: &str) -> String {
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    let folder = world.at("../in-front");
+    std::fs::create_dir(&folder).unwrap();
+    let git = folder.join("git");
+    let script = format!(
+        "#!/bin/sh\nfor word; do if [ \"$word\" = clean ]; then\n{when_it_cleans}\nfi; done\nexec {real} \"$@\"\n",
+        when_it_cleans = when_it_cleans.replace("REAL", &real.to_string_lossy()),
+        real = real.display(),
+    );
+    os::write_program(&git, script).unwrap();
+    format!("{}:{path}", folder.display())
 }
 
 fn runs(command: &str) -> Value {
@@ -353,6 +383,72 @@ fn a_git_clean_that_takes_the_state_directory_with_it_is_refused() {
     }
     world.passes(Who::TheLaneOf(1), "git clean -fdx");
     assert!(world.at(".wf/jobs/1.out").exists());
+}
+
+fn with_state_ignored() -> World {
+    let world = World::new();
+    std::fs::write(world.at(".gitignore"), ".wf/\ntarget/\n").unwrap();
+    std::fs::create_dir_all(world.at("target")).unwrap();
+    std::fs::write(world.at("target/a"), "a").unwrap();
+    world
+}
+
+#[test]
+fn a_file_that_goes_while_git_lists_what_it_would_clean_hides_no_other() {
+    let world = with_state_ignored();
+    let path = put_git_in_front(
+        &world,
+        "REAL \"$@\"; echo 'warning: could not lstat .wf/a.tmp: No such file or directory' >&2; exit 1",
+    );
+    let settings = [GUARDS, ("PATH", path.as_str())];
+    let hears = |command: &str| world.hears(Who::SomeoneOpened, &settings, &runs(command));
+    let refused = hears("git clean -fdx").expect("git clean -fdx passed");
+    assert!(refused.contains("and with them files"), "{refused}");
+    for harmless in ["git clean -fdx -e .wf", "git clean -fdx 'targ*'"] {
+        assert_eq!(hears(harmless), None, "{harmless}");
+    }
+}
+
+fn is_refused_unlooked((when_it_cleans, limit, why): (&str, &str, &str), commands: &[&str]) {
+    let world = with_state_ignored();
+    let path = put_git_in_front(&world, when_it_cleans);
+    let hears = |limit: &str, command: &str| {
+        let settings = [GUARDS, ("PATH", path.as_str()), ("HOOK_LIMIT_MS", limit)];
+        world.hears_and_logs(Who::SomeoneOpened, &settings, &runs(command))
+    };
+    for harmless in ["git clean -fdx target", "git clean -ndx", "git clean -fd"] {
+        let (refused, broke) = hears("60000", harmless);
+        assert_eq!((refused, broke.len()), (None, 0), "{harmless}");
+    }
+    let (refused, broke) = hears(limit, "git clean -fdx -e .wf");
+    assert_eq!((refused, broke.len()), (None, 1), "{broke:?}");
+    for (nth, command) in commands.iter().enumerate() {
+        let (refused, broke) = hears(limit, command);
+        let refused = refused.unwrap_or_else(|| panic!("{command} passed: {broke:?}"));
+        assert!(refused.contains("could not finish looking"), "{refused}");
+        assert_eq!(broke.len(), nth + 2, "{broke:?}");
+        let fields = &broke.last().unwrap()["fields"];
+        assert_eq!(fields["guard"], "reaches-into-wf");
+        assert!(fields["why"].as_str().unwrap().contains(why), "{fields}");
+    }
+}
+
+#[test]
+fn a_git_clean_that_git_answers_about_too_late_is_refused_and_logged() {
+    let late = ("exec sleep 60", "2000", "no answer within");
+    is_refused_unlooked(late, &["git clean -fdx"]);
+}
+
+#[test]
+fn a_git_clean_that_git_fails_on_is_refused_and_logged_unless_its_words_spare_the_state() {
+    let commands = [
+        "git clean -fdx",
+        "git clean -fdx -e target",
+        "git clean -fdX -e .wf",
+    ];
+    let fails = "echo 'fatal: out of memory' >&2; exit 128";
+    is_refused_unlooked((fails, "60000", "out of memory"), &commands);
+    is_refused_unlooked(("kill -9 $$", "60000", "was ended by"), &commands[..1]);
 }
 
 #[test]

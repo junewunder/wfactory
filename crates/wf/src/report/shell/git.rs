@@ -155,7 +155,7 @@ pub(crate) struct Cleaning {
     pub(crate) takes_ignored_files: bool,
     pub(crate) goes_into_folders: bool,
     pub(crate) is_forced: bool,
-    pub(crate) spares_what_it_excludes: bool,
+    pub(crate) spares: Vec<String>,
 }
 
 pub(crate) fn cleaning(args: &[String]) -> Option<Cleaning> {
@@ -178,11 +178,8 @@ pub(crate) fn would_clean(
     let Some(top) = look.checkout.work_tree.clone() else {
         return Ok(Vec::new());
     };
-    match acts::would_clean_whole(&look, args, paths) {
-        Ok(cleaned) => Ok(cleaned.iter().map(|path| top.join(path)).collect()),
-        Err(error) if error.is::<Refused>() => Ok(Vec::new()),
-        Err(error) => Err(error),
-    }
+    let cleaned = acts::would_clean_whole(&look, args, paths)?;
+    Ok(cleaned.iter().map(|path| top.join(path)).collect())
 }
 
 fn asks_for_help(name: &str, args: &[String]) -> bool {
