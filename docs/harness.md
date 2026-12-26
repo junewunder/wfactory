@@ -132,6 +132,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    - what a session must know when it touches certain files, commands or libraries → a guide, with `guides::register` of `crates/guides`;
    - something to tell at a set moment in every session → `Factory::on_hook`, as in `examples/hook-factory`, or `Factory::start_line`;
    - which files each session changed, and what one did that nobody remembers → `crates/together` and `crates/recaps`;
+   - a session that looks up again what it did before its conversation was compacted → `recaps::register_after_compaction`;
    - a session that reasons from a file someone else has changed since → `together::tells_of_changes_elsewhere`;
    - two sessions asked to work the same issue → `together::register_same_issue`;
    - two sessions changing one uncommitted file of one checkout → `together::tells_of_shared_files`;

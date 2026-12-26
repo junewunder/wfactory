@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod after_compaction;
 mod answers;
 mod command;
 mod evidence;
@@ -13,6 +14,10 @@ mod pointed;
 mod recap;
 mod work;
 
+pub use crate::after_compaction::{
+    AFTER_COMPACTION, FEWEST_WORDS, MOST_WORDS, register_after_compaction,
+    register_after_compaction_within,
+};
 pub use crate::command::register;
 pub use crate::evidence::{CheckRun, Evidence, Verdict};
 pub use crate::hook::{HANDLER, NAME, register_hook};
