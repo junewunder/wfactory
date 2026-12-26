@@ -78,6 +78,7 @@ enum HowItRan, open
 enum InParts, open
 enum InputKind, open
 enum Judged, open
+enum LabelsFrom, open
 enum LanderOf, open
 enum MergeMethod, open
 enum MergedFiles, open
@@ -359,6 +360,7 @@ field Gh::about: Option<String>
 field Gh::backoff: lane::github::Backoff
 field Gh::clock: lane::clock::SharedClock
 field Gh::factory: Option<String>
+field Gh::labels_from: LabelsFrom
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::words_from: WordsFrom
@@ -413,6 +415,7 @@ field KeepsCurrent::memory_needed: u64
 field KeepsCurrent::time_limit: jiff::SignedDuration
 field LabelFilter::not: Vec<String>
 field LabelFilter::only: Vec<String>
+field LabelsFrom::WhoMayApproveAnd::0: &'static [&'static str]
 field LanderOf::UnitScope::0: String
 field LatestCall::call: ToolCall
 field LatestCall::called_at: Option<jiff::Timestamp>
@@ -3648,6 +3651,7 @@ impl Clone for KeepsCurrent
 impl Clone for Key
 impl Clone for Keyed
 impl Clone for LabelFilter
+impl Clone for LabelsFrom
 impl Clone for Landed
 impl Clone for LanderOf
 impl Clone for LaneKind
@@ -4077,6 +4081,7 @@ impl Copy for InputKind
 impl Copy for IssueQueue
 impl Copy for JobId
 impl Copy for KeepsCurrent
+impl Copy for LabelsFrom
 impl Copy for MergeMethod
 impl Copy for MergedFiles
 impl Copy for Merges
@@ -4174,6 +4179,7 @@ impl Default for BaseMoved
 impl Default for Cause
 impl Default for EarlierText
 impl Default for LabelFilter
+impl Default for LabelsFrom
 impl Default for MergeMethod
 impl Default for MustRunTests
 impl Default for NewUnit
@@ -4287,6 +4293,7 @@ impl Eq for KeepsCurrent
 impl Eq for Key
 impl Eq for Keyed
 impl Eq for LabelFilter
+impl Eq for LabelsFrom
 impl Eq for Landed
 impl Eq for LanderOf
 impl Eq for LatestCall
@@ -4797,6 +4804,7 @@ impl PartialEq for KeepsCurrent
 impl PartialEq for Key
 impl PartialEq for Keyed
 impl PartialEq for LabelFilter
+impl PartialEq for LabelsFrom
 impl PartialEq for Landed
 impl PartialEq for LanderOf
 impl PartialEq for LatestCall
@@ -5624,6 +5632,7 @@ impl std::fmt::Debug for KeepsCurrent
 impl std::fmt::Debug for Key
 impl std::fmt::Debug for Keyed
 impl std::fmt::Debug for LabelFilter
+impl std::fmt::Debug for LabelsFrom
 impl std::fmt::Debug for Landed
 impl std::fmt::Debug for LanderOf
 impl std::fmt::Debug for LaneKind
@@ -6742,6 +6751,9 @@ variant InputKind::Value, open
 variant Judged::Fail {}, open
 variant Judged::NoVerdict {}, open
 variant Judged::Pass, open
+variant LabelsFrom::Anyone, open
+variant LabelsFrom::WhoMayApprove, open
+variant LabelsFrom::WhoMayApproveAnd(), open
 variant LanderOf::Branch, open
 variant LanderOf::SharedScope, open
 variant LanderOf::UnitScope(), open

@@ -154,6 +154,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    - Keep the name given to `cx.name_cause` short and the same each time, since `status` groups by it.
 5. **Say where work comes from.**
    Keep wf's queue, use `Factory::issue_lane` for GitHub issues with a label and schedule `Hand::issue_needs` beside it, or name a kind of lane whose function lists the owner's tracker.
+   Set `Gh::labels_from` where people with only triage access, issue forms or workflows can apply that label.
    Done when a take claims the item the owner expects.
 6. **Start lanes.**
    `up --dry-run` says what is missing.

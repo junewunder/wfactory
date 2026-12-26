@@ -8,8 +8,9 @@ use std::sync::{Arc, Barrier};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    ByKey, Clock, Cx, DEFAULT_GIT_LIMIT, Gh, Issue, Issues, LaneKind, MergeMethod, Merges, Mode,
-    Outcome, Programs, PullRequest, Repo, Settled, Stop, TakeFailed, Took, WordsFrom, YOUNG_CLAIM,
+    ByKey, Clock, Cx, DEFAULT_GIT_LIMIT, Gh, Issue, Issues, LabelsFrom, LaneKind, MergeMethod,
+    Merges, Mode, Outcome, Programs, PullRequest, Repo, Settled, Stop, TakeFailed, Took, WordsFrom,
+    YOUNG_CLAIM,
 };
 use machines::unit::State;
 use store::Store;
@@ -3914,6 +3915,7 @@ struct HeldQueue {
     fake: FakeGh,
     kind: LaneKind,
     words_from: WordsFrom,
+    labels_from: LabelsFrom,
 }
 
 impl HeldQueue {
@@ -3963,12 +3965,14 @@ impl HeldQueue {
             fake,
             kind,
             words_from: WordsFrom::Everyone,
+            labels_from: LabelsFrom::Anyone,
         }
     }
 
     fn gh(&self) -> Gh {
         Gh {
             words_from: self.words_from,
+            labels_from: self.labels_from,
             ..self.fake.gh()
         }
     }
@@ -4193,6 +4197,242 @@ fn a_queue_whose_signed_in_account_is_unknown_offers_nothing_and_says_why() {
     );
     held.work_once();
     assert_eq!([61, 62, 63].map(|n| held.state_of(n)), [None, None, None]);
+}
+
+fn applied(label: &str, login: &str, kind: &str) -> serde_json::Value {
+    serde_json::json!({
+        "createdAt": "2026-02-03T04:05:06Z",
+        "actor": {"login": login, "__typename": kind},
+        "label": {"name": label},
+    })
+}
+
+fn labelings(nodes: &[serde_json::Value], before: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "pageInfo": {"hasPreviousPage": before.is_some(), "startCursor": before},
+        "nodes": nodes,
+    })
+}
+
+fn queue_that_asks_who_applied(
+    labels_from: LabelsFrom,
+    lists: [serde_json::Value; 3],
+) -> HeldQueue {
+    let mut held = HeldQueue::asking(|_| Ok(BTreeMap::new()), "");
+    held.labels_from = labels_from;
+    held.fake.gives_role("mai", "maintain", "maintain");
+    held.fake.gives_role("tri", "triage", "triage");
+    held.fake.gives_role("stranger", "none", "none");
+    for file in ["listing", "fresh"] {
+        let at = held.fake.state.join(file);
+        let mut answer: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        for (number, list) in [61, 62, 63].into_iter().zip(&lists) {
+            answer["data"]["repository"][format!("i{number}")]["labelings"] = list.clone();
+        }
+        std::fs::write(at, answer.to_string()).unwrap();
+    }
+    held
+}
+
+fn why_held(held: &HeldQueue) -> [Option<String>; 3] {
+    let holds = listed(held).unwrap().holds;
+    [61, 62, 63].map(|number| holds.get(&number).map(|why| why.join(", ")))
+}
+
+fn verified(held: &HeldQueue, number: u64) -> Result<Issue, String> {
+    let issues = Issues::new(&held.gh(), &held.harness.root, REPO);
+    let queue = held.kind.issue_queue().unwrap();
+    queue
+        .verify(&issues, number)
+        .map_err(|error| error.to_string())
+}
+
+fn works_all_it_can(held: &HeldQueue) -> Vec<u64> {
+    for _ in 0..3 {
+        held.work_once();
+    }
+    [61, 62, 63]
+        .into_iter()
+        .filter(|number| held.state_of(*number).is_some())
+        .collect()
+}
+
+#[test]
+fn a_label_admits_only_when_an_account_that_may_approve_or_a_named_app_applied_it() {
+    let by = |login, kind| labelings(&[applied(READY, login, kind)], None);
+    let lists = || {
+        [
+            by("mai", "User"),
+            by("tri", "User"),
+            by("github-actions", "Bot"),
+        ]
+    };
+    let held = queue_that_asks_who_applied(LabelsFrom::WhoMayApprove, lists());
+    let held_for = |why: &str| {
+        Some(format!(
+            "an account that may approve work to apply {READY}: it was applied at 2026-02-03T04:05:06Z, and {why}"
+        ))
+    };
+    let of_tri = held_for("tri has the role triage in o/r, which cannot push");
+    let of_the_app = held_for(
+        "github-actions[bot] is an app the factory does not name as one that approves work",
+    );
+    assert_eq!(why_held(&held), [None, of_tri.clone(), of_the_app]);
+    let refused = verified(&held, 62).unwrap_err();
+    assert_eq!(refused, format!("#62 waits on {}", of_tri.clone().unwrap()));
+    assert_eq!(works_all_it_can(&held), [61]);
+
+    let named = LabelsFrom::WhoMayApproveAnd(&["github-actions"]);
+    let held = queue_that_asks_who_applied(named, lists());
+    assert_eq!(why_held(&held), [None, of_tri, None]);
+    assert_eq!(works_all_it_can(&held), [61, 63]);
+
+    let mut deleted = applied(READY, "mai", "User");
+    deleted["actor"] = serde_json::Value::Null;
+    let nobodys = [
+        by("stranger", "User"),
+        by("mai", "Mannequin"),
+        labelings(&[deleted], None),
+    ];
+    let held = queue_that_asks_who_applied(named, nobodys);
+    let [stranger, mannequin, deleted] = why_held(&held);
+    assert_eq!(stranger, held_for("stranger has no role in o/r"));
+    assert!(mannequin.is_some_and(|why| why.contains("GitHub names no account")));
+    assert!(deleted.is_some_and(|why| why.contains("GitHub names no account")));
+    assert_eq!(works_all_it_can(&held), [0; 0]);
+}
+
+#[test]
+fn only_the_last_time_the_label_was_applied_counts() {
+    let mai = || applied(READY, "mai", "User");
+    let workflow = || applied(READY, "github-actions", "Bot");
+    let held = queue_that_asks_who_applied(
+        LabelsFrom::WhoMayApprove,
+        [
+            labelings(&[mai(), workflow()], None),
+            labelings(&[workflow(), mai()], None),
+            labelings(&[mai(), applied("other", "tri", "User")], None),
+        ],
+    );
+    let [again_by_a_workflow, again_by_mai, other_label_since] = why_held(&held);
+    assert!(again_by_a_workflow.is_some_and(|why| why.contains("github-actions[bot]")));
+    assert_eq!([again_by_mai, other_label_since], [None, None]);
+    assert_eq!(works_all_it_can(&held), [62, 63]);
+}
+
+#[test]
+fn wf_reads_on_until_it_finds_who_applied_the_label_and_never_admits_a_list_it_cannot_finish() {
+    let other = || applied("other", "mai", "User");
+    let earlier = |held: &HeldQueue, cursor: &str, list: &serde_json::Value| {
+        let page = serde_json::json!({"data": {"repository": {"issue": {"timelineItems": list}}}});
+        let at = held.fake.state.join(format!("labelings-{cursor}"));
+        std::fs::write(at, page.to_string()).unwrap();
+    };
+    let held = queue_that_asks_who_applied(
+        LabelsFrom::WhoMayApprove,
+        [
+            labelings(&[other()], Some("mais")),
+            labelings(&[other()], Some("tris")),
+            labelings(&[other()], Some("unread")),
+        ],
+    );
+    earlier(&held, "mais", &labelings(&[other()], Some("mais-first")));
+    let by_mai = labelings(&[applied(READY, "mai", "User")], None);
+    earlier(&held, "mais-first", &by_mai);
+    let by_tri = labelings(
+        &[applied(READY, "mai", "User"), applied(READY, "tri", "User")],
+        None,
+    );
+    earlier(&held, "tris", &by_tri);
+    let [mais, tris, unread] = why_held(&held);
+    assert_eq!(mais, None);
+    assert!(tris.is_some_and(|why| why.contains("tri has the role triage")));
+    let unknown = "wf cannot tell who applied it last";
+    assert!(unread.is_some_and(|why| why.contains(unknown)));
+    assert!(verified(&held, 63).is_err());
+    assert_eq!(works_all_it_can(&held), [61]);
+
+    let mut no_cursor = labelings(&[other()], Some("lost"));
+    no_cursor["pageInfo"]["startCursor"] = serde_json::Value::Null;
+    let left_out = [applied(READY, "mai", "User"), serde_json::Value::Null];
+    let endless = labelings(&[other()], Some("endless"));
+    for lists in [
+        [
+            no_cursor,
+            labelings(&left_out, None),
+            labelings(&[other()], None),
+        ],
+        [
+            endless.clone(),
+            serde_json::Value::Null,
+            labelings(&[], None),
+        ],
+    ] {
+        let held = queue_that_asks_who_applied(LabelsFrom::WhoMayApprove, lists);
+        earlier(&held, "endless", &endless);
+        for why in why_held(&held) {
+            assert!(
+                why.as_ref().is_some_and(|why| why.contains(unknown)),
+                "{why:?}"
+            );
+        }
+        assert_eq!(works_all_it_can(&held), [0; 0]);
+    }
+}
+
+#[test]
+fn a_claim_asks_again_whether_the_account_that_applied_the_label_may_still_approve() {
+    let by_mai = || labelings(&[applied(READY, "mai", "User")], None);
+    let held =
+        queue_that_asks_who_applied(LabelsFrom::WhoMayApprove, [by_mai(), by_mai(), by_mai()]);
+    let gh = Gh {
+        backoff: held.fake.shared().backoff,
+        ..held.gh()
+    };
+    let issues = Issues::new(&gh, &held.harness.root, REPO);
+    let queue = held.kind.issue_queue().unwrap();
+    let holds = || {
+        let now = held.harness.clock.now();
+        let listing = queue.listing(&issues, &held.harness.store(), now);
+        listing.unwrap().holds
+    };
+    assert!(holds().is_empty());
+    assert!(queue.verify(&issues, 61).is_ok());
+
+    held.fake.gives_role("mai", "read", "read");
+    assert!(
+        holds().is_empty(),
+        "a listing reuses the answer for a while"
+    );
+    let mut store = held.harness.store();
+    let mut setup = held.harness.setup(&mut store, &held.harness.worker);
+    setup.settings.gh = gh.clone();
+    setup.kind = Some(held.kind.clone());
+    assert!(
+        lane::work(&mut setup, &just_works(), Mode::Once)
+            .unwrap()
+            .is_empty()
+    );
+    let refused = queue.verify(&issues, 61).unwrap_err().to_string();
+    assert!(refused.contains("mai has the role read"), "{refused}");
+}
+
+#[test]
+fn a_factory_that_counts_every_label_asks_nothing_about_who_applied_it() {
+    let by_tri = || labelings(&[applied(READY, "tri", "User")], Some("earlier"));
+    let asked = |labels_from| {
+        let held = queue_that_asks_who_applied(labels_from, [by_tri(), by_tri(), by_tri()]);
+        let holds = why_held(&held);
+        let _ = verified(&held, 61);
+        let calls = held.fake.calls();
+        let of_labels =
+            |call: &&String| call.contains("LABELED_EVENT") || call.contains("collaborators");
+        assert!(calls.iter().any(|call| call.contains("IssueRecords")));
+        (holds, calls.iter().filter(of_labels).count())
+    };
+    assert_eq!(asked(LabelsFrom::Anyone), ([None, None, None], 0));
+    assert!(asked(LabelsFrom::WhoMayApprove).1 > 0);
 }
 
 #[test]

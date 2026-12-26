@@ -294,6 +294,8 @@ pub struct Setup {
     pub gh_chosen_by: Option<ChosenBy>,
     pub reads_github_words_from: Printable,
     pub reads_github_words_from_chosen_by: Option<ChosenBy>,
+    pub counts_labels_from: Printable,
+    pub counts_labels_from_chosen_by: Option<ChosenBy>,
     pub env: Vec<Printable>,
     pub prepares_work_trees: bool,
     pub deciding_files: Option<Vec<Printable>>,
@@ -885,6 +887,14 @@ impl Setup {
                 and_whose(self.gh_chosen_by),
                 self.reads_github_words_from,
                 and_whose(self.reads_github_words_from_chosen_by)
+            ),
+        ));
+        rows.push(fact(
+            "labels count",
+            format!(
+                "when applied by {}{}",
+                self.counts_labels_from,
+                and_whose(self.counts_labels_from_chosen_by)
             ),
         ));
         let values = if self.env.is_empty() {
