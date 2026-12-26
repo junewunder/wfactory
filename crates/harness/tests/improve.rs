@@ -10,8 +10,7 @@ use support::{answers, git, succeeds, wfactory};
 use test_github::{FakeGh, Place};
 use wf::{Value, json};
 
-const SLOW: &str =
-    r#"quillonctl rebuild private-ledger notes/plan --word=hush-hush "Brightwell ledger""#;
+const SLOW: &str = r#"quillonctl rebuild private-ledger notes/plan --word=hush-hush "Brightwell ledger" "\bInkpot\b|Quillon""#;
 
 #[allow(clippy::disallowed_methods)]
 fn now() -> jiff::Timestamp {
@@ -133,6 +132,7 @@ fn a_no_is_kept_in_the_tracked_file_without_a_word_of_a_session_and_holds() {
     for why in [
         "quillonctl is slow on purpose",
         "private-ledger is slow on purpose",
+        "The plan is slow on purpose",
         "What is in notes/plan is slow on purpose",
         "It has to say hush-hush each time",
         private.as_str(),
@@ -167,9 +167,12 @@ fn a_no_is_kept_in_the_tracked_file_without_a_word_of_a_session_and_holds() {
 fn a_decline_can_repeat_an_ordinary_word_of_a_quoted_argument_but_not_its_name() {
     let checkout = Checkout::with_a_slow_command();
     let id = checkout.id();
-    let said = checkout.refused(&["decline", &id, "--why", "Brightwell is slow on purpose"]);
-    assert!(said.contains("say why in other words"), "{said}");
-    assert_eq!(checkout.changed(), "");
+    for name in ["Brightwell", "Inkpot", "Quillon"] {
+        let why = format!("{name} is slow on purpose");
+        let said = checkout.refused(&["decline", &id, "--why", &why]);
+        assert!(said.contains("say why in other words"), "{said}");
+        assert_eq!(checkout.changed(), "", "{why}");
+    }
 
     let why = "The ledger is slow on purpose.";
     succeeds(checkout.improve(&["decline", &id, "--why", why]));

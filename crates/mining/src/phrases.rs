@@ -89,28 +89,47 @@ fn phrases_of(calls: &Calls, call: &Call) -> BTreeSet<String> {
 
 fn names_in(given: &str, public: &BTreeSet<&str>) -> Vec<String> {
     let whole = one_line(given);
-    let parts: Vec<&str> = if given.contains(char::is_whitespace) {
-        names_in_text(given).collect()
-    } else {
-        whole.split(JOIN_NAMES).collect()
-    };
+    let mut parts = vec![whole.as_str()];
+    if !given.contains(char::is_whitespace) {
+        parts.extend(given.split(JOIN_NAMES));
+    }
     parts
         .into_iter()
-        .chain([whole.as_str()])
+        .chain(names_in_text(given))
         .filter(|name| is_a_name(name) && !public.contains(name))
         .map(String::from)
         .collect()
 }
 
 fn names_in_text(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_alphanumeric() && !IN_NAMES.contains(&c))
+    let separator = |c: char| !c.is_alphanumeric() && !IN_NAMES.contains(&c);
+    let after_escapes = text.split('\\').skip(1).filter_map(move |rest| {
+        rest.strip_prefix(char::is_alphabetic)?
+            .split(separator)
+            .next()
+    });
+    text.split(separator)
+        .chain(after_escapes)
         .map(|word| word.trim_end_matches('.'))
-        .flat_map(|word| word.split(['/', '.']).chain([word]))
+        .flat_map(|word| with_parts(word, "--"))
+        .flat_map(|word| {
+            word.split('/')
+                .flat_map(|part| with_parts(part, "."))
+                .chain(word.contains('/').then_some(word))
+        })
+        .flat_map(|word| {
+            let bare = word.trim_matches(['-', '_']);
+            std::iter::once(word).chain((bare != word).then_some(bare))
+        })
         .filter(|word| {
             word.contains(char::is_uppercase)
                 || word.contains(char::is_numeric)
                 || word.contains(IN_NAMES)
         })
+}
+
+fn with_parts<'a>(word: &'a str, separator: &'static str) -> impl Iterator<Item = &'a str> {
+    std::iter::once(word).chain(word.split(separator).filter(move |&part| part != word))
 }
 
 fn is_a_name(word: &str) -> bool {
@@ -131,6 +150,26 @@ mod tests {
         for (given, names) in [
             ("Brightwell ledger", &["Brightwell"][..]),
             ("find (northGate|quill7)", &["northGate", "quill7"]),
+            ("Brightwell|Quillon", &["Brightwell", "Quillon"]),
+            ("print(Brightwell)", &["Brightwell"]),
+            (r"\bBrightwell\b ledger", &["bBrightwell", "Brightwell"]),
+            (
+                r"print('\nBrightwell is up')",
+                &["nBrightwell", "Brightwell"],
+            ),
+            (r"see dir\Name", &["Name"]),
+            ("fix notes/ledger.md now", &["notes/ledger.md", "ledger.md"]),
+            (
+                "see https://quillon.example/x now",
+                &["//quillon.example/x", "quillon.example"],
+            ),
+            (
+                "rename _Brightwell_ ledger",
+                &["_Brightwell_", "Brightwell"],
+            ),
+            ("ledger -Brightwell", &["-Brightwell", "Brightwell"]),
+            ("Brightwell--the ledger", &["Brightwell--the", "Brightwell"]),
+            ("use --word here", &["--word"]),
             (
                 "fix ink-pot, pen_tip and notes.md.",
                 &["ink-pot", "pen_tip", "notes.md"],
