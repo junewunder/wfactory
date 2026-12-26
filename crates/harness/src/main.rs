@@ -233,7 +233,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = readings::register(factory);
     factory = recaps::register(factory);
     if std::env::var_os(lane::WF_UNIT).is_none() {
-        factory = recaps::register_hook(together::register(factory));
+        factory = recaps::register_hook(together::tells_of_shared_files(factory));
         factory = recaps::register_pointed_at(factory);
     }
     factory = settle_conflict::register(factory);

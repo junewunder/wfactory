@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -104,20 +105,22 @@ fn path_from(bytes: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(bytes.strip_suffix(b"/").unwrap_or(bytes)))
 }
 
+const STATUS: [&str; 7] = [
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "-z",
+    "--no-renames",
+    "--untracked-files=all",
+    "--ignore-submodules=dirty",
+];
+
 pub fn status(tree: &WorkTree) -> anyhow::Result<Status> {
-    let answer = tree.git(
-        &[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-            "--ignore-submodules=dirty",
-        ],
-        None,
-        None,
-    )?;
+    status_as_asked(tree, &STATUS)
+}
+
+fn status_as_asked(tree: &WorkTree, asked: &[&str]) -> anyhow::Result<Status> {
+    let answer = tree.git(asked, None, None)?;
     let mut status = Status {
         head: None,
         uncommitted: Vec::new(),
@@ -131,7 +134,7 @@ pub fn status(tree: &WorkTree) -> anyhow::Result<Status> {
         let before_the_path = match entry.first() {
             Some(b'1') => FIELDS_BEFORE_A_PATH,
             Some(b'u') => FIELDS_BEFORE_AN_UNMERGED_PATH,
-            Some(b'?') => 1,
+            Some(b'?' | b'!') => 1,
             _ => continue,
         };
         let mut fields = entry.splitn(before_the_path + 1, |byte| *byte == b' ');
@@ -196,6 +199,84 @@ pub fn committed_here(
         });
     }
     Ok(listed)
+}
+
+const COMMITS_WITH_FILES: [&str; 6] = [
+    "log",
+    "-m",
+    "-z",
+    "--no-renames",
+    "--no-show-signature",
+    "--name-only",
+];
+const BEFORE_A_COMMITS_TIME: &str = "//";
+
+pub struct StillUncommitted {
+    path: PathBuf,
+    a_commit_took_it_at: Option<i64>,
+}
+
+impl StillUncommitted {
+    pub fn holds(&self, path: &Path, changed_at: Timestamp) -> bool {
+        self.path == path
+            && self
+                .a_commit_took_it_at
+                .is_none_or(|second| second < changed_at.as_second())
+    }
+}
+
+pub fn uncommitted_among(
+    tree: &WorkTree,
+    files: &BTreeSet<&Path>,
+    changed_since: Timestamp,
+) -> anyhow::Result<Vec<StillUncommitted>> {
+    let named: Vec<&str> = files.iter().filter_map(|file| file.to_str()).collect();
+    if named.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut asked = STATUS.to_vec();
+    asked.extend(["--ignored", "--"]);
+    asked.extend(&named);
+    let status = status_as_asked(tree, &asked)?;
+    let is_listed = |file: &Path| {
+        let mut listed = status.uncommitted.iter();
+        listed.any(|listed| file.starts_with(&listed.path))
+    };
+    let mut still: Vec<StillUncommitted> = named
+        .iter()
+        .map(Path::new)
+        .filter(|file| is_listed(file))
+        .map(|file| StillUncommitted {
+            path: file.to_path_buf(),
+            a_commit_took_it_at: None,
+        })
+        .collect();
+    if status.head.is_none() || still.is_empty() {
+        return Ok(still);
+    }
+    let format = format!("--format={BEFORE_A_COMMITS_TIME}%ct");
+    let since = format!("--max-age={}", changed_since.as_second());
+    let mut asked = COMMITS_WITH_FILES.to_vec();
+    asked.extend([format.as_str(), &since, "HEAD", "--"]);
+    asked.extend(&named);
+    let answer = tree.git(&asked, None, None)?;
+    let mut committed_at = None;
+    for part in answer
+        .split(|byte| *byte == 0)
+        .map(<[u8]>::trim_ascii_start)
+    {
+        if let Some(second) = part.strip_prefix(BEFORE_A_COMMITS_TIME.as_bytes()) {
+            let second = String::from_utf8_lossy(second);
+            let unread = || format!("cannot read git's time of a commit {second:?}");
+            committed_at = Some(second.trim().parse().with_context(unread)?);
+        } else if let Some(file) = still
+            .iter_mut()
+            .find(|file| file.path.as_os_str().as_bytes() == part)
+        {
+            file.a_commit_took_it_at = file.a_commit_took_it_at.max(committed_at);
+        }
+    }
+    Ok(still)
 }
 
 fn files_of(tree: &WorkTree, commits: &[String]) -> anyhow::Result<Vec<u8>> {

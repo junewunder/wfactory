@@ -11,6 +11,7 @@ mod note;
 mod on_disk;
 mod path_text;
 mod place;
+mod shared;
 mod whose;
 
 use std::sync::{Mutex, PoisonError};
@@ -28,6 +29,7 @@ pub use crate::kept::as_file_name;
 pub use crate::note::{Changed, Content, LookedAfter, Note, Notes, Read, Session, Whose};
 pub use crate::on_disk::content_of;
 pub use crate::place::CHANGED_FILES;
+pub use crate::shared::{SHARED_FILES, tells_of_shared_files};
 
 pub const NAME: &str = "together";
 pub const HANDLER: Handler = Handler::WithoutStore(note);

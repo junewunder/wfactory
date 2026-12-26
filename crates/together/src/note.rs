@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use wf::first_look::work_tree_holding;
@@ -10,6 +9,7 @@ use wf::hook::{App, Event};
 use crate::calls::Calls;
 use crate::kept::{Folder, Locked, as_file_name};
 use crate::path_text;
+use crate::shared::Heard;
 
 const NOTES: &str = "notes";
 
@@ -43,6 +43,8 @@ pub struct Changed {
     pub at: Timestamp,
     pub content: Content,
     pub whose: Whose,
+    #[serde(default)]
+    pub is_likeliest: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,8 +95,12 @@ impl Session {
     }
 
     pub(crate) fn file(&self) -> String {
+        self.file_in(NOTES)
+    }
+
+    pub(crate) fn file_in(&self, folder: &str) -> String {
         format!(
-            "{NOTES}/{}.{}.json",
+            "{folder}/{}.{}.json",
             as_file_name(&self.app),
             as_file_name(&self.id)
         )
@@ -104,6 +110,14 @@ impl Session {
 impl Changed {
     pub fn file(&self) -> PathBuf {
         self.work_tree.join(&self.path)
+    }
+
+    pub fn is_most_likely_its(&self) -> bool {
+        self.whose == Whose::Its || self.is_likeliest
+    }
+
+    fn is_known_as_well_as(&self, other: &Changed) -> bool {
+        self.whose == other.whose && self.is_likeliest == other.is_likeliest
     }
 }
 
@@ -130,6 +144,14 @@ impl Note {
             .rfind(|changed| changed.path == place && changed.work_tree == tree.folder())
     }
 
+    pub(crate) fn last_likely_change_of(&self, tree: &Path, path: &Path) -> Option<&Changed> {
+        self.changed
+            .iter()
+            .filter(|changed| changed.path == path && changed.work_tree == tree)
+            .filter(|changed| changed.is_most_likely_its())
+            .max_by_key(|changed| changed.at)
+    }
+
     fn add_changes(&mut self, added: Vec<Changed>) {
         let mut last: HashMap<(PathBuf, PathBuf), usize> = self
             .changed
@@ -140,7 +162,7 @@ impl Note {
         for changed in added {
             let file = (changed.work_tree.clone(), changed.path.clone());
             match last.get(&file).and_then(|nth| self.changed.get_mut(*nth)) {
-                Some(known) if known.whose == changed.whose => *known = changed,
+                Some(known) if known.is_known_as_well_as(&changed) => *known = changed,
                 _ => {
                     last.insert(file, self.changed.len());
                     self.changed.push(changed);
@@ -162,19 +184,7 @@ impl Notes {
     }
 
     pub fn all(&self) -> anyhow::Result<Vec<Note>> {
-        let dir = self.folder.path(NOTES);
-        if !dir.exists() {
-            return Ok(Vec::new());
-        }
-        let unread = || format!("cannot list {}", dir.display());
-        let mut notes = Vec::new();
-        for entry in dir.read_dir().with_context(unread)? {
-            let name = entry.with_context(unread)?.file_name();
-            let Some(name) = name.to_str().filter(|name| name.ends_with(".json")) else {
-                continue;
-            };
-            notes.extend(self.folder.read(&format!("{NOTES}/{name}"))?);
-        }
+        let mut notes: Vec<Note> = self.folder.read_all(NOTES)?;
         notes.sort_by(|one: &Note, other: &Note| one.session.cmp(&other.session));
         Ok(notes)
     }
@@ -185,7 +195,8 @@ impl Notes {
         }
         let locked = self.folder.lock()?;
         Calls::forget_those_of(&locked, session)?;
-        locked.remove(&session.file())
+        let had_notices = Heard::forget(&locked, session)?;
+        Ok(locked.remove(&session.file())? || had_notices)
     }
 }
 

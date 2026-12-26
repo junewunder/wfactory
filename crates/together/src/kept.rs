@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use crate::on_disk::changed_at;
 
 pub const DIR: &str = "together";
+const KEPT: &str = ".json";
 const LOCK: &str = "lock";
 const OWNER_ONLY: u32 = 0o700;
 
@@ -62,11 +63,32 @@ impl Folder {
                 .with_context(unread),
         }
     }
+
+    pub fn read_all<T: DeserializeOwned>(&self, folder: &str) -> anyhow::Result<Vec<T>> {
+        let dir = self.path(folder);
+        let unread = || format!("cannot list {}", dir.display());
+        let entries = match dir.read_dir() {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries.with_context(unread)?,
+        };
+        let mut all = Vec::new();
+        for entry in entries {
+            let name = entry.with_context(unread)?.file_name();
+            if let Some(name) = name.to_str().filter(|name| name.ends_with(KEPT)) {
+                all.extend(self.read(&format!("{folder}/{name}"))?);
+            }
+        }
+        Ok(all)
+    }
 }
 
 impl Locked<'_> {
     pub fn read<T: DeserializeOwned>(&self, name: &str) -> anyhow::Result<Option<T>> {
         self.folder.read(name)
+    }
+
+    pub fn read_all<T: DeserializeOwned>(&self, folder: &str) -> anyhow::Result<Vec<T>> {
+        self.folder.read_all(folder)
     }
 
     pub fn write(&self, name: &str, kept: &impl Serialize) -> anyhow::Result<()> {
