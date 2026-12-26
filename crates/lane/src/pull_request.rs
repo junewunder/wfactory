@@ -23,8 +23,8 @@ use crate::github::Backoff;
 use crate::labels_from::LabelsFrom;
 use crate::latest_checks::{holding_a_landing, latest_of};
 use crate::remarks_heard::{
-    Hearing, REMARKS_QUIET_FOR, ToldRemark, heard_in_arg, more_may_follow, remarks_shown, unheard,
-    without_wfs_mark, written_by_wf,
+    Hearing, REMARKS_QUIET_FOR, ToldRemark, forget_remarks_heard, heard_in_arg, more_may_follow,
+    remarks_shown, remarks_told, unheard, without_wfs_mark, written_by_wf,
 };
 use crate::repair_note::{is_a_repair_note, shown_to_the_repair};
 use crate::resolver::{CleanMerge, Resolver, mend_a_clean_merge, number_after_the_base};
@@ -1282,7 +1282,11 @@ impl Cx<'_> {
             merges: pull_request.merges.when_opened(),
         };
         let opened: Opened = self.step(PULL_REQUEST_STEP, &input, |cx, in_flight| {
-            cx.open_pull_request(workspace, pull_request, in_flight.resuming)
+            let opened = cx.open_pull_request(workspace, pull_request, in_flight.resuming)?;
+            if hearing.is_none() && pull_request.merges == Merges::StackLander {
+                forget_remarks_heard(&cx.git(), cx.repo, &branch).map_err(Error::from)?;
+            }
+            Ok(opened)
         })?;
         tracing::info!(
             name: "pull_request.opened",
@@ -1357,6 +1361,13 @@ impl Cx<'_> {
                         return self.landed(&opened, &commit, gated.as_deref(), hearing.as_ref());
                     }
                     PrSaid::Closed { comment } => {
+                        let its_claim_forgets_them =
+                            tracker::fence_of(self.store.sql()?, self.unit.id)
+                                .map_err(Error::from)?
+                                .is_some();
+                        if let Some(hearing) = hearing.filter(|_| !its_claim_forgets_them) {
+                            self.hears_no_more_remarks(&hearing);
+                        }
                         return Ok(self
                             .endings
                             .aside(EndedBy::PullRequestClosed, closed_note(&opened, &comment)));
@@ -1663,9 +1674,10 @@ impl Cx<'_> {
                 }
             };
             if let Some(hearing) = &hearing {
-                let to_settle = remarks_shown(&hearing.to_settle);
-                if !found.contains(&to_settle) {
-                    found = format!("{found}\n\n{to_settle}");
+                let to_settle = &hearing.to_settle;
+                if !found.contains(&remarks_shown(to_settle)) {
+                    let told = remarks_told(&opened.url, to_settle);
+                    found = format!("{found}\n\n{told}");
                 }
             }
             if !notes.is_empty() {
@@ -1749,7 +1761,10 @@ impl Cx<'_> {
                 }
             };
             unpushed_fix = Some(candidate.commit().to_owned());
-            let merged_the_base_in = (fails_on_the_base && synced.head != head)
+            let settled_a_conflict_beside_remarks =
+                conflicts_with_the_base && synced.conflicted.is_empty() && !remarks.is_empty();
+            let merged_the_base_in = ((fails_on_the_base || settled_a_conflict_beside_remarks)
+                && synced.head != head)
                 || failed_fix_in_the_tree.is_some_and(|failed| failed.merged_the_base_in);
             let chosen = self.gate_of_the_fix(workspace, &candidate, &session, &gate)?;
             let nothing_was_chosen = chosen.is_err();
@@ -2730,8 +2745,8 @@ impl Cx<'_> {
             let found = cx.read_findings(workspace, opened, head, said)?;
             Ok(match (found.is_empty(), remarks.is_empty()) {
                 (_, true) => found,
-                (true, false) => remarks_shown(remarks),
-                (false, false) => format!("{found}\n\n{}", remarks_shown(remarks)),
+                (true, false) => remarks_told(&opened.url, remarks),
+                (false, false) => format!("{found}\n\n{}", remarks_told(&opened.url, remarks)),
             })
         })
     }
@@ -2809,10 +2824,7 @@ impl Cx<'_> {
                         .join("\n")
                 )
             }
-            PrSaid::Remarks { .. } => format!(
-                "Remarks were made on this pull request ({}). Do what each asks. One that asks for no change needs none.",
-                opened.url
-            ),
+            PrSaid::Remarks { .. } => String::new(),
             other => format!("{other:?}"),
         })
     }

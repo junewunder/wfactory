@@ -11,8 +11,9 @@ use lane::{
 use machines::unit::State;
 use pull_requests::{
     EVERY, FAILED_TEST, Lane, PASSED_TEST, add, answers_of_the_wait, factory_merges,
-    gated_by_a_suite_red_at_the_base, leaves_it_be, merges_called, passes_the_gate, pull_request,
-    stack_lander_round, stacks, unit,
+    gated_by_a_suite_red_at_the_base, holds_the_base, lands_by_pull_request, leaves_it_be,
+    merges_called, passes_the_gate, pull_request, says_conflicting, stack_lander_round, stacks,
+    unit,
 };
 use support::crash_points::at_no_point_and_then_every_point_in;
 use support::fake_gh::FakeGh;
@@ -46,6 +47,10 @@ fn factory_hears_once(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 
 fn stack_lander_hears(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     lands(cx, unit, Merges::StackLander, 3)
+}
+
+fn stack_lander_hears_nothing(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    lands_by_pull_request(cx, unit, Merges::StackLander)
 }
 
 fn on<'h>(harness: &'h Harness, gh: &'h FakeGh, program: lane::Program) -> Lane<'h> {
@@ -318,6 +323,39 @@ fn remarks_use_up_the_fix_rounds_and_a_failed_check_takes_its_remarks_along() {
 }
 
 #[test]
+fn a_settled_conflict_is_pushed_when_the_remark_beside_it_asks_for_no_change() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = on(&harness, &gh, factory_hears);
+    let id = opened(&harness, &lane);
+    let first = gh.head_of(1);
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    says_conflicting(&gh, 1);
+    gh.commented(1, "IC_1", "Thanks, this reads well.");
+    harness.clock.advance(EVERY);
+    harness.plan(leaves_it_be());
+    let settled = lane.work(Mode::Once);
+    assert_eq!(unit(&harness, id).state, State::Waiting, "{settled:?}");
+    let prompt = last_prompt(&harness);
+    assert!(
+        prompt.contains("Thanks, this reads well.")
+            && prompt.contains("One that asks for no change needs none."),
+        "{prompt}"
+    );
+    let pushed = gh.head_of(1);
+    assert_ne!(pushed, first);
+    holds_the_base(&harness, &pushed);
+    let gated = pull_requests::gated(&harness, "greeting");
+    assert_eq!(gated.last(), Some(&pushed));
+    std::fs::remove_file(gh.pr(1).join("mergeable")).unwrap();
+    all_green(&gh);
+    quiet_passes(&harness);
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert_eq!(sessions(&harness), 2);
+}
+
+#[test]
 fn a_remark_made_after_the_checks_were_seen_green_holds_the_merge_back() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
@@ -363,6 +401,45 @@ fn the_stack_lander_leaves_a_pull_request_out_until_its_unit_heard_the_remark() 
     harness.clock.advance(EVERY);
     lane.work(Mode::Once);
     assert_eq!(unit(&harness, id).state, State::Done);
+    assert_eq!(refs_of_the_heard(&harness), "");
+}
+
+#[test]
+fn an_attempt_that_no_longer_hears_remarks_lets_the_stack_lander_land_past_a_new_one() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let hears = on(&harness, &gh, stack_lander_hears);
+    let id = opened(&harness, &hears);
+    gh.commented(1, "IC_1", RENAME);
+    quiet_passes(&harness);
+    harness.plan(SessionPlan::says(lane::Submitted::HandsBack, "not now"));
+    hears.work(Mode::Once);
+    assert_ne!(refs_of_the_heard(&harness), "");
+    harness.clock.advance(jiff::SignedDuration::from_hours(1));
+    harness.plan(SessionPlan::writes("again.txt", "a second attempt"));
+    on(&harness, &gh, stack_lander_hears_nothing).work(Mode::Once);
+    let again = unit(&harness, id);
+    assert_eq!((again.state, again.attempt), (State::Waiting, 2));
+    assert_eq!(refs_of_the_heard(&harness), "");
+    gh.commented(1, "IC_2", "And once more.");
+    passes_the_gate(&gh);
+    let round = stack_lander_round(&harness, &gh);
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+}
+
+#[test]
+fn a_pull_request_a_person_closed_leaves_nothing_of_what_was_heard_on_the_remote() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = on(&harness, &gh, stack_lander_hears);
+    let id = opened(&harness, &lane);
+    assert_ne!(refs_of_the_heard(&harness), "");
+    gh.run(&["pr", "close", "1"]);
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, id).state, State::Parked);
     assert_eq!(refs_of_the_heard(&harness), "");
 }
 

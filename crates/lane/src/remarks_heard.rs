@@ -4,6 +4,7 @@ use std::path::Path;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tracker::UnitId;
 
 use crate::git::{Git, ToolError};
 use crate::pull_request::RED_AT_BASE_COMMENT;
@@ -140,6 +141,13 @@ pub(crate) fn remarks_shown(remarks: &[ToldRemark]) -> String {
     shown.join("\n\n")
 }
 
+pub(crate) fn remarks_told(pull_request: &str, remarks: &[ToldRemark]) -> String {
+    format!(
+        "Remarks were made on this pull request ({pull_request}). Do what each asks. One that asks for no change needs none.\n\n{}",
+        remarks_shown(remarks)
+    )
+}
+
 pub(crate) struct Hearing {
     branch: String,
     pub(crate) heard: BTreeSet<String>,
@@ -188,6 +196,32 @@ fn refs_on_the_remote(git: &Git, repo: &Repo, under: &str) -> Result<Vec<String>
         .lines()
         .filter_map(|line| Some(line.split_once('\t')?.1.to_owned()))
         .collect())
+}
+
+pub(crate) fn forget_remarks_heard(git: &Git, repo: &Repo, branch: &str) -> Result<(), ToolError> {
+    if repo.fork.is_some() {
+        return Ok(());
+    }
+    let names = refs_on_the_remote(git, repo, &refs_of(branch))?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    let refspecs: Vec<String> = names.iter().map(|name| format!(":{name}")).collect();
+    let mut args = vec!["push", "-q", &repo.remote];
+    args.extend(refspecs.iter().map(String::as_str));
+    git.run(&repo.root, &args).map(|_| ())
+}
+
+pub(crate) fn forget_remarks_heard_or_warn(git: &Git, repo: &Repo, unit: UnitId, branch: &str) {
+    if let Err(error) = forget_remarks_heard(git, repo, branch) {
+        tracing::warn!(
+            name: "pull_request.remarks_heard_refs_left",
+            unit = unit.0,
+            branch,
+            error = %error,
+            "pull_request.remarks_heard_refs_left"
+        );
+    }
 }
 
 pub(crate) struct HeardOnBranches(Vec<String>);
@@ -293,29 +327,8 @@ impl Cx<'_> {
     }
 
     pub(crate) fn hears_no_more_remarks(&self, hearing: &Hearing) {
-        if !hearing.tells_the_stack_lander {
-            return;
-        }
-        let branch = hearing.branch.as_str();
-        let git = self.git();
-        let forgotten = refs_on_the_remote(&git, self.repo, &refs_of(branch)).and_then(|names| {
-            let refspecs: Vec<String> = names.iter().map(|name| format!(":{name}")).collect();
-            if refspecs.is_empty() {
-                return Ok(String::new());
-            }
-            let mut args = vec!["push", "-q", &self.repo.remote];
-            args.extend(refspecs.iter().map(String::as_str));
-            git.run(&self.repo.root, &args)
-        });
-        if let Err(error) = forgotten {
-            tracing::warn!(
-                name: "pull_request.remarks_heard_refs_left",
-                unit = self.unit.id.0,
-                attempt = self.attempt,
-                branch,
-                error = %error,
-                "pull_request.remarks_heard_refs_left"
-            );
+        if hearing.tells_the_stack_lander {
+            forget_remarks_heard_or_warn(&self.git(), self.repo, self.unit.id, &hearing.branch);
         }
     }
 }

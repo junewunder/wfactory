@@ -10,7 +10,7 @@ use crate::ending::EndedBy;
 use crate::fork::{Head, UnitHeads};
 use crate::git::{AUTHOR, Git};
 use crate::pull_request::{LISTED_FOR_A_BRANCH, Listed, is_ancestor, open_for};
-use crate::remarks_heard::written_by_wf;
+use crate::remarks_heard::{forget_remarks_heard_or_warn, written_by_wf};
 use crate::{Error, Gh, Repo};
 
 pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
@@ -1221,6 +1221,7 @@ impl Site<'_> {
                 });
             }
             let PullState::Open { body } = state else {
+                self.forget_its_remarks(&fence);
                 return Ok(Hold::LetGo {
                     why: draft_closed(&key, recorded, false),
                 });
@@ -1291,16 +1292,25 @@ impl Site<'_> {
             return Ok(false);
         };
         if self.holds(key, fence)?.is_err() {
+            if self.taken_over(key, fence)?.is_none() {
+                self.forget_its_remarks(fence);
+            }
             return Ok(false);
         }
         if !matches!(self.pull_state(recorded.number)?, PullState::Open { .. }) {
+            self.forget_its_remarks(fence);
             return Ok(false);
         }
         let number = recorded.number.to_string();
         let why = written_by_wf(why);
         let args = ["pr", "close", &number, "--comment", &why];
         self.gh.run(&self.repo.root, &args)?;
+        self.forget_its_remarks(fence);
         Ok(true)
+    }
+
+    fn forget_its_remarks(&self, fence: &Fence) {
+        forget_remarks_heard_or_warn(&self.git, self.repo, fence.unit, &fence.branch);
     }
 }
 
