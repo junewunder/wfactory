@@ -1,0 +1,119 @@
+use clap::Args;
+use lane::{HeldBy, StartOn, WorkStart, WorkStarted, issue_of_key};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use wf::Checkout;
+
+use crate::verb::{Said, Verb};
+
+const ISSUE: &str = "The number of the issue to start";
+const TITLE: &str =
+    "What the work is, when there is no issue for it. It names the branch and the draft";
+const TREE: &str = "Work in a new work tree beside the main checkout, prepared as the factory prepares a lane's, and leave this checkout as it is";
+const SHORT_COMMIT: usize = 9;
+
+#[derive(Debug, Args, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Start {
+    #[arg(value_name = "ISSUE", help = ISSUE, value_parser = clap::value_parser!(u64).range(1..))]
+    #[serde(default)]
+    issue: Option<u64>,
+    #[arg(long, value_name = "TITLE", help = TITLE)]
+    #[serde(default)]
+    title: Option<String>,
+    #[arg(long, help = TREE)]
+    #[serde(default)]
+    tree: bool,
+}
+
+impl Verb for Start {
+    const NAME: &'static str = "start";
+    const ABOUT: &'static str = "Start work on an issue, before the first edit: unless someone has it already, make a branch from the base as the remote has it now, push it and open a draft that shows the issue is taken. Asked again, it gives the same branch and draft";
+
+    fn properties() -> Value {
+        json!({
+            "issue": {"type": "integer", "minimum": 1, "description": ISSUE},
+            "title": {"type": "string", "description": TITLE},
+            "tree": {"type": "boolean", "description": TREE},
+        })
+    }
+
+    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
+        let on = match (self.issue, &self.title) {
+            (Some(issue), None) => StartOn::Issue(issue),
+            (None, Some(title)) => StartOn::Title(title.clone()),
+            _ => anyhow::bail!("give either the issue's number or a title (--title by hand)"),
+        };
+        let started = WorkStart {
+            starting: checkout.starting,
+            root: checkout.root,
+            state_dir: checkout.state_dir,
+            gh: checkout.gh,
+            on,
+            in_a_new_tree: self.tree,
+        }
+        .begin()?;
+        Ok(Said {
+            human: told(&started),
+            json: serde_json::to_value(&started)?,
+        })
+    }
+}
+
+fn told(started: &WorkStarted) -> String {
+    let WorkStarted {
+        key,
+        branch,
+        begins_at,
+        base,
+        work_in,
+        started_before,
+        held_by,
+        replaced,
+        would_be_taken_as,
+    } = started;
+    let work = issue_of_key(key).map_or_else(
+        || String::from("this work"),
+        |at| format!("{}#{}", at.repo, at.number),
+    );
+    let at = &begins_at[..begins_at.len().min(SHORT_COMMIT)];
+    let mut lines = vec![
+        if *started_before {
+            format!("You started {work} before: go on with the branch {branch}.")
+        } else {
+            format!(
+                "Started {work} on the new branch {branch}, from {base} as the remote has it now. It begins at {at}."
+            )
+        },
+        format!("Work in {}.", work_in.display()),
+        match held_by {
+            HeldBy::Draft { number, url } => format!(
+                "The draft #{number} ({url}) shows that it is taken. Closing it lets the work go."
+            ),
+            HeldBy::BranchAlone => String::from(
+                "This factory opens no draft for it, so the pushed branch alone shows that it is taken. Deleting the branch on the remote lets the work go.",
+            ),
+            HeldBy::Nothing => String::from(
+                "The account gh is signed in as may not push here, so the branch is only in this clone. It holds nothing: anyone else can start the same work.",
+            ),
+        },
+    ];
+    if let Some(replaced) = replaced {
+        lines.push(format!(
+            "It took the place of a claim that had lapsed: the branch was at {replaced} on the remote."
+        ));
+    }
+    if let Some(kind) = would_be_taken_as {
+        let first = match held_by {
+            HeldBy::Draft { number, .. } => {
+                format!("close the draft with gh pr close {number} --delete-branch, then ")
+            }
+            HeldBy::BranchAlone => String::from("delete the branch on the remote, then "),
+            HeldBy::Nothing => String::new(),
+        };
+        lines.push(format!(
+            "Better: this factory has a program for this issue ({kind}), which also checks and lands the work. To use it, {first}take {key}."
+        ));
+    }
+    lines.join("\n")
+}

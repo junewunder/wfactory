@@ -656,6 +656,7 @@ impl Factory {
         let checks_by_eye = self.checks_by_eye.clone();
         let stack_gates = self.stack_gates();
         let default_branch = self.default_branch();
+        let starts = self.starts_by();
         let issue_queues = self.issue_queues();
         let memory_reserve = *self.memory_reserve;
         let offers = self.tools_offered();
@@ -668,6 +669,7 @@ impl Factory {
             owner_checks: owner_checks.clone(),
             checks_by_eye: checks_by_eye.clone(),
             default_branch: default_branch.clone(),
+            starts,
             memory_reserve,
             offers: offers.clone(),
             guards: guards.clone(),

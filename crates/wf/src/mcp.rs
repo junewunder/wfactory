@@ -115,6 +115,7 @@ pub struct Server<'a> {
     pub questions_take_defaults_after: Option<SignedDuration>,
     pub unanswered: Unanswered,
     pub prepare: Option<Prepare>,
+    pub starting: lane::Starting,
     pub instructions_unheard: bool,
     pub copies: FilesCopies,
     pub moves: Option<crate::own_build::Moves>,

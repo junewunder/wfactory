@@ -297,6 +297,7 @@ field CheckTarget::args: fn(&std::path::Path, &str) -> Result<Vec<String>, Strin
 field CheckTarget::description: String
 field Checkout::gh: &'a Gh
 field Checkout::root: &'a std::path::Path
+field Checkout::starting: &'a Starting
 field Checkout::state_dir: &'a std::path::Path
 field ChecksAt::asked: String
 field ChecksAt::checks: Vec<LatestCheck>
@@ -699,6 +700,11 @@ field Started::job: JobId
 field Started::name: String
 field Started::output: std::path::PathBuf
 field Started::time_limit: jiff::SignedDuration
+field Starting::holder: Option<String>
+field Starting::issue_queues: Vec<IssueQueue>
+field Starting::opens_drafts: bool
+field Starting::prepare: Option<Prepare>
+field Starting::repo: lane::Repo
 field Stop::AllowanceUsedUp::0: lane::allowance::AllowanceUsedUp
 field Stop::Broken::0: lane::error::Error
 field Stop::CalledOff::why: String
@@ -2762,6 +2768,7 @@ fn Factory::stack_lander_toolchain(self, &[&str]) -> Factory, in impl Factory
 fn Factory::stack_lander_waits_for_company(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
+fn Factory::starts_without_a_draft(self) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
 fn Factory::tells_a_session_of_a_failure_a_pipe_hid(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_left_unchecked(self) -> Factory, in impl Factory
@@ -2819,6 +2826,7 @@ fn Hand::say(&self, &str) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
 fn Hand::scopes(&self) -> Option<&Scopes>, in impl<S> Hand<'_, S>
 fn Hand::show(&self, &str, &serde_json::Value) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
 fn Hand::show_rows<T: serde::Serialize>(&self, &[T], fn(&T) -> String) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
+fn Hand::starting(&self) -> anyhow::Result<Starting>, in impl<S> Hand<'_, S>
 fn Hand::state_dir(&self) -> &std::path::Path, in impl<S> Hand<'_, S>
 fn Hand::time_left_to_answer(&self) -> Option<std::time::Duration>, in impl<S> Hand<'_, S>
 fn Hand::tracker(&mut self) -> Tracker<'_>, in impl Hand<'_>
@@ -3039,6 +3047,7 @@ fn Stands::stalled(&self) -> bool, in impl Stands
 fn Started::has_ended(&self, &Woke) -> bool, in impl Started
 fn Started::on(&self) -> On, in impl Started
 fn Started::ran(&self, &Woke) -> Option<Ran>, in impl Started
+fn Starting::of(lane::Repo) -> Starting, in impl Starting
 fn Submitter::kind(self) -> &'static str, in impl Submitter
 fn Submitter::of_kind(&str) -> Option<Submitter>, in impl Submitter
 fn Submitter::offered(self) -> String, in impl Submitter
@@ -3807,6 +3816,7 @@ impl Clone for SincePass
 impl Clone for Standing
 impl Clone for Stands
 impl Clone for Started
+impl Clone for Starting
 impl Clone for Submitter
 impl Clone for TakeWait
 impl Clone for TestFiles
@@ -5822,6 +5832,7 @@ impl std::fmt::Debug for SincePass
 impl std::fmt::Debug for Standing
 impl std::fmt::Debug for Stands
 impl std::fmt::Debug for Started
+impl std::fmt::Debug for Starting
 impl std::fmt::Debug for Stop
 impl std::fmt::Debug for Submitter
 impl std::fmt::Debug for TakeFailed
@@ -6491,6 +6502,7 @@ struct SincePass, open
 struct Stage<'a>, open
 struct Standing, open
 struct Started, open
+struct Starting, open
 struct SystemClock, open
 struct Take<'a>
 struct TestFiles

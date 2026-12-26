@@ -1229,6 +1229,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "jiff",
  "lane",
  "os",
  "pulldown-cmark",
@@ -1237,6 +1238,7 @@ dependencies = [
  "serde_json",
  "store",
  "tempfile",
+ "test-github",
  "wf",
 ]
 

@@ -766,6 +766,7 @@ impl Factory {
             tells_of_named_issues: self.tells_of_named_issues,
             fetches_the_branch_every: self.fetches_the_branch_every.map(Time::from),
             refuses_commits_left_unchecked: self.refuses_commits_left_unchecked,
+            starts_without_a_draft: self.starts_without_a_draft,
             sends_messages: self.sends_messages_with.is_some(),
             holds_messages: self.quiet_hours.is_some(),
             reads_replies: self.reads_replies_with.is_some(),

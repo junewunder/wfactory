@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
-const LISTED: &str = "  pr                Ask about a pull request of this repository";
+const LISTED: &str =
+    "  pr                Ask about a pull request of this repository, or start the work on one";
 
 struct World {
     dir: tempfile::TempDir,
@@ -124,7 +125,7 @@ fn one_call_adds_one_command_and_one_tool_and_without_it_nothing_else_differs() 
     let pr = tools.remove(added);
     assert_eq!(
         pr["inputSchema"]["properties"]["verb"]["enum"],
-        json!(["show", "rules"])
+        json!(["show", "rules", "start"])
     );
     assert_eq!(tools, world.tools(false));
 }
@@ -152,4 +153,25 @@ fn the_command_and_the_tool_give_one_answer_from_the_factorys_own_gh() {
     .unwrap();
     let refused = world.asked("tools/call", call, true);
     assert_eq!(refused["isError"], true, "{refused}");
+}
+
+#[test]
+fn a_start_by_hand_and_by_the_tool_is_refused_alike_and_needs_something_to_start() {
+    let world = World::new();
+    let by_hand = |args: &[&str]| {
+        let ran = world.command(args, true).output().unwrap();
+        assert!(!ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stderr).unwrap()
+    };
+    let refused = by_hand(&["pr", "start", "7", "--tree"]);
+    let why = "the remote origin names no GitHub repository";
+    assert!(refused.contains(why), "{refused}");
+    let call = json!({"name": "pr", "arguments": {"verb": "start", "issue": 7, "tree": true}});
+    let answered = world.asked("tools/call", call, true);
+    assert_eq!(answered["isError"], true, "{answered}");
+    let said = answered["content"][0]["text"].as_str().unwrap();
+    assert!(said.contains(why), "{said}");
+    let unsaid = by_hand(&["pr", "start"]);
+    assert!(unsaid.contains("--title"), "{unsaid}");
+    by_hand(&["pr", "start", "7", "--title", "Mend the lamp"]);
 }

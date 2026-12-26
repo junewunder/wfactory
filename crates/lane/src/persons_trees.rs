@@ -207,7 +207,7 @@ impl PersonsTrees<'_> {
         Ok(Prepared::Now)
     }
 
-    fn place_of(&self, branch: &str) -> Result<PathBuf, TreeRefused> {
+    pub(crate) fn place_of(&self, branch: &str) -> Result<PathBuf, TreeRefused> {
         let checked = GIT.ran(self.main, &["check-ref-format", "--branch", branch])?;
         let (Some(0), true) = (checked.code, checked.stdout.trim_end() == branch) else {
             return Err(TreeRefused::NotABranchName(branch.to_owned()));
@@ -216,14 +216,14 @@ impl PersonsTrees<'_> {
         let mut folder = main.file_name().unwrap_or_default().to_os_string();
         folder.push(format!("-{}", branch.replace('/', "-")));
         let tree = main.with_file_name(folder);
-        let state_dir = resolved(self.state_dir)?;
+        let state_dir = resolved(self.state_dir).unwrap_or_else(|_| self.state_dir.to_path_buf());
         if tree.starts_with(&state_dir) {
             return Err(TreeRefused::InTheStateDir { tree, state_dir });
         }
         Ok(tree)
     }
 
-    fn take_back(
+    pub(crate) fn take_back(
         &self,
         tree: &Path,
         local: &str,

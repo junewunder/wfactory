@@ -3668,6 +3668,36 @@ fn what_no_stack_lander_may_land_is_refused_and_gets_no_status() {
 }
 
 #[test]
+fn work_a_session_started_is_handed_over_and_lands_though_its_branch_is_named_like_a_units() {
+    let stacks = Stacks::new();
+    let root = &stacks.harness.root;
+    let started = lane::WorkStart {
+        starting: &lane::Starting {
+            holder: Some(String::from("claude-session-a")),
+            ..lane::Starting::of(Repo::new(root))
+        },
+        root,
+        state_dir: &stacks.harness.state_dir,
+        gh: &stacks.gh.shared(),
+        on: lane::StartOn::Title(String::from("Say it in a chat")),
+        in_a_new_tree: false,
+    }
+    .begin()
+    .unwrap();
+    assert!(started.branch.starts_with("wf/"), "{started:?}");
+    let number = stacks.gh.on_branch(&started.branch)[0];
+    std::fs::write(root.join("chat.txt"), "text").unwrap();
+    support::git(root, &["add", "chat.txt"]);
+    support::git(root, &["commit", "-q", "-m", "work"]);
+    support::git(root, &["push", "-q", "origin", &started.branch]);
+    assert!(stacks.hands_over(number).unwrap_err().contains("a draft"));
+    stacks.gh.run(&["pr", "ready", &number.to_string()]);
+    stacks.hands_over(number).unwrap();
+    assert_eq!(landings(&stacks.round()), [[number]]);
+    assert_eq!(stacks.landed_file("chat.txt"), "text");
+}
+
+#[test]
 fn a_draft_and_another_pull_request_of_the_same_commit_do_not_land_on_an_earlier_handing_over() {
     let stacks = Stacks::new();
     let handed = stacks.opens_outside_any_unit("chat.txt", "text");

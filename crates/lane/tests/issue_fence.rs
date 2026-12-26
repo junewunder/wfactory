@@ -5606,3 +5606,84 @@ fn the_commands_that_leave_a_dropped_commit_out_keep_the_units_claim_on_its_issu
     assert_eq!(unit.state, State::Done);
     assert!(!support::remote_holds(&harness, support::DROPPED));
 }
+
+fn session_starts(
+    machine: &Machine,
+    gh: &Gh,
+    number: u64,
+    opens_drafts: bool,
+) -> Result<lane::WorkStarted, lane::StartRefused> {
+    let started = lane::WorkStart {
+        starting: &lane::Starting {
+            opens_drafts,
+            holder: Some(String::from("claude-session-a")),
+            ..lane::Starting::of(machine.repo())
+        },
+        root: &machine.root,
+        state_dir: &machine.state_dir,
+        gh,
+        on: lane::StartOn::Issue(number),
+        in_a_new_tree: false,
+    };
+    let origin = support::git(&machine.root, &["remote", "get-url", "origin"]);
+    let project = format!("https://github.com/{REPO}.git");
+    let settings = [
+        ("remote.origin.url", project.as_str()),
+        (&format!("url.{origin}.insteadOf"), &project),
+    ];
+    for (name, value) in settings {
+        support::git(&machine.root, &["config", name, value]);
+    }
+    started.begin()
+}
+
+#[test]
+fn a_lane_leaves_an_issue_a_session_started_alone_with_a_draft_and_without_one() {
+    for opens_drafts in [true, false] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        let number = fake.issue_opened("mend the lamp", "", &[]);
+        let person = Machine::another(&harness, "person");
+        let started = session_starts(&person, &fake.shared(), number, opens_drafts).unwrap();
+        let claim = started.begins_at;
+        harness.clock.advance(YOUNG_CLAIM * 4);
+        fake.now(harness.clock.now());
+        let lane = Machine::first(&harness);
+        let refused = lane
+            .take(&fake.shared(), number, harness.clock.now())
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(&key(number)), "{refused}");
+        let branch = issue_branch(number);
+        assert_eq!(remote_tip(&harness, &branch), Some(claim), "{refused}");
+        assert!(lane.unit_under(number).is_none());
+        if opens_drafts {
+            continue;
+        }
+        assert!(refused.contains("delete that branch"), "{refused}");
+        support::git(
+            &harness.origin,
+            &["update-ref", "-d", &format!("refs/heads/{branch}")],
+        );
+        let took = lane.take(&fake.shared(), number, harness.clock.now());
+        assert!(took.unwrap().is_some());
+    }
+}
+
+#[test]
+fn a_session_does_not_start_an_issue_a_lane_holds() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let number = fake.issue_opened("mend the lamp", "", &[]);
+    let lane = Machine::first(&harness);
+    lane.take(&fake.shared(), number, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    let person = Machine::another(&harness, "person");
+    let was = support::git(&person.root, &["rev-parse", "HEAD"]);
+    let refused = session_starts(&person, &fake.shared(), number, true)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("owner-session"), "{refused}");
+    assert_eq!(support::git(&person.root, &["rev-parse", "HEAD"]), was);
+}

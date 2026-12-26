@@ -316,6 +316,7 @@ pub struct Setup {
     pub tells_of_named_issues: bool,
     pub fetches_the_branch_every: Option<Time>,
     pub refuses_commits_left_unchecked: bool,
+    pub starts_without_a_draft: bool,
     pub news_moved: Vec<NewsMoved>,
     pub sends_messages: bool,
     pub holds_messages: bool,
@@ -1015,6 +1016,12 @@ impl Setup {
             rows.push(fact(
                 "commits",
                 "refused by git's pre-commit hook, once guards install-git-hooks wrote it, while a check the staged files call for has no pass that counts for them",
+            ));
+        }
+        if self.starts_without_a_draft {
+            rows.push(fact(
+                "work a session starts",
+                "gets a branch and no draft pull request",
             ));
         }
         rows.extend(self.news_moved.iter().map(|moved| {

@@ -219,6 +219,7 @@ impl World {
             owner_checks: Vec::new(),
             checks_by_eye: Vec::new(),
             issue_queues: Vec::new(),
+            starts: Default::default(),
             default_branch: crate::hand::DefaultBranch {
                 remote: "origin".into(),
                 name: "main".into(),

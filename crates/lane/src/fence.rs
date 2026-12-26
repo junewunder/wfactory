@@ -9,7 +9,7 @@ use crate::claim_part::{ClaimStands, part, shown_login, telling, told_in};
 use crate::ending::EndedBy;
 use crate::fork::{Head, UnitHeads};
 use crate::git::{AUTHOR, Git};
-use crate::pull_request::{LISTED_FOR_A_BRANCH, is_ancestor, open_for};
+use crate::pull_request::{LISTED_FOR_A_BRANCH, Listed, is_ancestor, open_for};
 use crate::{Error, Gh, Repo};
 
 pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
@@ -17,6 +17,8 @@ pub const FENCE_ROUNDS: u32 = 3;
 pub const CLAIM_TRAILER: &str = "Wf-Claim";
 pub const CLAIM_BY_TRAILER: &str = "Wf-Claimed-By";
 const TAKEN_OVER_BY_TRAILER: &str = "Wf-Taken-Over-By";
+pub(crate) const DRAFT_TRAILER: &str = "Wf-Draft";
+pub(crate) const NO_DRAFT: &str = "none";
 const ANOTHER_REPOSITORY: &str = "another repository";
 
 pub(crate) fn start_of(
@@ -308,14 +310,20 @@ fn same_claim(git: &Git, dir: &Path, seen: &str, claim: &str) -> Result<bool, Er
     if seen == claim {
         return Ok(true);
     }
-    let format = format!("--format=%(trailers:key={CLAIM_BY_TRAILER},valueonly)");
-    let taken_by = |commit: &str| -> Result<Option<String>, Error> {
-        let ran = git.ran(dir, &["log", "-1", &format, commit])?;
-        let by = ran.stdout.trim().to_owned();
-        Ok((ran.code == Some(0) && !by.is_empty()).then_some(by))
-    };
-    let by = taken_by(seen)?;
-    Ok(by.is_some() && by == taken_by(claim)?)
+    let by = trailer_of(git, dir, seen, CLAIM_BY_TRAILER)?;
+    Ok(by.is_some() && by == trailer_of(git, dir, claim, CLAIM_BY_TRAILER)?)
+}
+
+pub(crate) fn trailer_of(
+    git: &Git,
+    dir: &Path,
+    commit: &str,
+    trailer: &str,
+) -> Result<Option<String>, Error> {
+    let format = format!("--format=%(trailers:key={trailer},valueonly)");
+    let ran = git.ran(dir, &["log", "-1", &format, commit])?;
+    let value = ran.stdout.trim().to_owned();
+    Ok((ran.code == Some(0) && !value.is_empty()).then_some(value))
 }
 
 fn taken_over_by(git: &Git, dir: &Path, key: &str, tip: &str) -> Option<String> {
@@ -545,6 +553,13 @@ fn young_claim(key: &str, branch: &str, age: SignedDuration) -> String {
     )
 }
 
+fn claim_without_a_draft(key: &str, branch: &str, age: SignedDuration) -> String {
+    format!(
+        "{branch} was claimed for {key} {} ago by work that opens no draft, so the branch alone holds it: take another issue, or delete that branch on the remote to let the issue go",
+        age_in_words(age)
+    )
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Site<'a> {
     pub(crate) git: Git<'static>,
@@ -627,7 +642,7 @@ pub(crate) fn gh_answer(asked: &str, answer: &str, why: impl ToString) -> Error 
 }
 
 impl Site<'_> {
-    fn dir(&self) -> &Path {
+    pub(crate) fn dir(&self) -> &Path {
         &self.repo.root
     }
 
@@ -720,10 +735,14 @@ impl Site<'_> {
         if let Some(login) = taken_over_by {
             message.push_str(&format!("\n{TAKEN_OVER_BY_TRAILER}: {login}"));
         }
+        self.empty_commit(base, &message)
+    }
+
+    pub(crate) fn empty_commit(&self, base: &str, message: &str) -> Result<String, Error> {
         let date = format!("@{} +0000", self.now.as_second());
         let tree = format!("{base}^{{tree}}");
         let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["commit-tree", &tree, "-p", base, "-m", &message]);
+        args.extend(["commit-tree", &tree, "-p", base, "-m", message]);
         let env = [
             ("GIT_AUTHOR_DATE", date.as_str()),
             ("GIT_COMMITTER_DATE", date.as_str()),
@@ -822,7 +841,7 @@ impl Site<'_> {
 
     pub(crate) fn branch_held_elsewhere(
         &self,
-        store: &Store,
+        store: Option<&Store>,
         key: &str,
         branch: &str,
         ours: &Ours,
@@ -850,18 +869,34 @@ impl Site<'_> {
                 open.number, open.url
             )));
         }
-        if let Some(seen) = newest {
-            let age = self.now.duration_since(seen.at);
-            if age < YOUNG_CLAIM && !self.had_its_pull_request(store, branch, &seen)? {
-                return Ok(Some(young_claim(key, branch, age)));
-            }
+        match newest {
+            Some(seen) => self.held_with_no_pull_request(store, key, branch, &seen),
+            None => Ok(None),
         }
-        Ok(None)
+    }
+
+    fn held_with_no_pull_request(
+        &self,
+        store: Option<&Store>,
+        key: &str,
+        branch: &str,
+        seen: &ClaimSeen,
+    ) -> Result<Option<String>, Error> {
+        let age = self.now.duration_since(seen.at);
+        let drafts = trailer_of(&self.git, self.dir(), &seen.commit, DRAFT_TRAILER)?;
+        let held = if drafts.as_deref() == Some(NO_DRAFT) {
+            claim_without_a_draft(key, branch, age)
+        } else if age < YOUNG_CLAIM {
+            young_claim(key, branch, age)
+        } else {
+            return Ok(None);
+        };
+        Ok((!self.had_its_pull_request(store, branch, seen)?).then_some(held))
     }
 
     fn had_its_pull_request(
         &self,
-        store: &Store,
+        store: Option<&Store>,
         branch: &str,
         seen: &ClaimSeen,
     ) -> Result<bool, Error> {
@@ -890,8 +925,11 @@ impl Site<'_> {
                 .created_at
                 .parse::<Timestamp>()
                 .map_err(|error| gh_answer(&asked, &shown, error))?;
-            if opened > seen.at
-                || store.sql()?.query_row(
+            if opened > seen.at {
+                return Ok(true);
+            }
+            if let Some(store) = store
+                && store.sql()?.query_row(
                     "SELECT EXISTS (SELECT 1 FROM fence JOIN unit ON unit.id = fence.unit
                      JOIN branch ON branch.unit = fence.unit WHERE unit.state = 'dropped'
                      AND branch.name = ?1 AND fence.claim = ?2 AND fence.pull_request = ?3)",
@@ -905,7 +943,7 @@ impl Site<'_> {
         Ok(false)
     }
 
-    fn push(
+    pub(crate) fn push(
         &self,
         claim: &str,
         branch: &str,
@@ -987,11 +1025,10 @@ impl Site<'_> {
                 });
             }
             let seen = self.claim_or_tip(key, &tip)?;
-            let age = self.now.duration_since(seen.at);
-            if age < YOUNG_CLAIM && !self.had_its_pull_request(store, branch, &seen)? {
+            if let Some(why) = self.held_with_no_pull_request(Some(store), key, branch, &seen)? {
                 return Ok(Hold::Lost {
                     by: EndedBy::ClaimedElsewhere,
-                    why: young_claim(key, branch, age),
+                    why,
                 });
             }
             let redated = self.redated(&fence.claim)?;
@@ -1086,7 +1123,19 @@ impl Site<'_> {
                 self.now,
             )
         );
-        let head = self.repo.unit_heads()?.named(&fence.branch);
+        let open = self.new_draft(&fence.branch, title, &body)?;
+        if let Err(why) = self.holds(key, fence)? {
+            return Ok(Err(why));
+        }
+        Ok(Ok(FencePullRequest {
+            number: open.number,
+            url: open.url,
+        }))
+    }
+
+    pub(crate) fn new_draft(&self, branch: &str, title: &str, body: &str) -> Result<Listed, Error> {
+        let root = &self.repo.root;
+        let head = self.repo.unit_heads()?.named(branch);
         self.gh.run(
             root,
             &[
@@ -1100,23 +1149,16 @@ impl Site<'_> {
                 "--title",
                 title,
                 "--body",
-                &body,
+                body,
             ],
         )?;
-        let open = open_for(self.gh, self.repo, root, &fence.branch)?.ok_or_else(|| {
+        open_for(self.gh, self.repo, root, branch)?.ok_or_else(|| {
             gh_answer(
-                &format!("pr list --head {}", fence.branch),
+                &format!("pr list --head {branch}"),
                 "[]",
                 "no open pull request right after gh pr create made one",
             )
-        })?;
-        if let Err(why) = self.holds(key, fence)? {
-            return Ok(Err(why));
-        }
-        Ok(Ok(FencePullRequest {
-            number: open.number,
-            url: open.url,
-        }))
+        })
     }
 
     fn pull_state(&self, number: u64) -> Result<PullState, Error> {
