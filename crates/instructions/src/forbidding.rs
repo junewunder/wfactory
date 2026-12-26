@@ -798,13 +798,24 @@ impl Sentence<'_> {
         })
     }
 
-    fn opens_with_an_action(&self, at: usize) -> bool {
-        let begins = self.clause_begins(at);
+    fn opens_with_an_action(&self, begins: usize) -> bool {
         let mut verb = begins + usize::from(matches!(self.word(begins), "we" | "you"));
         if BEGINS_A_REQUEST.contains(&self.word(verb)) {
             verb += 1;
         }
-        self.asks_to_run_or_use(verb) || acts_on(self.word(verb)).is_some()
+        self.asks_to_run_or_use(verb)
+            || acts_on(self.word(verb)).is_some()
+            || self.word(verb) == "prefer"
+    }
+
+    fn recommends(&self, at: usize) -> bool {
+        let begins = self.clause_begins(at);
+        self.opens_with_an_action(begins)
+            || matches!(
+                (self.word(at + 1), self.word(at + 2)),
+                ("is" | "are", "required" | "preferred" | "recommended")
+            )
+            || (begins..at).any(|it| self.asks_at(it))
     }
 
     fn before(&self, until: usize) -> Vec<usize> {
@@ -820,7 +831,7 @@ impl Sentence<'_> {
                 && between
                     .clone()
                     .any(|it| matches!(self.word(it), "because" | "since" | "so"))
-                && self.opens_with_an_action(at)
+                && self.recommends(at)
             {
                 break;
             }
@@ -959,6 +970,33 @@ mod tests {
             ("In CI you must not set `A_B`.", &["A_B"]),
             ("After `make gen`, `gen/` must never be edited.", &["gen/"]),
             ("Use `pnpm` because `npm` is not allowed.", &["npm"]),
+            (
+                "Agents must use `pnpm` because `npm` is not allowed.",
+                &["npm"],
+            ),
+            (
+                "You should always run `make gen` because `gen/` must never be edited.",
+                &["gen/"],
+            ),
+            (
+                "Install the tools and use `pnpm` because `npm` is not allowed.",
+                &["npm"],
+            ),
+            ("Prefer `pnpm` because `npm` is not allowed.", &["npm"]),
+            (
+                "`pnpm` is required because `npm` is deprecated and must not be used.",
+                &["npm"],
+            ),
+            (
+                "`pnpm` is required since `npm` is broken and must not be used.",
+                &["npm"],
+            ),
+            ("`pnpm` is required because `npm` is not allowed.", &["npm"]),
+            ("`pnpm` is preferred so `npm` isn't allowed.", &["npm"]),
+            (
+                "`pnpm` and `yarn` are recommended since `npm` is banned.",
+                &["npm"],
+            ),
             (
                 "Run `make gen` because `gen/` must never be edited.",
                 &["gen/"],
@@ -1188,6 +1226,18 @@ mod tests {
             ("Use `pnpm` instead of `npm`.", &["pnpm"]),
             ("Use `pnpm`, not `npm`.", &["pnpm"]),
             ("Use `pnpm` because `npm` isn't allowed.", &["pnpm"]),
+            (
+                "Agents must use `pnpm` because `npm` is not allowed.",
+                &["pnpm"],
+            ),
+            (
+                "You should always run `make gen` because `gen/` must never be edited.",
+                &["make gen"],
+            ),
+            (
+                "Install the tools and use `pnpm` because `npm` is not allowed.",
+                &["pnpm"],
+            ),
             ("Do not guess, run `make test`.", &["make test"]),
             ("Never edit `gen/`; run `make gen`.", &["make gen"]),
             ("Do not run `make test`.", &[]),
