@@ -293,7 +293,7 @@ pub(crate) fn sandbox_of(keyed: &Keyed, walls: &Walls<'_>) -> Result<Sandbox, St
     walled.extend(
         os::hidden_by_every_fence()
             .into_iter()
-            .map(|path| (path, "the user's runtime folder or shared memory")),
+            .map(|path| (path, "a runtime, shared memory or temporary folder")),
     );
     walled.extend(
         SHARED_TEMPORARY
