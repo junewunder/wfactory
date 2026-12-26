@@ -184,6 +184,7 @@ fn note(tree: &Path, changed: &[(&str, usize)]) -> Note {
                 at: at(*second).parse().unwrap(),
                 content: Content::NotRead,
                 whose: Whose::Its,
+                named_by_its_call: false,
             })
             .collect(),
         read: Vec::new(),

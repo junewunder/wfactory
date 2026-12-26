@@ -43,6 +43,8 @@ pub struct Changed {
     pub at: Timestamp,
     pub content: Content,
     pub whose: Whose,
+    #[serde(default)]
+    pub named_by_its_call: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +104,10 @@ impl Session {
 }
 
 impl Changed {
+    pub fn may_be_another_sessions(&self) -> bool {
+        matches!(self.whose, Whose::OneOf(_)) && !self.named_by_its_call
+    }
+
     pub fn file(&self) -> PathBuf {
         self.work_tree.join(&self.path)
     }
@@ -140,7 +146,12 @@ impl Note {
         for changed in added {
             let file = (changed.work_tree.clone(), changed.path.clone());
             match last.get(&file).and_then(|nth| self.changed.get_mut(*nth)) {
-                Some(known) if known.whose == changed.whose => *known = changed,
+                Some(known)
+                    if known.whose == changed.whose
+                        && known.named_by_its_call == changed.named_by_its_call =>
+                {
+                    *known = changed;
+                }
                 _ => {
                     last.insert(file, self.changed.len());
                     self.changed.push(changed);
@@ -155,6 +166,10 @@ impl Notes {
         Notes {
             folder: Folder::of(state_dir),
         }
+    }
+
+    pub fn has_some(&self) -> bool {
+        self.folder.path(NOTES).exists()
     }
 
     pub fn of(&self, session: &Session) -> anyhow::Result<Option<Note>> {

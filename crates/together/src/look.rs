@@ -15,7 +15,7 @@ use crate::kept::{Folder, Locked};
 use crate::note::{self, Changed, Content, Found, LookedAfter, Session};
 use crate::on_disk::{Budget, Seen, changed_at, look_at};
 use crate::path_text::AnyPath;
-use crate::whose::{When, whose};
+use crate::whose::{When, was_named, whose};
 
 const OPENS_AT_MOST_FILES: usize = 2_000;
 const OPENS_AT_MOST_BYTES: u64 = 64 << 20;
@@ -167,12 +167,14 @@ impl Looker<'_> {
                     (Some(_), None) => Content::NotRead,
                 };
                 for (session, whose) in whose(&here, &path, when) {
+                    let named_by_its_call = was_named(&here, &session, &path, when);
                     found.entry(session).or_default().changed.push(Changed {
                         work_tree: self.tree.folder().to_path_buf(),
                         path: path.clone(),
                         at: as_time(when.time())?,
                         content: content.clone(),
                         whose,
+                        named_by_its_call,
                     });
                 }
             }

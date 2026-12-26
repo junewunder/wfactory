@@ -54,6 +54,15 @@ pub struct OpenedSession {
     pub parent: Option<String>,
 }
 
+impl OpenedSession {
+    pub fn is_still_open_beside(&self, own_process: Option<Process>) -> bool {
+        self.state == State::Open
+            && self
+                .process
+                .is_none_or(|process| own_process != Some(process) && process.still_runs())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Reached<'a> {
     pub app: &'a str,
@@ -300,6 +309,10 @@ fn sessions_in(conn: &Connection, process: Process) -> Result<Vec<OpenedSession>
 
 pub fn opened_sessions(conn: &Connection) -> Result<Vec<OpenedSession>, Error> {
     select(conn, "ORDER BY id")
+}
+
+pub fn sessions_said_open(conn: &Connection) -> Result<Vec<OpenedSession>, Error> {
+    select(conn, "WHERE state = 'open' ORDER BY id")
 }
 
 fn select(conn: &Connection, which: &str) -> Result<Vec<OpenedSession>, Error> {

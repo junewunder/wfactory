@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod asked;
+mod beside;
 mod calls;
 mod command;
 mod git;
@@ -23,6 +24,7 @@ use crate::kept::Folder;
 use crate::look::Looker;
 
 pub use crate::asked::{first_asked, transcript_of};
+pub use crate::beside::{Beside, Claim, Compared};
 pub use crate::git::{Commit, commits_made, uncommitted};
 pub use crate::kept::as_file_name;
 pub use crate::note::{Changed, Content, LookedAfter, Note, Notes, Read, Session, Whose};
@@ -159,6 +161,6 @@ fn after<S>(
     Looker::after_a_call(&locked, event, (call, ended))
 }
 
-fn is_of_a_lane(event: &Event) -> bool {
+pub(crate) fn is_of_a_lane(event: &Event) -> bool {
     std::env::var_os(lane::WF_UNIT).is_some() || event.session.is_empty()
 }
