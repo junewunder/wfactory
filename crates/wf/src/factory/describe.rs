@@ -7,8 +7,8 @@ use crate::describe::{
     Amount, AskedPortShown, BuiltFrom, CheckShown, Description, DevServerShown, FixShown,
     FunctionShown, Functions, Group, JobShown, KindShown, Kinds, Landing, LaneShown, LeftToCiShown,
     LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE, Printable, ReadinessShown,
-    ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown, Tools, Unprinted,
-    WorkerShown, names_a_secret, wf_tools,
+    ResolverShown, ScopeShown, Setup, StackLanderShown, TellsReadyShown, Time, ToolShown, Tools,
+    Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
 use crate::guard::Answer;
 use crate::guard::packs::{InForce, Way};
@@ -114,6 +114,7 @@ impl Factory {
             should_see: None,
             run_by: unprinted.prose(run_by),
             covers: None,
+            does_not_cover: Vec::new(),
             for_each_package: false,
             only_when_ready: None,
             pass_holds_by_its_packages_files: false,
@@ -126,10 +127,25 @@ impl Factory {
             covers: check
                 .covered_patterns()
                 .map(|paths| paths.iter().map(|path| unprinted.setting(path)).collect()),
+            does_not_cover: check
+                .patterns_not_covered()
+                .iter()
+                .map(|path| unprinted.setting(path))
+                .collect(),
             for_each_package: check.runs_for_each_package(),
             only_when_ready: check.readiness().map(|readiness| ReadinessShown {
-                command: unprinted.command(readiness.command()),
-                time_limit: Time::from(readiness.limit()),
+                tells: match readiness.tells() {
+                    lane::TellsReady::Command(command) => TellsReadyShown::Command {
+                        command: unprinted.command(command),
+                        time_limit: Time::from(readiness.limit()),
+                    },
+                    lane::TellsReady::InstalledAsLocked { lock, installed } => {
+                        TellsReadyShown::InstalledAsLocked {
+                            lock: unprinted.setting(lock),
+                            installed: unprinted.setting(installed),
+                        }
+                    }
+                },
                 job: match readiness.remedy() {
                     lane::Remedy::Job(job) => Some(unprinted.prose(job)),
                     lane::Remedy::Words(_) => None,
@@ -170,6 +186,7 @@ impl Factory {
                     .map(|path| unprinted.setting(path))
                     .collect(),
             ),
+            does_not_cover: Vec::new(),
             for_each_package: false,
             only_when_ready: None,
             pass_holds_by_its_packages_files: false,

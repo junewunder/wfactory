@@ -112,6 +112,7 @@ enum Stop, open
 enum Submitter, open
 enum TakeFailed, open
 enum TakeWait, open
+enum TellsReady, open
 enum Tier, open
 enum Took, open
 enum ToolError, open
@@ -795,6 +796,9 @@ field TakeWait::UnderTheirLevel::queued: u32
 field TakeWait::UnderTheirLevel::why: String
 field TakeWait::Waiting::moving: u32
 field TakeWait::Waiting::on_the_owner: Vec<String>
+field TellsReady::Command::0: Vec<String>
+field TellsReady::InstalledAsLocked::installed: String
+field TellsReady::InstalledAsLocked::lock: String
 field Took::Claimed::0: Box<tracker::types::Claim>
 field Took::Nothing::0: TakeWait
 field ToolCall::input: String
@@ -3050,6 +3054,7 @@ fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
 fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::does_not_cover(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::fix(&self) -> Option<&CheckFix>, in impl OwnerCheck
 fn OwnerCheck::fixed_by(self, impl Into<CheckFix>) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::for_each_package(self, EachPackage) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
@@ -3060,6 +3065,7 @@ fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::only_when_ready(self, Readiness) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::pass_holds_by_its_packages_files(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::passing_on_exact_files_alone(self) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::patterns_not_covered(&self) -> &[String], in impl OwnerCheck
 fn OwnerCheck::readiness(&self) -> Option<&Readiness>, in impl OwnerCheck
 fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::runs_in(&self, &std::path::Path, &str) -> Result<Vec<OwnerCheck>, lane::error::Error>, in impl OwnerCheck
@@ -3085,9 +3091,10 @@ fn QuietHours::are_on(&self, jiff::Timestamp, &jiff::tz::TimeZone) -> bool, in i
 fn QuietHours::new(Hours) -> QuietHours, in impl QuietHours
 fn Ran::output_tail(&self) -> Result<String, lane::error::Error>, in impl Ran
 fn Ran::succeeded(&self) -> bool, in impl Ran
-fn Readiness::command(&self) -> &[String], in impl Readiness
+fn Readiness::installed_as_locked(impl Into<String>, impl Into<String>, Remedy) -> Readiness, in impl Readiness
 fn Readiness::limit(&self) -> jiff::SignedDuration, in impl Readiness
 fn Readiness::remedy(&self) -> &Remedy, in impl Readiness
+fn Readiness::tells(&self) -> &TellsReady, in impl Readiness
 fn Readiness::told_by(impl IntoIterator<Item = impl Into<String>>, Remedy) -> Readiness, in impl Readiness
 fn Readiness::within(self, jiff::SignedDuration) -> Readiness, in impl Readiness
 fn ReadyWhen::accepts(&str) -> ReadyWhen, in impl ReadyWhen
@@ -3957,6 +3964,7 @@ impl Clone for Started
 impl Clone for Starting
 impl Clone for Submitter
 impl Clone for TakeWait
+impl Clone for TellsReady
 impl Clone for TestFiles
 impl Clone for Tier
 impl Clone for Took
@@ -4639,6 +4647,7 @@ impl Eq for Stands
 impl Eq for Started
 impl Eq for Submitter
 impl Eq for TakeWait
+impl Eq for TellsReady
 impl Eq for Tier
 impl Eq for Took
 impl Eq for ToolAnswer
@@ -5176,6 +5185,7 @@ impl PartialEq for Stands
 impl PartialEq for Started
 impl PartialEq for Submitter
 impl PartialEq for TakeWait
+impl PartialEq for TellsReady
 impl PartialEq for Tier
 impl PartialEq for Took
 impl PartialEq for ToolAnswer
@@ -6048,6 +6058,7 @@ impl std::fmt::Debug for Stop
 impl std::fmt::Debug for Submitter
 impl std::fmt::Debug for TakeFailed
 impl std::fmt::Debug for TakeWait
+impl std::fmt::Debug for TellsReady
 impl std::fmt::Debug for TestFiles
 impl std::fmt::Debug for Tier
 impl std::fmt::Debug for Took
@@ -7329,6 +7340,8 @@ variant TakeWait::QueueFullOnTheOwner {}, open
 variant TakeWait::RunMoves {}, open
 variant TakeWait::UnderTheirLevel {}, open
 variant TakeWait::Waiting {}, open
+variant TellsReady::Command(), open
+variant TellsReady::InstalledAsLocked {}, open
 variant Tier::Summary, open
 variant Tier::Wake, open
 variant Took::Claimed(), open

@@ -16,6 +16,8 @@ use crate::factories_here::KeptHere;
 
 mod shown;
 
+pub(crate) use shown::command_in_words;
+
 const DIR: &str = "trusted";
 const RECORD: &str = "json";
 const SIGNED_IN_TO_WITH_ALL_BEFORE_THE_HOST: &[&str] = &["http", "https", "ftp", "ftps"];

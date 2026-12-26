@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use toml::de::{DeTable, DeValue, Error};
 
 use crate::open_value::{self, Entries};
-use crate::{check, job, runs};
+use crate::{check, job, ready, runs};
 
 const ENDS_THE_FILE_FOR_TOML: &[&str] = &[
     "key with no value",
@@ -195,7 +195,13 @@ pub(crate) fn nth_line(text: &str, line: usize) -> &str {
 
 fn header_start(written: &str) -> Option<usize> {
     let written = open_value::without_comment(written);
-    let starts = [check::KEY, job::KEY].map(|kind| written.find(&format!("[{kind}.")));
+    let starts = [
+        format!("[{}.", check::KEY),
+        format!("[{}.", job::KEY),
+        format!("[{}]", ready::KEY),
+        format!("[{}=", ready::KEY),
+    ];
+    let starts = starts.map(|start| written.find(&start));
     let start = starts.into_iter().flatten().min();
     start.filter(|start| !written[..*start].trim_start_matches('=').contains('='))
 }
@@ -226,11 +232,11 @@ fn header(written: &str, line: usize) -> Option<String> {
         Some(format!("[{first_word}]")),
     ];
     let mut read_as = read_as.into_iter().flatten();
-    let named = read_as.find(|header| names_a_check_or_job(header));
+    let named = read_as.find(|header| names_a_table_of_the_file(header));
     Some(named.unwrap_or_else(|| format!("[unnamed-{line}]")))
 }
 
-fn names_a_check_or_job(header: &str) -> bool {
+fn names_a_table_of_the_file(header: &str) -> bool {
     let (root, errors) = DeTable::parse_recoverable(header);
     let is_named = |kind: &str| {
         let tables = root.get_ref().get(kind).map(|table| table.get_ref());
@@ -239,7 +245,11 @@ fn names_a_check_or_job(header: &str) -> bool {
             .is_some_and(|tables| tables.keys().any(|name| !name.get_ref().is_empty()))
     };
     let is_whole = !errors.iter().any(|error| ends_the_file(error.message()));
-    is_whole && (is_named(check::KEY) || is_named(job::KEY))
+    let is_of_all_checks = || {
+        let ready = root.get_ref().get(ready::KEY);
+        ready.is_some_and(|ready| ready.get_ref().as_table().is_some())
+    };
+    is_whole && (is_named(check::KEY) || is_named(job::KEY) || is_of_all_checks())
 }
 
 fn entry(written: &str) -> Option<String> {
@@ -269,10 +279,11 @@ fn starts_anew(written: &str, is_in_a_list: bool) -> bool {
     let starts_a_table = written.strip_prefix('[').is_some_and(|name| {
         let kind = split_key(name.trim_start_matches(['[', ' '])).map(|(name, _)| name);
         let kind = kind.and_then(|name| name.split('.').next());
-        is_in_a_list || kind.is_some_and(|kind| [check::KEY, job::KEY].contains(&kind))
+        is_in_a_list || kind.is_some_and(|kind| [check::KEY, job::KEY, ready::KEY].contains(&kind))
     });
     let starts_an_entry = split_key(written).is_some_and(|(key, rest)| {
-        let is_known = runs::KEYS.contains(&key);
+        let mut known = [runs::KEYS, check::OWN_KEYS, ready::KEYS].into_iter();
+        let is_known = known.any(|keys| keys.contains(&key));
         (rest.starts_with('=') && (is_in_a_list || is_known)) || (rest.starts_with(':') && is_known)
     });
     starts_a_table || starts_an_entry

@@ -139,7 +139,7 @@ impl Share {
                     .is_ok_and(|whole| holds_all_of(&whole, [&read_theirs, &read_ours]));
                 ensure!(
                     is_whole,
-                    "nothing was moved: {} cannot be added below what {} holds: write each entry of both as a table of its own, such as [check.lint]",
+                    "nothing was moved: {} cannot be added below what {} holds: write each entry of both as a table of its own, such as [check.lint], and where one of them has a [ready] for all its checks, write ready in each check instead",
                     private_file.display(),
                     shared_file.display()
                 );

@@ -119,6 +119,8 @@ pub struct CheckShown {
     pub should_see: Option<Printable>,
     pub run_by: Printable,
     pub covers: Option<Vec<Printable>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub does_not_cover: Vec<Printable>,
     pub for_each_package: bool,
     pub only_when_ready: Option<ReadinessShown>,
     pub pass_holds_by_its_packages_files: bool,
@@ -138,10 +140,23 @@ pub struct FixShown {
 
 #[derive(Debug, Serialize)]
 pub struct ReadinessShown {
-    pub command: Printable,
-    pub time_limit: Time,
+    #[serde(flatten)]
+    pub tells: TellsReadyShown,
     pub job: Option<Printable>,
     pub what_to_do: Option<Printable>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum TellsReadyShown {
+    Command {
+        command: Printable,
+        time_limit: Time,
+    },
+    InstalledAsLocked {
+        lock: Printable,
+        installed: Printable,
+    },
 }
 
 impl ReadinessShown {
@@ -151,10 +166,16 @@ impl ReadinessShown {
             (None, Some(words)) => words.to_string(),
             (None, None) => String::new(),
         };
-        format!(
-            "; only when `{}` succeeds, limit {}, or else: {remedy}",
-            self.command, self.time_limit
-        )
+        let when = match &self.tells {
+            TellsReadyShown::Command {
+                command,
+                time_limit,
+            } => format!("`{command}` succeeds, limit {time_limit}"),
+            TellsReadyShown::InstalledAsLocked { lock, installed } => {
+                format!("{installed} says that what {lock} asks for is installed")
+            }
+        };
+        format!("; only when {when}, or else: {remedy}")
     }
 }
 
@@ -511,6 +532,10 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 .covers
                 .as_ref()
                 .map(|paths| format!("; covers {}", listed(paths)));
+            let not_covered = match check.does_not_cover.as_slice() {
+                [] => String::new(),
+                paths => format!("; does not cover {}", listed(paths)),
+            };
             let each = match (
                 check.for_each_package,
                 check.pass_holds_by_its_packages_files,
@@ -541,7 +566,7 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 limit.unwrap_or_default(),
                 check.run_by.to_string(),
                 format!(
-                    "{}{each}{on_a_copy}{}{}{}{}{}",
+                    "{}{each}{on_a_copy}{}{}{not_covered}{}{}{}",
                     judged_by,
                     check
                         .only_when_ready

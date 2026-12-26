@@ -433,6 +433,21 @@ fn a_share_moves_the_private_file_into_the_repository_and_offers_the_same_tools(
 }
 
 #[test]
+fn a_share_never_makes_the_ready_of_one_file_count_for_the_checks_of_the_other() {
+    let mine = format!("{MINE}\n[ready]\ncommand = \"true\"\nremedy = \"sweep\"\n");
+    let world = World::new();
+    let shared = world.repo().join("wf.toml");
+    std::fs::write(&shared, THEIRS).unwrap();
+    world.set_up_with(&mine);
+    let why = world.refuses(&["setup", "--share"]);
+    assert!(why.contains("write ready in each check"), "{why}");
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), THEIRS);
+    std::fs::remove_file(&shared).unwrap();
+    world.answers(&["setup", "--share"]);
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), mine);
+}
+
+#[test]
 fn what_setup_cannot_do_whole_changes_nothing() {
     let world = World::new();
     let taken = CODEX_HELD.replace("zed", "wf");

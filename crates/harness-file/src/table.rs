@@ -67,6 +67,14 @@ impl<'t> Table<'t> {
         }
     }
 
+    pub(crate) fn is_missing_each(&self, names: [&str; 3], fix: &str, found: &mut Found<'_>) {
+        let is_meant = |written: &str| meant(written, &names).is_some();
+        if !self.entries.iter().any(|entry| is_meant(entry.name)) {
+            let [first, ..] = names;
+            found.add_missing(self.at, &below(&self.path, first), fix, is_meant);
+        }
+    }
+
     pub(crate) fn named_tables(&self, kind: &str, found: &mut Found<'_>) -> Vec<Table<'t>> {
         let Some(entry) = self.entry(kind) else {
             return Vec::new();
@@ -140,7 +148,7 @@ fn is_one_word(name: &str) -> bool {
     !name.is_empty() && !name.contains(|it: char| it.is_whitespace() || it.is_control())
 }
 
-fn meant<'k>(written: &str, allowed: &[&'k str]) -> Option<&'k str> {
+pub(crate) fn meant<'k>(written: &str, allowed: &[&'k str]) -> Option<&'k str> {
     let written = written.to_lowercase();
     let most = (written.chars().count() / 3).max(1);
     allowed

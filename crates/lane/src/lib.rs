@@ -493,7 +493,7 @@ pub use crate::pull_requests_of_commits::{
     MadeFrom, PullRequestOfCommit, pull_requests_of_commits,
 };
 pub use crate::ready_first::{
-    NotReady, READY_LIMIT, READY_LIMIT_AT_MOST, Readiness, Remedy, WhatToDo,
+    NotReady, READY_LIMIT, READY_LIMIT_AT_MOST, Readiness, Remedy, TellsReady, WhatToDo,
 };
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};

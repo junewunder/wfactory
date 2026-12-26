@@ -422,6 +422,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "status.own_build_unread",
     "status.pinned_since_unknown",
     "status.sign_in_after_a_reboot_unknown",
+    "status.tracked_files_not_read",
     "status.wf_behind_unknown",
     "step.unread_from_another_build",
     "store.moved",

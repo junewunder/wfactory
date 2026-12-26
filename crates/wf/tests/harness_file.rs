@@ -672,3 +672,119 @@ fn remove_takes_out_what_was_accepted() {
     assert_eq!(checkout.kept(), 0);
     assert!(checkout.root.join("wf.toml").exists());
 }
+
+const WEB: &str = "format = 1
+
+[ready]
+lock = \"web.lock\"
+installed = \"packages/web.lock\"
+remedy = \"install\"
+
+[check.types]
+command = \"test -e packages/web.lock\"
+time = \"1m\"
+for = [
+  \"web/**\",
+  \"srx/**\",
+]
+not_for = [\"**/*.md\"]
+
+[check.links]
+command = \"true\"
+time = \"1m\"
+for = [\"**/*.md\"]
+ready = false
+
+[job.install]
+command = \"mkdir -p packages && cp web.lock packages/\"
+time = \"1m\"
+";
+
+fn a_web_repository() -> Checkout {
+    let checkout = Checkout::accepted(WEB);
+    std::fs::write(checkout.root.join(".gitignore"), "packages\n.wf\n").unwrap();
+    std::fs::write(checkout.root.join("web.lock"), "one\n").unwrap();
+    let web = checkout.root.join("web");
+    std::fs::create_dir(&web).unwrap();
+    std::fs::write(web.join("a.ts"), "").unwrap();
+    std::fs::write(web.join("a.md"), "").unwrap();
+    git(&checkout.root, &["add", "-A"]);
+    git(&checkout.root, &["commit", "-qm", "first"]);
+    git(&checkout.root, &["checkout", "-qb", "work"]);
+    checkout
+}
+
+#[test]
+fn a_change_calls_for_the_checks_whose_globs_it_matches() {
+    let checkout = a_web_repository();
+    checkout.json(&["tracker", "add", "a lamp"]);
+    let called_for = || {
+        let needed = checkout.json(&["needed-checks"]);
+        let checks = needed["checks"].as_array().unwrap().iter();
+        checks
+            .map(|check| check["check"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    std::fs::write(checkout.root.join("web/a.md"), "changed").unwrap();
+    assert_eq!(called_for(), ["links"]);
+    std::fs::write(checkout.root.join("web/b.ts"), "new").unwrap();
+    assert_eq!(called_for(), ["types", "links"]);
+}
+
+#[test]
+fn status_names_a_glob_that_matches_no_tracked_file_with_its_line() {
+    let checkout = a_web_repository();
+    checkout.json(&["tracker", "add", "a lamp"]);
+    std::fs::create_dir(checkout.root.join("srx")).unwrap();
+    std::fs::write(checkout.root.join("srx/untracked"), "").unwrap();
+    let status = checkout.json(&["status"]);
+    assert_eq!(
+        status["globs_of_no_file"],
+        json!([{"file": "wf.toml", "line": 13, "key": "check.types.for", "glob": "srx/**"}])
+    );
+    let shown = String::from_utf8(checkout.wf(&["status"]).stdout).unwrap();
+    assert!(
+        shown.contains("wf.toml:13: check.types.for: \"srx/**\" matches no file that git tracks"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_check_waits_in_a_new_work_tree_for_what_the_lock_file_says_and_one_that_opts_out_does_not() {
+    let checkout = a_web_repository();
+    git(&checkout.root, &["worktree", "add", "-q", "../tree"]);
+    let tree = checkout.root.with_file_name("tree");
+    let mut mcp = checkout.mcp_in(&tree);
+    let mut asks = |check: &str| mcp.call("run_check", &json!({"check": check, "restart": true}));
+    let is_held = |said: &str| {
+        said.contains("gave no verdict") && said.contains("start the job install with start_job")
+    };
+    let said = asks("types");
+    assert!(is_held(&said), "{said}");
+    let said = asks("links");
+    assert!(said.contains("passed"), "{said}");
+
+    let lock = tree.join("web.lock");
+    std::fs::create_dir(tree.join("packages")).unwrap();
+    std::fs::copy(&lock, tree.join("packages/web.lock")).unwrap();
+    let touched = File::options().write(true).open(&lock).unwrap();
+    let at = touched.metadata().unwrap().modified().unwrap();
+    touched
+        .set_modified(at + std::time::Duration::from_secs(3600))
+        .unwrap();
+    let said = asks("types");
+    assert!(said.contains("passed"), "{said}");
+    std::fs::write(&lock, "two\n").unwrap();
+    let said = asks("types");
+    assert!(is_held(&said), "{said}");
+}
+
+#[test]
+fn a_remedy_that_is_no_job_and_no_command_stops_the_file_with_its_line() {
+    let checkout = Checkout::holding(&WEB.replace("= \"install\"", "= \"instal\""));
+    let refused = checkout.wf(&["status"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let why = said(&refused);
+    assert!(why.contains("wf.toml:6: ready.remedy: "), "{why}");
+    assert!(why.contains("write install"), "{why}");
+}

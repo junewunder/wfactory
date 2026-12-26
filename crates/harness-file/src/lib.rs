@@ -2,10 +2,12 @@
 
 mod check;
 mod format;
+mod glob;
 mod job;
 mod mended;
 mod mistake;
 mod open_value;
+mod ready;
 mod runs;
 mod table;
 
@@ -13,21 +15,25 @@ use toml::de::DeTable;
 
 pub use crate::check::Check;
 pub use crate::format::NEWEST_FORMAT;
+pub use crate::glob::Glob;
 pub use crate::job::Job;
 pub use crate::mistake::{FILE, Mistake, Mistakes};
+pub use crate::ready::{Ready, Remedy, ToldBy};
 pub use crate::runs::{Command, Runs};
 
 use crate::format::Format;
 use crate::mended::Mended;
 use crate::mistake::Found;
+use crate::ready::Shared;
 use crate::table::Table;
 
-const KEYS: &[&str] = &[format::KEY, check::KEY, job::KEY];
+const KEYS: &[&str] = &[format::KEY, check::KEY, job::KEY, ready::KEY];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessFile {
     pub checks: Vec<Check>,
     pub jobs: Vec<Job>,
+    pub globs: Vec<Glob>,
 }
 
 impl HarnessFile {
@@ -40,9 +46,12 @@ impl HarnessFile {
             return Err(Mistakes(vec![mistake]));
         }
         root.allow_only(KEYS, &mut found);
+        let shared = Shared::read(&root, &mut found);
+        let mut globs = Vec::new();
         let read = HarnessFile {
-            checks: check::read(&root, &mut found),
+            checks: check::read(&root, &shared, &mut globs, &mut found),
             jobs: job::read(&root, &mut found),
+            globs,
         };
         found.or(read)
     }

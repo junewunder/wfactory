@@ -710,6 +710,36 @@ fn what_tells_that_a_check_can_run_is_shown_with_what_to_do_when_it_cannot() {
 }
 
 #[test]
+fn a_check_shows_the_paths_it_does_not_cover_and_the_files_that_tell_it_can_run() {
+    let folded = lane::OwnerCheck::from(check("folded"))
+        .does_not_cover(["*.md"])
+        .and_then(|folded| {
+            folded.only_when_ready(lane::Readiness::installed_as_locked(
+                "a.lock",
+                "b/a.lock",
+                lane::Remedy::job("press"),
+            ))
+        });
+    let factory = Factory::new("f").owner_check(folded.unwrap());
+    let shown = json_of(&factory)["checks"][0].take();
+    assert_eq!(shown["does_not_cover"], json!(["*.md"]));
+    assert_eq!(
+        shown["only_when_ready"],
+        json!({
+            "lock": "a.lock",
+            "installed": "b/a.lock",
+            "job": "press",
+            "what_to_do": null,
+        })
+    );
+    let human = human_of(&factory);
+    assert!(
+        human.contains("; only when b/a.lock says that what a.lock asks for is installed, or else: the job press; does not cover *.md\n"),
+        "{human}"
+    );
+}
+
+#[test]
 fn the_fix_of_a_check_is_shown_with_it_and_gives_an_owners_session_start_job() {
     let mut press = lane::Run::from(&check("press"));
     press.command.push(String::from("--flat"));

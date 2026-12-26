@@ -89,6 +89,40 @@ fn a_check_that_is_not_ready_starts_nothing_and_runs_on_the_same_files_after_the
 }
 
 #[test]
+fn a_check_runs_once_what_is_installed_is_what_the_lock_file_says_whenever_each_was_written() {
+    let harness = harness();
+    let lock = harness.root.join("a.lock");
+    std::fs::write(harness.root.join(".git/info/exclude"), "b\n").unwrap();
+    std::fs::write(&lock, "one\n").unwrap();
+    let readiness = Readiness::installed_as_locked("a.lock", "b/a.lock", Remedy::job(INSTALL));
+    let mut session = session(&harness, [gate(readiness)]);
+    let words = session.runs().in_words();
+    assert!(
+        words.contains("there is no b/a.lock, which installing from a.lock writes")
+            && words.contains("start the job install with start_job"),
+        "{words}"
+    );
+    std::fs::create_dir(harness.root.join("b")).unwrap();
+    let install = || std::fs::copy(&lock, harness.root.join("b/a.lock")).unwrap();
+    install();
+    let written = std::fs::File::options().write(true).open(&lock).unwrap();
+    let at = written.metadata().unwrap().modified().unwrap();
+    written
+        .set_modified(at + std::time::Duration::from_secs(3600))
+        .unwrap();
+    passed(&session.runs());
+
+    std::fs::write(&lock, "two\n").unwrap();
+    let run = session.runs();
+    assert_eq!((run.verdict(), run.job()), ("no_verdict", None));
+    let words = run.in_words();
+    assert!(words.contains("going by b/a.lock"), "{words}");
+    install();
+    passed(&session.runs());
+    assert_eq!(session.started(), 2);
+}
+
+#[test]
 fn a_check_that_is_ready_and_fails_is_a_failure() {
     let harness = harness();
     harness.check_ends(GATE, vec![exited(1)]);
@@ -282,6 +316,10 @@ fn what_tells_that_a_check_is_ready_is_refused_when_it_cannot_be_asked_or_names_
     let over = READY_LIMIT_AT_MOST + SignedDuration::from_secs(1);
     for (readiness, why) in [
         (Readiness::told_by([""; 0], words()), "it has no command"),
+        (
+            Readiness::installed_as_locked("a.lock", "", words()),
+            "lacks a file to compare",
+        ),
         (shell("true", Remedy::words(" ")), "what to do"),
         (shell("true", Remedy::job("")), "what to do"),
         (shell("true", words()).within(over), "at most 1m"),

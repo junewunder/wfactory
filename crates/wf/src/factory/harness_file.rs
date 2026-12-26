@@ -3,16 +3,17 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use harness_file::{HarnessFile, Runs};
-use lane::shell_join;
+use harness_file::{Glob, HarnessFile, Ready, Runs, ToldBy};
+use lane::{OwnerCheck, Readiness, Remedy, shell_join};
 
 pub(super) use harness_file::FILE;
 
 use super::{Built, Factory};
 use crate::cli::{FactoryCli, FactoryCommand, Global, McpArgs, SetupAsked, TRUST};
 use crate::declared_names::ReadFromFiles;
-use crate::file_trust::{FileTrust, Stands, WhyHeldBack};
+use crate::file_trust::{FileTrust, Stands, WhyHeldBack, command_in_words};
 use crate::own_harness::{PrivateEntries, ServedBy, in_the_file, is_the_same_name, named_in_both};
+use crate::status::GlobOfNoFile;
 
 const PLAIN_WF: &str = "wf";
 
@@ -32,6 +33,7 @@ pub(super) struct OfTheFile {
     file: PathBuf,
     checks: Range<usize>,
     jobs: Range<usize>,
+    globs: Vec<Glob>,
 }
 
 impl Factory {
@@ -94,8 +96,12 @@ impl Factory {
             Ok(read) => read,
             Err(why) => return self.refusing_the_private_file(why),
         };
+        let checks = match owner_checks_of(&read) {
+            Ok(checks) => checks,
+            Err(why) => return self.refusing_the_private_file(why),
+        };
         let fitted = self.fits_with_its_files().is_ok();
-        let (mut factory, of_the_file) = self.with_the_checks_and_jobs_of(read, file);
+        let (mut factory, of_the_file) = self.with_the_checks_and_jobs_of(checks, read, file);
         if fitted && let Err(why) = factory.fits_with_its_files() {
             factory.owner_checks.drain(of_the_file.checks);
             factory.owner_jobs.drain(of_the_file.jobs);
@@ -198,7 +204,7 @@ impl Factory {
         let Some(Loaded::HeldBack(held_back)) = &self.harness_file else {
             return Vec::new();
         };
-        let HarnessFile { checks, jobs } = &held_back.file;
+        let HarnessFile { checks, jobs, .. } = &held_back.file;
         let checks = checks.iter().map(|check| (&check.name, &check.runs));
         let jobs = jobs.iter().map(|job| (&job.name, &job.runs));
         checks
@@ -219,7 +225,12 @@ impl Factory {
     }
 
     fn with_the_file_read(self, read: HarnessFile, top: &Path) -> Factory {
-        let (factory, of_the_file) = self.with_the_checks_and_jobs_of(read, &top.join(FILE));
+        let checks = match owner_checks_of(&read) {
+            Ok(checks) => checks,
+            Err(why) => return self.refusing_the_file(why),
+        };
+        let (factory, of_the_file) =
+            self.with_the_checks_and_jobs_of(checks, read, &top.join(FILE));
         Factory {
             harness_file: Some(Loaded::Whole(of_the_file)),
             ..factory
@@ -233,22 +244,14 @@ impl Factory {
         }
     }
 
-    fn with_the_checks_and_jobs_of(self, read: HarnessFile, file: &Path) -> (Factory, OfTheFile) {
+    fn with_the_checks_and_jobs_of(
+        self,
+        checks: Vec<OwnerCheck>,
+        read: HarnessFile,
+        file: &Path,
+    ) -> (Factory, OfTheFile) {
         let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
-        let with_checks = read.checks.into_iter().fold(self, |factory, check| {
-            let command = command_with_its_env(&check.runs);
-            factory.owner_check(lane::RunCheck {
-                name: check.name,
-                command,
-                time_limit: check.runs.time_limit,
-                memory_max: check.runs.memory_max,
-                memory_needed: None,
-                slots: check.runs.slots,
-                keyed: None,
-                red_at_base: None,
-                must_run_tests: lane::MustRunTests::OnATarget,
-            })
-        });
+        let with_checks = checks.into_iter().fold(self, Factory::owner_check);
         let with_both = read.jobs.into_iter().fold(with_checks, |factory, job| {
             let command = command_with_its_env(&job.runs);
             factory.owner_job(lane::Run {
@@ -264,8 +267,26 @@ impl Factory {
             file: file.to_owned(),
             checks: first_check..with_both.owner_checks.len(),
             jobs: first_job..with_both.owner_jobs.len(),
+            globs: read.globs,
         };
         (with_both, of_the_file)
+    }
+
+    pub(super) fn globs_that_match_no_file(&self) -> anyhow::Result<Vec<GlobOfNoFile>> {
+        let shared = [(&self.harness_file, true), (&self.private_file, false)];
+        let whole = shared
+            .into_iter()
+            .filter_map(|(file, is_shared)| match file {
+                Some(Loaded::Whole(of_the_file)) if !of_the_file.globs.is_empty() => {
+                    let file = match is_shared {
+                        true => PathBuf::from(FILE),
+                        false => of_the_file.file.clone(),
+                    };
+                    Some((file, of_the_file.globs.as_slice()))
+                }
+                _ => None,
+            });
+        crate::status::globs_that_match_no_file(&whole.collect::<Vec<_>>())
     }
 
     fn fits_with_its_files(&self) -> Result<(), String> {
@@ -428,6 +449,48 @@ fn serves_a_session_wf_started(args: &McpArgs) -> bool {
     !args.install && (args.unit.is_some() || args.review.is_some())
 }
 
+fn owner_checks_of(file: &HarnessFile) -> Result<Vec<OwnerCheck>, String> {
+    let checks = file.checks.iter().map(owner_check_of);
+    let checks: Result<_, _> = checks.collect();
+    checks.map_err(|why| why.to_string())
+}
+
+fn owner_check_of(check: &harness_file::Check) -> Result<OwnerCheck, lane::Error> {
+    let runs = &check.runs;
+    let owners = OwnerCheck::from(lane::RunCheck {
+        name: check.name.clone(),
+        command: command_with_its_env(runs),
+        time_limit: runs.time_limit,
+        memory_max: runs.memory_max,
+        memory_needed: None,
+        slots: runs.slots.clone(),
+        keyed: None,
+        red_at_base: None,
+        must_run_tests: lane::MustRunTests::OnATarget,
+    })
+    .covers(&check.only_for)?
+    .does_not_cover(&check.not_for)?;
+    match &check.ready {
+        Some(ready) => owners.only_when_ready(readiness_of(ready)),
+        None => Ok(owners),
+    }
+}
+
+fn readiness_of(ready: &Ready) -> Readiness {
+    let remedy = match &ready.remedy {
+        harness_file::Remedy::Job(job) => Remedy::job(job),
+        harness_file::Remedy::Command(command) => {
+            Remedy::words(&format!("Run `{}`", command_in_words(command)))
+        }
+    };
+    match &ready.told_by {
+        ToldBy::Command(command) => Readiness::told_by(command.words(), remedy),
+        ToldBy::SameAsLocked { lock, installed } => {
+            Readiness::installed_as_locked(lock, installed, remedy)
+        }
+    }
+}
+
 fn command_with_its_env(runs: &Runs) -> Vec<String> {
     let command = runs.command.words();
     if runs.env.is_empty() {
@@ -446,6 +509,8 @@ fn command_with_its_env(runs: &Runs) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use lane::{OwnerCheck, Readiness, Remedy};
 
     use super::{FILE, Factory};
 
@@ -502,6 +567,41 @@ mod tests {
         assert!(twice_in_rust.checked().is_err());
         let no_crate = loaded().install().unwrap_err().to_string();
         assert!(no_crate.contains("add .built_from("), "{no_crate}");
+    }
+
+    #[test]
+    fn paths_and_readiness_in_the_file_are_those_a_rust_factory_declares() {
+        let top = holding(
+            "format = 1\n\n[ready]\nlock = \"a.lock\"\ninstalled = \"b/a.lock\"\nremedy = \"install\"\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\nfor = [\"web/**\"]\nnot_for = [\"**/*.md\"]\n\n[check.types]\ncommand = \"true\"\ntime = \"1m\"\nready = { command = \"looks | well\", remedy = [\"npm\", \"ci\"] }\n\n[check.links]\ncommand = \"true\"\ntime = \"1m\"\nready = false\n\n[job.install]\ncommand = \"true\"\ntime = \"1m\"\n",
+        );
+        let read = Factory::new("x").with_the_file_of(top.path());
+        assert_eq!(read.refused_file(), Ok(()));
+        let named = |name: &str| {
+            let command = ["sh", "-c", "true"].map(String::from).to_vec();
+            OwnerCheck::from(lane::RunCheck {
+                name: name.to_owned(),
+                command,
+                ..lint_of_its_own()
+            })
+        };
+        let lint = named("lint")
+            .covers(["web/**"])
+            .and_then(|lint| lint.does_not_cover(["**/*.md"]))
+            .and_then(|lint| {
+                lint.only_when_ready(Readiness::installed_as_locked(
+                    "a.lock",
+                    "b/a.lock",
+                    Remedy::job("install"),
+                ))
+            });
+        let types = named("types").only_when_ready(Readiness::told_by(
+            ["sh", "-c", "looks | well"],
+            Remedy::words("Run `npm ci`"),
+        ));
+        assert_eq!(
+            read.owner_checks,
+            [lint.unwrap(), types.unwrap(), named("links")]
+        );
     }
 
     #[test]
