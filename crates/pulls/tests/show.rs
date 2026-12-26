@@ -5,6 +5,10 @@ use std::process::Command;
 
 use pulls::{LeftOut, Line, MOST_PAGES, Shown, Turn, Way, shown};
 use serde_json::{Value, json};
+use test_github::{
+    account, answer_with, approval, base_requiring, changed, commits_with, open_pull_request,
+    open_thread, page, passed_check, passed_status, review_asked_of, team, user,
+};
 use wf::{AnswerPart, CheckRecord, Checkout, Gh, Starting, Timestamp, ToolFn, WordsFrom};
 
 const PULL_REQUEST: &str = "PullRequestShown";
@@ -51,10 +55,7 @@ impl World {
 
     fn of(pull_request: Value) -> World {
         let world = World::new();
-        world.answers(
-            PULL_REQUEST,
-            of_repository(json!({"pullRequest": pull_request})),
-        );
+        world.answers(PULL_REQUEST, answer_with(pull_request));
         world
     }
 
@@ -63,20 +64,8 @@ impl World {
     }
 
     fn requires(&self, contexts: &[&str]) {
-        let checks: Vec<Value> = contexts
-            .iter()
-            .map(|name| json!({"context": name}))
-            .collect();
-        self.answers(
-            REQUIRED,
-            of_repository(json!({"pullRequest": {"baseRef": {
-                "refUpdateRule": null,
-                "rules": page(&[
-                    json!({"parameters": null}),
-                    json!({"parameters": {"__typename": "RequiredStatusChecksParameters", "requiredStatusChecks": checks}}),
-                ]),
-            }}})),
-        );
+        let required = open_pull_request(json!({"baseRef": base_requiring(contexts)}));
+        self.answers(REQUIRED, answer_with(required));
     }
 
     fn git(&self, args: &[&str]) {
@@ -166,51 +155,30 @@ impl World {
     }
 }
 
-fn of_repository(repository: Value) -> Value {
-    json!({"data": {"viewer": user("ada"), "repository": repository}})
-}
-
-fn page(nodes: &[Value]) -> Value {
-    json!({"totalCount": nodes.len(), "pageInfo": {"hasNextPage": false, "endCursor": "END"}, "nodes": nodes})
-}
-
 fn first_of(total: usize, nodes: &[Value]) -> Value {
-    json!({"totalCount": total, "pageInfo": {"hasNextPage": true, "endCursor": "NEXT"}, "nodes": nodes})
-}
-
-fn user(login: &str) -> Value {
-    json!({"__typename": "User", "login": login})
+    let mut first = page(nodes);
+    first["totalCount"] = json!(total);
+    first["pageInfo"]["hasNextPage"] = json!(true);
+    first["pageInfo"]["endCursor"] = json!("NEXT");
+    first
 }
 
 fn mergeable() -> Value {
-    json!({
-        "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp", "body": "",
-        "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-        "reviewDecision": null, "headRefOid": HEAD, "headRefName": BRANCH, "baseRefName": "main", "baseRef": null, "author": user("ada"),
-        "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]), "reviewThreads": page(&[]),
-        "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]},
-    })
+    open_pull_request(json!({"headRefOid": HEAD}))
 }
 
 fn with(changes: &[(&str, Value)]) -> Value {
-    let mut pull_request = mergeable();
-    for (field, value) in changes {
-        pull_request[*field] = value.clone();
-    }
-    pull_request
-}
-
-fn checks(page: Value) -> Value {
-    json!({"nodes": [{"commit": {"statusCheckRollup": {"contexts": page}}}]})
+    changed(mergeable(), changes.iter().cloned().collect())
 }
 
 fn run_of(workflow: &str, name: &str, started: Option<&str>, ended: Option<&str>) -> Value {
-    json!({
-        "__typename": "CheckRun", "id": name, "name": name, "startedAt": started, "conclusion": ended,
+    let changes = json!({
+        "startedAt": started, "conclusion": ended,
         "status": if ended.is_some() { "COMPLETED" } else { "IN_PROGRESS" },
-        "detailsUrl": format!("https://github.com/o/r/runs/{name}"), "isRequired": true,
-        "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"event": "push", "workflow": {"name": workflow}}},
-    })
+    });
+    let mut run = passed_check(name, changes);
+    run["checkSuite"]["workflowRun"]["workflow"]["name"] = json!(workflow);
+    run
 }
 
 fn run(name: &str, ended: Option<&str>) -> Value {
@@ -225,14 +193,6 @@ fn for_a_pull_request(mut check: Value) -> Value {
 fn not_required(mut check: Value) -> Value {
     check["isRequired"] = json!(false);
     check
-}
-
-fn thread(id: &str, by: Value, latest: Value, says: &str) -> Value {
-    json!({
-        "isResolved": false, "isOutdated": false, "path": "src/lamp.rs", "line": 12,
-        "opening": {"nodes": [{"id": id, "url": format!("https://github.com/o/r/pull/7#{id}"), "body": says, "author": by}]},
-        "latest": {"nodes": [{"author": latest}]},
-    })
 }
 
 fn author() -> Turn {
@@ -262,20 +222,20 @@ fn turns(lines: &[Line]) -> Vec<(Way, Turn)> {
 
 #[test]
 fn a_conflict_a_running_check_and_an_open_thread_are_three_lines_with_whose_turn_each_is() {
-    let mut settled = thread("RC_2", user("bob"), user("bob"), "settled long ago");
+    let mut settled = open_thread("RC_2", user("bob"), user("bob"), "settled long ago");
     settled["isResolved"] = json!(true);
     let world = World::of(with(&[
         ("mergeable", json!("CONFLICTING")),
         ("mergeStateStatus", json!("DIRTY")),
         (
             "commits",
-            checks(page(&[run("build", None), run("lint", Some("SUCCESS"))])),
+            commits_with(page(&[run("build", None), run("lint", Some("SUCCESS"))])),
         ),
         (
             "reviewThreads",
             page(&[
                 settled,
-                thread("RC_1", user("bob"), user("bob"), "Why\n  not a match?"),
+                open_thread("RC_1", user("bob"), user("bob"), "Why\n  not a match?"),
             ]),
         ),
     ]));
@@ -313,11 +273,11 @@ fn a_draft_and_a_branch_behind_its_base_wait_for_the_author() {
 fn a_check_the_branch_does_not_require_is_listed_apart_as_not_in_the_way() {
     let world = World::of(with(&[(
         "commits",
-        checks(page(&[
+        commits_with(page(&[
             not_required(run("spelling", Some("FAILURE"))),
             not_required(run("nightly", None)),
             run("build", Some("TIMED_OUT")),
-            json!({"__typename": "StatusContext", "id": "gate", "context": "gate", "state": "ERROR", "targetUrl": null, "isRequired": true}),
+            passed_status("gate", json!({"state": "ERROR"})),
         ])),
     )]));
     let shown = world.shown();
@@ -391,7 +351,7 @@ fn a_check_goes_by_its_latest_run_and_one_job_name_in_two_workflows_or_events_is
             1,
         ),
     ] {
-        let world = World::of(with(&[("commits", checks(page(&runs)))]));
+        let world = World::of(with(&[("commits", commits_with(page(&runs)))]));
         assert_eq!(world.shown().in_the_way.len(), in_the_way, "{runs:?}");
     }
 }
@@ -400,7 +360,7 @@ fn a_check_goes_by_its_latest_run_and_one_job_name_in_two_workflows_or_events_is
 fn a_required_check_that_never_reported_is_in_the_way() {
     let world = World::of(with(&[(
         "commits",
-        checks(page(&[run("build", Some("SUCCESS"))])),
+        commits_with(page(&[run("build", Some("SUCCESS"))])),
     )]));
     world.requires(&["build", "gate"]);
     let shown = world.shown();
@@ -431,13 +391,18 @@ fn what_could_not_be_told_is_said_and_never_passes_for_nothing_in_the_way() {
 
 #[test]
 fn changes_asked_for_wait_for_the_author_until_something_newer_waits_for_the_reviewer() {
+    let review = |by: &str, state: &str, commit: &str| {
+        let mut review = approval(by, json!({"state": state}));
+        review["commit"]["oid"] = json!(commit);
+        review
+    };
     let asked_on = |commit: &str| {
         page(&[
-            json!({"state": "APPROVED", "url": "u", "author": user("eve"), "commit": {"oid": HEAD}}),
-            json!({"state": "CHANGES_REQUESTED", "url": "https://github.com/o/r/pull/7#r1", "author": user("bob"), "commit": {"oid": commit}}),
+            review("eve", "APPROVED", HEAD),
+            review("bob", "CHANGES_REQUESTED", commit),
         ])
     };
-    let again = page(&[json!({"requestedReviewer": user("bob")})]);
+    let again = page(&[review_asked_of(user("bob"))]);
     for (commit, requested, turn) in [
         (HEAD, page(&[]), author()),
         ("c1", page(&[]), reviewer("bob")),
@@ -455,8 +420,8 @@ fn changes_asked_for_wait_for_the_author_until_something_newer_waits_for_the_rev
 
 #[test]
 fn a_review_the_branch_requires_waits_for_those_asked_or_for_the_author_to_ask() {
-    let team = json!({"requestedReviewer": {"__typename": "Team", "combinedSlug": "o/lamps"}});
-    let bob = json!({"requestedReviewer": user("bob")});
+    let team = review_asked_of(team("o/lamps"));
+    let bob = review_asked_of(user("bob"));
     for (requested, turn) in [
         (page(&[]), author()),
         (page(std::slice::from_ref(&bob)), reviewer("bob")),
@@ -477,7 +442,7 @@ fn a_review_the_branch_requires_waits_for_those_asked_or_for_the_author_to_ask()
 
 #[test]
 fn a_reviewer_whose_name_cannot_be_read_is_still_asked() {
-    let unnamed = json!({"requestedReviewer": null});
+    let unnamed = review_asked_of(Value::Null);
     for requested in [page(&[unnamed]), page(&[Value::Null]), first_of(3, &[])] {
         let world = World::of(with(&[
             ("reviewDecision", json!("REVIEW_REQUIRED")),
@@ -485,7 +450,7 @@ fn a_reviewer_whose_name_cannot_be_read_is_still_asked() {
         ]));
         world.answers(
             &format!("{PULL_REQUEST}.next"),
-            of_repository(json!({"pullRequest": with(&[("reviewRequests", requested)])})),
+            answer_with(with(&[("reviewRequests", requested)])),
         );
         let shown = world.shown();
         assert_eq!(
@@ -502,15 +467,15 @@ fn a_reviewer_whose_name_cannot_be_read_is_still_asked() {
 
 #[test]
 fn a_thread_the_author_answered_last_waits_for_the_person_who_opened_it_and_never_for_an_app() {
-    let app = json!({"__typename": "Bot", "login": "lint-app"});
+    let app = account("Bot", "lint-app");
     let world = World::of(with(&[(
         "reviewThreads",
         page(&[
-            thread("RC_1", user("bob"), user("ada"), "why?"),
-            thread("RC_2", user("bob"), user("eve"), "why?"),
-            thread("RC_3", app, user("ada"), "unused"),
-            thread("RC_4", user("ada"), user("ada"), "to do"),
-            thread("RC_5", Value::Null, user("ada"), "gone"),
+            open_thread("RC_1", user("bob"), user("ada"), "why?"),
+            open_thread("RC_2", user("bob"), user("eve"), "why?"),
+            open_thread("RC_3", app, user("ada"), "unused"),
+            open_thread("RC_4", user("ada"), user("ada"), "to do"),
+            open_thread("RC_5", Value::Null, user("ada"), "gone"),
         ]),
     )]));
     let waits_for: Vec<Turn> = world
@@ -528,22 +493,24 @@ fn a_thread_the_author_answered_last_waits_for_the_person_who_opened_it_and_neve
 #[test]
 fn every_page_of_a_list_is_read_and_a_list_already_read_is_not_counted_twice() {
     let threads = |page| ("reviewThreads", page);
-    let build = ("commits", checks(page(&[run("build", None)])));
+    let build = ("commits", commits_with(page(&[run("build", None)])));
     let world = World::of(with(&[
         build.clone(),
         threads(first_of(
             2,
-            &[thread("RC_1", user("bob"), user("bob"), "one")],
+            &[open_thread("RC_1", user("bob"), user("bob"), "one")],
         )),
     ]));
     let second = with(&[
         build,
-        threads(page(&[thread("RC_2", user("bob"), user("bob"), "two")])),
+        threads(page(&[open_thread(
+            "RC_2",
+            user("bob"),
+            user("bob"),
+            "two",
+        )])),
     ]);
-    world.answers(
-        &format!("{PULL_REQUEST}.next"),
-        of_repository(json!({"pullRequest": second})),
-    );
+    world.answers(&format!("{PULL_REQUEST}.next"), answer_with(second));
     let shown = world.shown();
     let ways: Vec<Way> = shown.in_the_way.iter().map(|line| line.way).collect();
     assert_eq!(ways, [Way::Check, Way::Thread, Way::Thread]);
@@ -551,10 +518,7 @@ fn every_page_of_a_list_is_read_and_a_list_already_read_is_not_counted_twice() {
     assert_eq!(shown.not_known, Vec::<String>::new());
 
     let pushed = with(&[("headRefOid", json!("c3"))]);
-    world.answers(
-        &format!("{PULL_REQUEST}.next"),
-        of_repository(json!({"pullRequest": pushed})),
-    );
+    world.answers(&format!("{PULL_REQUEST}.next"), answer_with(pushed));
     let refused = world.asked(Some(7)).unwrap_err();
     assert!(refused.contains("commits were pushed"), "{refused}");
     std::fs::remove_file(world.root().join(format!("{PULL_REQUEST}.next"))).unwrap();
@@ -565,13 +529,10 @@ fn every_page_of_a_list_is_read_and_a_list_already_read_is_not_counted_twice() {
 fn a_list_longer_than_is_read_is_said_to_be_cut() {
     let endless = with(&[(
         "commits",
-        checks(first_of(5000, &[run("build", Some("SUCCESS"))])),
+        commits_with(first_of(5000, &[run("build", Some("SUCCESS"))])),
     )]);
     let world = World::of(endless.clone());
-    world.answers(
-        &format!("{PULL_REQUEST}.next"),
-        of_repository(json!({"pullRequest": endless})),
-    );
+    world.answers(&format!("{PULL_REQUEST}.next"), answer_with(endless));
     world.requires(&["gate"]);
     let shown = world.shown();
     assert_eq!(world.calls(PULL_REQUEST), MOST_PAGES);
@@ -704,7 +665,7 @@ fn text_by_accounts_the_factory_does_not_read_is_counted_and_never_quoted() {
         ("title", json!(STRANGER_SAYS)),
         (
             "commits",
-            checks(page(&[
+            commits_with(page(&[
                 not_required(run(STRANGER_SAYS, Some("FAILURE"))),
                 run("build", None),
             ])),
@@ -714,11 +675,11 @@ fn text_by_accounts_the_factory_does_not_read_is_counted_and_never_quoted() {
             page(&[
                 {
                     let mut asked =
-                        thread("RC_1", user("stranger"), user("stranger"), STRANGER_SAYS);
+                        open_thread("RC_1", user("stranger"), user("stranger"), STRANGER_SAYS);
                     asked["path"] = json!(STRANGER_SAYS);
                     asked
                 },
-                thread(
+                open_thread(
                     "RC_2",
                     user("keeper"),
                     user("keeper"),
@@ -762,7 +723,7 @@ fn quoted_text_is_one_short_line_with_no_control_characters() {
     let long = format!("\u{1b}[2J{}", "x\n".repeat(400));
     let world = World::of(with(&[(
         "reviewThreads",
-        page(&[thread("RC_1", user("bob"), user("bob"), &long)]),
+        page(&[open_thread("RC_1", user("bob"), user("bob"), &long)]),
     )]));
     let what = &world.shown().in_the_way[0].what;
     assert!(!what.contains(char::is_control), "{what:?}");
@@ -773,8 +734,9 @@ fn quoted_text_is_one_short_line_with_no_control_characters() {
 fn a_merged_pull_request_is_said_to_be_merged_and_nothing_more() {
     let world = World::of(with(&[
         ("state", json!("MERGED")),
+        ("baseRef", Value::Null),
         ("mergeable", json!("UNKNOWN")),
-        ("commits", checks(page(&[run("build", None)]))),
+        ("commits", commits_with(page(&[run("build", None)]))),
     ]));
     assert_eq!(
         world.shown().human(),

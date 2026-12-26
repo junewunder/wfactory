@@ -1,12 +1,20 @@
+mod asked_for;
 #[cfg(false)]
 #[path = "../program/main.rs"]
 mod compiled_by_the_build_script;
 mod fake_gh;
+mod pull_request_answer;
 
 use std::io::{Error, Result};
 use std::path::Path;
 
+pub use asked_for::fields_lacking;
 pub use fake_gh::{FakeGh, Place, fork_opens_from, state_in};
+pub use pull_request_answer::{
+    PULL_REQUEST_ANSWER_FILE, account, answer_with, answer_with_one_of_each, approval,
+    base_requiring, changed, commits_with, open_pull_request, open_thread, page, passed_check,
+    passed_status, review_asked_of, team, user,
+};
 
 const COMPILED: &str = concat!(env!("OUT_DIR"), "/gh");
 const LONGEST_FIRST_LINE: usize = 255;
