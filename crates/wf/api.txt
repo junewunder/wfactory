@@ -1624,8 +1624,10 @@ field report::shell::RanIn::filled_in_later: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::given_on_its_input: Option<String>
 field report::shell::RanIn::place: report::shell::Place
+field report::shell::RanIn::program_as_typed: String
 field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::RanIn::redirected_into: Vec<String>
+field report::shell::RanIn::runs_output_of: Vec<report::shell::Ran>
 field report::shell::RanIn::variables: report::shell::Variables
 field report::shell::Reading::loops: Vec<report::shell::Loop>
 field report::shell::Reading::ran: Vec<report::shell::RanIn>

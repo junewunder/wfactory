@@ -6,6 +6,7 @@ use super::files_run::{
     TextWritten, UpTo, as_a_script, first_lines, with_commands_whole,
 };
 use super::loops::{Around, FoundLoop, Loop, OpenLoops};
+use super::printed::whose_output_it_runs;
 use super::scope::{Input, Target};
 use super::sure::{Spot, Stand, Sure};
 use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper, TIMEOUT};
@@ -23,11 +24,13 @@ pub(super) const MOVES_THE_SHELL: [&str; 3] = ["cd", "pushd", "popd"];
 #[non_exhaustive]
 pub struct RanIn {
     pub ran: Ran,
+    pub program_as_typed: String,
     pub folder: Option<PathBuf>,
     pub place: Place,
     pub redirected_into: Vec<String>,
     pub filled_in_later: Vec<String>,
     pub given_on_its_input: Option<String>,
+    pub runs_output_of: Vec<Ran>,
     pub variables: Variables,
 }
 
@@ -403,7 +406,7 @@ impl<'s> Walk<'s> {
         let mut open_loops = OpenLoops::default();
         let mut open: &[usize] = &[];
         let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
-        for (nth, step) in steps.into_iter().enumerate() {
+        for (nth, step) in steps.iter().copied().enumerate() {
             let still_open = open
                 .iter()
                 .zip(step.subshells)
@@ -448,6 +451,13 @@ impl<'s> Walk<'s> {
                 ));
                 let (found_before, opened_before) = (walked.found.len(), walked.opened.len());
                 let next = self.simple(simple, nth, &scope, folder.as_deref(), walked);
+                if let Some(found) = walked.found.get_mut(found_before)
+                    && found.itself_in_step == Some(nth)
+                {
+                    let around = (&steps[..nth], (step, at), &steps[nth + 1..]);
+                    found.ran_in.runs_output_of =
+                        whose_output_it_runs(&found.ran_in, simple, around, &scope);
+                }
                 if !sure.is_sure_of(simple) {
                     for found in &mut walked.found[found_before..] {
                         found.is_sure = false;
@@ -525,6 +535,7 @@ impl<'s> Walk<'s> {
             walked.found.push(Found {
                 ran_in: RanIn {
                     ran: ran.clone(),
+                    program_as_typed: read.typed.clone(),
                     folder: its_folder.clone(),
                     place: self.around.place.clone(),
                     redirected_into: scope.redirected_into(simple),
@@ -535,6 +546,7 @@ impl<'s> Walk<'s> {
                         .chain(read.filled_in_later)
                         .collect(),
                     given_on_its_input: read.input.text().map(str::to_owned),
+                    runs_output_of: Vec::new(),
                     variables,
                 },
                 itself_in_step: Some(nth),

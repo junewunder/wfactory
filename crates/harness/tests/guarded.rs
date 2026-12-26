@@ -310,6 +310,11 @@ fn recorded() -> Vec<Recorded> {
             |_| runs("echo '127.0.0.1 a.test' >> /etc/hosts"),
             Refuses("Ask the person for their word first"),
         ),
+        same(
+            "machine-install",
+            |_| runs("npm install -g greeting"),
+            Refuses("npm install --save-dev"),
+        ),
         watched(
             "uncommitted",
             |world| world.write("tracked", "changed\n"),

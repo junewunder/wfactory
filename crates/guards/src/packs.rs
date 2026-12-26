@@ -1,8 +1,8 @@
 use wf::guard::{Guard, Pack};
 
 use crate::{
-    default_branch, earlier_edits, forced_push, generated, killing, no_verify, no_way_back,
-    persons_settings, pushed_commits, removal, sent_secret, shared_stash, switch_off,
+    default_branch, earlier_edits, forced_push, generated, killing, machine_install, no_verify,
+    no_way_back, persons_settings, pushed_commits, removal, sent_secret, shared_stash, switch_off,
     switched_checkout, uncommitted, waiting,
 };
 
@@ -24,6 +24,7 @@ pub fn everyday() -> Pack {
             generated::guard(),
             no_way_back::guard(),
             persons_settings::guard(),
+            machine_install::guard(),
         ],
     )
 }

@@ -9,6 +9,9 @@ use super::{InlineScript, SEARCHES, Simple, Word, git, is_keyword, is_variable_n
 const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
 const FOLDER_OF_THE_SHELL: &str = "PWD";
 pub(super) const HOME: &str = "HOME";
+const VIRTUAL_ENV: &str = "VIRTUAL_ENV";
+const CONDA_DEFAULT_ENV: &str = "CONDA_DEFAULT_ENV";
+const ENVIRONMENTS_KEEP_PROGRAMS_IN: [&str; 2] = ["bin", "Scripts"];
 const EXPORT: &str = "export";
 const DECLARES: [&str; 5] = [EXPORT, "declare", "local", "readonly", "typeset"];
 const SETS_THE_FIRST_IT_NAMES: [&str; 2] = ["for", "select"];
@@ -435,11 +438,14 @@ impl Scope {
         }
         match &reading.ran {
             None => reading.sets.iter_mut().for_each(|set| set.lasts = true),
-            Some(ran) => reading.sets.extend(ran.names_it_sets().map(|name| Setting {
-                name: name.clone(),
-                lasts: true,
-                ..Setting::default()
-            })),
+            Some(ran) => {
+                reading.sets.extend(ran.names_it_sets().map(|name| Setting {
+                    name: name.clone(),
+                    lasts: true,
+                    ..Setting::default()
+                }));
+                reading.sets.extend(ran.environment_it_enters_or_leaves());
+            }
         }
         reading
     }
@@ -788,6 +794,39 @@ impl Ran {
         self.args
             .iter()
             .find(|arg| *arg == "-" || !arg.starts_with('-'))
+    }
+
+    fn environment_it_enters_or_leaves(&self) -> Option<Setting> {
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        let (name, entered) = match (self.program.as_str(), args.as_slice()) {
+            ("." | "source", [script, ..]) => {
+                let (folder, _) = script.rsplit_once("/activate")?;
+                let around = ENVIRONMENTS_KEEP_PROGRAMS_IN
+                    .iter()
+                    .find_map(|programs| folder.strip_suffix(programs))?;
+                let around = around.strip_suffix('/').unwrap_or(around);
+                let around = if around.is_empty() { "." } else { around };
+                (VIRTUAL_ENV, Some(around))
+            }
+            ("deactivate", _) => (VIRTUAL_ENV, None),
+            ("conda" | "mamba" | "micromamba", ["activate", environment, ..]) => {
+                (CONDA_DEFAULT_ENV, Some(*environment))
+            }
+            ("conda" | "mamba" | "micromamba", ["deactivate", ..]) => (CONDA_DEFAULT_ENV, None),
+            _ => return None,
+        };
+        Some(Setting {
+            name: name.to_owned(),
+            value: entered.map(|text| {
+                vec![Value {
+                    text: text.to_owned(),
+                    quoted: true,
+                }]
+            }),
+            exported: true,
+            lasts: true,
+            ..Setting::default()
+        })
     }
 
     fn names_it_sets(&self) -> impl Iterator<Item = &String> {
