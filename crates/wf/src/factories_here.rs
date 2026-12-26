@@ -19,6 +19,7 @@ pub(crate) use shown::{counted, on_one_line};
 const LIST: &str = "factories";
 const IN_THE_HOME: &str = ".local/state/wf";
 const ENTRY: &str = "json";
+const DIGITS: usize = 16;
 const SHARED_TEMPORARY: [&str; 2] = ["/tmp", "/var/tmp"];
 
 static THIS_FACTORY: OnceLock<String> = OnceLock::new();
@@ -77,9 +78,17 @@ impl FactoriesHere {
         })
     }
 
+    pub(crate) fn is_entry(&self, file: &Path) -> bool {
+        file.parent() == Some(&self.dir)
+            && file.extension() == Some(OsStr::new(ENTRY))
+            && file.file_stem().is_some_and(|stem| {
+                stem.len() == DIGITS && stem.as_bytes().iter().all(u8::is_ascii_hexdigit)
+            })
+    }
+
     pub fn file_of(&self, state_dir: &Path) -> PathBuf {
         let digest = format!("{:x}", Sha256::digest(state_dir.as_os_str().as_bytes()));
-        self.dir.join(&digest[..16]).with_extension(ENTRY)
+        self.dir.join(&digest[..DIGITS]).with_extension(ENTRY)
     }
 
     pub fn all(&self) -> std::io::Result<Vec<Result<Listed, Unreadable>>> {
@@ -114,19 +123,15 @@ impl FactoriesHere {
             .as_ref()
             .and_then(|before| before.repository.clone())
             .filter(|repository| repository.is_dir());
-        if let Some(before) = &before
-            && before.store == store
-            && before.factory == factory
-            && before.repository == known
-        {
-            return Ok(());
-        }
         let listed = Listed {
             factory,
             repository: known.or_else(repository),
             state_dir: state_dir.to_path_buf(),
             store: store.to_owned(),
         };
+        if before.as_ref() == Some(&listed) {
+            return Ok(());
+        }
         std::fs::create_dir_all(&self.dir)?;
         let partial = tempfile::NamedTempFile::new_in(&self.dir)?;
         serde_json::to_writer(&partial, &listed)?;

@@ -37,6 +37,7 @@ impl Factory {
         state_dir: &Path,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
+        let _starting = crate::removal::while_in_use(state_dir)?;
         let root = crate::logging::main_checkout().context(UP_NEEDS_THE_MAIN_CHECKOUT)?;
         if args.back {
             let line = self.back_on(

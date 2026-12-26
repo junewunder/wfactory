@@ -1457,3 +1457,37 @@ fn status_tells_of_a_bad_guard_before_anything_made_a_state_directory() {
     assert!(told.contains("there is no factory state"), "{told}");
     assert!(!state.exists());
 }
+
+#[test]
+fn machine_removal_waits_for_the_last_server_even_when_two_have_the_same_parent() {
+    let checkout = Checkout::accepted(LINT);
+    let first = checkout.mcp_in(&checkout.root);
+    let second = checkout.mcp_in(&checkout.root);
+    let home = checkout.dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let remove = || {
+        checkout
+            .command_in(checkout.dir.path(), &["remove", "--machine", "--yes"])
+            .env("HOME", &home)
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env_remove("WF_USAGE_FILE")
+            .env_remove("WF_GITHUB_FILE")
+            .output()
+            .unwrap()
+    };
+    drop(second);
+    let refused = remove();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("session server"),
+        "{refused:?}"
+    );
+    assert_eq!(checkout.kept(), 1);
+    drop(first);
+    let removed = remove();
+    assert!(removed.status.success(), "{removed:?}");
+    assert_eq!(checkout.kept(), 0);
+    assert!(checkout.root.join("wf.toml").exists());
+}

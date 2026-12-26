@@ -184,6 +184,19 @@ impl FileTrust {
         })
     }
 
+    pub(crate) fn records_in(dir: &Path) -> PathBuf {
+        dir.join(DIR)
+    }
+
+    pub(crate) fn is_record(path: &Path) -> bool {
+        path.extension().is_some_and(|ext| ext == RECORD)
+            && std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+                .and_then(|record| record_of(&record.clone).ok())
+                .is_some_and(|expected| expected == path)
+    }
+
     pub fn kept_for(top: &Path) -> anyhow::Result<Option<PathBuf>> {
         let Some(_) = KeptHere::of_this_process() else {
             return Ok(None);

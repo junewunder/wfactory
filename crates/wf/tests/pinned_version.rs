@@ -318,3 +318,26 @@ fn a_program_that_hands_back_in_the_same_process_does_not_loop() {
     assert!(ran.status.success(), "{ran:?}");
     assert!(again.exists());
 }
+
+#[test]
+fn machine_removal_is_answered_here_even_in_a_checkout_that_pins_another_program() {
+    let world = World::new();
+    let top = world.repository("one");
+    world.pin(&top, OLDER);
+    world.cache_one_that_says_its_version(OLDER);
+    let home = world.root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let ran = world
+        .command(&top, &["remove", "--machine", "--yes"])
+        .env("HOME", &home)
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("WF_GITHUB_FILE")
+        .env_remove("WF_USAGE_FILE")
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(stdout(&ran).contains("cached programs"), "{ran:?}");
+    assert!(top.join("wf.sh").is_file());
+    assert!(!world.cached(OLDER).exists());
+}

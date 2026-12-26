@@ -337,13 +337,51 @@ fn no_command_has_an_argument_that_shares_a_name_with_a_global_option() {
         "wf report decisions: the id by",
         "wf report decisions: --by",
     ];
-    for command in [super::Cli::command(), super::FactoryCli::command()] {
+    let remove_on_this_machine = ["wf remove: the id sent-to-machine", "wf remove: --machine"];
+    for (command, expected) in [
+        (super::Cli::command(), &[][..]),
+        (super::FactoryCli::command(), &remove_on_this_machine[..]),
+    ] {
         let mut shared = sharing_a_name_with_a_global_option(&command);
         shared.retain(|name| !picks_what_is_listed.contains(&name.as_str()));
-        assert!(
-            shared.is_empty(),
+        assert_eq!(
+            shared,
+            expected,
             "clap reads these as the global option of that name: rename the global option or the argument:\n{}",
             shared.join("\n")
         );
     }
+}
+
+#[test]
+fn remove_uses_the_factorys_machine_option_only_when_it_has_no_name() {
+    use super::{Cli, Command, FactoryCli, FactoryCommand};
+    use clap::{CommandFactory, Parser};
+
+    for (words, expected) in [
+        (&["wf", "remove"][..], None),
+        (&["wf", "remove", "--machine", "--yes"][..], Some("")),
+    ] {
+        let plain = Cli::try_parse_from(words).unwrap();
+        let factory = FactoryCli::try_parse_from(words).unwrap();
+        let Command::Remove(one) = plain.command else {
+            panic!("expected wf remove");
+        };
+        let FactoryCommand::Wf(Command::Remove(other)) = factory.command else {
+            panic!("expected the factory's remove");
+        };
+        assert_eq!(one.machine.as_deref(), expected);
+        assert_eq!(other.machine.as_deref(), expected);
+    }
+    assert!(Cli::try_parse_from(["wf", "remove", "--machine", "elsewhere"]).is_err());
+    let words = ["wf", "remove", "--machine", &os::machine_name(), "--yes"]
+        .into_iter()
+        .map(std::ffi::OsString::from)
+        .collect();
+    let crate::on_machine::Runs::Here(local) =
+        crate::on_machine::run("toy", FactoryCli::command, words).unwrap()
+    else {
+        panic!("a command for this machine must run here");
+    };
+    assert_eq!(local, ["wf", "remove", "--yes"]);
 }

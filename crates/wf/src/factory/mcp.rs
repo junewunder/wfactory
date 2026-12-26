@@ -78,6 +78,7 @@ struct HandedCall<'a> {
 
 impl Factory {
     pub(super) fn mcp(&self, args: &McpArgs, state_dir: &Path) -> anyhow::Result<ExitCode> {
+        let _serving = crate::removal::while_in_use(state_dir)?;
         if let Some(review) = args.review {
             return self.serve_reviewer(review, state_dir);
         }

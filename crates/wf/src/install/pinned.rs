@@ -101,7 +101,14 @@ impl PinnedHere {
     }
 }
 
-fn cache() -> Option<PathBuf> {
+pub(crate) fn is_launcher_cache(name: &str) -> bool {
+    let Some((archive, checksum)) = name.rsplit_once('-') else {
+        return false;
+    };
+    is_a_checksum(checksum) && version_and_system(&format!("{archive}.tar.gz")).is_some()
+}
+
+pub(crate) fn cache() -> Option<PathBuf> {
     let absolute = |name: &str| {
         std::env::var_os(name)
             .map(PathBuf::from)

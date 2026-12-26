@@ -172,15 +172,14 @@ impl Install {
         })
     }
 
-    fn is_own_shim(&self, text: &str) -> bool {
-        text.lines().nth(1) == Some(&format!("{SHIM_MARK} {}", self.name))
+    pub(crate) fn is_shim(name: &str, text: &str) -> bool {
+        text.lines().nth(1) == Some(&format!("{SHIM_MARK} {name}"))
     }
 
     pub fn shim_in(&self, dir: &Path) -> Option<PathBuf> {
         let path = dir.join(&self.name);
         let text = std::fs::read(&path).ok()?;
-        self.is_own_shim(&String::from_utf8_lossy(&text))
-            .then_some(path)
+        Self::is_shim(&self.name, &String::from_utf8_lossy(&text)).then_some(path)
     }
 
     pub fn install_shim(
@@ -193,7 +192,7 @@ impl Install {
         let wrote = match std::fs::read(&path) {
             Ok(bytes) => {
                 let text = String::from_utf8_lossy(&bytes);
-                if !self.is_own_shim(&text) {
+                if !Self::is_shim(&self.name, &text) {
                     anyhow::bail!(
                         "{} is there and is not {}'s shim (its second line is not {:?}), so install leaves it: move it away, or remove it if it is an old copy of the factory, then run install again",
                         path.display(),

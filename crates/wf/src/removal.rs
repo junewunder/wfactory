@@ -1,5 +1,6 @@
 mod harness;
 mod in_git;
+mod machine;
 mod private;
 mod shown;
 mod state;
@@ -33,6 +34,12 @@ pub(crate) struct OfTheFactory {
     pub(crate) has_guides: bool,
 }
 
+pub(crate) fn while_in_use(state_dir: &Path) -> anyhow::Result<std::fs::File> {
+    let dir = std::fs::File::open(state_dir)?;
+    dir.lock_shared()?;
+    Ok(dir)
+}
+
 pub(crate) fn remove(
     asked: &RemoveAsked,
     state_dir: Option<&Path>,
@@ -40,6 +47,9 @@ pub(crate) fn remove(
     now: Timestamp,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
+    if asked.machine.is_some() {
+        return machine::remove(asked.yes, out);
+    }
     let mut plan = Plan::look(asked, state_dir, factory, now)?;
     if !asked.yes {
         out.show(&plan.shown)?;

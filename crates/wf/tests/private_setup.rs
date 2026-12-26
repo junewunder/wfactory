@@ -498,3 +498,29 @@ fn a_chosen_release_is_kept_privately_and_shared_as_the_repositorys_launcher() {
         shared
     );
 }
+
+#[test]
+fn removing_wf_from_the_machine_leaves_both_private_harnesses_in_place() {
+    let world = World::new();
+    world.set_up_with(MINE);
+    world.answers_in(&world.at("other"), &["setup", "--private"]);
+    let removed = world
+        .command(env!("CARGO_BIN_EXE_wf-without-guides"), world.dir.path())
+        .env("XDG_CACHE_HOME", world.at("home/.cache"))
+        .env_remove("WF_GITHUB_FILE")
+        .env_remove("WF_USAGE_FILE")
+        .args(["remove", "--machine", "--yes"])
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&removed.stdout);
+    assert_eq!(shown.matches("wf remove").count(), 2, "{shown}");
+    assert!(removed.status.success(), "{removed:?}");
+    assert_eq!(world.read("home/.claude.json"), CLAUDE_HELD);
+    assert_eq!(world.read("home/.codex/config.toml"), CODEX_HELD);
+    assert!(!world.at("home/.codex/wf-private.sh").exists());
+    assert_eq!(
+        std::fs::read_to_string(world.private("wf.toml")).unwrap(),
+        MINE
+    );
+    assert!(world.at("other/.wf/private/wf.toml").is_file());
+}

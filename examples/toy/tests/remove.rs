@@ -145,7 +145,17 @@ impl World {
             .current_dir(self.repository())
             .env("HOME", self.at("home"))
             .env("WF_SERVICE_DIR", self.at("machine/services"))
-            .env("XDG_CACHE_HOME", CACHE_OF_THE_MACHINE)
+            .env(
+                "XDG_CACHE_HOME",
+                if args.contains(&"--machine") {
+                    self.at("home/.cache")
+                } else {
+                    PathBuf::from(CACHE_OF_THE_MACHINE)
+                },
+            )
+            .env_remove("WF_GITHUB_FILE")
+            .env_remove("WF_USAGE_FILE")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CODEX_HOME")
             .env_remove("OPENCODE_CONFIG_DIR")
@@ -512,6 +522,19 @@ fn a_state_directory_of_another_repository_or_with_no_state_in_it_is_left() {
     ignore = "reads the systemd service that starts at login"
 )]
 fn the_service_that_starts_at_login_is_stopped_and_disabled_and_its_file_goes() {
+    remove_service(&["remove"], false);
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads the systemd service that starts at login"
+)]
+fn machine_removal_stops_the_keeper_and_leaves_the_repository_and_other_services() {
+    remove_service(&["remove", "--machine"], true);
+}
+
+fn remove_service(args: &[&str], keeps_state: bool) {
     let world = World::new(&[]);
     world.answers(&["tracker", "add", "one"]);
     let state = store::identify(&world.repository().join(".wf/state.db")).unwrap();
@@ -530,16 +553,20 @@ fn the_service_that_starts_at_login_is_stopped_and_disabled_and_its_file_goes() 
     )
     .unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let listed = world.toy_on(&path, &["remove"]);
+    let other = unit.with_file_name("wf-keeper-unrelated.service");
+    std::fs::write(&other, "[Service]\n").unwrap();
+    let listed = world.toy_on(&path, args);
     let said = String::from_utf8_lossy(&listed.stdout);
     assert!(
         said.contains(&format!("services: 1\n    {keeper}\n")),
         "{listed:?}"
     );
     assert!(unit.exists());
-    let removed = world.toy_on(&path, &["remove", "--yes"]);
+    assert!(!asked.exists());
+    let removed = world.toy_on(&path, &[args, &["--yes"]].concat());
     assert!(removed.status.success(), "{removed:?}");
-    assert!(!unit.exists() && !world.has(".wf"));
+    assert!(!unit.exists() && other.exists());
+    assert_eq!(world.has(".wf"), keeps_state);
     let asked = std::fs::read_to_string(&asked).unwrap();
     for verb in ["stop", "disable"] {
         assert!(

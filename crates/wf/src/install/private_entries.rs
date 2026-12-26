@@ -318,39 +318,46 @@ impl OwnSettings {
         ])
     }
 
-    pub(crate) fn without_the_server(
-        &self,
-        main: &Path,
-        folder: &Path,
-    ) -> anyhow::Result<Vec<Edit>> {
+    pub(crate) fn without_private_servers(&self, only: Option<&Path>) -> anyhow::Result<Vec<Edit>> {
         let mut edits = Vec::new();
         for path in &self.claude_records {
-            edits.extend(taken_from_claude(path, main, folder)?);
+            edits.extend(taken_from_claude(path, only)?);
         }
+        let folder = only.map(crate::own_harness::folder_of);
         for home in &self.codex_homes {
-            edits.extend(taken_from_codex(home, folder)?);
+            edits.extend(taken_from_codex(home, folder.as_deref())?);
         }
         Ok(edits)
     }
 }
 
-fn taken_from_claude(path: &Path, main: &Path, folder: &Path) -> anyhow::Result<Option<Edit>> {
-    let (Some(text), Ok(main), Ok(entry)) = (text_of(path)?, in_words(main), claude_entry(folder))
-    else {
+fn taken_from_claude(path: &Path, only: Option<&Path>) -> anyhow::Result<Option<Edit>> {
+    let Some(text) = text_of(path)?.filter(|text| text.contains(PINNED_LAUNCHER)) else {
         return Ok(None);
     };
-    let at = ["projects", main, "mcpServers", MCP_SERVER];
-    if !text.contains(in_words(&folder.join(PINNED_LAUNCHER))?) {
+    let projects = Form::Json
+        .value_at(&text, &["projects"])
+        .with_context(|| cannot_edit(path))?;
+    let Some(Value::Object(projects)) = projects else {
+        return Ok(None);
+    };
+    let mut left = text.clone();
+    for (main, project) in projects {
+        let folder = crate::own_harness::folder_of(Path::new(&main));
+        if only.is_some_and(|top| top != Path::new(&main)) {
+            continue;
+        }
+        let held = &project["mcpServers"][MCP_SERVER];
+        if !is_the_same_start(held, &claude_entry(&folder)?) {
+            continue;
+        }
+        let at = ["projects", &main, "mcpServers", MCP_SERVER];
+        left = without_the_server_and_what_it_leaves_empty(Form::Json, &left, &at)
+            .with_context(|| cannot_edit(path))?;
+    }
+    if left == text {
         return Ok(None);
     }
-    let held = Form::Json
-        .value_at(&text, &at)
-        .with_context(|| cannot_edit(path))?;
-    if !held.is_some_and(|held| is_the_same_start(&held, &entry)) {
-        return Ok(None);
-    }
-    let left = without_the_server_and_what_it_leaves_empty(Form::Json, &text, &at)
-        .with_context(|| cannot_edit(path))?;
     Ok(Some(Edit {
         app: OwnApp::ClaudeCode,
         path: path.to_owned(),
@@ -360,21 +367,25 @@ fn taken_from_claude(path: &Path, main: &Path, folder: &Path) -> anyhow::Result<
     }))
 }
 
-fn taken_from_codex(home: &Path, folder: &Path) -> anyhow::Result<Vec<Edit>> {
+fn taken_from_codex(home: &Path, folder: Option<&Path>) -> anyhow::Result<Vec<Edit>> {
     let (settings, script) = (home.join(CODEX_SETTINGS), home.join(CODEX_SCRIPT));
     let Some(held) =
         text_of(&script)?.filter(|text| text.lines().nth(1) == Some(CODEX_SCRIPT_MARK))
     else {
         return Ok(Vec::new());
     };
-    let Ok(line) = serves_line(folder) else {
-        return Ok(Vec::new());
-    };
     let mut serves = served_in(&held);
-    if !serves.contains(&line) {
-        return Ok(Vec::new());
+    if let Some(folder) = folder {
+        let Ok(line) = serves_line(folder) else {
+            return Ok(Vec::new());
+        };
+        if !serves.contains(&line) {
+            return Ok(Vec::new());
+        }
+        serves.retain(|other| *other != line);
+    } else {
+        serves.clear();
     }
-    serves.retain(|other| *other != line);
     let mut edits = Vec::new();
     if serves.is_empty()
         && let Some(text) = text_of(&settings)?

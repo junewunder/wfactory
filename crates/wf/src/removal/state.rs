@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -17,14 +17,66 @@ use crate::up::{keeper_of, planned_command_of, systemd};
 
 const FEWEST_ATTEMPTS: u32 = 1;
 
+#[derive(Default)]
+pub(super) struct Services {
+    keepers: BTreeSet<JobName>,
+    planned: BTreeSet<JobName>,
+}
+
+impl Services {
+    pub(super) fn keeper(&mut self, id: uuid::Uuid) -> anyhow::Result<()> {
+        let name = keeper_of(id)?;
+        if systemd().service_env(&name)?.is_some() {
+            self.keepers.insert(name);
+        }
+        Ok(())
+    }
+
+    pub(super) fn look(&mut self, store: &mut Store) -> anyhow::Result<()> {
+        self.keeper(store.id())?;
+        let manager = systemd();
+        for planned in PlannedCommands::new(store).all()? {
+            let name = planned_command_of(store.id(), planned.id)?;
+            if manager.service_env(&name)?.is_some() {
+                self.planned.insert(name);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn names(&self) -> impl Iterator<Item = &JobName> {
+        self.keepers.iter().chain(&self.planned)
+    }
+
+    pub(super) fn show(&self, shown: &mut Removal) {
+        for name in self.names() {
+            shown.items.push(Item {
+                kind: Kind::Service,
+                what: name.to_string(),
+                used: None,
+            });
+        }
+    }
+
+    pub(super) fn remove(&self) -> anyhow::Result<()> {
+        let manager = systemd();
+        for planned in &self.planned {
+            manager.remove_timer(planned)?;
+        }
+        for keeper in &self.keepers {
+            manager.remove_service(keeper)?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct State {
     pub(super) dir: PathBuf,
     given: PathBuf,
     pub(super) branches: BTreeMap<String, UnitId>,
     pub(super) landed: Vec<String>,
     goes: bool,
-    keeper: Option<JobName>,
-    planned: Vec<JobName>,
+    services: Services,
     jobs: Option<String>,
     listed_in: Option<PathBuf>,
 }
@@ -44,8 +96,7 @@ impl State {
             branches: BTreeMap::new(),
             landed: Vec::new(),
             goes: false,
-            keeper: None,
-            planned: Vec::new(),
+            services: Services::default(),
             jobs: None,
             listed_in: None,
         };
@@ -144,25 +195,8 @@ impl State {
         if !jobs::Jobs::new(&mut store, &*runner).list(None)?.is_empty() {
             self.jobs = Some(jobs::name_prefix(&store.id().to_string()));
         }
-        let manager = systemd();
-        let is_there = |name: &JobName| manager.service_env(name).map(|env| env.is_some());
-        let keeper = keeper_of(store.id())?;
-        if is_there(&keeper)? {
-            self.keeper = Some(keeper);
-        }
-        for planned in PlannedCommands::new(&mut store).all()? {
-            let name = planned_command_of(store.id(), planned.id)?;
-            if is_there(&name)? {
-                self.planned.push(name);
-            }
-        }
-        for name in self.keeper.iter().chain(&self.planned) {
-            shown.items.push(Item {
-                kind: Kind::Service,
-                what: name.to_string(),
-                used: None,
-            });
-        }
+        self.services.look(&mut store)?;
+        self.services.show(shown);
         Ok(())
     }
 
@@ -221,13 +255,7 @@ impl State {
     }
 
     pub(super) fn remove_services(&self, shown: &mut Removal) -> anyhow::Result<()> {
-        let manager = systemd();
-        for planned in &self.planned {
-            manager.remove_timer(planned)?;
-        }
-        if let Some(keeper) = &self.keeper {
-            manager.remove_service(keeper)?;
-        }
+        self.services.remove()?;
         if let Some(prefix) = &self.jobs {
             let runner = jobs::job_runner()?;
             let ended = runner.names(prefix).unwrap_or_default();
