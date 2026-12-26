@@ -1,3 +1,5 @@
+mod everywhere;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,6 +17,10 @@ use crate::clock::{Clock, Stopwatch};
 use crate::session::WF_STATE_DIR;
 use crate::tree_asked::{real, tree_mark};
 use crate::{Error, JOBS_DIR};
+
+pub use everywhere::{
+    DevServerListed, HowItWent, RunningDevServer, StopAsked, WaitsForTheEnd, dev_server_of_tag,
+};
 
 pub const DEV_COMMAND: &str = "dev";
 const LOOKS_FOR_THE_END_EVERY: SignedDuration = SignedDuration::from_millis(100);
@@ -81,8 +87,14 @@ impl DevServer {
     }
 }
 
+const TAGS_BEGIN_WITH: &str = "dev:";
+const BEFORE_THE_RUN: &str = ".r";
+
 fn tag_of_every_run(server: &str, checkout: &Path) -> String {
-    format!("dev:{server}.{}.r", tree_mark(checkout))
+    format!(
+        "{TAGS_BEGIN_WITH}{server}.{}{BEFORE_THE_RUN}",
+        tree_mark(checkout)
+    )
 }
 
 pub struct DevServers<'a> {
@@ -109,6 +121,7 @@ fn is_up(job: &Job) -> bool {
 impl DevServers<'_> {
     pub fn start(&mut self, name: &str) -> Result<StartedDevServer, Error> {
         let server = self.called(name)?.clone();
+        let checkout = real(self.checkout);
         let _entered = self.span("start", name).entered();
         let every_run = tag_of_every_run(name, self.checkout);
         loop {
@@ -118,7 +131,7 @@ impl DevServers<'_> {
                     self.jobs().refuse_one_under_another_runner(&job)?;
                     return Ok(StartedDevServer {
                         already_running: true,
-                        now: self.now(&server, Some(job))?,
+                        now: self.now(name, &checkout, Some(job))?,
                     });
                 }
                 Some(Latest { run, job }) => {
@@ -140,7 +153,7 @@ impl DevServers<'_> {
                     let job = self.jobs().observe(job.id, now)?;
                     return Ok(StartedDevServer {
                         already_running: false,
-                        now: self.now(&server, Some(job))?,
+                        now: self.now(name, &checkout, Some(job))?,
                     });
                 }
                 Err(jobs::Error::TagTaken { .. }) => {}
@@ -150,10 +163,11 @@ impl DevServers<'_> {
     }
 
     pub fn show(&mut self, name: &str) -> Result<DevServerNow, Error> {
-        let server = self.called(name)?.clone();
+        self.called(name)?;
+        let checkout = real(self.checkout);
         let _entered = self.span("show", name).entered();
         let latest = self.latest(&tag_of_every_run(name, self.checkout))?;
-        self.now(&server, latest.map(|latest| latest.job))
+        self.now(name, &checkout, latest.map(|latest| latest.job))
     }
 
     pub fn show_all(&mut self) -> Result<Vec<DevServerNow>, Error> {
@@ -162,7 +176,8 @@ impl DevServers<'_> {
     }
 
     pub fn stop(&mut self, name: &str) -> Result<StoppedDevServer, Error> {
-        let server = self.called(name)?.clone();
+        self.called(name)?;
+        let checkout = real(self.checkout);
         let _entered = self.span("stop", name).entered();
         let latest = self.latest(&tag_of_every_run(name, self.checkout))?;
         let Some(job) = latest
@@ -174,6 +189,15 @@ impl DevServers<'_> {
                 now: self.show(name)?,
             });
         };
+        self.stop_the_run(name, &checkout, job)
+    }
+
+    fn stop_the_run(
+        &mut self,
+        name: &str,
+        checkout: &Path,
+        job: Job,
+    ) -> Result<StoppedDevServer, Error> {
         let now = self.clock.now();
         let note = format!("asked to stop the dev server {name}");
         let actor = self.actor;
@@ -184,7 +208,7 @@ impl DevServers<'_> {
         let ended = self.once_ended(after)?;
         Ok(StoppedDevServer {
             was_running: true,
-            now: self.now(&server, Some(ended))?,
+            now: self.now(name, checkout, Some(ended))?,
         })
     }
 
@@ -282,8 +306,12 @@ impl DevServers<'_> {
         })
     }
 
-    fn now(&mut self, server: &DevServer, latest: Option<Job>) -> Result<DevServerNow, Error> {
-        let checkout = real(self.checkout);
+    fn now(
+        &mut self,
+        server: &str,
+        checkout: &Path,
+        latest: Option<Job>,
+    ) -> Result<DevServerNow, Error> {
         let jobs = self.jobs();
         let last_run = latest
             .map(|job| {
@@ -304,8 +332,8 @@ impl DevServers<'_> {
             })
             .transpose()?;
         Ok(DevServerNow {
-            server: server.name.clone(),
-            checkout,
+            server: server.to_owned(),
+            checkout: checkout.to_path_buf(),
             last_run,
         })
     }

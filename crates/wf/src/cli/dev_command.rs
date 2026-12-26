@@ -1,6 +1,8 @@
+use std::path::PathBuf;
+
 use clap::Subcommand;
 
-pub const DEV_ABOUT: &str = "Start, show or stop a dev server of this checkout by its name. A checkout has at most one of each, and it runs on when the session that started it ends";
+pub const DEV_ABOUT: &str = "Start, show or stop a dev server of this checkout by its name, or list and stop those of every checkout. A checkout has at most one of each, and it runs on when the session that started it ends. Each of these commands first stops every server whose checkout is gone, which is one whose folder is missing while git no longer lists the work tree, and says so on stderr";
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum DevCommand {
@@ -22,11 +24,32 @@ pub enum DevCommand {
         name: Option<String>,
     },
     #[command(
-        about = "Stop this checkout's dev server and every process it started, and leave those of other checkouts"
+        about = "List the dev servers that run in every checkout of this repository: name, checkout, branch, since when, memory in use and when the log last grew",
+        after_help = "A quiet log does not mean that nobody uses the server, so none is stopped for it. With --json it prints a list, each with server, checkout, this_checkout, branch (null on a detached commit), job, state, since, memory_in_use, log and log_last_grew (null while the log is empty)."
+    )]
+    List,
+    #[command(
+        about = "Stop a dev server and every process it started: this checkout's unless --checkout names another, or with --others all but this checkout's"
     )]
     Stop {
-        #[arg(value_name = "SERVER", help = "The dev server's name")]
-        name: String,
+        #[arg(
+            value_name = "SERVER",
+            required_unless_present = "others",
+            help = "The dev server's name"
+        )]
+        name: Option<String>,
+        #[arg(
+            long,
+            value_name = "FOLDER",
+            help = "Stop the server of the checkout at this folder, as list prints it"
+        )]
+        checkout: Option<PathBuf>,
+        #[arg(
+            long,
+            conflicts_with_all = ["name", "checkout"],
+            help = "Stop every dev server of the other checkouts, and leave this checkout's running"
+        )]
+        others: bool,
     },
 }
 

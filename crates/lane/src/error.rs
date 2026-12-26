@@ -398,6 +398,12 @@ pub enum Error {
         "the dev server {name} was not started: its last run, job {job}, was told to stop and has not ended yet. Ask again in a moment"
     )]
     DevServerStillStops { name: String, job: i64 },
+    #[error("no dev server {name} runs in {}: {running}", checkout.display())]
+    NoDevServerRunsThere {
+        name: String,
+        checkout: PathBuf,
+        running: String,
+    },
     #[error("job {job} was not started by this session: the jobs it started are {started}")]
     NotStartedBySession { job: i64, started: String },
     #[error(

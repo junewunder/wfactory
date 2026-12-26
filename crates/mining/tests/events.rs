@@ -150,6 +150,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "conflict.solution_not_kept",
     "copy.not_removed",
     "copy.tree_kept",
+    "dev_server.gone_checkouts_not_told",
     "down.in_flight_unread",
     "down.keeper_not_started",
     "factories_here.not_entered",
