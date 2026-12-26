@@ -41,7 +41,7 @@ pub fn register(factory: Factory) -> Factory {
 }
 
 pub fn may_change_files(app: App, call: &Call) -> bool {
-    command::may_change_files(app, call)
+    app.may_change_files(call)
 }
 
 pub fn looks_after(event: &Event) -> bool {
@@ -70,10 +70,9 @@ fn has_something_to_keep(event: &Event, state_dir: &StateDir) -> bool {
     };
     match &event.moment {
         Moment::SessionStarts(_) => true,
-        Moment::BeforeTool(call) => command::may_change_files(event.app, call),
+        Moment::BeforeTool(call) => may_change_files(event.app, call),
         Moment::AfterTool { call, ended } => {
-            command::may_change_files(event.app, call)
-                || !command::files_read(event, call, ended).is_empty()
+            may_change_files(event.app, call) || !command::files_read(event, call, ended).is_empty()
         }
         Moment::PromptSent { .. } | Moment::Stops { .. } => {
             may_give_up(Which::AwaitedByTheSessionItself)
@@ -99,7 +98,7 @@ fn keep(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
             }
             Looker::at_a_start(&folder, event)?;
         }
-        Moment::BeforeTool(call) if command::may_change_files(event.app, call) => {
+        Moment::BeforeTool(call) if may_change_files(event.app, call) => {
             Calls::begin(&folder, event, call)?;
         }
         Moment::AfterTool { .. } => {
@@ -146,7 +145,7 @@ fn after<S>(
 ) -> anyhow::Result<Vec<Changed>> {
     let folder = Folder::of(hand.state_dir());
     let read = command::files_read(event, call, ended);
-    let may_change = command::may_change_files(event.app, call);
+    let may_change = may_change_files(event.app, call);
     if read.is_empty() && !may_change {
         return Ok(Vec::new());
     }
