@@ -1,13 +1,10 @@
-use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, bail};
-use proof::{CheckedOut, commit_written_in};
 
 use super::{Checkout, GIT, KnownCommit};
 use crate::first_look::work_tree::is_in_no_repository;
@@ -33,16 +30,6 @@ const IN_NO_WORK_TREE: &str = "this operation must be run in a work tree";
 const NOT_SET: i32 = 1;
 const RUNS_IN: &str = "-C";
 const NAMES_THE_REPOSITORY: &str = "--git-dir";
-const GIT_FOLDER: &str = ".git";
-const IS_SHARED_FROM_ELSEWHERE: &str = "commondir";
-const MAY_SAY_IT_IS_ELSEWHERE: [&str; 5] = [
-    "worktree",
-    "include",
-    "bare",
-    "repositoryformatversion",
-    "extensions",
-];
-const SAY_IT_IS_WHERE_IT_IS: [&str; 2] = ["bare = false", "repositoryformatversion = 0"];
 pub(super) const BRANCHES: &str = "refs/heads/";
 pub(super) const REMOTE_BRANCHES: &str = "refs/remotes/";
 pub(super) const TAGS: &str = "refs/tags/";
@@ -81,8 +68,6 @@ pub(super) struct Look {
     for_git: Vec<String>,
     paths_start_at: PathBuf,
     pub(super) checkout: Checkout,
-    every_setting: OnceCell<BTreeMap<String, Vec<String>>>,
-    objects_named: RefCell<BTreeMap<String, Option<String>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,29 +144,6 @@ fn ask(folder: &Path, for_git: &[String], args: &[&str], paths: &[String]) -> As
     }
 }
 
-fn settings_in(listed: &[u8]) -> BTreeMap<String, Vec<String>> {
-    let mut every: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for entry in String::from_utf8_lossy(listed).split_terminator('\0') {
-        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
-        every
-            .entry(key.to_owned())
-            .or_default()
-            .push(value.to_owned());
-    }
-    every
-}
-
-fn key_as_listed(key: &str) -> String {
-    let Some((section, rest)) = key.split_once('.') else {
-        return key.to_ascii_lowercase();
-    };
-    let section = section.to_ascii_lowercase();
-    match rest.rsplit_once('.') {
-        Some((named, last)) => format!("{section}.{named}.{}", last.to_ascii_lowercase()),
-        None => format!("{section}.{}", rest.to_ascii_lowercase()),
-    }
-}
-
 type Asked = anyhow::Result<Result<Vec<u8>, Refused>>;
 
 fn one_path(answer: &[u8]) -> PathBuf {
@@ -225,14 +187,6 @@ fn finds_no_repository(folder: &Path, for_git: &[String]) -> bool {
     is_in_no_repository(&runs_in)
 }
 
-fn may_move_the_work_tree(line: &str) -> bool {
-    let line = line.trim().to_ascii_lowercase();
-    !SAY_IT_IS_WHERE_IT_IS.contains(&line.as_str())
-        && MAY_SAY_IT_IS_ELSEWHERE
-            .iter()
-            .any(|word| line.contains(word))
-}
-
 struct Places {
     git_dir: PathBuf,
     work_tree: Option<PathBuf>,
@@ -240,40 +194,7 @@ struct Places {
 }
 
 impl Places {
-    fn read_without_git(folder: &Path) -> Option<Places> {
-        let top = folder.canonicalize().ok()?;
-        let git_dir = top.join(GIT_FOLDER);
-        let me = rustix::process::geteuid().as_raw();
-        let is_my_folder = |path: &Path| {
-            path.symlink_metadata()
-                .is_ok_and(|there| there.is_dir() && there.uid() == me)
-        };
-        let is_whole = is_my_folder(&top)
-            && is_my_folder(&git_dir)
-            && ["objects", "refs"]
-                .iter()
-                .all(|part| git_dir.join(part).is_dir())
-            && !git_dir.join(IS_SHARED_FROM_ELSEWHERE).exists();
-        let settings = std::fs::read_to_string(git_dir.join("config")).ok()?;
-        if !is_whole || settings.lines().any(may_move_the_work_tree) {
-            return None;
-        }
-        match CheckedOut::written_in(&git_dir)? {
-            CheckedOut::Ref(name) if !name.starts_with("refs/") => None,
-            _ => Some(Places {
-                git_dir,
-                work_tree: Some(top),
-                inside: PathBuf::new(),
-            }),
-        }
-    }
-
     fn at_once(folder: &Path, for_git: &[String]) -> anyhow::Result<Option<Places>> {
-        if for_git.is_empty()
-            && let Some(places) = Places::read_without_git(folder)
-        {
-            return Ok(Some(places));
-        }
         let all = [
             "rev-parse",
             "--path-format=absolute",
@@ -304,8 +225,6 @@ impl Places {
             paths_start_at: work_tree.as_deref().unwrap_or(folder).join(inside),
             for_git,
             checkout: Checkout { git_dir, work_tree },
-            every_setting: OnceCell::new(),
-            objects_named: RefCell::default(),
         }
     }
 }
@@ -389,41 +308,17 @@ impl Look {
     }
 
     pub(super) fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
-        let last = self.values_of(key)?.last();
-        Ok(last.filter(|value| !value.is_empty()).cloned())
-    }
-
-    fn values_of(&self, key: &str) -> anyhow::Result<&[String]> {
-        let every = match self.every_setting.get() {
-            Some(every) => every,
-            None => {
-                let listed = ask(
-                    &self.folder,
-                    &self.for_git,
-                    &["config", "--list", "-z"],
-                    &[],
-                )?;
-                self.every_setting
-                    .get_or_init(|| settings_in(&listed.unwrap_or_default()))
-            }
-        };
-        let values = every.get(&key_as_listed(key));
-        Ok(values.map(Vec::as_slice).unwrap_or_default())
+        self.answer(&["config", "--get", key])
     }
 
     pub(super) fn settings(&self, key: &str) -> anyhow::Result<Vec<String>> {
-        let values = self.values_of(key)?;
-        Ok(if values.iter().all(String::is_empty) {
-            Vec::new()
-        } else {
-            values.to_vec()
-        })
+        Ok(self
+            .answer(&["config", "--get-all", key])?
+            .map(|values| values.lines().map(str::to_owned).collect())
+            .unwrap_or_default())
     }
 
     fn switched(&self, key: &str) -> anyhow::Result<Option<String>> {
-        if self.values_of(key)?.is_empty() {
-            return Ok(None);
-        }
         let asked = ["config", "--type=bool", "--get", key];
         match ask(&self.folder, &self.for_git, &asked, &[])? {
             Ok(answer) => Ok(Some(text(&answer))),
@@ -442,28 +337,16 @@ impl Look {
 
     fn object(&self, revision: &str, kind: &str) -> anyhow::Result<Option<String>> {
         let revision = if revision == "-" { "@{-1}" } else { revision };
-        let named = format!("{revision}^{{{kind}}}");
-        if let Some(known) = self.objects_named.borrow().get(&named) {
-            return Ok(known.clone());
-        }
-        let asked = [
+        self.answer(&[
             "rev-parse",
             "--verify",
             "--quiet",
             "--end-of-options",
-            &named,
-        ];
-        let object = self.answer(&asked)?;
-        self.objects_named
-            .borrow_mut()
-            .insert(named, object.clone());
-        Ok(object)
+            &format!("{revision}^{{{kind}}}"),
+        ])
     }
 
     pub(super) fn commit(&self, revision: &str) -> anyhow::Result<Option<String>> {
-        if let Some(commit) = commit_written_in(&self.checkout.git_dir, revision) {
-            return Ok(Some(commit));
-        }
         self.object(revision, "commit")
     }
 
@@ -490,11 +373,7 @@ impl Look {
     }
 
     pub(super) fn branch(&self) -> anyhow::Result<Option<String>> {
-        let head = match CheckedOut::written_in(&self.checkout.git_dir) {
-            Some(CheckedOut::Ref(name)) => Some(name),
-            Some(CheckedOut::ACommit) => None,
-            None => self.answer(&["symbolic-ref", "--quiet", "HEAD"])?,
-        };
+        let head = self.answer(&["symbolic-ref", "--quiet", "HEAD"])?;
         Ok(head.and_then(|name| name.strip_prefix(BRANCHES).map(str::to_owned)))
     }
 
@@ -773,57 +652,6 @@ fn unquoted(name: &[u8]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sets_up(folder: &Path, args: &[&str]) {
-        let mut command = Command::new(GIT);
-        for variable in proof::POINTS_GIT_ELSEWHERE {
-            command.env_remove(variable);
-        }
-        let ran = command.args(args).current_dir(folder).output().unwrap();
-        assert!(ran.status.success(), "git {args:?}: {ran:?}");
-    }
-
-    #[test]
-    fn a_checkout_is_read_without_git_only_where_git_finds_the_same() {
-        let folder = tempfile::tempdir().unwrap();
-        let top = folder.path().join("top");
-        std::fs::create_dir_all(top.join("inside")).unwrap();
-        sets_up(&top, &["init", "-q", "-b", "main"]);
-        let read = |folder: &Path| Places::read_without_git(folder);
-        let asked = |what| place(&top, &[], what).unwrap().unwrap();
-
-        let plain = read(&top).unwrap();
-        assert_eq!(plain.git_dir, asked("--git-dir"));
-        assert_eq!(plain.work_tree, Some(asked("--show-toplevel")));
-        assert_eq!(plain.inside, asked("--show-prefix"));
-
-        assert!(read(&top.join("inside")).is_none());
-        assert!(read(&top.join(GIT_FOLDER)).is_none());
-        assert!(read(folder.path()).is_none());
-        for (key, value) in [
-            ("core.worktree", "../inside"),
-            ("core.bare", "true"),
-            ("core.repositoryFormatVersion", "1"),
-            ("include.path", "elsewhere"),
-            ("extensions.worktreeConfig", "true"),
-        ] {
-            let config = top.join(".git/config");
-            let before = std::fs::read(&config).unwrap();
-            sets_up(&top, &["config", key, value]);
-            assert!(read(&top).is_none(), "{key}");
-            std::fs::write(&config, before).unwrap();
-        }
-        assert!(read(&top).is_some());
-        for broken in [".git/objects", ".git/refs", ".git/HEAD"] {
-            let aside = top.join("aside");
-            std::fs::rename(top.join(broken), &aside).unwrap();
-            assert!(read(&top).is_none(), "{broken}");
-            std::fs::rename(&aside, top.join(broken)).unwrap();
-        }
-        std::fs::rename(top.join(GIT_FOLDER), folder.path().join("moved")).unwrap();
-        std::fs::write(top.join(GIT_FOLDER), "gitdir: ../moved").unwrap();
-        assert!(read(&top).is_none());
-    }
 
     #[test]
     fn a_listing_cut_short_may_have_left_out_what_the_folder_it_stopped_in_holds() {

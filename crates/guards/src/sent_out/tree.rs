@@ -1,9 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::git::{
-    Git, MERGE_HEAD, checked_out_in, commit_read_in, fields, is_merging_nothing, path_of,
-};
+use crate::git::{Git, fields, path_of};
 
 pub const HEAD: &str = "HEAD";
 pub const BRANCHES: &str = "refs/heads/";
@@ -130,20 +128,16 @@ pub struct Tree {
 
 impl Tree {
     pub fn at(top: PathBuf) -> anyhow::Result<Tree> {
-        let [head, merging] = match commit_read_in(&top, HEAD) {
-            Some(head) if is_merging_nothing(&top) => [Some(head), None],
-            _ => commits_named(&top, [HEAD, MERGE_HEAD])?,
-        };
-        let branch = checked_out_in(&top)?.map(|name| {
-            name.strip_prefix(BRANCHES)
-                .map_or(name.clone(), str::to_owned)
-        });
+        let head = revision(&top, HEAD)?;
+        let branch = Git::new(&top, &["symbolic-ref", "--quiet", "--short", HEAD])
+            .bytes_or_none_at_exit_1()?
+            .map(|name| String::from_utf8_lossy(&name).trim().to_owned());
         let bases = match &head {
             Some(head) => vec![head.clone()],
             None => vec![empty_tree(&top)?],
         };
         Ok(Tree {
-            merging,
+            merging: revision(&top, "MERGE_HEAD")?,
             top,
             now: head.clone().map(Stand::at).unwrap_or_default(),
             began_on: branch.clone(),
@@ -427,20 +421,6 @@ pub fn revision(top: &Path, named: &str) -> anyhow::Result<Option<String>> {
     ];
     let answer = Git::new(top, &args).bytes_or_none_at_exit_1()?;
     Ok(answer.map(|id| String::from_utf8_lossy(&id).trim().to_owned()))
-}
-
-fn commits_named<const N: usize>(
-    top: &Path,
-    named: [&str; N],
-) -> anyhow::Result<[Option<String>; N]> {
-    let asked: String = named.map(|one| format!("{one}^{{commit}}\n")).concat();
-    let args = ["cat-file", "--batch-check=%(objectname)"];
-    let answer = Git::new(top, &args).told(asked.as_bytes())?.text()?;
-    let mut answers = answer.lines();
-    Ok(named.map(|_| {
-        let id = answers.next().filter(|answer| !answer.contains(' '));
-        id.map(str::to_owned)
-    }))
 }
 
 pub fn empty_tree(top: &Path) -> anyhow::Result<String> {

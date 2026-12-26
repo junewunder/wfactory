@@ -13,7 +13,7 @@ use crate::being_checked::{
     BEING_CHECKED_FOR, SAID_AGAIN_EVERY, say_no_stack_lander_runs, say_only,
     say_the_stack_lander_runs,
 };
-use crate::brings_back::{Dropped, Lost, lost_of_the_dropped};
+use crate::brings_back::{Lost, lost_in};
 use crate::check_again::{DEFAULT_CHECKS_RUN_AGAIN, no_verdict_in};
 use crate::company::{CompanyWait, LoneChange, WaitsForCompany, WaitsForSettling};
 use crate::git::{AUTHOR, Git, ToolError};
@@ -21,8 +21,8 @@ use crate::hand_over::is_handed_over;
 use crate::ignored_files::IgnoredFiles;
 use crate::latest_checks::holding_a_landing;
 use crate::pull_request::{
-    BesideHead, LOG_TAIL_CHARS, Standing, Viewed, beside_head, comment_of_link, is_ancestor,
-    push_refused_for_a_moved_branch, said_of_open, tail, unmerged,
+    LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
+    push_refused_for_a_moved_branch, said_of_open, shares_a_commit, tail, unmerged,
 };
 use crate::resolver::{CleanMerge, Merge, NotWritten, Resolver, Settlement, mend_a_clean_merge};
 use crate::stack_check::{StackCheck, stack_check};
@@ -60,7 +60,6 @@ pub const QUICK_CHECK_PASSED_ON: &str = "WF_QUICK_CHECK_PASSED_ON";
 pub const STACK_LANDER_DIR: &str = "stack-lander";
 pub const DEFAULT_MOST_STACKED: usize = 16;
 pub const DEFAULT_MOST_IGNORED_BYTES: u64 = 40 << 30;
-const INDEX_LOCK: &str = "index.lock";
 const FAILURES_BELIEVED_ALONE: usize = 2;
 const REMOTE_LACKS_IT: &str = "not our ref";
 pub const STACK_LANDER_TREE: &str = "tree";
@@ -552,7 +551,7 @@ impl StackLander {
         let said = self
             .git
             .run(root, &["fetch", "-q", &self.repo.remote])
-            .and_then(|_| self.git.commit(root, &tip))
+            .and_then(|_| self.git.run(root, &["rev-parse", "--verify", &tip]))
             .and_then(|tip| say_the_stack_lander_runs(&self.repo, &tip, until));
         match said {
             Ok(()) => {
@@ -1323,32 +1322,25 @@ impl StackLander {
         let root = &self.repo.root;
         self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
-        self.git.commit(root, &tip)
+        self.git.run(root, &["rev-parse", "--verify", &tip])
     }
 
     fn at_the_branch(&self) -> Result<(PathBuf, String), Error> {
-        let (tree, base, stands) = self.the_tree_and_the_tip()?;
-        if stands == Stands::WhereverItWasLeft {
-            self.git.restore(&tree, &base)?;
-        }
-        Ok((tree, base))
-    }
-
-    fn the_tree_and_the_tip(&self) -> Result<(PathBuf, String, Stands), Error> {
         let root = &self.repo.root;
         let base = self.fetched_tip()?;
         let tree = self.tree();
-        let Some(lock) = index_lock_of_a_work_tree(&self.git, &tree)? else {
+        if !is_a_work_tree(&self.git, &tree)? {
             let trees = hold_trees(&self.state_dir)?;
             remove_work_tree(&trees, &self.git, root, &tree)?;
             self.git.run(root, &["worktree", "prune"])?;
             let shown = tree.to_string_lossy();
             self.git
                 .run(root, &["worktree", "add", "-q", "--detach", &shown, &base])?;
-            return Ok((tree, base, Stands::AtTheTip));
-        };
-        remove_the_lock_a_killed_git_left(lock)?;
-        Ok((tree, base, Stands::WhereverItWasLeft))
+        } else {
+            self.remove_the_lock_a_killed_git_left(&tree)?;
+        }
+        self.git.restore(&tree, &base)?;
+        Ok((tree, base))
     }
 
     fn keep_the_tree_within_its_bound(&mut self) {
@@ -1379,6 +1371,25 @@ impl StackLander {
             tracing::warn!(name: "stack_lander.ignored_files_not_removed", tree = self.tree_name, why, "stack_lander.ignored_files_not_removed");
         }
         Ok(())
+    }
+
+    fn remove_the_lock_a_killed_git_left(&self, tree: &Path) -> Result<(), Error> {
+        let lock = self
+            .git
+            .run(tree, &["rev-parse", "--git-path", "index.lock"])?;
+        let lock = tree.join(lock);
+        match std::fs::remove_file(&lock) {
+            Ok(()) => {
+                tracing::warn!(name: "stack_lander.removed_lock", lock = %lock.display(), "stack_lander.removed_lock");
+                Ok(())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(Error::Io {
+                what: "remove",
+                path: lock,
+                source,
+            }),
+        }
     }
 
     fn branch_alone(&self) -> Result<Stack, Error> {
@@ -1462,12 +1473,10 @@ impl StackLander {
         }
         let (tree, base) = self.at_the_branch()?;
         let moved_back_from = self.moved_back_from(&tree)?;
-        let dropped = Dropped::before(base.clone(), &self.git, &tree, &self.repo, moved_back_from)?;
         self.frees_what_took_too_long();
         let judged_alone_before = judged_alone.len();
         let mut any_conflicts = false;
         let mut on: Vec<Finished> = Vec::new();
-        let mut at = base.clone();
         for one in asked {
             if on.len() == self.most {
                 break;
@@ -1475,18 +1484,21 @@ impl StackLander {
             if self.sent_back.contains(&one.key()) {
                 continue;
             }
-            let beside = beside_head(&self.git, &tree, one.head())?;
-            if matches!(beside, BesideHead::NotFetched | BesideHead::HeldAlready) {
-                tracing::info!(name: "stack_lander.passed_over", pull_request = one.number(), head = one.head(), fetched = beside != BesideHead::NotFetched, "stack_lander.passed_over");
+            let commit = format!("{}^{{commit}}", one.head());
+            let known = self
+                .git
+                .ran(&tree, &["rev-parse", "--verify", "--quiet", &commit])?;
+            if known.code != Some(0) || is_ancestor(&self.git, &tree, one.head(), "HEAD")? {
+                tracing::info!(name: "stack_lander.passed_over", pull_request = one.number(), head = one.head(), fetched = known.code == Some(0), "stack_lander.passed_over");
                 continue;
             }
-            let lost = lost_of_the_dropped(
-                &dropped,
+            let lost = lost_in(
                 &self.git,
                 &tree,
                 &self.repo,
                 &one.head_ref_name,
                 &[one.head()],
+                moved_back_from.clone(),
             )?;
             if let Some(lost) = lost {
                 if self.tell_of_lost(one, &lost)? {
@@ -1494,7 +1506,7 @@ impl StackLander {
                 }
                 continue;
             }
-            if beside == BesideHead::SharesNoCommit {
+            if !shares_a_commit(&self.git, &tree, one.head(), "HEAD")? {
                 tracing::warn!(name: "stack_lander.shares_no_commit", pull_request = one.number(), head = one.head(), "stack_lander.shares_no_commit");
                 continue;
             }
@@ -1503,16 +1515,14 @@ impl StackLander {
             }
             round.conflicts.remove(&one.number());
             round.not_written_again.remove(&one.number());
-            let merged = self.merged_onto(&tree, &at, one, asked.len() == 1)?;
-            if matches!(merged, Merged::Conflicts(_)) && self.merged_as_settled(&tree, &at, one)? {
-                at = self.git.head(&tree)?;
+            let merged = self.merged_onto(&tree, one, asked.len() == 1)?;
+            if matches!(merged, Merged::Conflicts(_)) && self.merged_as_settled(&tree, one)? {
                 on.push(one.clone());
                 continue;
             }
             if one.is_handed_over()
                 && !self.settles_it_meanwhile(one)
-                && let Some(refused) =
-                    self.conflicts_with_the_branch(&tree, (&base, &at), one, &merged)?
+                && let Some(refused) = self.conflicts_with_the_branch(&tree, &base, one, &merged)?
             {
                 self.send_back_unmerged(one, &base, &refused)?;
                 self.conflicts_at_this_head(one, &refused.conflicted);
@@ -1521,10 +1531,7 @@ impl StackLander {
                 continue;
             }
             match merged {
-                Merged::Onto => {
-                    at = self.git.head(&tree)?;
-                    on.push(one.clone());
-                }
+                Merged::Onto => on.push(one.clone()),
                 Merged::NotWrittenAgain {
                     why, gate_judges, ..
                 } => {
@@ -1558,27 +1565,22 @@ impl StackLander {
             on,
             base,
             began: (self.read_clock)(),
-            commit: at,
+            commit: self.git.head(&tree)?,
             files: self.git.run(&tree, &["rev-parse", "HEAD^{tree}"])?,
         }))
     }
 
-    fn merged_onto(
-        &self,
-        tree: &Path,
-        before: &str,
-        one: &Finished,
-        alone: bool,
-    ) -> Result<Merged, Error> {
+    fn merged_onto(&self, tree: &Path, one: &Finished, alone: bool) -> Result<Merged, Error> {
+        let before = self.git.head(tree)?;
         let message = one.merge_message();
         let mut args: Vec<&str> = AUTHOR.to_vec();
         args.extend(["merge", "-q", "--no-ff", "-m", &message, one.head()]);
         let ran = self.git.ran(tree, &args)?;
         if ran.code == Some(0) {
             let merge = CleanMerge {
-                before,
+                before: &before,
                 merged_in: one.head(),
-                base: Some(before),
+                base: Some(&before),
             };
             let not_written = mend_a_clean_merge(&self.git, tree, &merge, &self.resolvers)?;
             let Some(not_written) = not_written else {
@@ -1590,7 +1592,7 @@ impl StackLander {
                 tracing::warn!(name: "stack_lander.gates_it_not_written_again", pull_request = one.number(), head = one.head(), why = self.without_paths(&why), "stack_lander.gates_it_not_written_again");
                 return Ok(Merged::Onto);
             }
-            self.git.restore(tree, before)?;
+            self.git.restore(tree, &before)?;
             return Ok(Merged::NotWrittenAgain {
                 why,
                 gate_judges,
@@ -1601,25 +1603,25 @@ impl StackLander {
         if conflicted.is_empty() {
             return Err(crate::git::failed(tree, &args, &ran).into());
         }
-        let settled = self.settled(tree, one, before, &conflicted);
-        let left_out = match settled {
-            Ok(Ok(files)) => {
-                self.commit_merge(tree, one, before, &files)?;
-                return Ok(Merged::Onto);
+        let settled = self.settled(tree, one, &before, &conflicted);
+        self.git.restore(tree, &before)?;
+        let files = match settled {
+            Ok(Ok(files)) => files,
+            Ok(Err(None)) => return Ok(Merged::Conflicts(conflicted)),
+            Ok(Err(Some(why))) => {
+                return Ok(Merged::NotWrittenAgain {
+                    why,
+                    gate_judges: false,
+                    conflicted,
+                });
             }
-            Ok(Err(None)) => Merged::Conflicts(conflicted),
-            Ok(Err(Some(why))) => Merged::NotWrittenAgain {
-                why,
-                gate_judges: false,
-                conflicted,
-            },
             Err(why) => {
                 tracing::warn!(name: "stack_lander.resolvers_failed", pull_request = one.number(), head = one.head(), why = %why, "stack_lander.resolvers_failed");
-                Merged::Conflicts(conflicted)
+                return Ok(Merged::Conflicts(conflicted));
             }
         };
-        self.git.restore(tree, before)?;
-        Ok(left_out)
+        self.commit_merge(tree, one, &before, &files)?;
+        Ok(Merged::Onto)
     }
 
     fn commit_merge(
@@ -1650,19 +1652,20 @@ impl StackLander {
     fn conflicts_with_the_branch(
         &self,
         tree: &Path,
-        (base, stacked): (&str, &str),
+        base: &str,
         one: &Finished,
         merged: &Merged,
     ) -> Result<Option<Refused>, Error> {
         let Some(refused) = Refused::of(merged) else {
             return Ok(None);
         };
+        let stacked = self.git.head(tree)?;
         if stacked == base {
             return Ok(Some(refused));
         }
         self.git.restore(tree, base)?;
-        let alone = self.merged_onto(tree, base, one, false)?;
-        self.git.restore(tree, stacked)?;
+        let alone = self.merged_onto(tree, one, false)?;
+        self.git.restore(tree, &stacked)?;
         Ok(Refused::of(&alone))
     }
 
@@ -2022,44 +2025,12 @@ pub(crate) fn fail_on_head(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stands {
-    AtTheTip,
-    WhereverItWasLeft,
-}
-
 fn is_a_work_tree(git: &Git, tree: &Path) -> Result<bool, Error> {
-    Ok(index_lock_of_a_work_tree(git, tree)?.is_some())
-}
-
-fn index_lock_of_a_work_tree(git: &Git, tree: &Path) -> Result<Option<PathBuf>, Error> {
     let Ok(at) = tree.canonicalize() else {
-        return Ok(None);
+        return Ok(false);
     };
-    if proof::commit_written_at(&at, "HEAD").is_some() {
-        return Ok(proof::git_folder_of(&at).map(|own| own.join(INDEX_LOCK)));
-    }
-    let asked = ["rev-parse", "--show-toplevel", "--git-path", INDEX_LOCK];
-    let told = git.ran(&at, &asked)?;
-    Ok(match told.stdout.trim_end().rsplit_once('\n') {
-        Some((top, lock)) if told.code == Some(0) && Path::new(top) == at => Some(at.join(lock)),
-        _ => None,
-    })
-}
-
-fn remove_the_lock_a_killed_git_left(lock: PathBuf) -> Result<(), Error> {
-    match std::fs::remove_file(&lock) {
-        Ok(()) => {
-            tracing::warn!(name: "stack_lander.removed_lock", lock = %lock.display(), "stack_lander.removed_lock");
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(Error::Io {
-            what: "remove",
-            path: lock,
-            source,
-        }),
-    }
+    let top = git.ran(&at, &["rev-parse", "--show-toplevel"])?;
+    Ok(top.code == Some(0) && Path::new(top.stdout.trim_end()) == at)
 }
 
 const MERGED: &str = "The stack lander merged ";

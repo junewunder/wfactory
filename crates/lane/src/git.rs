@@ -285,14 +285,7 @@ impl Git<'_> {
     }
 
     pub fn head(&self, dir: &Path) -> Result<String, ToolError> {
-        self.commit(dir, "HEAD")
-    }
-
-    pub(crate) fn commit(&self, top: &Path, named: &str) -> Result<String, ToolError> {
-        match proof::commit_written_at(top, named) {
-            Some(commit) => Ok(commit),
-            None => self.run(top, &["rev-parse", "--verify", named]),
-        }
+        self.run(dir, &["rev-parse", "HEAD"])
     }
 
     pub fn is_clean(&self, dir: &Path) -> Result<bool, ToolError> {

@@ -6,7 +6,7 @@ use wf::report::shell::read_command;
 use super::*;
 
 const LOOKS_AGAIN: &str = "sleep 5";
-const LOOKS_AGAIN_TWICE: &str = "looks=$((looks + 1)); [ $looks -lt 3 ] || exit 9; sleep 0.05";
+const LOOKS_AGAIN_TEN_TIMES: &str = "looks=$((looks + 1)); [ $looks -lt 10 ] || exit 9; sleep 0.05";
 const NEVER_ENDED: i32 = 9;
 
 fn advice_on(command: &str) -> Option<Advice> {
@@ -181,7 +181,7 @@ fn the_shell_agrees_on_which_loops_end() {
             (Some(told), Some(reason)) => assert!(reason.contains(told), "{typed}: {reason}"),
             (_, reason) => panic!("{typed}: {reason:?}"),
         }
-        let bounded = command.replace("BODY", LOOKS_AGAIN_TWICE);
+        let bounded = command.replace("BODY", LOOKS_AGAIN_TEN_TIMES);
         assert_eq!(ends_by_itself(&bounded), refused_as != never, "{bounded}");
     }
 }

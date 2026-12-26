@@ -20,7 +20,7 @@ impl StackLander {
         let root = &self.repo.root;
         self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
-        if self.git.commit(root, &tip)? != stack.base {
+        if self.git.run(root, &["rev-parse", "--verify", &tip])? != stack.base {
             return Ok(Lands::NotOnAMovedBranch);
         }
         let mut moved = Vec::new();

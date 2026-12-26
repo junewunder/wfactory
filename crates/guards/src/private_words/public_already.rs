@@ -13,8 +13,7 @@ pub fn but_for_what_is_public(told: Vec<Told>, to: &GoesTo, moment: Moment) -> V
     if told.is_empty() {
         return told;
     }
-    let clone = CloneHere::at(&to.folder);
-    let defaults = defaults_then(to, &clone, moment).unwrap_or_default();
+    let defaults = defaults_then(to, moment).unwrap_or_default();
     let lines: BTreeSet<&str> = told
         .iter()
         .filter(|told| matches!(told.place, Place::File { .. }) && told.path_up_to_it.is_none())
@@ -31,7 +30,7 @@ pub fn but_for_what_is_public(told: Vec<Told>, to: &GoesTo, moment: Moment) -> V
                 .any(|default| holds_the_path(&to.folder, default, path)),
             (Place::File { .. }, None) => !standing.contains(told.whole_line.trim()),
             (Place::BranchName, _) => {
-                !stood_on_a_remote(to, &clone, &told.whole_line, moment).unwrap_or(false)
+                !stood_on_a_remote(to, &told.whole_line, moment).unwrap_or(false)
             }
             _ => true,
         })
@@ -39,14 +38,16 @@ pub fn but_for_what_is_public(told: Vec<Told>, to: &GoesTo, moment: Moment) -> V
         .collect()
 }
 
-fn remotes(to: &GoesTo, clone: &CloneHere) -> anyhow::Result<Vec<String>> {
+fn remotes(to: &GoesTo) -> anyhow::Result<Vec<String>> {
+    let clone = CloneHere { folder: &to.folder };
     match &to.remote {
         Some(remote) => clone.remotes_at(remote),
-        None => clone.remotes().map(<[String]>::to_vec),
+        None => clone.lines(&["remote"]),
     }
 }
 
-fn defaults_then(to: &GoesTo, clone: &CloneHere, moment: Moment) -> anyhow::Result<Vec<String>> {
+fn defaults_then(to: &GoesTo, moment: Moment) -> anyhow::Result<Vec<String>> {
+    let clone = CloneHere { folder: &to.folder };
     if !clone.has_a_remote()? {
         let before = match moment {
             Moment::AfterItCommitted => "HEAD~1",
@@ -56,7 +57,7 @@ fn defaults_then(to: &GoesTo, clone: &CloneHere, moment: Moment) -> anyhow::Resu
     }
     let told = clone.default_of_each_remote()?;
     let mut defaults = Vec::new();
-    for remote in remotes(to, clone)? {
+    for remote in remotes(to)? {
         let own = told.iter().find(|default| default.remote == remote);
         let branches = match own {
             Some(own) => vec![own.branch.clone()],
@@ -64,7 +65,7 @@ fn defaults_then(to: &GoesTo, clone: &CloneHere, moment: Moment) -> anyhow::Resu
         };
         for branch in branches {
             let tracked = format!("{REMOTE_BRANCHES}{remote}/{branch}");
-            if let Some(commit) = stood_at(clone, &tracked, moment)? {
+            if let Some(commit) = stood_at(&clone, &tracked, moment)? {
                 defaults.push(commit);
                 break;
             }
@@ -73,7 +74,11 @@ fn defaults_then(to: &GoesTo, clone: &CloneHere, moment: Moment) -> anyhow::Resu
     Ok(defaults)
 }
 
-fn stood_at(clone: &CloneHere, tracked: &str, moment: Moment) -> anyhow::Result<Option<String>> {
+fn stood_at(
+    clone: &CloneHere<'_>,
+    tracked: &str,
+    moment: Moment,
+) -> anyhow::Result<Option<String>> {
     let Some(now) = clone.commit(tracked)? else {
         return Ok(None);
     };
@@ -101,15 +106,11 @@ fn stood_at(clone: &CloneHere, tracked: &str, moment: Moment) -> anyhow::Result<
     }
 }
 
-fn stood_on_a_remote(
-    to: &GoesTo,
-    clone: &CloneHere,
-    branch: &str,
-    moment: Moment,
-) -> anyhow::Result<bool> {
-    for remote in remotes(to, clone)? {
+fn stood_on_a_remote(to: &GoesTo, branch: &str, moment: Moment) -> anyhow::Result<bool> {
+    let clone = CloneHere { folder: &to.folder };
+    for remote in remotes(to)? {
         let tracked = format!("{REMOTE_BRANCHES}{remote}/{branch}");
-        if stood_at(clone, &tracked, moment)?.is_some() {
+        if stood_at(&clone, &tracked, moment)?.is_some() {
             return Ok(true);
         }
     }

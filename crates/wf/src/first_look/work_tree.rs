@@ -8,13 +8,14 @@ use std::process::Stdio;
 
 use anyhow::{Context, bail};
 use jiff::Timestamp;
-use proof::{git_folder_of, shared_git_folder};
 
 use super::content::{Listed, path_in};
 use super::record::path_of;
 use crate::start::git::changes_nothing_in;
 
 const GIT: &str = ".git";
+const POINTS_TO: &str = "gitdir:";
+const SHARED_WITH: &str = "commondir";
 const LINKED: &str = "worktrees";
 const INDEX: &str = "index";
 const HEAD: &str = "HEAD";
@@ -140,6 +141,15 @@ fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|there| there.is_dir())
 }
 
+pub(crate) fn git_folder_of(top: &Path) -> Option<PathBuf> {
+    let git = top.join(GIT);
+    if git.is_dir() {
+        return Some(git);
+    }
+    let pointer = std::fs::read_to_string(&git).ok()?;
+    Some(top.join(pointer.strip_prefix(POINTS_TO)?.trim()))
+}
+
 pub(crate) fn is_in_no_repository(folder: &Path) -> bool {
     let holds_none = |folder: &Path| matches!(folder.join(GIT).try_exists(), Ok(false));
     folder
@@ -148,7 +158,10 @@ pub(crate) fn is_in_no_repository(folder: &Path) -> bool {
 }
 
 pub(crate) fn repository_of(top: &Path) -> Option<PathBuf> {
-    shared_git_folder(&git_folder_of(top)?).canonicalize().ok()
+    let own = git_folder_of(top)?;
+    let shared = std::fs::read_to_string(own.join(SHARED_WITH))
+        .map_or_else(|_| own.clone(), |shared| own.join(shared.trim()));
+    shared.canonicalize().ok()
 }
 
 fn written_at(file: &Path) -> anyhow::Result<Option<Timestamp>> {
@@ -412,7 +425,9 @@ impl WorkTree {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use jiff::Timestamp;
+
+    use super::Made;
 
     #[test]
     fn only_a_commit_made_within_the_time_is_read_from_the_log_of_head() {

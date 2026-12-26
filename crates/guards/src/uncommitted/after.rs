@@ -62,7 +62,7 @@ fn every_tip_is_held(deleting: &[&RanIn], printed: &str) -> bool {
             .iter()
             .filter_map(|found| found.folder.as_deref())
             .any(|folder| {
-                CloneHere::at(folder)
+                CloneHere { folder }
                     .git(&["for-each-ref", "--count=1", "--contains", tip])
                     .text()
                     .is_ok_and(|holder| !holder.is_empty())

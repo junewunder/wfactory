@@ -257,7 +257,7 @@ impl Deleted {
             here.add_unknown(ran);
             if is_one_of(ran, &["update-ref"]) || (is_one_of(ran, &["branch"]) && !of_remotes(ran))
             {
-                taken.any_branch_but = Some(default_names(&CloneHere::at(&place))?);
+                taken.any_branch_but = Some(default_names(&CloneHere { folder: &place })?);
             }
         }
         if checks_that_it_is_merged(ran) {
@@ -346,7 +346,7 @@ impl DeletedHere {
         let is_checked_by_git = checks_that_it_is_merged(ran);
         let follows_a_symbolic_name =
             is_one_of(ran, &["update-ref"]) && !may_have(ran, |flags| flags.long("--no-d"));
-        let clone = CloneHere::at(place);
+        let clone = CloneHere { folder: place };
         let mut added = Vec::new();
         for named in refs {
             let short = named.strip_prefix(BRANCHES).unwrap_or(&named);
@@ -374,7 +374,7 @@ impl DeletedHere {
     }
 
     fn add_pushed(&mut self, place: &Path, remote: &str, refs: &[PushedRef]) -> anyhow::Result<()> {
-        let clone = CloneHere::at(place);
+        let clone = CloneHere { folder: place };
         let deleted = refs.iter().filter(|to| to.change == RefChange::Deletes);
         for named in deleted.map(|to| &to.on_the_remote) {
             let Some(branch) = named.strip_prefix(BRANCHES) else {
@@ -401,7 +401,7 @@ impl DeletedHere {
             Some(main) => main.path.clone(),
             None => anyhow::bail!("git lists no work tree"),
         };
-        let clone = CloneHere::at(&place);
+        let clone = CloneHere { folder: &place };
         let every = refs(&clone)?;
         let names = default_names(&clone)?;
         if self.may_delete_any_branch {
@@ -526,7 +526,7 @@ impl DeletedHere {
 }
 
 struct OnlyHere<'a> {
-    clone: &'a CloneHere,
+    clone: &'a CloneHere<'a>,
     commits: BTreeSet<String>,
     held: &'a [&'a String],
 }
@@ -561,7 +561,7 @@ impl OnlyHere<'_> {
         asked.extend(commits.iter().map(|commit| commit.as_str()));
         let tips = self.clone.git(&asked).text()?;
         Ok(Some(LostCommits {
-            place: self.clone.folder.clone(),
+            place: self.clone.folder.to_owned(),
             count: held_by_none_of(self.clone, &commits, self.held)?.len(),
             tips: tips.lines().map(str::to_owned).collect(),
             branches,
@@ -569,7 +569,7 @@ impl OnlyHere<'_> {
     }
 }
 
-fn holds(clone: &CloneHere, tips: &[String], commit: &str) -> anyhow::Result<bool> {
+fn holds(clone: &CloneHere<'_>, tips: &[String], commit: &str) -> anyhow::Result<bool> {
     for tip in tips {
         let asked = ["merge-base", "--is-ancestor", commit, tip];
         if clone.git(&asked).bytes_or_none_at_exit_1()?.is_some() {
@@ -579,12 +579,12 @@ fn holds(clone: &CloneHere, tips: &[String], commit: &str) -> anyhow::Result<boo
     Ok(false)
 }
 
-fn stands_for(clone: &CloneHere, named: &str) -> Option<String> {
+fn stands_for(clone: &CloneHere<'_>, named: &str) -> Option<String> {
     let full = clone.git(&["symbolic-ref", "--quiet", named]).text().ok()?;
     (!full.is_empty()).then_some(full)
 }
 
-fn would_git_keep(clone: &CloneHere, full: &str) -> anyhow::Result<bool> {
+fn would_git_keep(clone: &CloneHere<'_>, full: &str) -> anyhow::Result<bool> {
     if !full.starts_with(BRANCHES) {
         return Ok(false);
     }
@@ -615,7 +615,7 @@ fn of_a_remote(full: &str) -> Option<&str> {
     Some(branch)
 }
 
-fn branch_for(clone: &CloneHere, tree: &Tree, head: &str) -> anyhow::Result<Branch> {
+fn branch_for(clone: &CloneHere<'_>, tree: &Tree, head: &str) -> anyhow::Result<Branch> {
     let folder = tree.path.file_name().unwrap_or_default().to_string_lossy();
     let name = folder.trim_start_matches('-');
     let asked = ["check-ref-format", &format!("{BRANCHES}{name}")];
@@ -632,7 +632,7 @@ fn branch_for(clone: &CloneHere, tree: &Tree, head: &str) -> anyhow::Result<Bran
 }
 
 fn held_by_none_of(
-    clone: &CloneHere,
+    clone: &CloneHere<'_>,
     tips: &[&String],
     held: &[&String],
 ) -> anyhow::Result<BTreeSet<String>> {
@@ -653,7 +653,7 @@ fn held_by_none_of(
     Ok(answer.lines().map(str::to_owned).collect())
 }
 
-fn refs(clone: &CloneHere) -> anyhow::Result<BTreeMap<String, String>> {
+fn refs(clone: &CloneHere<'_>) -> anyhow::Result<BTreeMap<String, String>> {
     let format =
         "--format=%(objecttype) %(objectname) %(*objecttype) %(*objectname) %(symref) %(refname)";
     let listed = clone
@@ -673,7 +673,7 @@ fn refs(clone: &CloneHere) -> anyhow::Result<BTreeMap<String, String>> {
         .collect())
 }
 
-fn default_names(clone: &CloneHere) -> anyhow::Result<Vec<String>> {
+fn default_names(clone: &CloneHere<'_>) -> anyhow::Result<Vec<String>> {
     let told = clone.default_of_each_remote()?;
     Ok(if told.is_empty() {
         USUAL_DEFAULTS.map(str::to_owned).into()

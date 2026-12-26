@@ -8,11 +8,11 @@ use machines::{Machine, settle_command, step};
 
 use super::kept_still::KeptStill;
 use super::solved_before::{AsBegun, InTree, SolvedBefore};
-use super::{Finished, LISTED_AT_MOST, Merged, StackLander, Stands};
+use super::{Finished, LISTED_AT_MOST, Merged, StackLander};
 use crate::Error;
 use crate::being_checked::Says;
 use crate::git::ToolError;
-use crate::pull_request::{BesideHead, beside_head, is_ancestor, merging, unmerged};
+use crate::pull_request::{is_ancestor, merging, shares_a_commit, unmerged};
 use crate::resolver::{CleanMerge, Merge, Resolver, Settlement, mend_a_clean_merge, put};
 use crate::settle_command::{SettleCommand, settle_command};
 
@@ -537,8 +537,10 @@ impl ConflictSettler {
         self.conflicts
             .last_those_the_command_could_not_run_for(&mut finished);
         let earlier = std::mem::take(&mut self.merged_before);
-        let mut before = self.plans.git.head(&tree).map_err(Error::from)?;
-        let mut under = (before.clone(), holds.clone());
+        let mut under = (
+            self.plans.git.head(&tree).map_err(Error::from)?,
+            holds.clone(),
+        );
         let kept_still = self.conflicts.board().kept_still.clone();
         let onto = under.0.clone();
         let branch_fails = kept_still.branch_fails_at_one_of(&holds);
@@ -556,6 +558,7 @@ impl ConflictSettler {
                 continue;
             }
             let git = self.plans.git;
+            let before = git.head(&tree).map_err(Error::from)?;
             let merge = (before.clone(), head.1.clone());
             if let Some(commit) = earlier.get(&merge) {
                 git.restore(&tree, commit).map_err(Error::from)?;
@@ -564,16 +567,15 @@ impl ConflictSettler {
                 if self.conflicts.made_for(&head).is_some() {
                     under = (commit.clone(), holds.clone());
                 }
-                before.clone_from(commit);
                 continue;
             }
             self.plans.unmeasured_since_a_gate = true;
-            match self.plans.merged_onto(&tree, &before, one, false)? {
+            match self.plans.merged_onto(&tree, one, false)? {
                 Merged::Onto => {}
                 Merged::Conflicts(_) => {
                     if !self
                         .plans
-                        .merged_as_settled(&tree, &before, one)
+                        .merged_as_settled(&tree, one)
                         .map_err(Error::from)?
                     {
                         let onto =
@@ -592,7 +594,6 @@ impl ConflictSettler {
             if self.conflicts.made_for(&head).is_some() {
                 under = (commit.clone(), holds.clone());
             }
-            before.clone_from(&commit);
             self.merged_before.insert(merge, commit);
         }
         Ok(Turn::NothingToSettle)
@@ -609,11 +610,12 @@ impl ConflictSettler {
             return Ok(all);
         }
         self.plans.git.restore(tree, &under.0)?;
-        let merged = self.plans.merged_onto(tree, &under.0, one, false)?;
+        let merged = self.plans.merged_onto(tree, one, false)?;
         let least = match merged {
             Merged::Conflicts(_) => under,
             Merged::Onto | Merged::NotWrittenAgain { .. } => all,
         };
+        self.plans.git.restore(tree, &least.0)?;
         Ok(least)
     }
 
@@ -621,18 +623,14 @@ impl ConflictSettler {
         &self,
         finished: &mut Vec<Finished>,
     ) -> Result<(PathBuf, Vec<String>), Error> {
-        let (tree, tip, stands) = self.plans.the_tree_and_the_tip()?;
-        let git = &self.plans.git;
-        let checked = match self.conflicts.board().checked.clone() {
-            Some(checked) if !is_ancestor(git, &tree, &checked.commit, &tip)? => Some(checked),
-            _ => None,
-        };
+        let (tree, tip) = self.plans.at_the_branch()?;
+        let checked = self.conflicts.board().checked.clone();
         let Some(StackUnderCheck { commit, base, on }) = checked else {
-            if stands == Stands::WhereverItWasLeft {
-                git.restore(&tree, &tip)?;
-            }
             return Ok((tree, vec![tip]));
         };
+        if is_ancestor(&self.plans.git, &tree, &commit, &tip)? {
+            return Ok((tree, vec![tip]));
+        }
         self.plans.git.restore(&tree, &commit)?;
         finished.retain(|one| !on.contains(&one.key()));
         let on = on.into_iter().map(|(_, head)| head);
@@ -640,8 +638,12 @@ impl ConflictSettler {
     }
 
     fn can_be_merged(&self, tree: &Path, one: &Finished) -> Result<bool, Error> {
-        let beside = beside_head(&self.plans.git, tree, one.head())?;
-        Ok(beside == BesideHead::CanBeMerged)
+        let git = &self.plans.git;
+        let commit = format!("{}^{{commit}}", one.head());
+        let known = git.ran(tree, &["rev-parse", "--verify", "--quiet", &commit])?;
+        Ok(known.code == Some(0)
+            && !is_ancestor(git, tree, one.head(), "HEAD")?
+            && shares_a_commit(git, tree, one.head(), "HEAD")?)
     }
 
     fn settles<E: From<Error>>(
@@ -881,12 +883,7 @@ impl StackLander {
         conflicts.is_some_and(|conflicts| conflicts.settles_meanwhile(&one.key()))
     }
 
-    pub(super) fn merged_as_settled(
-        &self,
-        tree: &Path,
-        before: &str,
-        one: &Finished,
-    ) -> Result<bool, ToolError> {
+    pub(super) fn merged_as_settled(&self, tree: &Path, one: &Finished) -> Result<bool, ToolError> {
         let made = self
             .conflicts
             .as_ref()
@@ -899,14 +896,13 @@ impl StackLander {
         else {
             return Ok(false);
         };
-        let [files_of_onto, files_before, files] =
-            [&onto, before, &commit].map(|commit| format!("{commit}^{{tree}}"));
-        let asked = ["rev-parse", &files_of_onto, &files_before, &files];
-        let files = self.git.run(tree, &asked)?;
-        if let [onto, at_present, settled] = files.lines().collect::<Vec<_>>()[..]
-            && onto == at_present
-        {
-            self.commit_merge(tree, one, before, settled)?;
+        let before = self.git.head(tree)?;
+        let files_of = |commit: &str| {
+            let files = format!("{commit}^{{tree}}");
+            self.git.run(tree, &["rev-parse", "--verify", &files])
+        };
+        if files_of(&onto)? == files_of(&before)? {
+            self.commit_merge(tree, one, &before, &files_of(&commit)?)?;
             return Ok(true);
         }
         let no_longer_fits = |why: &str| {
@@ -916,26 +912,26 @@ impl StackLander {
             tracing::info!(name: "stack_lander.settled_conflict_no_longer_fits", pull_request = one.number(), head = one.head(), settled_onto = onto, onto = before, why, "stack_lander.settled_conflict_no_longer_fits");
         };
         for held in &onto_holds {
-            if !is_ancestor(&self.git, tree, held, before)? {
+            if !is_ancestor(&self.git, tree, held, &before)? {
                 no_longer_fits(&format!("{held} was under it and is not now"));
                 return Ok(false);
             }
         }
         let from = format!("--merge-base={onto}");
-        let args = ["merge-tree", "--write-tree", &from, before, &commit];
+        let args = ["merge-tree", "--write-tree", &from, &before, &commit];
         let ran = self.git.ran(tree, &args)?;
         let Some(files) = ran.stdout.lines().next().filter(|_| ran.code == Some(0)) else {
             no_longer_fits("what landed since conflicts with it");
             return Ok(false);
         };
-        self.commit_merge(tree, one, before, files)?;
+        self.commit_merge(tree, one, &before, files)?;
         let merge = CleanMerge {
-            before,
+            before: &before,
             merged_in: one.head(),
-            base: Some(before),
+            base: Some(&before),
         };
         if mend_a_clean_merge(&self.git, tree, &merge, &self.resolvers)?.is_some() {
-            self.git.restore(tree, before)?;
+            self.git.restore(tree, &before)?;
             return Ok(false);
         }
         Ok(true)
@@ -943,24 +939,16 @@ impl StackLander {
 }
 
 impl Merge<'_> {
-    fn still_goes_on(&self) -> Result<bool, ToolError> {
-        let asked = ["rev-parse", "HEAD", "MERGE_HEAD"];
-        let told = self.git.ran(self.path, &asked)?;
-        if told.code == Some(0) {
-            return Ok(told.stdout.lines().eq([self.head, self.base]));
-        }
-        if merging(&self.git, self.path)? {
-            return Err(crate::git::failed(self.path, &asked, &told));
-        }
-        Ok(false)
-    }
-
     fn left_undone(
         &self,
         handed: &[String],
         written: &[String],
     ) -> Result<Option<String>, ToolError> {
-        if !self.still_goes_on()? {
+        let named = |commit: &str| self.git.run(self.path, &["rev-parse", "--verify", commit]);
+        if !merging(&self.git, self.path)?
+            || named("HEAD")? != self.head
+            || named("MERGE_HEAD")? != self.base
+        {
             return Ok(Some(String::from(
                 "it ended the merge: settle the files, stage them and commit nothing",
             )));

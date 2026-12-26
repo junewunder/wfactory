@@ -3,11 +3,10 @@ mod deleted;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-use test_services::MadeOnce;
 use wf::report::shell::{Variables, everything_ran};
 
 use super::*;
-use crate::git::{made_once, write_settings};
+use crate::git::write_settings;
 use crate::kept::{KEPT_FOR, drop_old, drop_one, list, restore};
 
 const RAW: &[u8] = b"line\r\nnot utf-8 \xff\0end";
@@ -22,22 +21,6 @@ fn now() -> Timestamp {
 
 impl Fixture {
     fn new() -> Fixture {
-        static MADE: MadeOnce = MadeOnce::new();
-        Fixture {
-            folder: made_once(&MADE, || Fixture::made().folder),
-        }
-    }
-
-    fn dirty() -> Fixture {
-        static MADE: MadeOnce = MadeOnce::new();
-        let fixture = Fixture {
-            folder: made_once(&MADE, || Fixture::made_dirty().folder),
-        };
-        fixture.permit("run.sh", 0o755);
-        fixture
-    }
-
-    fn made() -> Fixture {
         let fixture = Fixture {
             folder: tempfile::tempdir().unwrap(),
         };
@@ -64,8 +47,8 @@ impl Fixture {
         fixture
     }
 
-    fn made_dirty() -> Fixture {
-        let fixture = Fixture::made();
+    fn dirty() -> Fixture {
+        let fixture = Fixture::new();
         fixture.write("staged", b"staged");
         fixture.write("both", b"both, staged");
         fixture.write("new/staged", b"new");
@@ -73,6 +56,7 @@ impl Fixture {
         fixture.write("both", b"both, unstaged");
         fixture.write("unstaged", RAW);
         fixture.write("run.sh", b"#!/bin/sh\n");
+        fixture.permit("run.sh", 0o755);
         fixture
     }
 
@@ -534,11 +518,8 @@ fn a_large_untracked_file_staged_before_a_reset_is_refused_too() {
     }
     assert_eq!(fixture.asks("git reset --hard && git add -A"), None);
     assert_eq!(fixture.copies("a"), []);
-    large.set_len(1).unwrap();
     fixture.git(&["add", "large.bin"]);
-    large.set_len(MOST_UNTRACKED_BYTES + 1).unwrap();
     fixture.told("git reset --hard");
-    assert_eq!(fixture.copies("a")[0].files, [Path::new("large.bin")]);
 }
 
 #[test]

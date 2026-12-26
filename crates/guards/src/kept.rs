@@ -22,7 +22,6 @@ pub const REFS: &str = "refs/wf/kept/";
 pub const KEPT_FOR: SignedDuration = SignedDuration::from_hours(14 * 24);
 
 const COMMAND: &str = "kept";
-const TREE_OF_HEAD: &str = "HEAD^{tree}";
 const FILES: &str = "files/";
 const STAGED: &str = "staged/";
 const PERMISSIONS: &str = "permissions";
@@ -107,8 +106,12 @@ pub fn keep(
         .map(|folder| format!("{}/", folder.display()));
     before.not_kept.extend(named);
 
+    let mut entries = Vec::new();
     let mut permissions = Vec::new();
-    for (path, metadata) in &wanted {
+    let paths: Vec<&Path> = wanted.keys().copied().collect();
+    for (path, object) in paths.iter().zip(blobs(top, &paths, Blobs::Written)?) {
+        let metadata = &wanted[path];
+        entry(&mut entries, git_mode(metadata), &object, FILES, path);
         if metadata.is_file() {
             let bits = metadata.permissions().mode() & PERMISSION_BITS;
             permissions.extend(format!("{bits:o} ").into_bytes());
@@ -116,22 +119,12 @@ pub fn keep(
             permissions.push(0);
         }
     }
-    let aside = tempfile::tempdir().context("cannot make a folder for a temporary index")?;
-    let beside_the_index = aside.path().join(PERMISSIONS);
-    std::fs::write(&beside_the_index, &permissions)?;
-    let paths: Vec<&Path> = wanted.keys().copied().collect();
-    let with_the_permissions = [&paths[..], &[&beside_the_index]].concat();
-    let mut objects = blobs(top, &with_the_permissions, Blobs::Written)?;
-    let permissions = objects
-        .pop()
-        .context("git named no object for the permissions")?;
-    let mut entries = Vec::new();
-    for (path, object) in paths.iter().zip(objects) {
-        entry(&mut entries, git_mode(&wanted[path]), &object, FILES, path);
-    }
     for (path, blob) in &staged {
         entry(&mut entries, &blob.mode, &blob.object, STAGED, path);
     }
+    let permissions = Git::new(top, &["hash-object", "-w", "--stdin"])
+        .told(&permissions)?
+        .text()?;
     entry(
         &mut entries,
         REGULAR,
@@ -140,6 +133,7 @@ pub fn keep(
         Path::new(PERMISSIONS),
     );
 
+    let aside = tempfile::tempdir().context("cannot make a folder for a temporary index")?;
     let index = aside.path().join("index");
     let on_the_temporary_index = |args: &[&str]| Git::new(top, args).env("GIT_INDEX_FILE", &index);
     on_the_temporary_index(&["update-index", "-z", "--index-info"])
@@ -256,7 +250,7 @@ fn blobs(top: &Path, paths: &[&Path], blobs: Blobs) -> anyhow::Result<Vec<String
 }
 
 fn head_tree(top: &Path) -> anyhow::Result<String> {
-    let head = Git::new(top, &["rev-parse", "--verify", "--quiet", TREE_OF_HEAD])
+    let head = Git::new(top, &["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
         .bytes_or_none_at_exit_1()?;
     match head {
         Some(tree) => Ok(String::from_utf8_lossy(&tree).trim().to_owned()),
@@ -265,25 +259,18 @@ fn head_tree(top: &Path) -> anyhow::Result<String> {
 }
 
 fn staged(top: &Path) -> anyhow::Result<BTreeMap<PathBuf, Blob>> {
-    let differs_from = |tree: &str| {
-        let args = [
-            "diff-index",
-            "--cached",
-            "--raw",
-            "--no-abbrev",
-            "--no-renames",
-            "--no-relative",
-            "--ignore-submodules=all",
-            "-z",
-            tree,
-            "--",
-        ];
-        Git::new(top, &args).bytes()
-    };
-    let answer = match differs_from(TREE_OF_HEAD) {
-        Ok(answer) => answer,
-        Err(_) => differs_from(&head_tree(top)?)?,
-    };
+    let args = [
+        "diff-index",
+        "--cached",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "--no-relative",
+        "--ignore-submodules=all",
+        "-z",
+        &head_tree(top)?,
+    ];
+    let answer = Git::new(top, &args).bytes()?;
     let mut staged = BTreeMap::new();
     let mut fields = fields(&answer);
     while let (Some(how), Some(path)) = (fields.next(), fields.next()) {

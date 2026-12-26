@@ -81,7 +81,7 @@ enum Adds {
 }
 
 impl Adds {
-    fn by(sent: &RefSent, clone: &CloneHere) -> anyhow::Result<Adds> {
+    fn by(sent: &RefSent, clone: &CloneHere<'_>) -> anyhow::Result<Adds> {
         let (Some(there), Some(source)) = (&sent.remote, &sent.local) else {
             return Ok(Adds::SinceWhatIsTracked);
         };
@@ -113,7 +113,6 @@ struct Followed<'a> {
     is_where_the_session_is: bool,
     defaults: Vec<DefaultOf>,
     has_a_remote: bool,
-    clone: CloneHere,
     found_on: Option<String>,
     on: Head,
     left: Head,
@@ -195,7 +194,7 @@ pub fn judged_in_git(in_git: &InGit, rules: &Rules) -> anyhow::Result<Option<Adv
                 .then(|| here.would_land_on(&held_as, branch, "commit")))
         }
         GitAct::Push { remote, refs } => {
-            let clone = &here.clone;
+            let clone = here.clone_here();
             let remotes = clone.remotes_at(remote)?;
             for sent in refs {
                 let from = sent.local.as_ref().map(|_| sent.local_name.as_str());
@@ -203,7 +202,7 @@ pub fn judged_in_git(in_git: &InGit, rules: &Rules) -> anyhow::Result<Option<Adv
                     (remotes.as_slice(), remote.as_str()),
                     &sent.remote_name,
                     from,
-                    &Adds::by(sent, clone)?,
+                    &Adds::by(sent, &clone)?,
                 )?;
                 if advice.is_some() {
                     return Ok(advice);
@@ -267,7 +266,7 @@ impl Followed<'_> {
         session_is_in: &Path,
         written: &[&Path],
     ) -> anyhow::Result<Followed<'a>> {
-        let clone = CloneHere::at(&top);
+        let clone = CloneHere { folder: &top };
         let (defaults, has_a_remote) = (clone.default_of_each_remote()?, clone.has_a_remote()?);
         let found_on = clone.branch()?;
         let real_top = top.canonicalize()?;
@@ -276,7 +275,6 @@ impl Followed<'_> {
             is_where_the_session_is: is_inside(session_is_in, &top),
             defaults,
             has_a_remote,
-            clone,
             on: Head {
                 branch: found_on.clone(),
                 starts_at: None,
@@ -294,6 +292,10 @@ impl Followed<'_> {
             top,
             git_dir,
         })
+    }
+
+    fn clone_here(&self) -> CloneHere<'_> {
+        CloneHere { folder: &self.top }
     }
 
     fn runs(&mut self, name: &str, args: &[String], does: &Does) -> anyhow::Result<Option<Advice>> {
@@ -314,7 +316,7 @@ impl Followed<'_> {
             Does::Acts(acts) => acts.as_slice(),
             _ => {
                 let on = self.on.branch.as_deref();
-                if may_leave_the_branch(&self.clone, on, name, args)? {
+                if may_leave_the_branch(&self.clone_here(), on, name, args)? {
                     self.switches(Head {
                         branch: None,
                         ..self.on.clone()
@@ -348,7 +350,7 @@ impl Followed<'_> {
         let detaches = before_the_dashes(args).any(|word| DETACHES.contains(&word));
         if detaches || !NAMES_THE_HEAD.contains(&to) {
             let before = self.on.starts_at.as_deref();
-            let starts_at = starts_at(&self.clone, before, to, name, args)?;
+            let starts_at = starts_at(&self.clone_here(), before, to, name, args)?;
             self.switches(Head {
                 branch: (!detaches).then(|| to.to_owned()),
                 starts_at,
@@ -417,7 +419,7 @@ impl Followed<'_> {
 
     fn only_catches_up(&self, branch: &str, args: &[String]) -> bool {
         let is_of_the_same_name = |revision: &str| {
-            self.clone
+            self.clone_here()
                 .ref_called(revision)
                 .ok()
                 .flatten()
@@ -509,7 +511,7 @@ impl Followed<'_> {
     }
 
     fn pushes(&self, push: &Push, args: &[String]) -> anyhow::Result<Option<Advice>> {
-        let remotes = self.clone.remotes_at(&push.remote)?;
+        let remotes = self.clone_here().remotes_at(&push.remote)?;
         for pushed in &push.refs {
             let Some(pushed) = self.after_the_switches(pushed, args) else {
                 continue;
@@ -573,7 +575,7 @@ impl Followed<'_> {
         if self.rules.committed_directly.is_empty() || self.made == MadeInThisCall::Commits {
             return Ok(false);
         }
-        let clone = &self.clone;
+        let clone = self.clone_here();
         let (there, source) = match adds {
             Adds::Rewrites => return Ok(false),
             Adds::Since { there, source } => (there.clone(), source.clone()),
@@ -604,7 +606,7 @@ impl Followed<'_> {
         }
         let is_made_by_this_call = is_held
             && self.on.branch.as_deref() == Some(source)
-            && self.clone.commit(from)?.is_none();
+            && self.clone_here().commit(from)?.is_none();
         if is_made_by_this_call {
             return Ok(self.how_to_make_a_branch(source));
         }

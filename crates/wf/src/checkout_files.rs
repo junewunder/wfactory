@@ -1,7 +1,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::first_look::work_tree::repository_of;
+use crate::first_look::work_tree::{git_folder_of, repository_of};
 use crate::logging::STATE_DIR_NAME;
 
 const GIT: &str = ".git";
@@ -39,7 +39,7 @@ impl SurelyFound {
             .ancestors()
             .find(|above| above.join(GIT).symlink_metadata().is_ok())?;
         let found = SurelyFound {
-            own: proof::git_folder_of(top)?.canonicalize().ok()?,
+            own: git_folder_of(top)?.canonicalize().ok()?,
             store: repository_of(top)?,
             top: top.to_path_buf(),
         };

@@ -79,7 +79,7 @@ impl Fetch {
         })
     }
 
-    pub fn renews(&self, lease: &Renewed<'_>, clone: &CloneHere) -> anyhow::Result<bool> {
+    pub fn renews(&self, lease: &Renewed<'_>, clone: &CloneHere<'_>) -> anyhow::Result<bool> {
         if self
             .refspecs
             .iter()
@@ -95,7 +95,7 @@ impl Fetch {
         Ok(brings_the_branch && self.is_from(lease.remote, clone)?)
     }
 
-    fn is_from(&self, remote: &str, clone: &CloneHere) -> anyhow::Result<bool> {
+    fn is_from(&self, remote: &str, clone: &CloneHere<'_>) -> anyhow::Result<bool> {
         let named = match &self.from {
             Remotes::Any => return Ok(true),
             Remotes::Named(named) => named,
