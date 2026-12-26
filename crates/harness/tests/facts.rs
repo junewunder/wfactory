@@ -389,6 +389,7 @@ fn a_lanes_session_with_no_transcript_has_the_facts_of_the_log_and_the_rest_is_u
     for time in ["first_event", "last_event"] {
         assert!(facts[time].take().is_string(), "{time}");
     }
+    assert!(facts["derived_as"].take().is_object());
     assert_eq!(
         facts,
         json!({
@@ -416,6 +417,8 @@ fn a_lanes_session_with_no_transcript_has_the_facts_of_the_log_and_the_rest_is_u
             "read_from": "log",
             "broken_lines": null,
             "unknown_items": null,
+            "derived_as": null,
+            "derived_another_way": false,
         })
     );
 }

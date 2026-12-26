@@ -9,26 +9,28 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use jiff::Timestamp;
 use lane::Forgotten;
+use serde::Serialize;
 use serde_json::Value;
 use wf::Hand;
 use wf::guard::CheckoutsThen;
 use wf::report::checkout::{CheckoutFolders, folders_of};
 
 use self::worktrees::Worktrees;
+use crate::by_session::Folder;
 use crate::check::NamedChecks;
 use crate::codex;
-use crate::facts::Facts;
+use crate::facts::{DerivedAs, Facts};
 use crate::harness::{Checkout, Harness, History, Parts};
 use crate::kept::Keeping;
+use crate::kept_facts::{KeptFacts, bring_up_to_date, is_gone};
 use crate::logged::Log;
 use crate::past::Of;
-use crate::read::read;
-use crate::reading::Reading;
 use crate::tip::tip_of_the_default_branch;
 
 const SUBAGENTS_DIR: &str = "subagents";
 pub(crate) const SUBAGENTS_FILE_PREFIX: &str = "agent-";
 
+#[derive(Clone)]
 struct Transcript {
     path: PathBuf,
     written: Timestamp,
@@ -78,7 +80,25 @@ fn files_if_any(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     }
 }
 
+#[derive(Debug, Default, Serialize)]
+pub struct TranscriptsRead {
+    pub read: usize,
+    pub known: usize,
+}
+
+pub struct Listed {
+    pub sessions: Vec<Facts>,
+    pub transcripts: TranscriptsRead,
+    pub derived_another_way: usize,
+}
+
+struct OfOne {
+    facts: Option<Facts>,
+    was_opened: bool,
+}
+
 pub struct Sessions {
+    state_dir: PathBuf,
     transcripts: BTreeMap<String, Transcript>,
     of_subagents: Vec<PathBuf>,
     codex_histories: BTreeMap<String, Transcript>,
@@ -107,6 +127,7 @@ impl Sessions {
         let log = Log::open(state_dir)?;
         let named = NamedChecks::new(checks.chain(log.checks_offered.iter().cloned()));
         let mut found = Sessions {
+            state_dir: state_dir.to_path_buf(),
             transcripts: BTreeMap::new(),
             of_subagents: Vec::new(),
             codex_histories: BTreeMap::new(),
@@ -164,11 +185,15 @@ impl Sessions {
             .context("ask these sessions for their harness with with_harness first")?;
         let seen = self.since(Some(since))?;
         let met: Vec<&Harness> = seen
+            .sessions
             .iter()
             .filter_map(|facts| facts.harness.as_ref())
             .collect();
         let tip = tip_of_the_default_branch(hand, |args| checkout.git(args))?;
-        History::of(checkout, (&tip.reference, tip.shown_as), since, &met)
+        Ok(History {
+            sessions_derived_another_way: seen.derived_another_way,
+            ..History::of(checkout, (&tip.reference, tip.shown_as), since, &met)?
+        })
     }
 
     fn met(&self, facts: &mut Facts, folder: Option<&Path>) -> anyhow::Result<()> {
@@ -373,78 +398,139 @@ impl Sessions {
             .map(|transcript| transcript.path.as_path())
     }
 
-    pub fn facts(&self, session: &str) -> anyhow::Result<Option<Facts>> {
-        if self.forgotten.has(session) {
+    pub(crate) fn facts(&self, session: &str) -> anyhow::Result<Option<Facts>> {
+        let folder = Folder::<KeptFacts>::open(&self.state_dir)?;
+        if Forgotten::read(&self.state_dir)?.has(session) {
             return Ok(None);
         }
-        if let Some(transcript) = self.transcripts.get(session) {
-            return self.read(session, &transcript.path).map(Some);
-        }
-        match self.codex_histories.get(session) {
-            Some(history) => self.read_codex(session, &history.path).map(Some),
+        let known = folder.of(session);
+        let transcript = self.transcript_now(session, known.as_ref())?;
+        let path = transcript.as_ref().map(|found| found.path.as_path());
+        match self.facts_of_one(&folder, session, known, path)?.facts {
+            Some(facts) => Ok(Some(facts)),
             None => Ok(self.only_logged(&[session])?.pop()),
         }
     }
 
-    pub fn since(&self, since: Option<Timestamp>) -> anyhow::Result<Vec<Facts>> {
-        let mut every = Vec::new();
-        let is_asked_for = |session: &str, transcript: &Transcript| {
-            !self.forgotten.has(session) && since.is_none_or(|since| transcript.written >= since)
-        };
-        for (session, transcript) in &self.transcripts {
-            if is_asked_for(session, transcript) {
-                every.push(self.read(session, &transcript.path)?);
+    pub fn since(&self, since: Option<Timestamp>) -> anyhow::Result<Listed> {
+        let folder = Folder::<KeptFacts>::open(&self.state_dir)?;
+        let forgotten = Forgotten::read(&self.state_dir)?;
+        let mut kept = folder.every()?;
+        let every: BTreeSet<String> = self
+            .transcripts
+            .keys()
+            .chain(self.codex_histories.keys())
+            .chain(kept.keys())
+            .filter(|session| !forgotten.has(session))
+            .cloned()
+            .collect();
+        let mut sessions = Vec::new();
+        let mut transcripts = TranscriptsRead::default();
+        let mut not_only_logged = BTreeSet::new();
+        for session in &every {
+            let known = kept.remove(session);
+            let transcript = self.transcript_now(session, known.as_ref())?;
+            if let Some(transcript) = &transcript {
+                if since.is_some_and(|since| transcript.written < since) {
+                    not_only_logged.insert(session.as_str());
+                    continue;
+                }
+                transcripts.known += 1;
+            }
+            let path = transcript.as_ref().map(|found| found.path.as_path());
+            let of_one = self.facts_of_one(&folder, session, known, path)?;
+            transcripts.read += usize::from(of_one.was_opened);
+            if let Some(facts) = of_one.facts {
+                not_only_logged.insert(session.as_str());
+                sessions.push(facts);
             }
         }
-        for (session, history) in &self.codex_histories {
-            if is_asked_for(session, history) {
-                every.push(self.read_codex(session, &history.path)?);
-            }
+        if transcripts.read > 0 {
+            tracing::info!(
+                name: "session_facts.brought_up_to_date",
+                read = transcripts.read,
+                known = transcripts.known,
+                "session_facts.brought_up_to_date"
+            );
         }
         let only_logged: Vec<&str> = self
             .log
             .lane_sessions()
             .map(|(session, _)| session)
-            .filter(|session| self.transcript_of(session).is_none() && !self.forgotten.has(session))
+            .filter(|session| !not_only_logged.contains(session) && !forgotten.has(session))
             .collect();
-        every.extend(self.only_logged(&only_logged)?);
+        sessions.extend(self.only_logged(&only_logged)?);
         let seen_last = |facts: &Facts| facts.last_event.or(facts.first_event);
-        every.retain(|facts| {
+        sessions.retain(|facts| {
             seen_last(facts).is_none_or(|last| since.is_none_or(|since| last >= since))
         });
-        every.sort_by_key(|facts| std::cmp::Reverse(seen_last(facts)));
-        Ok(every)
-    }
-
-    fn read(&self, session: &str, path: &Path) -> anyhow::Result<Facts> {
-        let cannot_read = || format!("cannot read the transcript {}", path.display());
-        let file = File::open(path).with_context(cannot_read)?;
-        let mut reading = Reading::new(&self.named);
-        let mut started_in = None;
-        let broken_lines = read(BufReader::new(file), |event| {
-            if started_in.is_none() {
-                started_in.clone_from(&event.folder);
-            }
-            reading.take(event);
+        sessions.sort_by_key(|facts| std::cmp::Reverse(seen_last(facts)));
+        let derived_another_way = sessions
+            .iter()
+            .filter(|facts| self.was_derived_another_way(facts))
+            .count();
+        Ok(Listed {
+            sessions,
+            transcripts,
+            derived_another_way,
         })
-        .with_context(cannot_read)?;
-        let facts = reading.facts(session, broken_lines);
-        self.with_the_log(facts, started_in.as_deref())
     }
 
-    fn read_codex(&self, session: &str, path: &Path) -> anyhow::Result<Facts> {
-        let cannot_read = || format!("cannot read the transcript {}", path.display());
-        let started_in = codex_meta_of(path)?.map(|meta| meta.cwd);
-        let file = File::open(path).with_context(cannot_read)?;
-        let facts = codex::facts_of(session, BufReader::new(file), &self.named)
-            .with_context(cannot_read)?;
-        self.with_the_log(facts, started_in.as_deref())
+    pub(crate) fn was_derived_another_way(&self, facts: &Facts) -> bool {
+        facts.derived_as != DerivedAs::now(&self.named)
     }
 
-    fn with_the_log(&self, mut facts: Facts, started_in: Option<&Path>) -> anyhow::Result<Facts> {
-        self.log.add_to(&mut facts);
-        self.met(&mut facts, started_in)?;
-        Ok(facts)
+    fn transcript_now(
+        &self,
+        session: &str,
+        known: Option<&KeptFacts>,
+    ) -> anyhow::Result<Option<Transcript>> {
+        let found = self.transcripts.get(session);
+        if let Some(found) = found.or_else(|| self.codex_histories.get(session)) {
+            return Ok(Some(found.clone()));
+        }
+        let Some(path) = known.map(|known| &known.transcript) else {
+            return Ok(None);
+        };
+        match std::fs::metadata(path) {
+            Err(error) if is_gone(&error) => Ok(None),
+            _ => Ok(Some(Transcript {
+                path: path.clone(),
+                written: written_at(path)?,
+            })),
+        }
+    }
+
+    fn facts_of_one(
+        &self,
+        folder: &Folder<KeptFacts>,
+        session: &str,
+        known: Option<KeptFacts>,
+        transcript: Option<&Path>,
+    ) -> anyhow::Result<OfOne> {
+        let now = match transcript {
+            Some(path) => bring_up_to_date(known.clone(), session, path, &self.named)?,
+            None => None,
+        };
+        let was_opened = now.as_ref().is_some_and(|now| now.was_opened);
+        let kept = match now {
+            Some(now) => {
+                if now.was_opened {
+                    folder.keep(&now.kept)?;
+                }
+                Some(now.kept)
+            }
+            None => known.map(KeptFacts::of_a_deleted_transcript),
+        };
+        let facts = kept
+            .map(|kept| {
+                let mut facts = kept.facts;
+                self.log.add_to(&mut facts);
+                self.met(&mut facts, kept.started_in.as_deref())?;
+                Ok::<_, anyhow::Error>(facts)
+            })
+            .transpose()?;
+        Ok(OfOne { facts, was_opened })
     }
 }
 

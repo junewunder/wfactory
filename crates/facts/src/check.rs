@@ -2,13 +2,15 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use lane::{CheckAnswer, CheckInTree, UnfinishedChecks};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wf::report::shell::{Ran, told_by_exit};
+
+use crate::harness::Fingerprint;
 
 const ENDED_BY_A_LIMIT: i32 = 124;
 const ENDED_BY_A_SIGNAL: i32 = 128;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checks {
     pub run: u64,
     pub passed: u64,
@@ -30,11 +32,16 @@ pub enum Outcome {
 pub struct InShell {
     pub command: Vec<String>,
     pub folder: Option<PathBuf>,
+    pub(crate) told: ToldByExit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ToldByExit {
     zero_means_it_passed: bool,
     other_means_it_failed: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Tally {
     ended: Checks,
     pub(crate) still_running: UnfinishedChecks<Option<CheckAnswer>>,
@@ -70,15 +77,27 @@ impl NamedChecks {
                 command: std::iter::once(told.ran.program)
                     .chain(told.ran.args)
                     .collect(),
-                zero_means_it_passed: told.zero_means_it_passed,
-                other_means_it_failed: told.other_means_it_failed,
+                told: ToldByExit {
+                    zero_means_it_passed: told.zero_means_it_passed,
+                    other_means_it_failed: told.other_means_it_failed,
+                },
             })
             .collect()
+    }
+
+    pub(crate) fn fingerprint(&self) -> Fingerprint {
+        Fingerprint::over(self.0.iter().map(|command| lane::shell_join(command)))
     }
 }
 
 impl InShell {
     pub fn outcome(&self, exit: Option<i32>) -> Outcome {
+        self.told.outcome(exit)
+    }
+}
+
+impl ToldByExit {
+    pub(crate) fn outcome(self, exit: Option<i32>) -> Outcome {
         match exit {
             Some(0) if self.zero_means_it_passed => Outcome::Passed,
             Some(code)

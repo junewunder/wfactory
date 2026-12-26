@@ -63,6 +63,22 @@ pub fn transcripts_arg() -> Arg {
         .help("Also read the .jsonl transcripts in this folder and every folder below it, such as those of a removed worktree under ~/.claude/projects, or Codex histories. Give it again for more folders")
 }
 
+fn derived_another_way(sessions: usize) -> Option<String> {
+    (sessions > 0).then(|| {
+        format!(
+            "\n{} with facts derived another way than the rest, by another version of wf or when the factory named other checks: the transcript was deleted since, so they cannot be derived again and may not compare",
+            counted(sessions)
+        )
+    })
+}
+
+fn counted(sessions: usize) -> String {
+    match sessions {
+        1 => String::from("1 session"),
+        sessions => format!("{sessions} sessions"),
+    }
+}
+
 fn size_in_words(bytes: u64) -> String {
     const KIB: u64 = 1 << 10;
     const MIB: u64 = 1 << 20;

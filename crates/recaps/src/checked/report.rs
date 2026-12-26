@@ -11,6 +11,8 @@ use super::order::{AfterTheLastEdit, Order};
 #[serde(rename_all = "snake_case")]
 pub enum WhyUnknown {
     OnlyInTheLog,
+    TranscriptDeleted,
+    InAFolderNotGiven,
     HistoryOfCodex,
     LinesNotRead,
     MayHaveEdited,
@@ -80,6 +82,12 @@ impl WhyUnknown {
         match self {
             WhyUnknown::OnlyInTheLog => {
                 "its transcript is gone, and the log does not say in which order it edited and checked"
+            }
+            WhyUnknown::TranscriptDeleted => {
+                "its transcript was deleted, and the facts kept of it do not say in which order it edited and checked"
+            }
+            WhyUnknown::InAFolderNotGiven => {
+                "its transcript is in a folder that an earlier command was given: give that folder again with --transcripts"
             }
             WhyUnknown::HistoryOfCodex => {
                 "it is a session of Codex, and only transcripts of Claude Code are read for the order of edits and checks"

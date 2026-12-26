@@ -13,7 +13,7 @@ use wf::hook::App;
 use wf::report::{BASH_TOOL, SessionKey, session_of};
 
 use crate::check::{NamedChecks, Outcome, Tally};
-use crate::facts::{Ended, Facts, Source, StartedBy};
+use crate::facts::{DerivedAs, Ended, Facts, Source, StartedBy};
 use crate::harness::Start;
 use crate::kept::store_has;
 use crate::past::Of;
@@ -733,5 +733,6 @@ fn facts_in_log(
         read_from: Source::Log,
         broken_lines: None,
         unknown_items: None,
+        derived_as: DerivedAs::now(named),
     }
 }

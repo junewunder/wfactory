@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const ON_A_TARGET: &str = "on `";
@@ -11,7 +12,8 @@ pub(crate) const MAY_NOT_BE_MEANT: &str = ". It may not be the one you meant: ";
 pub(crate) const GIVE_IT_AGAIN: &str =
     ". Give this directory again in each call of run_check that this answer asks for: ";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CheckAnswer {
     Passed,
     Failed,

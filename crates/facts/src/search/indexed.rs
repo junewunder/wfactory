@@ -12,10 +12,8 @@ use super::commits::{Commit, Repository, SaidNothing, may_commit, told_in};
 use super::near::{Near, Text};
 use crate::event::{Event, What};
 use crate::line::Sender;
-use crate::read::read;
+use crate::read::{end_of_the_last_line, read};
 use crate::sessions::OpenedTranscripts;
-
-const LOOKED_AT_ONCE_BYTES: u64 = 64 << 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Awaited {
@@ -334,21 +332,4 @@ impl Gathered {
             _ => {}
         }
     }
-}
-
-fn end_of_the_last_line(file: &mut File, from: u64, to: u64) -> std::io::Result<u64> {
-    let mut end = to;
-    while end > from {
-        let start = end.saturating_sub(LOOKED_AT_ONCE_BYTES).max(from);
-        file.seek(SeekFrom::Start(start))?;
-        let mut looked_at = Vec::new();
-        file.by_ref()
-            .take(end - start)
-            .read_to_end(&mut looked_at)?;
-        if let Some(newline) = looked_at.iter().rposition(|byte| *byte == b'\n') {
-            return Ok(start + newline as u64 + 1);
-        }
-        end = start;
-    }
-    Ok(from)
 }

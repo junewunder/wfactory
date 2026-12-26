@@ -21,6 +21,7 @@ use jiff::{SignedDuration, Timestamp};
 use logdb::Reader;
 
 use crate::harness::Part;
+use crate::kept_facts::SESSION_FACTS;
 use crate::search::SEARCH_INDEX;
 
 pub use self::copied::{COPIED_CALLS, COPIED_EVENTS};
@@ -96,6 +97,7 @@ const OWN: &[Place] = &[
     LANE_OUTPUT,
     PROMPTS,
     SEARCH_INDEX,
+    SESSION_FACTS,
 ];
 
 pub trait Keeping {

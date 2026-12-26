@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use facts::{Facts, Sessions, Source};
 use jiff::Timestamp;
+use wf::hook::App;
 
 use self::order::{Checkouts, Order};
 use self::report::{Report, Session, WhyUnknown};
@@ -29,7 +30,7 @@ fn session_of(facts: Facts, order: Result<Order, WhyUnknown>) -> Session {
 
 fn since(sessions: &Sessions, since: Timestamp) -> anyhow::Result<Report> {
     let checkouts = Checkouts::new(sessions.work_trees());
-    let every = sessions.since(Some(since))?;
+    let every = sessions.since(Some(since))?.sessions;
     let wanted: BTreeSet<&str> = every
         .iter()
         .filter(|facts| facts.read_from == Source::Transcript)
@@ -46,7 +47,11 @@ fn since(sessions: &Sessions, since: Timestamp) -> anyhow::Result<Report> {
             if facts.edits != Some(0) {
                 let why = match facts.read_from {
                     Source::Log => WhyUnknown::OnlyInTheLog,
-                    Source::Transcript => WhyUnknown::HistoryOfCodex,
+                    Source::DeletedTranscript => WhyUnknown::TranscriptDeleted,
+                    Source::Transcript if facts.app == App::Codex.to_string() => {
+                        WhyUnknown::HistoryOfCodex
+                    }
+                    Source::Transcript => WhyUnknown::InAFolderNotGiven,
                 };
                 found.push(session_of(facts, Err(why)));
             }

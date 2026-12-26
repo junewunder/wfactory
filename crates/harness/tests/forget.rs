@@ -72,6 +72,7 @@ impl Checkout {
             checkout.writes_a_recap(session);
         }
         checkout.finds(MARK);
+        checkout.listed();
         checkout
     }
 
@@ -381,6 +382,12 @@ fn a_forgotten_sessions_words_are_in_no_file_and_nothing_brings_them_back_from_i
         );
     }
 
+    let facts_of = |session: &str| {
+        let folder = checkout.state().join(facts::SESSION_FACTS.path);
+        folder.join(format!("{session}.json"))
+    };
+    assert!(facts_of(OWNERS).exists());
+
     let forgot = checkout.forget(&["--session", OWNERS, "--session", LANES]);
 
     assert_eq!(checkout.files_with(MARK), [""; 0]);
@@ -396,6 +403,7 @@ fn a_forgotten_sessions_words_are_in_no_file_and_nothing_brings_them_back_from_i
     assert!(!checkout.files_with(OTHERS_MARK).is_empty());
     assert_eq!(checkout.listed_ids(), [OTHER]);
     assert_eq!(checkout.listed()["left_out_on_request"], 2);
+    assert!(!facts_of(OWNERS).exists() && facts_of(OTHER).exists());
     let on_disk = files_under(&checkout.projects());
     assert_eq!(on_disk.len(), 2, "the agent app keeps its own: {on_disk:?}");
 
@@ -606,6 +614,7 @@ fn what_is_kept_is_listed_by_place_goes_by_itself_nowhere_and_an_unknown_session
             ("lane-output", 0, true),
             ("prompts", 0, true),
             ("search-index", 2, true),
+            ("session-facts", 2, false),
             ("follow-ups", 2, true),
             ("readings", 0, false),
             ("recaps", 2, true),

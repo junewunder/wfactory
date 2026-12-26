@@ -71,8 +71,12 @@ pub fn without_what_an_editor_added(message: &str) -> Option<&str> {
 }
 
 pub(crate) fn meta_of(history: &Path) -> std::io::Result<Option<Meta>> {
+    meta_in(File::open(history)?)
+}
+
+pub(crate) fn meta_in(history: impl std::io::Read) -> std::io::Result<Option<Meta>> {
     let mut first = Vec::new();
-    let mut lines = BufReader::new(File::open(history)?);
+    let mut lines = BufReader::new(history);
     Ok(match next_line(&mut lines, &mut first, LINE_LIMIT_BYTES)? {
         Read::Line => Meta::in_the_line(&first),
         Read::TooLong | Read::End => None,
