@@ -188,7 +188,10 @@ impl Factory {
         }
         self.refused_file().map_err(anyhow::Error::msg)?;
         match (self.held_back_file(), &cli.command) {
-            (None, _) | (_, FactoryCommand::Mcp(_)) => Ok(()),
+            (None, _)
+            | (_, FactoryCommand::Mcp(_) | FactoryCommand::At(_) | FactoryCommand::Hosts(_)) => {
+                Ok(())
+            }
             (Some(held_back), FactoryCommand::Status(_)) => {
                 crate::output::step(&held_back);
                 Ok(())
@@ -248,6 +251,7 @@ fn goes_on_without_the_file(command: &FactoryCommand) -> bool {
         | FactoryCommand::GitHook(_)
         | FactoryCommand::Guards(_)
         | FactoryCommand::Down(_)
+        | FactoryCommand::RunByPerson { .. }
         | FactoryCommand::CopyCalls { .. }
         | FactoryCommand::SubmitReview(_)
         | FactoryCommand::FetchBranch

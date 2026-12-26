@@ -106,7 +106,17 @@ impl Checkout {
         kept.map_or(0, Iterator::count)
     }
 
-    fn trust_in_a_terminal(&self, folder: &Path, typed: &str, set: &[(&str, &str)]) -> Trusted {
+    fn trust_in_a_terminal(&self, folder: &Path, typed: &str, set: &[(&str, &str)]) -> Shown {
+        self.in_a_terminal(folder, &["trust"], typed, set)
+    }
+
+    fn in_a_terminal(
+        &self,
+        folder: &Path,
+        args: &[&str],
+        typed: &str,
+        set: &[(&str, &str)],
+    ) -> Shown {
         let master =
             openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).unwrap();
         grantpt(&master).unwrap();
@@ -118,14 +128,14 @@ impl Checkout {
             options.open(name.to_str().unwrap()).unwrap()
         };
         let mut person = File::from(master);
-        let mut command = self.command_in(folder, &["trust"]);
+        let mut command = self.command_in(folder, args);
         command.stdin(screen()).stdout(screen()).stderr(screen());
         let mut child = command.envs(set.iter().copied()).spawn().unwrap();
         drop(command);
         writeln!(person, "{typed}").unwrap();
         let mut shown = Vec::new();
         let _fails_once_the_last_screen_closed = person.read_to_end(&mut shown);
-        Trusted {
+        Shown {
             code: child.wait().unwrap().code(),
             shown: String::from_utf8(shown).unwrap().replace("\r\n", "\n"),
         }
@@ -194,7 +204,7 @@ impl Checkout {
     }
 }
 
-struct Trusted {
+struct Shown {
     code: Option<i32>,
     shown: String,
 }
@@ -464,6 +474,58 @@ fn a_new_clone_runs_and_offers_nothing_of_the_file_until_a_person_accepts_it() {
     assert_eq!(choices(&tools, "start_job", "name"), json!(["sweep"]));
 }
 
+fn a_person_answers_what_was_asked_through(checkout: &Checkout, mcp: &mut Mcp) {
+    let asked = json!({"command": "echo signed in > answered", "reason": "It signs in"});
+    let shown = mcp.call("run_by_person", &asked);
+    let line = shown.lines().find(|line| line.starts_with("cd ")).unwrap();
+    let (_, request) = line.split_once(" run-by-person ").unwrap();
+    let answered = checkout.in_a_terminal(&checkout.root, &["run-by-person", request], "yes", &[]);
+    assert_eq!(answered.code, Some(0), "{}", answered.shown);
+    assert!(answered.shown.contains("It signs in"), "{}", answered.shown);
+    let answer = checkout.root.join("answered");
+    assert_eq!(std::fs::read_to_string(&answer).unwrap(), "signed in\n");
+    std::fs::remove_file(answer).unwrap();
+    let request: i64 = request.parse().unwrap();
+    let heard = mcp.call("run_by_person", &json!({"request": request}));
+    assert!(heard.contains("exit"), "{heard}");
+}
+
+#[test]
+fn a_person_answers_a_sessions_request_while_the_file_is_held_back_or_broken() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    let mut held_back = checkout.mcp_in(&checkout.root);
+    assert!(held_back.instructions.contains("held back"));
+    a_person_answers_what_was_asked_through(&checkout, &mut held_back);
+    drop(held_back);
+
+    checkout.accepts();
+    let mut open = checkout.mcp_in(&checkout.root);
+    assert!(!open.instructions.contains("held back"));
+    for edited in [LINT_AND_A_STRANGERS, TWO_MISTAKES] {
+        checkout.write(edited);
+        a_person_answers_what_was_asked_through(&checkout, &mut open);
+    }
+}
+
+#[test]
+fn commands_that_status_names_and_that_take_nothing_from_the_file_work_while_it_is_held_back() {
+    let checkout = Checkout::holding(LINT);
+    checkout.json(&["tracker", "add", "a lamp"]);
+    let status = checkout.wf(&["status"]);
+    assert!(said(&status).contains("held back"), "{status:?}");
+    assert_eq!(checkout.json(&["at", "list"]), json!([]));
+    checkout.json(&["hosts", "list"]);
+    for of_the_file in [
+        &["run-check", "lint"][..],
+        &["needed-checks"],
+        &["describe"],
+    ] {
+        let refused = checkout.wf(of_the_file);
+        assert!(!refused.status.success(), "{refused:?}");
+        assert!(said(&refused).contains("held back"), "{refused:?}");
+    }
+}
+
 #[test]
 fn only_a_yes_typed_in_a_terminal_that_no_agent_app_started_accepts() {
     let checkout = Checkout::cloned_from_one_holding(LINT);
@@ -556,6 +618,25 @@ fn another_url_for_the_remote_in_the_clones_settings_asks_again() {
     assert!(!checkout.offered().is_empty());
     git(&checkout.root, &["remote", "set-url", "origin", upstream]);
     assert!(checkout.offered().is_empty());
+}
+
+#[test]
+fn another_user_in_an_ssh_url_is_another_remote_and_the_person_sees_both() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    let points_at = |url: &str| git(&checkout.root, &["remote", "set-url", "origin", url]);
+    points_at("ssh://alice:synthetic-password@git.example/~/repo");
+    let shown = checkout.accepts();
+    assert!(!shown.contains("synthetic-password"), "{shown}");
+    assert!(!checkout.offered().is_empty());
+    points_at("ssh://bob@git.example/~/repo");
+    assert!(checkout.offered().is_empty());
+    let shown = checkout.accepts();
+    for url in [
+        "which was ssh://alice@git.example/~/repo",
+        "the branch main of ssh://bob@git.example/~/repo",
+    ] {
+        assert!(shown.contains(url), "{shown}");
+    }
 }
 
 #[test]

@@ -13,12 +13,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::factories_here::KeptHere;
-use crate::install::without_a_sign_in;
 
 mod shown;
 
 const DIR: &str = "trusted";
 const RECORD: &str = "json";
+const SIGNED_IN_TO_WITH_ALL_BEFORE_THE_HOST: &[&str] = &["http", "https", "ftp", "ftps"];
 const USUAL_REMOTE: &str = "origin";
 const GIT: Git<'static> = Git::limited_to(Duration::from_secs(60));
 
@@ -114,6 +114,35 @@ fn answer(top: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
     Ok((ran.code == Some(0) && !printed.is_empty()).then_some(printed))
 }
 
+fn as_recorded(url: &str) -> String {
+    let Some((before, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let scheme = before.rsplit("::").next().unwrap_or(before);
+    let is_a_scheme = |it: char| it.is_ascii_alphanumeric() || "+.-".contains(it);
+    if !scheme.chars().all(is_a_scheme) {
+        return url.to_owned();
+    }
+    let is_all_a_sign_in = SIGNED_IN_TO_WITH_ALL_BEFORE_THE_HOST
+        .iter()
+        .any(|web| scheme.eq_ignore_ascii_case(web));
+    let ends_the_host: &[char] = if is_all_a_sign_in {
+        &['/', '?', '#']
+    } else {
+        &['/']
+    };
+    let host_ends = rest.find(ends_the_host).unwrap_or(rest.len());
+    let Some(at) = rest[..host_ends].rfind('@') else {
+        return url.to_owned();
+    };
+    let (signed_in_as, host) = (&rest[..at], &rest[at + 1..]);
+    if is_all_a_sign_in {
+        return format!("{before}://{host}");
+    }
+    let user = signed_in_as.split(':').next().unwrap_or_default();
+    format!("{before}://{user}@{host}")
+}
+
 fn remote_in(top: &Path) -> anyhow::Result<Option<(String, Remote)>> {
     let listed = GIT.run(top, &["remote"])?;
     let names: Vec<&str> = listed.lines().collect();
@@ -129,7 +158,7 @@ fn remote_in(top: &Path) -> anyhow::Result<Option<(String, Remote)>> {
         &["symbolic-ref", "--quiet", &format!("{followed}HEAD")],
     )?;
     let branch = head.and_then(|head| Some(head.strip_prefix(&followed)?.to_owned()));
-    let url = without_a_sign_in(&url);
+    let url = as_recorded(&url);
     Ok(Some(((*name).to_owned(), Remote { url, branch })))
 }
 
@@ -322,5 +351,40 @@ impl FileTrust {
             "file_trust.moved"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::as_recorded;
+
+    #[test]
+    fn a_recorded_url_has_no_secret_and_still_tells_repositories_apart() {
+        for (url, recorded) in [
+            ("https://a:t0ken@git.example/x", "https://git.example/x"),
+            ("https://t0ken@git.example/x", "https://git.example/x"),
+            ("hg::HTTPS://t0ken@git.example", "hg::HTTPS://git.example"),
+            (
+                "ssh://alice:pw@git.example/~/x",
+                "ssh://alice@git.example/~/x",
+            ),
+            (
+                "git+ssh://bob@git.example/~/x",
+                "git+ssh://bob@git.example/~/x",
+            ),
+            ("cloud::region-1://team@x", "cloud::region-1://team@x"),
+        ] {
+            assert_eq!(as_recorded(url), recorded);
+        }
+        for whole in [
+            "https://other.example?@git.example/x",
+            "https://other.example#@git.example/x",
+            "https://git.example/x@2",
+            "alice@git.example:x",
+            "alice@git.example:a://b:c@d",
+            "/made-up/a@b",
+        ] {
+            assert_eq!(as_recorded(whole), whole);
+        }
     }
 }
