@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use crate::check::{Globs, RunCheck};
 use crate::git::Git;
 use crate::needed_checks::OwnerCheck;
+use crate::ready_first::Readiness;
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
 pub const PACKAGE_PLACE: &str = "{package}";
@@ -110,27 +111,36 @@ pub(crate) fn package_asked_for<'n>(check: &RunCheck, name: &'n str) -> Option<&
         .strip_prefix(BEFORE_ITS_PACKAGE)
 }
 
+fn in_places(word: &str, package: &str, directory: &str) -> String {
+    let mut parts = word.split(PACKAGE_PLACE);
+    let first = parts.next().unwrap_or_default();
+    parts.fold(first.replace(DIRECTORY_PLACE, directory), |word, part| {
+        word + package + &part.replace(DIRECTORY_PLACE, directory)
+    })
+}
+
 fn filled(check: &RunCheck, package: &str, directory: &str) -> RunCheck {
     let called = match has_a_place_for_the_name(check) {
         true => package,
         false => directory,
     };
-    let fill = |word: &String| {
-        let mut parts = word.split(PACKAGE_PLACE);
-        let first = parts.next().unwrap_or_default();
-        parts.fold(first.replace(DIRECTORY_PLACE, directory), |word, part| {
-            word + package + &part.replace(DIRECTORY_PLACE, directory)
-        })
-    };
     RunCheck {
         name: format!("{}{BEFORE_ITS_PACKAGE}{called}", check.name),
-        command: check.command.iter().map(fill).collect(),
+        command: check
+            .command
+            .iter()
+            .map(|word| in_places(word, package, directory))
+            .collect(),
         ..check.clone()
     }
 }
 
 pub(crate) fn on_package(check: &RunCheck, package: &Package) -> RunCheck {
     filled(check, &package.name, package.directory())
+}
+
+pub(crate) fn readiness_on(readiness: &Readiness, package: &Package) -> Readiness {
+    readiness.with_each_word(|word| in_places(word, &package.name, package.directory()))
 }
 
 pub(crate) fn started_as(check: &RunCheck, command: &[String]) -> Option<RunCheck> {
@@ -162,7 +172,7 @@ fn in_its_place(word: &str, place: &str, started: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CalledFor {
     pub(crate) offered: usize,
-    pub(crate) check: RunCheck,
+    pub(crate) check: OwnerCheck,
     pub(crate) package: Option<String>,
     pub(crate) covers: Option<Vec<String>>,
     pub(crate) by: Vec<String>,
@@ -209,7 +219,7 @@ pub(crate) fn calls_of(
         let Some(packages) = check.packages() else {
             calls.checks.push(CalledFor {
                 offered,
-                check: check.run.clone(),
+                check: check.clone(),
                 package: None,
                 covers,
                 by,
@@ -242,7 +252,7 @@ pub(crate) fn calls_of(
             .checks
             .extend(reached.into_iter().map(|reached| CalledFor {
                 offered,
-                check: on_package(&check.run, reached.package),
+                check: check.on_one_package(reached.package),
                 package: Some(reached.package.name.clone()),
                 covers: covers.clone(),
                 by: reached.by,

@@ -794,7 +794,29 @@ impl Factory {
             .map(|check| check.run.name.as_str())
     }
 
+    fn refused_remedies(&self) -> Result<(), String> {
+        for check in &self.owner_checks {
+            let name = &check.run.name;
+            let Some(lane::Remedy::Job(job)) = check.readiness().map(lane::Readiness::remedy)
+            else {
+                continue;
+            };
+            if !self.owner_jobs.iter().any(|run| run.name == *job) {
+                return Err(format!(
+                    "the owner's check {name:?} names the job {job:?} as what to do when it is not ready, and no such job is offered: add it with owner_job, or say what to do with Remedy::words"
+                ));
+            }
+            if self.job_targets.iter().any(|target| target.job == *job) {
+                return Err(format!(
+                    "the owner's check {name:?} names the job {job:?} as what to do when it is not ready, and that job starts only with a target: name a job without one, or say what to do with Remedy::words"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn refused_owner_checks(&self) -> Result<(), String> {
+        self.refused_remedies()?;
         if self.proves_new_tests
             && self
                 .owner_checks
@@ -1417,6 +1439,42 @@ mod tests {
             let why = refused(checks).err().unwrap_or_default();
             assert!(why.contains("\"gate\"") && why.contains(fix), "{why}");
         }
+    }
+
+    #[test]
+    fn a_remedy_that_names_no_job_a_session_can_start_by_its_name_is_refused() {
+        let run = |name: &str| lane::RunCheck {
+            name: name.to_owned(),
+            command: vec![name.to_owned()],
+            time_limit: jiff::SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed: None,
+            red_at_base: None,
+            must_run_tests: lane::MustRunTests::OnATarget,
+        };
+        let types = lane::OwnerCheck::from(run("types"))
+            .only_when_ready(lane::Readiness::told_by(
+                ["ready"],
+                lane::Remedy::job("install"),
+            ))
+            .unwrap();
+        let factory = Factory::new("f").owner_check(types);
+        let why = factory.refused_owner_checks().unwrap_err();
+        assert!(
+            why.contains("\"types\"") && why.contains("\"install\"") && why.contains("owner_job"),
+            "{why}"
+        );
+        let offered = factory.owner_job(lane::Run::from(&run("install")));
+        assert_eq!(offered.refused_owner_checks(), Ok(()));
+        let with_a_target = offered.job_target(crate::JobTarget {
+            job: String::from("install"),
+            description: String::from("a folder"),
+            args: |_, _| Ok(Vec::new()),
+        });
+        let why = with_a_target.refused_owner_checks().unwrap_err();
+        assert!(why.contains("only with a target"), "{why}");
     }
 
     #[test]

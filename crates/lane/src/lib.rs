@@ -113,6 +113,7 @@ mod posts_status;
 mod preview;
 mod pull_request;
 mod question_defaults;
+mod ready_first;
 mod recorded;
 mod red_at_base;
 mod references;
@@ -388,6 +389,9 @@ pub use crate::pull_request::{
     pull_request_probes, still_reports_earlier_head, unit_of_pr_arg,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
+pub use crate::ready_first::{
+    NotReady, READY_LIMIT, READY_LIMIT_AT_MOST, Readiness, Remedy, WhatToDo,
+};
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
 pub use crate::remote_branches::{

@@ -92,7 +92,8 @@ impl Factory {
             prepare: self.prepare,
             max_attempts: settings.max_attempts,
         };
-        let scope = OwnerScope::new(checkout.clone(), Vec::new(), None)
+        let scope = OwnerScope::new(checkout.clone(), self.owner_jobs.clone(), None)
+            .where_no_job_is_started()
             .with_checks(self.owner_checks.clone());
         let run = run_to_its_end(&scope, &mut runner, args, out)?;
         let signal = clock.heard().filter(|_| {
@@ -245,7 +246,9 @@ impl Answered {
                     "the check {check} gave no verdict and did not run: no room within {PATIENCE:#}: {no_room}"
                 ),
             ),
-            OwnerCheckRun::Running { .. } => (NO_VERDICT_EXIT, run.in_words()),
+            OwnerCheckRun::Running { .. } | OwnerCheckRun::NotReady { .. } => {
+                (NO_VERDICT_EXIT, run.in_words())
+            }
         };
         Answered {
             check: check.to_owned(),

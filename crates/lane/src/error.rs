@@ -355,6 +355,10 @@ pub enum Error {
         crate::DIRECTORY_PLACE
     )]
     NoPlaceForAPackage { check: String },
+    #[error(
+        "the check {check} is to run only when it is ready, and what tells so is refused: {why}"
+    )]
+    BadReadiness { check: String, why: String },
     #[error("the check {name} takes no target: call run_check with its name alone")]
     CheckTakesNoTarget { name: String },
     #[error("the check {name} was not started on that target: {why}")]

@@ -118,7 +118,10 @@ pub use crate::promised::{
 };
 pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
-pub use crate::run::{Ran, RunError, call_began, run, run_given_only, version_of, version_on_path};
+pub use crate::run::{
+    Ran, RanInAGroup, RunError, call_began, run, run_given_only, run_in_a_group, version_of,
+    version_on_path,
+};
 pub use crate::runner::{
     A_JOB_RUNNER, JobRunner, RunnerKind, SERVICE_MANAGER, runner_in_a_word, runner_of_kind,
     stand_in_for_the_job_runner, what_stands_in_for_the_job_runner,

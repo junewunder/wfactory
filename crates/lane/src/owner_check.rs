@@ -16,11 +16,12 @@ use crate::already_passed::{EarlierPass, OnFiles, VerdictsOnFiles};
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap};
 use crate::check_answer::check_and_target;
 use crate::command::Run;
-use crate::each_package::{on_package, package_asked_for, packages_in};
+use crate::each_package::{package_asked_for, packages_in};
 use crate::files_here::{a_commit_can_hold, files_as_they_stand, git_tree_of};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::needed_checks::{FilesOfRun, OnTheseFiles, OwnerCheck};
 use crate::owner::{EarlierRuns, OwnerScope};
+use crate::ready_first::{NotReady, Readiness};
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tests_ran::MustRunTests;
 use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered};
@@ -216,6 +217,11 @@ pub enum OwnerCheckRun {
         target: Option<String>,
         no_room: Box<NoRoom>,
     },
+    NotReady {
+        check: String,
+        target: Option<String>,
+        not_ready: NotReady,
+    },
 }
 
 fn the_same(target: Option<&str>) -> &'static str {
@@ -276,6 +282,15 @@ impl OwnerCheckRun {
                 check_and_target(check, target.as_deref()),
                 the_same(target.as_deref())
             ),
+            OwnerCheckRun::NotReady {
+                check,
+                target,
+                not_ready,
+            } => format!(
+                "the check {} gave no verdict and did not run: {}",
+                check_and_target(check, target.as_deref()),
+                not_ready.in_words()
+            ),
         }
     }
 
@@ -285,6 +300,7 @@ impl OwnerCheckRun {
             OwnerCheckRun::Ended(finished) => finished.judged.name(),
             OwnerCheckRun::Running { .. } => "running",
             OwnerCheckRun::WaitingForRoom { .. } => "waiting_for_room",
+            OwnerCheckRun::NotReady { .. } => "no_verdict",
         }
     }
 
@@ -293,7 +309,7 @@ impl OwnerCheckRun {
             OwnerCheckRun::AlreadyPassed { earlier, .. } => Some(earlier.job),
             OwnerCheckRun::Ended(finished) => Some(finished.job),
             OwnerCheckRun::Running { job, .. } => Some(*job),
-            OwnerCheckRun::WaitingForRoom { .. } => None,
+            OwnerCheckRun::WaitingForRoom { .. } | OwnerCheckRun::NotReady { .. } => None,
         }
     }
 }
@@ -311,6 +327,7 @@ impl RunsSoFar {
 
 struct Asked<'a> {
     to_run: ToRun,
+    readiness: Option<&'a Readiness>,
     offered: usize,
     budget: Budget,
     started: &'a dyn Fn(&Job),
@@ -341,11 +358,11 @@ impl OwnerScope {
             };
             let files = files_as_they_stand(&self.checkout, &self.server)?;
             for package in packages_in(packages.workspace, &self.checkout, git_tree_of(&files))? {
-                let run = on_package(&check.run, &package);
-                if run.name == name {
-                    return Ok((index, check.on_one_package(run)));
+                let on_it = check.on_one_package(&package);
+                if on_it.run.name == name {
+                    return Ok((index, on_it));
                 }
-                found.push(run.name);
+                found.push(on_it.run.name);
             }
         }
         if !found.is_empty() {
@@ -427,6 +444,7 @@ impl OwnerScope {
         let _entered = span.enter();
         let asked = Asked {
             to_run: ToRun::of(check, target, &self.checkout)?,
+            readiness: check.readiness(),
             offered: self.offer_of_check(index),
             budget: Budget::start(runner.clock, ask.wait),
             started,
@@ -508,6 +526,15 @@ impl OwnerScope {
                     earlier: pass.run,
                 });
             }
+        }
+        if let Some(readiness) = asked.readiness
+            && let Some(not_ready) = self.not_ready(runner, &check.name, readiness)
+        {
+            return Ok(OwnerCheckRun::NotReady {
+                check: check.name.clone(),
+                target: asked.to_run.target(),
+                not_ready,
+            });
         }
         let nth = so_far.earlier.last_run + 1;
         match self.begin(

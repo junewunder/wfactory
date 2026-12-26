@@ -96,6 +96,7 @@ impl OwnerScope {
     fn at(&self, tree: PathBuf, maybe_meant: Vec<PathBuf>) -> (OwnerScope, TreeAsked) {
         let scope = OwnerScope {
             checkout: tree.clone(),
+            starts_jobs_here: self.starts_jobs_here && tree == self.checkout,
             ..self.clone()
         };
         let in_place_of = (tree != self.checkout).then(|| self.checkout.clone());

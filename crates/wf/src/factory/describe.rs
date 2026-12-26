@@ -6,8 +6,8 @@ use super::{Chosen, ChosenBy, Factory};
 use crate::describe::{
     Amount, BuiltFrom, CheckShown, Description, FunctionShown, Functions, Group, JobShown,
     KindShown, Kinds, Landing, LaneShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE,
-    Printable, ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown, Tools,
-    Unprinted, WorkerShown, names_a_secret, wf_tools,
+    Printable, ReadinessShown, ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown,
+    Tools, Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
 use crate::guard::Answer;
 use crate::guard::packs::{InForce, Way};
@@ -112,6 +112,7 @@ impl Factory {
             run_by: unprinted.prose(run_by),
             covers: None,
             for_each_package: false,
+            only_when_ready: None,
             target: None,
             new_tests_target: None,
         };
@@ -120,6 +121,18 @@ impl Factory {
                 .covered_patterns()
                 .map(|paths| paths.iter().map(|path| unprinted.setting(path)).collect()),
             for_each_package: check.runs_for_each_package(),
+            only_when_ready: check.readiness().map(|readiness| ReadinessShown {
+                command: unprinted.command(readiness.command()),
+                time_limit: Time::from(readiness.limit()),
+                job: match readiness.remedy() {
+                    lane::Remedy::Job(job) => Some(unprinted.prose(job)),
+                    lane::Remedy::Words(_) => None,
+                },
+                what_to_do: match readiness.remedy() {
+                    lane::Remedy::Job(_) => None,
+                    lane::Remedy::Words(words) => Some(unprinted.prose(words)),
+                },
+            }),
             target: check
                 .target()
                 .map(|target| unprinted.first_sentence(&target.description)),
@@ -144,6 +157,7 @@ impl Factory {
                     .collect(),
             ),
             for_each_package: false,
+            only_when_ready: None,
             target: None,
             new_tests_target: None,
         });

@@ -93,6 +93,7 @@ enum QuestionRef, open
 enum QueueCap, open
 enum Rebase, open
 enum Refusal, open
+enum Remedy, open
 enum Reply, open
 enum Reviewed, open
 enum Said, open
@@ -565,6 +566,8 @@ field RefusedTry::attempt: u32
 field RefusedTry::commit: String
 field RefusedTry::put_back: bool
 field RefusedTry::why: String
+field Remedy::Job::0: String
+field Remedy::Words::0: String
 field Replies::read_up_to: Option<String>
 field Replies::texts: Vec<String>
 field Reply::Answered::note: String
@@ -1143,6 +1146,8 @@ field lane::error::Error::BadPattern::pattern: String
 field lane::error::Error::BadPattern::why: String
 field lane::error::Error::BadReadPattern::pattern: String
 field lane::error::Error::BadReadPattern::why: String
+field lane::error::Error::BadReadiness::check: String
+field lane::error::Error::BadReadiness::why: String
 field lane::error::Error::BadResolverPattern::pattern: String
 field lane::error::Error::BadResolverPattern::resolver: String
 field lane::error::Error::BadResolverPattern::why: String
@@ -2758,6 +2763,8 @@ fn OwnerCheck::for_each_package(self, EachPackage) -> Result<OwnerCheck, lane::e
 fn OwnerCheck::is_asked_for_by(&self, &str) -> bool, in impl OwnerCheck
 fn OwnerCheck::name_to_ask_for(&self) -> String, in impl OwnerCheck
 fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::only_when_ready(self, Readiness) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::readiness(&self) -> Option<&Readiness>, in impl OwnerCheck
 fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
@@ -2780,6 +2787,11 @@ fn QuietHours::are_on(&self, jiff::Timestamp, &jiff::tz::TimeZone) -> bool, in i
 fn QuietHours::new(Hours) -> QuietHours, in impl QuietHours
 fn Ran::output_tail(&self) -> Result<String, lane::error::Error>, in impl Ran
 fn Ran::succeeded(&self) -> bool, in impl Ran
+fn Readiness::command(&self) -> &[String], in impl Readiness
+fn Readiness::limit(&self) -> jiff::SignedDuration, in impl Readiness
+fn Readiness::remedy(&self) -> &Remedy, in impl Readiness
+fn Readiness::told_by(impl IntoIterator<Item = impl Into<String>>, Remedy) -> Readiness, in impl Readiness
+fn Readiness::within(self, jiff::SignedDuration) -> Readiness, in impl Readiness
 fn RedAtBase::describe(&self) -> String, in impl RedAtBase
 fn Refusal::describe(&self) -> String, in impl Refusal
 fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
@@ -2791,6 +2803,8 @@ fn Rehearsed::lane_kinds(&self) -> Vec<String>, in impl Rehearsed
 fn Rehearsed::next_looks(&self, &Stage<'_>) -> anyhow::Result<Vec<tracker::probes::NextLook>>, in impl Rehearsed
 fn Rehearsed::program_kinds(&self) -> Vec<String>, in impl Rehearsed
 fn Rehearsed::works_once(&self, &str, &Stage<'_>) -> anyhow::Result<Vec<String>>, in impl Rehearsed
+fn Remedy::job(&str) -> Remedy, in impl Remedy
+fn Remedy::words(&str) -> Remedy, in impl Remedy
 fn Resolver::name(&self) -> &str, in impl Resolver
 fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>, in impl Resolver
 fn Resolver::numbers(impl Into<String>, impl AsRef<str>) -> Resolver, in impl Resolver
@@ -3538,10 +3552,12 @@ impl Clone for QueueCap
 impl Clone for QueueHeld
 impl Clone for QuietHours
 impl Clone for Ran
+impl Clone for Readiness
 impl Clone for Rebase
 impl Clone for RedAtBase
 impl Clone for Refusal
 impl Clone for RefusedTry
+impl Clone for Remedy
 impl Clone for Replies
 impl Clone for Reply
 impl Clone for Resolver
@@ -4155,10 +4171,12 @@ impl Eq for QueueCap
 impl Eq for QueueHeld
 impl Eq for QuietHours
 impl Eq for Ran
+impl Eq for Readiness
 impl Eq for Rebase
 impl Eq for RedAtBase
 impl Eq for Refusal
 impl Eq for RefusedTry
+impl Eq for Remedy
 impl Eq for Replies
 impl Eq for Reply
 impl Eq for Resolver
@@ -4648,10 +4666,12 @@ impl PartialEq for QueueCap
 impl PartialEq for QueueHeld
 impl PartialEq for QuietHours
 impl PartialEq for Ran
+impl PartialEq for Readiness
 impl PartialEq for Rebase
 impl PartialEq for RedAtBase
 impl PartialEq for Refusal
 impl PartialEq for RefusedTry
+impl PartialEq for Remedy
 impl PartialEq for Replies
 impl PartialEq for Reply
 impl PartialEq for Resolver
@@ -5452,10 +5472,12 @@ impl std::fmt::Debug for QueueCap
 impl std::fmt::Debug for QueueHeld
 impl std::fmt::Debug for QuietHours
 impl std::fmt::Debug for Ran
+impl std::fmt::Debug for Readiness
 impl std::fmt::Debug for Rebase
 impl std::fmt::Debug for RedAtBase
 impl std::fmt::Debug for Refusal
 impl std::fmt::Debug for RefusedTry
+impl std::fmt::Debug for Remedy
 impl std::fmt::Debug for Replies
 impl std::fmt::Debug for Reply
 impl std::fmt::Debug for Resolver
@@ -6089,6 +6111,7 @@ struct QuestionOption, open
 struct QueueHeld, open
 struct QuietHours, open
 struct Ran, open
+struct Readiness
 struct RedAtBase, open
 struct RefusedTry, open
 struct Rehearsed
@@ -6577,6 +6600,8 @@ variant Refusal::Conflict {}, open
 variant Refusal::Failed(), open
 variant Refusal::KeptMoving {}, open
 variant Refusal::NoVerdict {}, open
+variant Remedy::Job(), open
+variant Remedy::Words(), open
 variant Reply::Answered {}, open
 variant Reply::Defaulted {}, open
 variant Reply::Withdrawn {}, open
@@ -6814,6 +6839,7 @@ variant lane::error::Error::BadFailuresPattern {}
 variant lane::error::Error::BadKeepsPattern {}
 variant lane::error::Error::BadPattern {}
 variant lane::error::Error::BadReadPattern {}
+variant lane::error::Error::BadReadiness {}
 variant lane::error::Error::BadResolverPattern {}
 variant lane::error::Error::BadScopeName {}
 variant lane::error::Error::BadSeenPath {}

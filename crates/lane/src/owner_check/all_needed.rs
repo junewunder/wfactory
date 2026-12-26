@@ -14,7 +14,7 @@ use crate::check_answer::NOT_COUNTED_STARTED_ON;
 use crate::check_by_eye::NeededByEye;
 use crate::each_package::PackagesUnread;
 use crate::finished_check::FinishedCheck;
-use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles, OwnerCheck};
+use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles};
 use crate::owner::OwnerScope;
 use crate::tools::{Budget, CheckRunner, RunAsk, SESSION_ACTOR, Unanswered};
 use crate::{Error, Repo};
@@ -69,6 +69,7 @@ pub enum NeededWait {
 pub struct AllNeededRun {
     pub needed: NeededChecks,
     pub ended: Vec<FinishedCheck>,
+    pub not_ready: Vec<OwnerCheckRun>,
     pub not_counted: Vec<RunNotCounted>,
     pub waits: Option<NeededWait>,
     pub left: Vec<String>,
@@ -106,7 +107,9 @@ impl AllNeededRun {
             .checks
             .iter()
             .any(|needed| matches!(needed.on_these_files, OnTheseFiles::Failed(_)));
-        let not_passed = failed || self.ended.iter().any(|run| run.judged != Judged::Pass);
+        let not_passed = failed
+            || !self.not_ready.is_empty()
+            || self.ended.iter().any(|run| run.judged != Judged::Pass);
         match (not_passed, self.left.is_empty()) {
             (false, true) => String::from("All of them passed on the files as they stand."),
             (true, true) => String::from("Each has run, and not all of them passed."),
@@ -124,6 +127,7 @@ impl AllNeededRun {
             .ended
             .iter()
             .map(FinishedCheck::verdict_in_words)
+            .chain(self.not_ready.iter().map(OwnerCheckRun::in_words))
             .collect();
         for needed in &self.needed.checks {
             let check = &needed.check;
@@ -226,6 +230,7 @@ impl OwnerScope {
         let budget = Budget::start(runner.clock, ask.wait);
         let mut took = Took::new();
         let mut ended: Vec<FinishedCheck> = Vec::new();
+        let mut not_ready: Vec<OwnerCheckRun> = Vec::new();
         let mut not_counted = Vec::new();
         let mut tried = BTreeSet::new();
         loop {
@@ -234,7 +239,7 @@ impl OwnerScope {
                 self.needed_on_files(runner.store, runner.os, now, repo, checks)?;
             for needed in &needed.checks {
                 if !took.contains_key(&needed.check) {
-                    let time = usual_time_of_a_pass(runner.store, &needed.run)?;
+                    let time = usual_time_of_a_pass(runner.store, &needed.asks_for.run)?;
                     took.insert(needed.check.clone(), time);
                 }
             }
@@ -253,13 +258,15 @@ impl OwnerScope {
                     return Ok(AllNeededRun {
                         needed,
                         ended,
+                        not_ready,
                         not_counted,
                         waits: Some(NeededWait::ToStop(run)),
                         left,
                     });
                 }
             };
-            let one_did_not_pass = ended.iter().any(|run| run.judged != Judged::Pass)
+            let one_did_not_pass = !not_ready.is_empty()
+                || ended.iter().any(|run| run.judged != Judged::Pass)
                 || needed
                     .checks
                     .iter()
@@ -274,6 +281,7 @@ impl OwnerScope {
                 return Ok(AllNeededRun {
                     needed,
                     ended,
+                    not_ready,
                     not_counted,
                     waits: None,
                     left,
@@ -285,26 +293,27 @@ impl OwnerScope {
                 restart: false,
             };
             let ran = match needed.checks.iter().find(|needed| needed.check == next) {
-                Some(needed) => {
-                    let check = OwnerCheck::from(needed.run.clone());
-                    self.run_offered(
-                        runner,
-                        (needed.offered, &check),
-                        (&one, None),
-                        (&mut *checks, &mut *unanswered),
-                        &|_| {},
-                    )?
-                }
+                Some(needed) => self.run_offered(
+                    runner,
+                    (needed.offered, &needed.asks_for),
+                    (&one, None),
+                    (&mut *checks, &mut *unanswered),
+                    &|_| {},
+                )?,
                 None => self.run_check(runner, &one, checks, unanswered)?,
             };
             match ran {
                 OwnerCheckRun::Ended(finished) => ended.push(finished),
                 OwnerCheckRun::AlreadyPassed { .. } => {}
+                waits_for_the_remedy @ OwnerCheckRun::NotReady { .. } => {
+                    not_ready.push(waits_for_the_remedy);
+                }
                 waits @ (OwnerCheckRun::Running { .. } | OwnerCheckRun::WaitingForRoom { .. }) => {
                     left.retain(|check| *check != next);
                     return Ok(AllNeededRun {
                         needed,
                         ended,
+                        not_ready,
                         not_counted,
                         waits: Some(NeededWait::For(waits)),
                         left,

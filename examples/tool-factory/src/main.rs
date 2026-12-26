@@ -6,9 +6,9 @@ mod wrapped_tool;
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, Checkout, Cx, Factory, JobTarget, KeepsCurrent, MustRunTests, Outcome, Run,
-    RunCheck, Said, Script, SessionTool, SignedDuration, Stop, ToolFn, ToolScope, Unit, Value,
-    Verdict, json,
+    Ask, Check, Checkout, Cx, Factory, JobTarget, KeepsCurrent, MustRunTests, Outcome, OwnerCheck,
+    Readiness, Remedy, Run, RunCheck, Said, Script, SessionTool, SignedDuration, Stop, ToolFn,
+    ToolScope, Unit, Value, Verdict, json,
 };
 
 pub const SERVES_TOOLS_ONLY: &str =
@@ -34,6 +34,9 @@ pub const RUN_TESTS: &str = "run_tests";
 pub const STARTS_NOTHING: &str = "starts_nothing";
 pub const FAILS_SOME: &str = "fails_some";
 pub const PREPARED: &str = "prepared.txt";
+pub const NEEDS_INSTALLING_ENV: &str = "TOOL_FACTORY_NEEDS_INSTALLING";
+pub const TYPES: &str = "types";
+pub const INSTALL: &str = "install";
 pub const NOTES_ROUNDS: usize = 3;
 
 fn main() -> ExitCode {
@@ -132,6 +135,10 @@ fn main() -> ExitCode {
         Some(_) => factory.tells_a_session_what_it_still_holds(),
         None => factory,
     };
+    let factory = match std::env::var_os(NEEDS_INSTALLING_ENV) {
+        Some(_) => needs_installing(factory),
+        None => factory,
+    };
     let factory = match std::env::var_os(PULLS_ENV) {
         Some(_) => pulls::register(factory),
         None => factory,
@@ -168,6 +175,28 @@ fn proves_new_tests(factory: Factory) -> Factory {
             std::fs::write(made.tree.join(PREPARED), "prepared").map_err(|error| error.to_string())
         })
         .proves_new_tests()
+}
+
+fn needs_installing(factory: Factory) -> Factory {
+    let types = OwnerCheck::from(shell_check(
+        TYPES,
+        "echo types are checked; grep -q two notes.txt",
+    ));
+    let readiness = Readiness::told_by(
+        [
+            "sh",
+            "-c",
+            "cmp -s packages.lock installed/packages.lock || { echo packages.lock is not what is installed; exit 1; }",
+        ],
+        Remedy::job(INSTALL),
+    );
+    factory
+        .owner_check(types.clone().only_when_ready(readiness).unwrap_or(types))
+        .owner_job(shell_run(
+            INSTALL,
+            "mkdir -p installed && cp packages.lock installed/",
+            SignedDuration::from_mins(1),
+        ))
 }
 
 fn file_in(root: &std::path::Path, target: &str) -> Result<Vec<String>, String> {
