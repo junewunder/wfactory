@@ -371,7 +371,6 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "stack_lander.did_not_say_what_is_checked",
     "stack_lander.dropped_tip_not_fetched",
     "stack_lander.failures_not_forgotten",
-    "stack_lander.finished_meanwhile_not_read",
     "stack_lander.first_look_not_recorded",
     "stack_lander.gated",
     "stack_lander.gates_it_not_written_again",

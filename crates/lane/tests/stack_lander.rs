@@ -4037,74 +4037,38 @@ fn a_failure_the_sort_saw_before_the_branch_or_the_toolchain_changed_is_not_coun
     }
 }
 
-fn round_in_which_one_finishes_during_the_sort(
-    stacks: &Stacks,
-    lander: &mut StackLander,
-    file: &str,
-) -> StackRound {
-    let finished = Cell::new(false);
-    lander
-        .round(&mut |asked: &ToGate<'_>| {
-            if asked.pull_requests.len() == 1 && !finished.replace(true) {
-                stacks.finishes(file);
-            }
-            Ok::<_, lane::Error>(stacks.gate(asked))
-        })
-        .unwrap()
-}
-
 #[test]
-fn one_that_finished_during_a_sort_lands_with_those_that_passed_it() {
+fn those_that_passed_a_sort_land_before_one_handed_in_during_it_which_the_next_round_takes() {
     for by_tests in [true, false] {
         let stacks = Stacks::that_name_the_failed_test();
         let bad = if by_tests { BAD } else { DOES_NOT_COMPILE };
-        stacks.finishes_as_number(1, bad, 3);
+        stacks.finishes_as_number(1, bad, 4);
         let mut lander = stacks.lander_that_sorts_by_tests();
-        let round = round_in_which_one_finishes_during_the_sort(&stacks, &mut lander, "late.txt");
-        assert_eq!(round.sent_back, [1], "{round:?}");
-        assert_eq!(landings(&round), [[2, 3, 4]], "{round:?}");
-        assert_eq!(stacks.gates(), 1 + usize::from(by_tests));
-        let checked = stacks.checked_quickly.borrow();
-        let together = checked.iter().filter(|on| **on == [2, 3, 4]);
-        assert_eq!(together.count(), 1, "{checked:?}");
-        assert!(lander.still_to_land().unwrap().is_empty());
-    }
-}
-
-#[test]
-fn those_that_passed_a_sort_land_without_one_that_fails_the_quick_check_beside_them() {
-    let stacks = Stacks::that_name_the_failed_test();
-    stacks.finishes_parts(3, Some(1));
-    let mut lander = stacks.lander_that_sorts_by_tests();
-    let round = round_in_which_one_finishes_during_the_sort(&stacks, &mut lander, DOES_NOT_COMPILE);
-    assert_eq!(round.sent_back, [1], "{round:?}");
-    assert_eq!(landings(&round), [[2, 3]], "{round:?}");
-    assert_eq!(stacks.gates(), 2, "one failed and one passed");
-    assert!(lander.still_to_land().unwrap().contains_key(&4));
-    let round = stacks.round_of(&mut lander);
-    assert_eq!(round.sent_back, [4], "{round:?}");
-}
-
-#[test]
-fn one_that_finished_during_a_sort_waits_when_the_stack_is_full_or_nothing_checks_it_quickly() {
-    for (most, quick_first, lands) in [(4, true, &[2, 3, 4, 5][..]), (16, false, &[2, 3, 4])] {
-        let stacks = Stacks::that_name_the_failed_test();
-        stacks.finishes_parts(4, Some(1));
-        let mut lander = stacks
-            .lander()
-            .quick_check_first(quick_first)
-            .sorts_by_named_tests(true)
-            .most(most);
-        let finishes_two = Cell::new(false);
+        let late = Cell::new(None);
+        let mut checked = Vec::new();
         let round = lander
             .round(&mut |asked: &ToGate<'_>| {
-                if asked.pull_requests.len() == 1 && !finishes_two.replace(true) {
-                    stacks.finishes("late.txt");
-                    stacks.finishes("later.txt");
+                if asked.pull_requests.len() == 1 && late.get().is_none() {
+                    late.set(Some(stacks.finishes("late.txt")));
                 }
+                checked.push((asked.check, asked.pull_requests.to_vec()));
                 Ok::<_, lane::Error>(stacks.gate(asked))
             })
             .unwrap();
-        assert_eq!(landings(&round), [lands], "{round:?}");
+        assert_eq!(late.get(), Some(5), "{checked:?}");
+        assert_eq!(round.sent_back, [1], "{round:?}");
+        assert_eq!(landings(&round), [[2, 3, 4]], "{round:?}");
+        assert_eq!(
+            checked.last(),
+            Some(&(StackGate::Full, vec![2, 3, 4])),
+            "{checked:?}"
+        );
+        assert!(
+            checked.iter().all(|(_, on)| !on.contains(&5)),
+            "{checked:?}"
+        );
+        assert!(round.look_again_now());
+        let round = stacks.round_of(&mut lander);
+        assert_eq!(landings(&round), [[5]], "{round:?}");
     }
 }
