@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, JobId, Jobs, NoRoom};
@@ -488,6 +488,34 @@ impl SessionScope {
             store.sql()?,
             &SessionJobTag::of_attempt(self.unit.id, self.attempt),
         )
+    }
+
+    pub fn latest_started_as(
+        &self,
+        store: &Store,
+        name: &str,
+    ) -> Result<BTreeMap<String, JobId>, Error> {
+        let sql = store.sql()?;
+        let mut on_any_target = BTreeMap::new();
+        for id in started_by_session(sql, self.unit.id, self.attempt, self.effect)? {
+            let job = jobs::load_job(sql, id)?;
+            let offered = job
+                .tag
+                .as_deref()
+                .and_then(SessionJobTag::parse)
+                .and_then(|tag| self.ask.may_start.get(tag.offered));
+            let Some(offered) = offered else {
+                continue;
+            };
+            let run = offered.as_started(&job.spec.command).name;
+            if run == name || offered.name == name {
+                on_any_target.insert(run, id);
+            }
+        }
+        Ok(match on_any_target.remove_entry(name) {
+            Some(exactly) => BTreeMap::from([exactly]),
+            None => on_any_target,
+        })
     }
 
     pub fn jobs_of_every_prompt(&self, store: &Store) -> Result<String, Error> {

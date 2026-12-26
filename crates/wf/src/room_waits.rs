@@ -181,24 +181,19 @@ impl RoomWaits {
 
     pub fn called(&self, name: &str, step: Option<i64>) -> Vec<Asked> {
         let heard = self.lock();
-        let of_step = |step: Option<i64>| -> Vec<Asked> {
-            let here = heard
-                .asked
-                .iter()
-                .filter(|asked| asked.named.of_step == step);
-            let exactly: Vec<Asked> = here
-                .clone()
-                .filter(|asked| asked.named.run == name)
-                .cloned()
-                .collect();
-            match exactly.is_empty() {
-                true => here.filter(|asked| asked.job == name).cloned().collect(),
-                false => exactly,
-            }
-        };
-        step.map(|step| of_step(Some(step)))
-            .filter(|found| !found.is_empty())
-            .unwrap_or_else(|| of_step(None))
+        let here = heard
+            .asked
+            .iter()
+            .filter(|asked| asked.named.of_step == step);
+        let exactly: Vec<Asked> = here
+            .clone()
+            .filter(|asked| asked.named.run == name)
+            .cloned()
+            .collect();
+        match exactly.is_empty() {
+            true => here.filter(|asked| asked.job == name).cloned().collect(),
+            false => exactly,
+        }
     }
 
     pub fn waiting(&self) -> Vec<String> {

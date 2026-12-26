@@ -363,7 +363,18 @@ impl Server<'_> {
         held: Option<&SessionScope>,
         wait: SignedDuration,
     ) -> Result<(jobs::JobId, SignedDuration), Answer> {
-        let called = waits.called(name, held.map(|held| held.effect));
+        let mut called = Vec::new();
+        if let Some(held) = held {
+            called = waits.called(name, Some(held.effect));
+            if called.is_empty()
+                && let Some(job) = self.started_in_the_held_step_as(held, name)?
+            {
+                return Ok((job, wait));
+            }
+        }
+        if called.is_empty() {
+            called = waits.called(name, None);
+        }
         let asked = match called.as_slice() {
             [] => {
                 return self
@@ -377,14 +388,8 @@ impl Server<'_> {
             }
             [asked] => asked,
             several => {
-                let names: Vec<String> = several
-                    .iter()
-                    .map(|asked| format!("{:?}", asked.named.run))
-                    .collect();
-                return Err(Answer::refused(format!(
-                    "this session asked for {name} on several targets. Call job with one of these names: {}",
-                    names.join(", ")
-                )));
+                let runs = several.iter().map(|asked| asked.named.run.as_str());
+                return Err(asked_for_on_several_targets(name, runs));
             }
         };
         let began = self.clock.awake();
@@ -405,6 +410,21 @@ impl Server<'_> {
             }
             .in_words(),
         }))
+    }
+
+    fn started_in_the_held_step_as(
+        &self,
+        held: &SessionScope,
+        name: &str,
+    ) -> Result<Option<jobs::JobId>, Answer> {
+        let started = held
+            .latest_started_as(&self.store, name)
+            .map_err(|error| Answer::refused(error.to_string()))?;
+        if started.len() > 1 {
+            let runs = started.keys().map(String::as_str);
+            return Err(asked_for_on_several_targets(name, runs));
+        }
+        Ok(started.into_values().next())
     }
 
     fn started_before_as(&self, name: &str) -> Option<jobs::JobId> {
@@ -456,6 +476,14 @@ impl Server<'_> {
             }
         }
     }
+}
+
+fn asked_for_on_several_targets<'r>(name: &str, runs: impl Iterator<Item = &'r str>) -> Answer {
+    let names: Vec<String> = runs.map(|run| format!("{run:?}")).collect();
+    Answer::refused(format!(
+        "this session asked for {name} on several targets. Call job with one of these names: {}",
+        names.join(", ")
+    ))
 }
 
 pub(super) fn offers_jobs(scope: &SessionScope) -> bool {

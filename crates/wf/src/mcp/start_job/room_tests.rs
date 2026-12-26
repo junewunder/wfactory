@@ -2,14 +2,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
-use lane::Run;
+use lane::{Clock, Handing, Prompted, Run, Submitter};
 use os::Memory;
 use serde_json::{Value, json};
 use test_services::{Scripted, until};
+use tracker::Tracker;
 
-use super::super::for_tests::{every_job_runs, job, owner_session, serving};
+use super::super::for_tests::{every_job_runs, job, lane_session, owner_session, serving};
 use super::super::{JobTarget, Served, Server};
+use crate::SystemClock;
 use crate::room_waits::RoomWaits;
+
+const HOLDER: &str = "a-session";
 
 fn has_memory(os: &Scripted, bytes: u64) {
     os.set_available(Memory::Known { bytes });
@@ -25,23 +29,34 @@ fn full_machine() -> Arc<Scripted> {
     os
 }
 
+fn heavy(name: &str, time_limit: SignedDuration) -> Run {
+    Run {
+        name: String::from(name),
+        command: vec![String::from(name)],
+        time_limit,
+        memory_needed: Some(1 << 30),
+        ..job()
+    }
+}
+
 fn session<'a>(state: &Path, os: &'a Arc<Scripted>, time_limit: SignedDuration) -> Server<'a> {
-    let mut session = owner_session(false);
+    serves(owner_session(false), state, os, time_limit)
+}
+
+fn serves<'a>(
+    mut session: Served,
+    state: &Path,
+    os: &'a Arc<Scripted>,
+    time_limit: SignedDuration,
+) -> Server<'a> {
     if let Served::Owner(owner) = &mut session {
-        let heavy = |name: &str| Run {
-            name: String::from(name),
-            command: vec![String::from(name)],
-            time_limit,
-            memory_needed: Some(1 << 30),
-            ..job()
-        };
         let light = Run {
             name: String::from("light"),
             command: vec![String::from("light")],
             time_limit: SignedDuration::from_mins(30),
             ..job()
         };
-        owner.scope.may_start = vec![heavy("build"), heavy("test"), light];
+        owner.scope.may_start = vec![heavy("build", time_limit), heavy("test", time_limit), light];
     }
     let mut server = serving(session, state, os);
     let (state, opened) = (state.to_path_buf(), os.clone());
@@ -50,6 +65,50 @@ fn session<'a>(state: &Path, os: &'a Arc<Scripted>, time_limit: SignedDuration) 
         Ok((store, opened.clone()))
     }));
     server
+}
+
+fn test_takes_a_word() -> JobTarget {
+    JobTarget {
+        job: String::from("test"),
+        description: String::from("a word"),
+        args: |_, target| Ok(vec![target.to_owned()]),
+    }
+}
+
+fn takes_a_unit(state: &Path) {
+    let mut store = crate::commands::open_store(state, Timestamp::UNIX_EPOCH).unwrap();
+    let now = SystemClock.now();
+    let mut tracker = Tracker::new(&mut store);
+    let unit = tracker.add("a unit", "", "unit", now).unwrap();
+    tracker
+        .take_unit(unit, HOLDER, SignedDuration::from_hours(1), now)
+        .unwrap()
+        .unwrap();
+    let step = "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'session', '{}', 0)";
+    store.sql().unwrap().execute(step, []).unwrap();
+}
+
+fn session_that_holds_the_unit<'a>(state: &Path, os: &'a Arc<Scripted>) -> Server<'a> {
+    let mut session = owner_session(true);
+    let may_start = ["build", "test"].map(|name| heavy(name, minutes(30)));
+    let Served::Lane(scope) = lane_session(Submitter::Session, may_start.to_vec()) else {
+        panic!("a lane's session");
+    };
+    if let Served::Owner(owner) = &mut session
+        && let Some(taking) = &mut owner.taking
+    {
+        taking.holder = Some(String::from(HOLDER));
+        taking.handover.set(Handing::Prompt(Box::new(Prompted {
+            unit: scope.unit,
+            attempt: scope.attempt,
+            effect: scope.effect,
+            session: scope.session,
+            prompt: String::from("mend it"),
+            ask: scope.ask,
+            workspace: scope.workspace,
+        })));
+    }
+    serves(session, state, os, minutes(30))
 }
 
 fn minutes(minutes: i64) -> SignedDuration {
@@ -110,11 +169,7 @@ fn a_server_that_is_busy_with_another_call_starts_the_job_that_waits() {
 fn jobs_of_one_name_on_two_targets_wait_apart_and_both_start() {
     let state = tempfile::tempdir().unwrap();
     let os = full_machine();
-    let targets = [JobTarget {
-        job: String::from("test"),
-        description: String::from("a word"),
-        args: |_, target| Ok(vec![target.to_owned()]),
-    }];
+    let targets = [test_takes_a_word()];
     let mut server = session(state.path(), &os, minutes(30));
     server.job_targets = &targets;
     for target in ["one", "two"] {
@@ -191,4 +246,52 @@ fn the_server_that_takes_over_goes_on_with_a_wait_from_when_it_was_asked_for() {
     assert_eq!(since(&stands(&mut next, "build")), since(&waited));
     frees_memory(&os);
     until("the job to start", || os.starts().len() == 1);
+}
+
+#[test]
+fn the_server_that_takes_over_finds_by_name_what_a_taken_unit_started_after_a_wait() {
+    let state = tempfile::tempdir().unwrap();
+    let os = full_machine();
+    let targets = [test_takes_a_word()];
+    takes_a_unit(state.path());
+    let mut before = session(state.path(), &os, minutes(30));
+    frees_memory(&os);
+    let of_the_checkout = start(&mut before, json!({"name": "build"}));
+    assert!(of_the_checkout.contains("as job 1."), "{of_the_checkout}");
+    has_memory(&os, 0);
+
+    let mut before = session_that_holds_the_unit(state.path(), &os);
+    before.job_targets = &targets;
+    for asked in [
+        json!({"name": "build"}),
+        json!({"name": "test", "target": "one"}),
+        json!({"name": "test", "target": "two"}),
+    ] {
+        let waits = start(&mut before, asked);
+        assert!(waits.contains(" waits for room since "), "{waits}");
+    }
+    let waits = before.room_waits.clone().unwrap();
+    frees_memory(&os);
+    until("the unit's jobs to start", || waits.waiting().is_empty());
+    assert_eq!(waits.leave_to_the_next_server(), []);
+
+    let mut next = session_that_holds_the_unit(state.path(), &os);
+    next.job_targets = &targets;
+    next.remember_started("build", jobs::JobId(1));
+    let found = stands(&mut next, "build");
+    assert!(
+        found.contains("the job build (job ") && !found.contains("(job 1)"),
+        "the unit's job comes before the checkout's of that name: {found}"
+    );
+    let one = stands(&mut next, "test one");
+    assert!(one.contains("the job test one (job "), "{one}");
+    let both = next
+        .job(json!({"name": "test", "wait_seconds": 0}))
+        .within_limit();
+    assert!(
+        both.refused && both.text.contains(r#""test one", "test two""#),
+        "{}",
+        both.text
+    );
+    assert_eq!(os.starts().len(), 4, "looking starts nothing again");
 }
