@@ -14,7 +14,12 @@ impl World {
         let world = World {
             dir: tempfile::tempdir().unwrap(),
         };
-        for folder in ["home/.ssh", "repo/.git", "dotfiles/.git", "dotfiles/ssh"] {
+        for folder in [
+            "home/.ssh",
+            "repo/.git/refs",
+            "dotfiles/.git/refs",
+            "dotfiles/ssh",
+        ] {
             std::fs::create_dir_all(world.at(folder)).unwrap();
         }
         world
@@ -116,7 +121,7 @@ fn a_folder_changed_as_a_whole_takes_the_places_below_it_along() {
         let held = person.holds_it_or_what_is_below(&world.at(folder));
         assert_eq!(held.map(|(_, kind)| kind), kind, "{folder}");
     }
-    std::fs::create_dir(world.at("home/.git")).unwrap();
+    std::fs::create_dir_all(world.at("home/.git/refs")).unwrap();
     let own = world.places("home");
     let held = own.holds_it_or_what_is_below(&world.at("home/.config/fish"));
     assert_eq!(held, None);
@@ -163,7 +168,7 @@ fn a_checkout_of_dotfiles_is_edited_there_and_not_through_the_home_folder() {
 #[test]
 fn a_home_folder_that_is_a_checkout_is_edited_by_a_session_in_it() {
     let world = World::new();
-    std::fs::create_dir(world.at("home/.git")).unwrap();
+    std::fs::create_dir_all(world.at("home/.git/refs")).unwrap();
     assert_eq!(world.held("home", "home/.zshrc"), None);
     assert!(world.held("repo", "home/.zshrc").is_some());
 }

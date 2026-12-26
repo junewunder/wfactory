@@ -50,7 +50,7 @@ fn places_named_in(command: &str, folder: &Path) -> Vec<PathBuf> {
     places.sort_unstable();
     places.dedup();
     places.retain(|place| {
-        place.parent().is_some_and(|parent| parent != folder) || place.join(".git").exists()
+        place.parent().is_some_and(|parent| parent != folder) || os::has_checkout(place)
     });
     places
 }

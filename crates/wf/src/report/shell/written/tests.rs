@@ -535,7 +535,7 @@ fn a_patch_from_git_names_what_it_renames_and_what_has_no_hunk() {
         &["top/d/old", "top/d/moved", "top/d/empty", "top/d/x"],
     );
     let checkout = tempfile::tempdir().unwrap();
-    std::fs::create_dir(checkout.path().join(".git")).unwrap();
+    std::fs::create_dir_all(checkout.path().join(".git/refs")).unwrap();
     let below = checkout.path().join("sub");
     let found = files_written(&format!("git apply <<'EOF'\n{diff}\nEOF"), &below);
     assert_eq!(found.named, files.map(|file| checkout.path().join(file)));

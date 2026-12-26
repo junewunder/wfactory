@@ -66,6 +66,8 @@ pub struct StoredSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_limit: Option<SignedDuration>,
     pub env_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_tmpdir: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added_to_path: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

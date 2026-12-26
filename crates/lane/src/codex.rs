@@ -203,6 +203,24 @@ fn server(command: &[String]) -> String {
 
 const PROGRAM: &str = "codex";
 const DAYS_BELOW_THE_SESSIONS: u8 = 3;
+const EXCLUDE_SLASH_TMP: &str = "sandbox_workspace_write.exclude_slash_tmp=true";
+
+pub fn needs_own_tmpdir(request: &jobs::Request) -> bool {
+    request.env.contains_key(crate::WF_PROMPT_FILE)
+        && matches!(request.command.as_slice(), [program, action, ..] if program == PROGRAM && action == "exec")
+}
+
+pub fn prompt_for_worker(worker: &dyn Worker, choice: &WorkerChoice, prompt: String) -> String {
+    if worker.provider() == PROGRAM
+        && worker.asked_permission_mode(choice) == Some(PermissionMode::AcceptEdits)
+    {
+        format!(
+            "{prompt}\n\nUse `mktemp` or `$TMPDIR` for temporary files. This session cannot write to `/tmp`."
+        )
+    } else {
+        prompt
+    }
+}
 
 impl Worker for Codex {
     fn accepts_legacy_step(&self, _command: Option<&[String]>, _finished: bool) -> bool {
@@ -325,6 +343,8 @@ impl Worker for Codex {
             r#"approval_policy="never""#,
             "-c",
             NO_WEB_SEARCH,
+            "-c",
+            EXCLUDE_SLASH_TMP,
             "--sandbox",
             sandbox,
             "--model",
@@ -630,6 +650,11 @@ mod tests {
         for mode in [PermissionMode::AcceptEdits, PermissionMode::ReadOnly] {
             env.choice.permission_mode = Some(mode);
             let args = worker.command("task", &env)?;
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["-c", "sandbox_workspace_write.exclude_slash_tmp=true"]),
+                "exclude /tmp from both Codex sandboxes: {args:?}"
+            );
             assert!(
                 args.windows(2)
                     .any(|pair| pair == ["-c", r#"web_search="disabled""#]),

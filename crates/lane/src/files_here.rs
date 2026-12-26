@@ -248,10 +248,8 @@ fn copy_with_its_time(index: &Path, scratch: &Path) -> std::io::Result<()> {
 }
 
 fn is_checked_out(submodule: &Path) -> Result<bool, Error> {
-    match submodule.join(".git").symlink_metadata() {
-        Ok(_) => return Ok(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(io("read", submodule)(error)),
+    if os::try_has_checkout(submodule).map_err(io("read", submodule))? {
+        return Ok(true);
     }
     match std::fs::read_dir(submodule).map(|mut held| held.next().is_none()) {
         Ok(true) => Ok(false),

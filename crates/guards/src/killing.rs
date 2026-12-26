@@ -141,10 +141,7 @@ fn checkout_around(folder: &Path) -> Option<PathBuf> {
     let folder = folder
         .canonicalize()
         .unwrap_or_else(|_| folder.to_path_buf());
-    folder
-        .ancestors()
-        .find(|above| above.join(".git").exists())
-        .map(Path::to_path_buf)
+    crate::switch_off::checkout_around(&folder)
 }
 
 #[cfg(test)]

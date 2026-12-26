@@ -201,7 +201,7 @@ fn is_in_the_tree(command: &Placed, tree: &Path) -> bool {
             !resolved(folder)
                 .ancestors()
                 .take_while(|above| *above != tree_resolved)
-                .any(|above| above.join(".git").exists())
+                .any(os::has_checkout)
         })
 }
 

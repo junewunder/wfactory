@@ -1474,7 +1474,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let top = dir.path().canonicalize().unwrap();
         std::fs::create_dir_all(top.join("a/b")).unwrap();
-        std::fs::create_dir(top.join(".git")).unwrap();
+        std::fs::create_dir_all(top.join(".git/refs")).unwrap();
         for (command, folder) in [
             (
                 "cd \"$(git rev-parse --show-toplevel)\" && here",

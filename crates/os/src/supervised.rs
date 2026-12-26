@@ -28,7 +28,7 @@ use crate::supervised_record::{
     names_in,
 };
 use crate::supervisor::{Answer, Order, SUPERVISE_JOB, folder_supervised_by, own_program};
-use crate::surroundings::{from_the_caller, home_in};
+use crate::surroundings::{TMPDIR, from_the_caller, home_in};
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, Cores, DEFAULT_LIMIT, ForgetError, HeldFolder, HeldPeak,
     InLine, JobName, JobPath, JobSpec, LAUNCH_LIMITS, ListedProcess, Memory, NotAdmitted,
@@ -37,8 +37,6 @@ use crate::{
 };
 
 pub const JOB_SUPERVISOR: &str = "the job supervisor";
-
-const TMPDIR: &str = "TMPDIR";
 
 const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(50);
 const UNREAD_NOW: &str = "the last look at its processes did not say what they hold";

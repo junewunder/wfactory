@@ -2696,6 +2696,12 @@ if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
 fi
 if [[ $name = codex ]]; then
   [[ "$*" = *"--model test-model"* && "$*" = *"--sandbox workspace-write"* && "$*" = *"WF_EFFECT"* ]]
+  [[ "$*" = *"-c sandbox_workspace_write.exclude_slash_tmp=true"* ]]
+  [[ -d "$TMPDIR" && "$TMPDIR" != /tmp && "$TMPDIR" != /tmp/* ]]
+  [[ "$prompt" = *'$TMPDIR'* && "$prompt" = *'mktemp'* ]]
+  scratch=$(mktemp)
+  [[ "$scratch" = "$TMPDIR/"* ]]
+  echo "$TMPDIR" >> "$root/codex-tmpdirs"
   dir=$CODEX_HOME/sessions/2000/01/01
   mkdir -p "$dir"
   echo "{\"type\":\"session_meta\",\"payload\":{\"id\":\"$id\",\"cwd\":\"$PWD\"}}" > "$dir/rollout-$id.jsonl"
@@ -2750,6 +2756,21 @@ fi
             .env("TOY_FIX_WITH", fixer)
             .output()
             .unwrap();
+        let temporary = std::fs::read_to_string(toy.root.join("codex-tmpdirs")).unwrap();
+        let dirs: Vec<_> = temporary.lines().map(Path::new).collect();
+        assert_eq!(
+            dirs.len(),
+            if fixer == "codex" { 2 } else { 1 },
+            "{output:?}"
+        );
+        assert!(
+            dirs.windows(2).all(|pair| pair[0] != pair[1]),
+            "give each Codex session a fresh TMPDIR"
+        );
+        assert!(
+            dirs.iter().all(|dir| !dir.exists()),
+            "remove Codex's TMPDIR after the session: {dirs:?}"
+        );
         let order = std::fs::read_to_string(toy.root.join("order")).unwrap();
         let rows: Vec<_> = order
             .lines()

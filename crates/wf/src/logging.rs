@@ -167,8 +167,8 @@ pub fn find_state_dir_in_time(flag_or_env: Option<&Path>) -> anyhow::Result<Stat
 fn state_dir_without_git(from: &Path) -> Option<PathBuf> {
     let git = from
         .ancestors()
-        .map(|dir| dir.join(".git"))
-        .find(|git| git.exists())?;
+        .find(|dir| os::has_checkout(dir))?
+        .join(".git");
     let store = if git.is_dir() {
         git
     } else {

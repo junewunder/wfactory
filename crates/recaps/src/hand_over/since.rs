@@ -100,7 +100,8 @@ fn folders_of(tree: &WorkTree) -> anyhow::Result<Vec<Written>> {
             let entry = entry.with_context(unread)?;
             let below = path.join(entry.file_name());
             let is_a_folder = entry.file_type().with_context(unread)?.is_dir();
-            let is_another_checkout = || entry.path().join(GIT).symlink_metadata().is_ok();
+            let is_another_checkout =
+                || os::has_checkout(&entry.path()) || entry.path().join(GIT).is_symlink();
             if is_a_folder
                 && entry.file_name() != GIT
                 && !ignored.contains(&below)

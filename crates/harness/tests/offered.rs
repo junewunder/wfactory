@@ -441,7 +441,7 @@ fn a_session_that_took_a_unit_is_told_the_tool_only_where_the_tool_would_run_the
         )
         .unwrap();
     let tree = lane::work_tree(&state, tracker::UnitId(1), 2);
-    std::fs::create_dir_all(tree.join(".git")).unwrap();
+    std::fs::create_dir_all(tree.join(".git/refs")).unwrap();
     let in_its_tree = |command: &str| format!("cd {} && {command}", tree.display());
 
     let said = refused_in(&state, None, &in_its_tree(BUILD));

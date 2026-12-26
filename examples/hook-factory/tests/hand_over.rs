@@ -289,7 +289,7 @@ fn a_file_in_no_commit_that_goes_away_after_a_check_passed_is_not_passed_over() 
         (unseen, "rm src/new", listed),
         (unseen, "git stash -q -u", listed),
         (
-            "mkdir -p fold/deep; echo x > fold/deep/new",
+            "mkdir -p fold/deep fold/.git; echo x > fold/deep/new",
             "rm fold/deep/new",
             "the list of files in fold/deep changed",
         ),

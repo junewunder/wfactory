@@ -159,7 +159,7 @@ impl FactoriesHere {
             .skip(1)
             .any(|above| above.join(DATABASE_FILE).exists());
         let would_be_a_change_in_a_checkout =
-            self.of_a_test && list.ancestors().any(|above| above.join(".git").exists());
+            self.of_a_test && list.ancestors().any(os::has_checkout);
         !is_in_another_factory
             && !would_be_a_change_in_a_checkout
             && (!is_temporary(state_dir) || is_temporary(&list))
@@ -183,7 +183,7 @@ fn temporary_folders() -> Vec<PathBuf> {
 fn repository_around(state_dir: &Path) -> Option<PathBuf> {
     state_dir
         .parent()
-        .filter(|top| state_dir.ends_with(STATE_DIR_NAME) && top.join(".git").exists())
+        .filter(|top| state_dir.ends_with(STATE_DIR_NAME) && os::has_checkout(top))
         .map(Path::to_path_buf)
         .or_else(|| crate::logging::main_checkout().ok())
 }
@@ -264,7 +264,7 @@ mod tests {
     {
         let world = tempfile::tempdir().unwrap();
         let root = world.path().canonicalize().unwrap();
-        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".git/refs")).unwrap();
         let state = state_in(&root.join(".wf"));
         for (dir, of_a_test, taken) in [
             ("factories", true, false),
