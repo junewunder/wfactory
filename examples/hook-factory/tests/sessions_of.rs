@@ -1,10 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
+use support::HOLDS_THE_DIGEST_OF_THE_FACTORY;
 use test_services::command_in_world;
 
 const ONE: &str = "session-one";
@@ -45,7 +48,7 @@ impl World {
         std::fs::create_dir(world.at("repo")).unwrap();
         sh(
             &world.at("repo"),
-            "git init -q -b main; for f in one two three; do echo first > $f; done; git add .; git commit -qm first; git worktree add -q -b side ../other",
+            "git init -q -b main; for f in one two three; do echo first > $f; done; git add .; GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z git commit -qm first; git worktree add -q -b side ../other",
         );
         let git = world.at("bin/git");
         std::fs::create_dir(git.parent().unwrap()).unwrap();
@@ -70,6 +73,7 @@ impl World {
             .current_dir(self.at(folder))
             .env("HOME", self.at(""))
             .env("WF_STATE_DIR", self.at("state"))
+            .env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_THE_FACTORY)
             .env("HOOK_TOGETHER", "1")
             .env("HOOK_LIMIT_MS", "60000")
             .env("PATH", format!("{}:{path}", self.at("bin").display()))

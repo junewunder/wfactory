@@ -11,9 +11,10 @@ use crate::git::Git;
 use crate::pull_request::PULL_REQUEST_PUSH_STEP;
 use crate::recorded::{left_by_sessions, recorded};
 use crate::session::SESSION_STEP;
-use crate::workspace::{REBASE_START_STEP, REBASE_STEP, TIP_STEP, WORKSPACE_STEP};
+use crate::workspace::{KEPT_WHEN_TAKEN, REBASE_START_STEP, REBASE_STEP, TIP_STEP, WORKSPACE_STEP};
 
-const ENDS_ASKED_AT_ONCE: usize = 500;
+const COMMITS_ASKED_AT_ONCE: usize = 500;
+const BEFORE_THE_FIRST_ATTEMPT: u32 = 0;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnitsOfCommit {
@@ -25,7 +26,8 @@ type Attempt = (UnitId, u32);
 
 #[derive(Default)]
 struct Did {
-    began_on: BTreeSet<String>,
+    stands_on: BTreeSet<String>,
+    began_at: Option<String>,
     left_off_at: BTreeSet<String>,
     landed: BTreeSet<String>,
     its_branch: Option<String>,
@@ -98,15 +100,13 @@ fn what_each_attempt_did(conn: &Connection) -> Result<BTreeMap<Attempt, Did>, Er
         "SELECT unit, attempt, base FROM candidate
          UNION SELECT unit, attempt, json_extract(result, '$.base') AS at FROM effect
                WHERE kind IN (?1, ?2) AND at IS NOT NULL
-         UNION SELECT unit, attempt, json_extract(result, '$.head') AS at FROM effect
-               WHERE kind IN (?1, ?2) AND at IS NOT NULL
          UNION SELECT unit, attempt, json_extract(result, '$.onto') AS at FROM effect
                WHERE kind IN (?3, ?4) AND at IS NOT NULL
          UNION SELECT unit, attempt, json_extract(input, '$.onto') AS at FROM effect
                WHERE kind = ?5 AND at IS NOT NULL
          UNION SELECT effect.unit, effect.attempt, starts_from FROM effect
                JOIN unit ON unit.id = effect.unit
-               WHERE effect.kind = ?1 AND starts_from IS NOT NULL",
+               WHERE effect.kind = ?1 AND result IS NOT NULL AND starts_from IS NOT NULL",
         params![
             WORKSPACE_STEP,
             TIP_STEP,
@@ -115,7 +115,15 @@ fn what_each_attempt_did(conn: &Connection) -> Result<BTreeMap<Attempt, Did>, Er
             LANDING_PUSH_STEP
         ],
     )? {
-        did.entry(attempt).or_default().began_on.insert(commit);
+        did.entry(attempt).or_default().stands_on.insert(commit);
+    }
+    for (attempt, commit) in in_each_attempt(
+        conn,
+        "SELECT unit, attempt, json_extract(result, '$.head') AS at FROM effect
+         WHERE kind = ?1 AND at IS NOT NULL",
+        params![WORKSPACE_STEP],
+    )? {
+        did.entry(attempt).or_default().began_at = Some(commit);
     }
     for (attempt, commit) in in_each_attempt(
         conn,
@@ -163,6 +171,57 @@ fn what_each_attempt_did(conn: &Connection) -> Result<BTreeMap<Attempt, Did>, Er
     Ok(did)
 }
 
+fn claims(conn: &Connection) -> Result<HashMap<UnitId, String>, Error> {
+    Ok(conn
+        .prepare("SELECT unit, claim FROM fence")?
+        .query_map([], |row| Ok((UnitId(row.get(0)?), row.get(1)?)))?
+        .collect::<Result<_, _>>()?)
+}
+
+fn leave_what_an_attempt_began_at_to_the_one_before_it(
+    did: &mut BTreeMap<Attempt, Did>,
+    claims: &HashMap<UnitId, String>,
+    kept_by: &HashMap<String, String>,
+) {
+    let mut before: Option<Attempt> = None;
+    let mut left: Vec<(Attempt, Did)> = Vec::new();
+    for (&(unit, attempt), its) in did.iter().filter(|(_, its)| !its.stands_on.is_empty()) {
+        let earlier = before.replace((unit, attempt));
+        let earlier = earlier.filter(|(of, _)| *of == unit);
+        let Some(began_at) = &its.began_at else {
+            continue;
+        };
+        if let Some(earlier) = earlier {
+            let kept = kept_by.get(began_at);
+            let left_off_at = kept.into_iter().chain([began_at]).cloned().collect();
+            left.push((
+                earlier,
+                Did {
+                    left_off_at,
+                    ..Did::default()
+                },
+            ));
+        } else if let Some(claim) = claims.get(&unit) {
+            let below = its.stands_on.iter().chain([claim]);
+            left.push((
+                (unit, BEFORE_THE_FIRST_ATTEMPT),
+                Did {
+                    stands_on: below.cloned().collect(),
+                    left_off_at: BTreeSet::from([began_at.clone()]),
+                    lands_on: its.lands_on.clone(),
+                    ..Did::default()
+                },
+            ));
+        }
+    }
+    for (attempt, more) in left {
+        let its = did.entry(attempt).or_default();
+        its.stands_on.extend(more.stands_on);
+        its.left_off_at.extend(more.left_off_at);
+        its.lands_on = its.lands_on.take().or(more.lands_on);
+    }
+}
+
 struct Repository<'g> {
     git: &'g Git<'g>,
     root: &'g Path,
@@ -190,7 +249,7 @@ impl Repository<'_> {
         let is_before_it = format!("{commit}^@");
         let mut first_parents = HashMap::new();
         let ends: Vec<&str> = ends.iter().copied().collect();
-        for ends in ends.chunks(ENDS_ASKED_AT_ONCE) {
+        for ends in ends.chunks(COMMITS_ASKED_AT_ONCE) {
             let mut asked = vec![
                 "rev-list",
                 "--ignore-missing",
@@ -209,7 +268,37 @@ impl Repository<'_> {
         Ok(first_parents)
     }
 
-    fn is_held_by_one_of(&self, commit: &str, others: &BTreeSet<String>) -> Result<bool, Error> {
+    fn work_kept_by_a_merge(&self, heads: &[&str]) -> Result<HashMap<String, String>, Error> {
+        let says_so = format!("--grep={KEPT_WHEN_TAKEN}");
+        let mut kept_by = HashMap::new();
+        for heads in heads.chunks(COMMITS_ASKED_AT_ONCE) {
+            let mut asked = vec![
+                "log",
+                "--no-walk",
+                "--no-show-signature",
+                "--ignore-missing",
+                "--merges",
+                "--fixed-strings",
+                &says_so,
+                "--format=%H %P",
+            ];
+            asked.extend(heads);
+            asked.push("--");
+            for line in self.git.run(self.root, &asked)?.lines() {
+                let mut ids = line.split(' ');
+                if let (Some(merge), Some(_), Some(kept)) = (ids.next(), ids.next(), ids.next()) {
+                    kept_by.insert(merge.to_owned(), kept.to_owned());
+                }
+            }
+        }
+        Ok(kept_by)
+    }
+
+    fn is_held_by_one_of<'c>(
+        &self,
+        commit: &'c str,
+        others: impl IntoIterator<Item = &'c String>,
+    ) -> Result<bool, Error> {
         let mut asked = vec![
             "rev-list",
             "--ignore-missing",
@@ -217,7 +306,7 @@ impl Repository<'_> {
             commit,
             "--not",
         ];
-        asked.extend(others.iter().map(String::as_str));
+        asked.extend(others.into_iter().map(String::as_str));
         asked.push("--");
         Ok(self.git.run(self.root, &asked)?.is_empty())
     }
@@ -253,6 +342,12 @@ fn on_the_way_to_what_units_made(
 ) -> Result<BTreeSet<UnitId>, Error> {
     let repository = Repository { git, root };
     let mut did = what_each_attempt_did(conn)?;
+    let heads: Vec<&str> = did
+        .values()
+        .filter_map(|did| did.began_at.as_deref())
+        .collect();
+    let kept_by = repository.work_kept_by_a_merge(&heads)?;
+    leave_what_an_attempt_began_at_to_the_one_before_it(&mut did, &claims(conn)?, &kept_by);
     let branches = repository.branches()?;
     for did in did.values_mut() {
         let tip = did.its_branch.as_ref().and_then(|name| branches.get(name));
@@ -268,18 +363,24 @@ fn on_the_way_to_what_units_made(
         let mut ends = ends.iter();
         ends.any(|end| leads_to(commit, end, &first_parents))
     };
+    let mut landed_by = BTreeSet::new();
+    for ((unit, _), did) in &did {
+        if one_leads_to_it(&did.landed) && !repository.is_held_by_one_of(commit, &did.stands_on)? {
+            landed_by.insert(*unit);
+        }
+    }
     let mut found = BTreeSet::new();
     let mut came_by_the_line: HashMap<&str, bool> = HashMap::new();
     for ((unit, _), did) in &did {
-        let was_landed_by_it = one_leads_to_it(&did.landed);
         if found.contains(unit)
-            || did.began_on.is_empty()
-            || !(was_landed_by_it || one_leads_to_it(&did.left_off_at))
-            || repository.is_held_by_one_of(commit, &did.began_on)?
+            || did.stands_on.is_empty()
+            || !(one_leads_to_it(&did.landed) || one_leads_to_it(&did.left_off_at))
+            || repository.is_held_by_one_of(commit, did.stands_on.iter().chain(&did.began_at))?
         {
             continue;
         }
-        if let Some(upstream) = did.lands_on.as_deref().filter(|_| !was_landed_by_it) {
+        let upstream = did.lands_on.as_deref();
+        if let Some(upstream) = upstream.filter(|_| !landed_by.contains(unit)) {
             let came_by_it = match came_by_the_line.get(upstream) {
                 Some(known) => *known,
                 None => repository.is_on_the_line_of(commit, upstream)?,

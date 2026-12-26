@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use lane::{Clock, Cx, Submitted, UnitsOfCommit, units_of_commit};
-use support::{Harness, SessionPlan, TTL, ask, git, push_elsewhere, remote_head};
-use tracker::{Claim, NewUnit, Tracker, UnitId};
+use support::{Harness, SessionPlan, TTL, ask, fix_and_check, git, push_elsewhere, remote_head};
+use tracker::{Claim, NewFence, NewUnit, Outside, Tracker, UnitId};
 
 fn commits(tree: &Path, message: &str) -> String {
     let who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
@@ -186,4 +186,126 @@ fn the_commits_a_unit_starts_from_are_not_its_own() {
     let its = commits(&workspace.path, "on the way");
     assert_eq!(units(&harness, &its), the_unit());
     is_nobodys(&harness, &theirs);
+}
+
+fn makes_its_workspace(harness: &Harness, claim: &Claim) -> lane::Workspace {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    Cx::new(&mut setup, claim).workspace().unwrap()
+}
+
+fn dies_with_work_left(harness: &Harness, claim: &Claim, file: &str) -> String {
+    let workspace = makes_its_workspace(harness, claim);
+    let committed = commits(&workspace.path, "on the way");
+    std::fs::write(workspace.path.join(file), "half").unwrap();
+    harness.clock.suspend(TTL + TTL);
+    committed
+}
+
+#[test]
+fn what_attempts_that_died_left_is_the_units_once_a_later_one_goes_on_from_it_and_lands_it() {
+    let harness = Harness::new();
+    let mut on_main = moves_main(&harness, &["one"]);
+    let first = harness.claim("fix the greeting");
+    let mut its = vec![dies_with_work_left(&harness, &first, "half")];
+    on_main.extend(moves_main(&harness, &["two"]));
+    let second = harness.claim_next("lane");
+    its.push(dies_with_work_left(&harness, &second, "more"));
+    let kept_by_the_second = git(&harness.root, &["rev-parse", &format!("{}^", its[1])]);
+    let third = harness.claim_next("lane");
+    assert_eq!(third.unit.attempt, 3);
+    let kept_by_the_third = makes_its_workspace(&harness, &third).head;
+    for (kept, below) in [
+        (&kept_by_the_second, &its[0]),
+        (&kept_by_the_third, &its[1]),
+    ] {
+        let parent = git(&harness.root, &["rev-parse", &format!("{kept}^")]);
+        assert_eq!(&parent, below, "the work left in the tree was committed");
+    }
+    its.extend([kept_by_the_second, kept_by_the_third]);
+    for its in &its {
+        assert_eq!(units(&harness, its), the_unit());
+    }
+    is_nobodys(&harness, &on_main);
+}
+
+#[test]
+fn what_a_dead_attempt_left_is_still_the_units_when_its_landing_puts_it_on_main_as_it_is() {
+    let harness = Harness::new();
+    let on_main = moves_main(&harness, &["one"]);
+    let first = harness.claim("fix the greeting");
+    let committed = dies_with_work_left(&harness, &first, "half");
+    let second = harness.claim_next("lane");
+    let kept = makes_its_workspace(&harness, &second).head;
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let landed = fix_and_check(&mut Cx::new(&mut setup, &second), &second.unit).unwrap();
+    assert!(matches!(landed, lane::Outcome::Landed(_)), "{landed:?}");
+    git(&harness.root, &["fetch", "-q", "origin"]);
+    let line = git(
+        &harness.root,
+        &["rev-list", "--first-parent", "origin/main"],
+    );
+    for its in [&committed, &kept] {
+        assert!(line.contains(its.as_str()), "it landed as it was");
+        assert_eq!(units(&harness, its), the_unit());
+    }
+    is_nobodys(&harness, &on_main);
+}
+
+fn claims_with_a_fence(harness: &Harness, key: &str) -> Claim {
+    let message = format!("Take it\n\n{}: {key}", lane::CLAIM_TRAILER);
+    git(&harness.root, &["switch", "-q", "--detach", "origin/main"]);
+    let claim = commits(&harness.root, &message);
+    git(&harness.root, &["switch", "-q", "main"]);
+    let fence = NewFence {
+        repo: String::from("o/r"),
+        issue: 7,
+        claim,
+    };
+    let outside = Outside::new(key, "fix the greeting", "unit");
+    Tracker::new(&mut harness.store())
+        .claim_outside_fenced("lane", TTL, harness.clock.now(), &outside, &fence)
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn a_merge_that_keeps_work_beside_the_claim_is_the_units_and_so_is_the_work_its_attempts_left() {
+    let harness = Harness::new();
+    let on_main = moves_main(&harness, &["one"]);
+    git(&harness.root, &["fetch", "-q", "origin"]);
+    git(&harness.root, &["switch", "-q", "-c", "by-a-person"]);
+    let theirs = commits(&harness.root, "where it starts");
+    let key = "github:o/r#7";
+    let new = NewUnit {
+        title: "fix the greeting",
+        kind: "unit",
+        starts_from: Some(&theirs),
+        ..NewUnit::default()
+    };
+    let mut store = harness.store();
+    let mut tracker = Tracker::new(&mut store);
+    tracker.ensure(key, &new, harness.clock.now()).unwrap();
+    let first = claims_with_a_fence(&harness, key);
+    let workspace = makes_its_workspace(&harness, &first);
+    let second_parent = |merge: &str| git(&harness.root, &["rev-parse", &format!("{merge}^2")]);
+    assert_eq!(second_parent(&workspace.head), theirs);
+    assert_eq!(units(&harness, &workspace.head), the_unit());
+
+    git(&workspace.path, &["reset", "-q", "--hard", "origin/main"]);
+    let without_the_claim = commits(&workspace.path, "on the way");
+    std::fs::write(workspace.path.join("half"), "half").unwrap();
+    harness.clock.suspend(TTL + TTL);
+    let second = harness.claim_next("lane");
+    let merge = makes_its_workspace(&harness, &second).head;
+    let kept = second_parent(&merge);
+    let below = git(&harness.root, &["rev-parse", &format!("{kept}^")]);
+    assert_eq!(below, without_the_claim);
+    for its in [&merge, &kept, &without_the_claim] {
+        assert_eq!(units(&harness, its), the_unit());
+    }
+    is_nobodys(&harness, &on_main);
+    is_nobodys(&harness, &[theirs]);
 }
