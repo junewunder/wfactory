@@ -2,7 +2,7 @@ pub const PATHS_FROM_A_FILE: &str = "pathspec-from-file";
 const PATHS_END_WITH_NUL: &str = "pathspec-file-nul";
 const ENDS_THE_FLAGS: &str = "--";
 const FILLED_IN_BY_THE_SHELL: [char; 2] = ['$', '`'];
-const WITHOUT_A_VALUE: [&str; 9] = [
+const WITHOUT_A_VALUE: &[&str] = &[
     "all",
     "detach",
     "discard-changes",
@@ -10,6 +10,7 @@ const WITHOUT_A_VALUE: [&str; 9] = [
     "hard",
     "include-untracked",
     "keep-index",
+    "merge",
     "staged",
     "worktree",
 ];
@@ -59,7 +60,7 @@ impl TakeAValue {
             return (name, false);
         }
         let with_a_value = self.long.iter().chain([&PATHS_FROM_A_FILE]);
-        let without = [&PATHS_END_WITH_NUL].into_iter().chain(&WITHOUT_A_VALUE);
+        let without = [&PATHS_END_WITH_NUL].into_iter().chain(WITHOUT_A_VALUE);
         with_a_value
             .map(|long| (*long, true))
             .chain(without.map(|long| (*long, false)))
