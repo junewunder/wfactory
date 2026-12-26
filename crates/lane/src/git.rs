@@ -129,19 +129,6 @@ impl ToolError {
     pub fn says_nothing_about_the_work(&self) -> bool {
         matches!(self, ToolError::RateLimited { .. }) || self.unanswered().is_some()
     }
-
-    pub(crate) fn hiding(mut self, name: &str, shown: &str) -> ToolError {
-        match &mut self {
-            ToolError::Spawn { args, .. }
-            | ToolError::TimedOut { args, .. }
-            | ToolError::RateLimited { args, .. } => *args = args.replace(name, shown),
-            ToolError::Failed { args, stderr, .. } => {
-                *args = args.replace(name, shown);
-                *stderr = stderr.replace(name, shown);
-            }
-        }
-        self
-    }
 }
 
 pub struct Ran {

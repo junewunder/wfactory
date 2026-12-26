@@ -108,8 +108,9 @@ pub fn maintain_under(
     } = with;
     let at: IssueRef = unit.payload()?;
     let by = arm.names_its_checks.unwrap_or(*by);
+    let beside = cx.pull_requests_beside_claim()?;
     let issue = cx.gather(workspace, ASSIGNMENT, |tree| {
-        assignment(gh, &tree.path, &at, red_base, by)
+        assignment_beside(gh, &tree.path, &at, red_base, by, beside)
     })?;
     let read = gathered_in(workspace, &issue)?;
     let arm = &arm.checked_by(read.checked_by);
@@ -212,9 +213,21 @@ pub fn assignment(
     red_base: &RedBase,
     checked_by: CheckedBy,
 ) -> Result<String, String> {
+    assignment_beside(gh, root, at, red_base, checked_by, Vec::new())
+}
+
+fn assignment_beside(
+    gh: &Gh,
+    root: &Path,
+    at: &IssueRef,
+    red_base: &RedBase,
+    checked_by: CheckedBy,
+    pull_requests_beside_claim: Vec<tracker::FencePullRequest>,
+) -> Result<String, String> {
     read_issue(gh, root, at)
         .and_then(|read| {
             let gathered = Assignment {
+                pull_requests_beside_claim,
                 red_base: red_base.clone(),
                 checked_by,
                 ..read

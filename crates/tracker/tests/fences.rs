@@ -221,8 +221,17 @@ fn setting_a_fenced_unit_aside_forgets_its_pull_request_so_unparking_opens_one_a
             .unwrap(),
     );
     Tracker::new(&mut store)
-        .fence_opened(claim.unit.id, claim.attempt, &opened(9))
+        .fence_opened_beside(
+            claim.unit.id,
+            claim.attempt,
+            &opened(9),
+            &[opened(7), opened(8)],
+        )
         .unwrap();
+    let beside = |store: &Store| {
+        tracker::pull_requests_beside_claim(store.sql().unwrap(), claim.unit.id).unwrap()
+    };
+    assert_eq!(beside(&store), [opened(7), opened(8)]);
     Tracker::new(&mut store)
         .set_aside(claim.unit.id, claim.attempt, "the owner closed it", at(1))
         .unwrap();
@@ -230,6 +239,10 @@ fn setting_a_fenced_unit_aside_forgets_its_pull_request_so_unparking_opens_one_a
         .unwrap()
         .unwrap();
     assert_eq!(held.pull_request, None);
+    assert!(
+        beside(&store).is_empty(),
+        "forget the other pull requests with the draft"
+    );
     assert_eq!(held.claim, CLAIM);
 }
 

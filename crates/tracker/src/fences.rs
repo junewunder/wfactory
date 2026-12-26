@@ -1,6 +1,7 @@
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{Claim, Error, Keeps, Outside, Tracker, UnitId, Wait, apply, fenced};
 
@@ -22,10 +23,47 @@ pub struct Fence {
     pub pull_request: Option<FencePullRequest>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FencePullRequest {
     pub number: u64,
     pub url: String,
+}
+
+fn beside_key(unit: UnitId) -> String {
+    format!("pull_requests_beside_claim/{unit}")
+}
+
+pub fn pull_requests_beside_claim(
+    conn: &Connection,
+    unit: UnitId,
+) -> Result<Vec<FencePullRequest>, Error> {
+    let saved: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [beside_key(unit)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(saved
+        .map(|json| serde_json::from_str(&json))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+fn keep_beside_claim(
+    conn: &Connection,
+    unit: UnitId,
+    beside: &[FencePullRequest],
+) -> Result<(), Error> {
+    if beside.is_empty() {
+        conn.execute("DELETE FROM meta WHERE key = ?1", [beside_key(unit)])?;
+    } else {
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![beside_key(unit), serde_json::to_string(beside)?],
+        )?;
+    }
+    Ok(())
 }
 
 struct FenceRow {
@@ -111,6 +149,7 @@ pub(crate) fn forget_fence_pull_request(
             "UPDATE fence SET pull_request = NULL, url = NULL WHERE unit = ?1",
             [unit.0],
         )?;
+        keep_beside_claim(conn, unit, &[])?;
     }
     Ok(forgotten)
 }
@@ -152,6 +191,16 @@ impl Tracker<'_> {
         attempt: u32,
         pull_request: &FencePullRequest,
     ) -> Result<(), Error> {
+        self.fence_opened_beside(id, attempt, pull_request, &[])
+    }
+
+    pub fn fence_opened_beside(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        pull_request: &FencePullRequest,
+        beside: &[FencePullRequest],
+    ) -> Result<(), Error> {
         let number = i64::try_from(pull_request.number).map_err(|_| Error::Corrupt {
             id,
             column: "fence.pull_request",
@@ -166,9 +215,11 @@ impl Tracker<'_> {
         if changed == 0 {
             return Err(Error::NoFence { id });
         }
+        keep_beside_claim(change.sql(), id, beside)?;
         change.commit()?;
         tracing::info!(
             name: "fence.opened",
+            beside = ?beside,
             unit = id.0,
             attempt,
             pull_request = pull_request.number,

@@ -28,7 +28,7 @@ pub fn list(github: &GitHub, words: &Words) -> Answer {
 fn open(github: &GitHub) -> Answer<Vec<String>> {
     let mut listed = Vec::new();
     for pull_request in github.pull_requests()? {
-        if !pull_request.is_open()? || pull_request.is_held()? {
+        if !pull_request.in_project()? || !pull_request.is_open()? || pull_request.is_held()? {
             continue;
         }
         let head = pull_request.head()?;
@@ -56,6 +56,9 @@ fn on(github: &GitHub, branch: &str, wanted: &str) -> Answer<Vec<String>> {
     newest_first.sort_by_key(|pull_request| Reverse(pull_request.number.parse::<u64>().ok()));
     let mut listed = Vec::new();
     for pull_request in newest_first {
+        if !pull_request.in_project()? {
+            continue;
+        }
         let is_wanted = match wanted {
             "open" => pull_request.is_open()?,
             "closed" => !pull_request.is_open()?,
@@ -99,6 +102,9 @@ pub fn create(github: &GitHub, words: &Words) -> Answer {
     }
     let opened = github.pull_requests()?;
     for other in &opened {
+        if !other.in_project()? {
+            continue;
+        }
         let has_the_same_head = match owner {
             Some(owner) => other.has("head_owner") && other.head_owner()? == owner,
             None => !other.is_from_a_fork(),

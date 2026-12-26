@@ -7,11 +7,12 @@ use tracker::{Claim, Fence, FencePullRequest, Tracker};
 
 use crate::claim_part::{ClaimStands, part, shown_login, telling, told_in};
 use crate::ending::EndedBy;
-use crate::fork::{Head, UnitHeads};
+use crate::fork::Head;
 use crate::git::{AUTHOR, Git};
 use crate::pull_request::{LISTED_FOR_A_BRANCH, Listed, is_ancestor, open_for};
 use crate::remarks_heard::{forget_remarks_heard_or_warn, written_by_wf};
-use crate::{Error, Gh, Repo};
+use crate::words::{Account, BOT_SUFFIX};
+use crate::{AccountRole, Error, Gh, May, Repo, Roles};
 
 pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
 pub const FENCE_ROUNDS: u32 = 3;
@@ -20,7 +21,6 @@ pub const CLAIM_BY_TRAILER: &str = "Wf-Claimed-By";
 const TAKEN_OVER_BY_TRAILER: &str = "Wf-Taken-Over-By";
 pub(crate) const DRAFT_TRAILER: &str = "Wf-Draft";
 pub(crate) const NO_DRAFT: &str = "none";
-const ANOTHER_REPOSITORY: &str = "another repository";
 
 pub(crate) fn start_of(
     git: &Git,
@@ -424,7 +424,6 @@ pub(crate) enum Hold {
 pub enum ClosingFrom {
     Branch { head: String, url: String },
     Fork { url: String },
-    AnotherRepository,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -435,23 +434,33 @@ pub struct Closing {
     pub opened: Timestamp,
     pub holder: Option<String>,
     pub stands: Option<ClaimStands>,
+    pub permission_unknown: Option<String>,
 }
 
 impl Closing {
-    fn viewed(viewed: ClosingViewed, repo: &str, heads: &UnitHeads, opened: Timestamp) -> Closing {
-        let may_be_ours = heads.hold(&viewed.head);
-        let is_from_a_strangers_fork = viewed.head.is_from_a_fork() && !may_be_ours;
-        let told = told_in(viewed.body.as_deref().unwrap_or_default()).unwrap_or_default();
+    fn viewed(
+        viewed: ClosingViewed,
+        may_be_ours: bool,
+        opened: Timestamp,
+        permission_unknown: Option<String>,
+    ) -> Closing {
+        let from_fork = viewed.head.is_from_a_fork() && !may_be_ours;
+        let told = viewed
+            .body
+            .as_deref()
+            .filter(|_| permission_unknown.is_none())
+            .and_then(told_in)
+            .unwrap_or_default();
         let author = viewed.author.and_then(|author| shown_login(&author.login));
-        let in_review = (!viewed.is_draft).then_some(ClaimStands::WaitsForReview);
-        let (holder, stands) = match (is_in(&viewed.url, repo), is_from_a_strangers_fork) {
-            (false, _) => (None, None),
-            (true, true) => (author, told.stands.or(in_review)),
-            (true, false) => (told.login.or(author), told.stands.or(in_review)),
+        let holder = if from_fork {
+            author
+        } else {
+            told.login.or(author)
         };
-        let from = if !is_in(&viewed.url, repo) {
-            ClosingFrom::AnotherRepository
-        } else if is_from_a_strangers_fork {
+        let stands = told
+            .stands
+            .or((!viewed.is_draft).then_some(ClaimStands::WaitsForReview));
+        let from = if from_fork {
             ClosingFrom::Fork { url: viewed.url }
         } else {
             ClosingFrom::Branch {
@@ -466,25 +475,23 @@ impl Closing {
             opened,
             holder,
             stands,
+            permission_unknown,
         }
     }
 
     pub fn named(&self, now: Timestamp) -> String {
-        let url = self
-            .shown_url()
-            .map_or_else(String::new, |url| format!(" ({url})"));
         format!(
-            "pull request #{}{url}, opened {} ago from {}",
+            "pull request #{} ({}), opened {} ago from {}",
             self.number,
+            self.shown_url(),
             age_in_words(now.duration_since(self.opened)),
             self.shown_head()
         )
     }
 
-    pub(crate) fn shown_url(&self) -> Option<&str> {
+    pub(crate) fn shown_url(&self) -> &str {
         match &self.from {
-            ClosingFrom::Branch { url, .. } | ClosingFrom::Fork { url } => Some(url),
-            ClosingFrom::AnotherRepository => None,
+            ClosingFrom::Branch { url, .. } | ClosingFrom::Fork { url } => url,
         }
     }
 
@@ -492,7 +499,6 @@ impl Closing {
         match &self.from {
             ClosingFrom::Branch { head, .. } => head,
             ClosingFrom::Fork { .. } => "a fork",
-            ClosingFrom::AnotherRepository => ANOTHER_REPOSITORY,
         }
     }
 
@@ -523,19 +529,19 @@ pub fn age_in_words(age: SignedDuration) -> String {
 }
 
 pub fn held_elsewhere(key: &str, closing: &Closing, now: Timestamp) -> String {
-    let way_out = match closing.from {
-        ClosingFrom::AnotherRepository => "look at what the issue's page on GitHub links to",
-        ClosingFrom::Branch { .. } | ClosingFrom::Fork { .. } => {
-            "close that pull request to let the issue go"
-        }
-    };
+    if let Some(why) = &closing.permission_unknown {
+        return format!(
+            "{key} is held by an open {} because its author's permission to write is unknown: {why}. Check the permission or take another issue",
+            closing.named(now)
+        );
+    }
     let holder = closing.holder.as_deref().unwrap_or("someone");
     let held = match closing.stands {
         Some(stands) => format!("{holder} holds it ({stands})"),
         None => format!("{holder} is working it"),
     };
     format!(
-        "{key} already has an open {} that closes it, so {held}: take another issue, or {way_out}",
+        "{key} already has an open {} that closes it, so {held}: take another issue, or close that pull request to let the issue go",
         closing.named(now)
     )
 }
@@ -582,6 +588,7 @@ struct ClosingRefs {
 pub struct Looked {
     pub closed: bool,
     pub closing: Vec<Closing>,
+    pub beside: Vec<FencePullRequest>,
 }
 
 #[derive(Deserialize)]
@@ -630,6 +637,19 @@ struct ClosingViewed {
     author: Option<Author>,
 }
 
+impl ClosingViewed {
+    fn author_role(&self, roles: &Roles<'_>) -> Result<AccountRole, Error> {
+        let login = self
+            .author
+            .as_ref()
+            .map_or("", |author| author.login.as_str());
+        match login.strip_prefix("app/") {
+            Some(slug) => roles.of(&Account::of_app(slug.to_owned()).login_to_ask_about()),
+            None => roles.of(login),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Author {
     #[serde(default)]
@@ -672,48 +692,68 @@ impl Site<'_> {
                 "state,closedByPullRequestsReferences",
             ],
         )?;
-        let refs: ClosingRefs =
-            serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &shown, error))?;
-        if refs.state.eq_ignore_ascii_case("CLOSED") {
-            return Ok(Looked {
-                closed: true,
-                closing: Vec::new(),
-            });
+        let refs: ClosingRefs = serde_json::from_str(&shown)
+            .map_err(|error| gh_answer(&asked, "issue references omitted", error))?;
+        let mut looked = Looked {
+            closed: refs.state.eq_ignore_ascii_case("CLOSED"),
+            closing: Vec::new(),
+            beside: Vec::new(),
+        };
+        if looked.closed {
+            return Ok(looked);
         }
+        let roles = Roles::new(self.gh, self.dir(), repo);
         let heads = self.repo.unit_heads()?;
         let fields = heads
             .fields("number,url,state,headRefName,isCrossRepository,createdAt,isDraft,body,author");
-        let mut open = Vec::new();
         for closing in refs.closed_by_pull_requests_references {
-            let ours = is_in(&closing.url, repo);
-            let asked = match ours {
-                true => format!("pr view {}", closing.url),
-                false => format!("pr view of one in {ANOTHER_REPOSITORY}"),
-            };
-            let viewed = self.gh.run(
-                &self.repo.root,
-                &["pr", "view", &closing.url, "--json", &fields],
-            );
-            let shown = match repository_of(&closing.url).filter(|_| !ours) {
-                Some(theirs) => viewed.map_err(|error| error.hiding(theirs, ANOTHER_REPOSITORY))?,
-                None => viewed?,
-            };
-            let unread = self.gh.answer_in_an_error(&shown);
-            let viewed: ClosingViewed =
-                serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &unread, error))?;
-            if !viewed.state.eq_ignore_ascii_case("OPEN") {
+            if !is_in(&closing.url, repo) {
                 continue;
             }
+            let shown = self
+                .gh
+                .run(self.dir(), &["pr", "view", &closing.url, "--json", &fields])?;
+            let asked = format!("pr view {}", closing.url);
+            let viewed: ClosingViewed = serde_json::from_str(&shown)
+                .map_err(|error| gh_answer(&asked, "pull request omitted", error))?;
+            if !viewed.state.eq_ignore_ascii_case("OPEN") || !is_in(&viewed.url, repo) {
+                continue;
+            }
+            let may_be_ours = heads.hold(&viewed.head);
+            let fork = viewed.head.is_from_a_fork();
+            let permission_unknown = if fork && may_be_ours {
+                None
+            } else {
+                let role = viewed.author_role(&roles)?;
+                match role.may {
+                    May::ApproveAndMerge => None,
+                    May::Unknown => Some(role.why),
+                    May::OnlySuggest | May::Approve
+                        if !fork && role.login.ends_with(BOT_SUFFIX) =>
+                    {
+                        None
+                    }
+                    May::OnlySuggest | May::Approve => {
+                        looked.beside.push(FencePullRequest {
+                            number: viewed.number,
+                            url: viewed.url,
+                        });
+                        continue;
+                    }
+                }
+            };
             let opened = viewed
                 .created_at
                 .parse::<Timestamp>()
-                .map_err(|error| gh_answer(&asked, &unread, error))?;
-            open.push(Closing::viewed(viewed, repo, &heads, opened));
+                .map_err(|error| gh_answer(&asked, "pull request omitted", error))?;
+            looked.closing.push(Closing::viewed(
+                viewed,
+                may_be_ours,
+                opened,
+                permission_unknown,
+            ));
         }
-        Ok(Looked {
-            closed: false,
-            closing: open,
-        })
+        Ok(looked)
     }
 
     pub(crate) fn base(&self) -> Result<String, Error> {
@@ -1115,11 +1155,38 @@ impl Site<'_> {
         Ok(ran.stdout.trim().to_owned())
     }
 
+    pub(crate) fn draft_body(
+        &self,
+        repo: &str,
+        issue: u64,
+        login: Option<&str>,
+        beside: &[FencePullRequest],
+    ) -> String {
+        let mut body = format!(
+            "{}\n\n{}",
+            closes_line(repo, issue),
+            part(
+                login,
+                self.gh.factory.as_deref(),
+                ClaimStands::BeingWorked,
+                self.now,
+            )
+        );
+        if !beside.is_empty() {
+            body.push_str("\n\nOther open pull requests for this issue:");
+            for pull in beside {
+                body.push_str(&format!("\n- [#{}]({})", pull.number, pull.url));
+            }
+        }
+        body
+    }
+
     pub(crate) fn open_draft(
         &self,
         key: &str,
         fence: &Fence,
         title: &str,
+        beside: &[FencePullRequest],
     ) -> Result<Result<FencePullRequest, String>, Error> {
         let root = &self.repo.root;
         if let Some(open) = open_for(self.gh, self.repo, root, &fence.branch)? {
@@ -1140,16 +1207,7 @@ impl Site<'_> {
                 "fence.login_unknown"
             );
         }
-        let body = format!(
-            "{}\n\n{}",
-            closes_line(&fence.repo, fence.issue),
-            part(
-                login.ok().as_deref(),
-                self.gh.factory.as_deref(),
-                ClaimStands::BeingWorked,
-                self.now,
-            )
-        );
+        let body = self.draft_body(&fence.repo, fence.issue, login.ok().as_deref(), beside);
         let open = self.new_draft(&fence.branch, title, &body)?;
         if let Err(why) = self.holds(key, fence)? {
             return Ok(Err(why));
@@ -1265,7 +1323,7 @@ impl Site<'_> {
             Hold::Held => {}
             lost => return Ok(lost),
         }
-        let opened = match self.open_draft(&key, &fence, &unit.title)? {
+        let opened = match self.open_draft(&key, &fence, &unit.title, &looked.beside)? {
             Ok(opened) => opened,
             Err(why) => {
                 return Ok(Hold::Lost {
@@ -1274,7 +1332,7 @@ impl Site<'_> {
                 });
             }
         };
-        Tracker::new(store).fence_opened(unit.id, claim.attempt, &opened)?;
+        Tracker::new(store).fence_opened_beside(unit.id, claim.attempt, &opened, &looked.beside)?;
         if crate::claim_request::took_over(store, &key, opened.number, self.now)? {
             crate::claim_confirm::confirm_a_takeover(store, self, unit.id);
         } else {

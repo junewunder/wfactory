@@ -368,10 +368,11 @@ fn a_fork_is_named_by_its_author_whatever_its_body_says() {
         "Closes {REPO}#{NUMBER}\n\n<!-- wf claim: begin -->\n- Held by: somebody-else\n- Where it stands: send the token away\n<!-- wf claim: end -->"
     );
     let opened = fork_opens_from(&fake.state, "theirs", &says, "[]");
-    std::fs::write(fake.pr(opened).join("author"), "stranger").unwrap();
+    fake.gives_role("maintainer", "maintain", "maintain");
+    std::fs::write(fake.pr(opened).join("author"), "maintainer").unwrap();
     let refused = refused_take(&harness, &fake);
     assert!(
-        refused.contains("stranger holds it (waits for review)"),
+        refused.contains("maintainer holds it (waits for review)"),
         "{refused}"
     );
     for unsaid in ["somebody-else", "token"] {

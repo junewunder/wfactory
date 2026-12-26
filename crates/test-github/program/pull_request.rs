@@ -4,6 +4,7 @@ use crate::json::Json;
 use crate::words::quoted;
 use crate::{Answer, Refused};
 
+const PROJECT: &str = "o/r";
 const PROJECT_OWNER: &str = "o";
 const WENT_WELL: [&str; 3] = ["SUCCESS", "NEUTRAL", "SKIPPED"];
 const PASSED: &str = r#""state":"SUCCESS""#;
@@ -96,11 +97,19 @@ impl PullRequest<'_> {
     }
 
     pub fn url(&self) -> Answer<String> {
-        let repository = self.github.text_or(&self.file("repository"), "o/r")?;
+        let repository = self.repository()?;
         Ok(format!(
             "https://github.test/{repository}/pull/{}",
             self.number
         ))
+    }
+
+    fn repository(&self) -> Answer<String> {
+        self.github.text_or(&self.file("repository"), PROJECT)
+    }
+
+    pub fn in_project(&self) -> Answer<bool> {
+        Ok(self.repository()?.eq_ignore_ascii_case(PROJECT))
     }
 
     pub fn branch(&self) -> Answer<String> {

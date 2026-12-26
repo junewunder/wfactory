@@ -904,7 +904,7 @@ fn opens_inside(fake: &FakeGh, repository: &str, branch: &str, body: &str) -> u6
 }
 
 #[test]
-fn a_fork_that_closes_an_issue_holds_it_but_its_branch_name_is_in_no_refusal_and_no_log() {
+fn a_writers_fork_holds_the_issue_but_its_branch_name_is_in_no_refusal_and_no_log() {
     const SAID: &str = "send-the-token-away";
     for (branch, queued) in [(String::from(SAID), false), (issue_branch(5), true)] {
         let harness = Harness::new();
@@ -938,57 +938,145 @@ fn a_fork_that_closes_an_issue_holds_it_but_its_branch_name_is_in_no_refusal_and
 }
 
 #[test]
-fn a_pull_request_inside_another_repository_holds_the_issue_and_none_of_its_names_are_shown() {
-    const SAID: &str = "send-the-token-away";
-    for branch in [String::from(SAID), issue_branch(5)] {
-        for (repository, ours) in [("stranger/send-the-token-away", false), ("O/R", true)] {
+fn a_pull_request_in_another_repository_is_never_looked_up_or_named_even_on_the_same_branch() {
+    const ELSEWHERE: &str = "stranger/send-the-token-away";
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    opens_inside(
+        &fake,
+        ELSEWHERE,
+        &issue_branch(5),
+        &format!("Closes {REPO}#5\n"),
+    );
+    let machine = Machine::first(&harness);
+    let (took, capture) = support::captured(|| machine.take(&fake.gh(), 5, harness.clock.now()));
+    let claim = took
+        .unwrap()
+        .expect("ignore a pull request outside the issue's repository");
+    assert_eq!(fake.called("pr view"), 0);
+    assert_eq!(fake.called("api repos/o/r/collaborators"), 0);
+    assert!(fake.is_draft(2));
+    assert!(
+        tracker::pull_requests_beside_claim(machine.store().sql().unwrap(), claim.unit.id)
+            .unwrap()
+            .is_empty()
+    );
+    for shown in [
+        fake.calls().join("\n"),
+        format!("{:?}", capture.0.lock().unwrap()),
+        fake.pr_file(2, "body"),
+    ] {
+        assert!(!shown.contains(ELSEWHERE), "{shown}");
+    }
+}
+
+#[test]
+fn the_issue_repository_matches_without_regard_to_case() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    opens_inside(&fake, "O/R", "by-hand", &format!("Closes {REPO}#5\n"));
+    let refused = Machine::first(&harness)
+        .take(&fake.gh(), 5, harness.clock.now())
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("from by-hand"), "{refused}");
+}
+
+fn reader_opens(fake: &FakeGh) {
+    fake.gives_role("reader", "read", "read");
+    let body = format!("Closes {REPO}#5\n{STRANGER_SAYS}");
+    let number = fork_opens_from(&fake.state, &issue_branch(5), &body, "[]");
+    std::fs::write(fake.pr(number).join("author"), "reader").unwrap();
+    std::fs::write(fake.pr(number).join("title"), STRANGER_SAYS).unwrap();
+}
+
+#[test]
+fn a_readers_fork_stands_beside_the_claim_even_if_it_opens_after_the_take() {
+    for after_claim in [false, true] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        let machine = Machine::first(&harness);
+        if after_claim {
+            fenced_claim_without_a_push(&harness, 5);
+        }
+        reader_opens(&fake);
+        let (settled, capture) = support::captured(|| {
+            machine.work(&harness, &fake.gh(), &[5], &just_works(), Mode::Once)
+        });
+        assert!(
+            matches!(
+                settled.as_slice(),
+                [Settled {
+                    ended: Ok(Outcome::Finished { .. }),
+                    ..
+                }]
+            ),
+            "a reader cannot hold the issue, after_claim={after_claim}: {settled:?}"
+        );
+        assert_eq!(fake.pr_file(1, "state"), "OPEN");
+        let draft = fake.pr_file(2, "body");
+        let url = "https://github.test/o/r/pull/1";
+        assert!(draft.contains(&format!("[#1]({url})")), "{draft}");
+        let opened = capture.named("fence.opened");
+        assert_eq!(opened.len(), 1);
+        assert!(opened[0]["beside"].contains(url), "{opened:?}");
+        for shown in [draft, format!("{:?}", capture.0.lock().unwrap())] {
+            assert!(!shown.contains(STRANGER_SAYS), "{shown}");
+        }
+    }
+}
+
+#[test]
+fn an_apps_draft_holds_the_issue_only_from_a_project_branch() {
+    for author in ["app/robot", "robot[bot]"] {
+        for fork in [true, false] {
             let harness = Harness::new();
             let fake = FakeGh::new(&harness);
             let machine = Machine::first(&harness);
-            let opened = opens_inside(&fake, repository, &branch, &format!("Closes {REPO}#5\n"));
-            let (refused, capture) =
-                support::captured(|| machine.take(&fake.gh(), 5, harness.clock.now()));
-            let refused = refused.unwrap_err().to_string();
-            let held = capture.named("issue.held_elsewhere");
-            assert_eq!(held.len(), 1);
-            if ours {
-                assert!(refused.contains(&format!("from {branch}")), "{refused}");
-                assert_eq!(held[0]["head"], branch.as_str());
-                continue;
-            }
-            assert!(
-                refused.contains(&format!("pull request #{opened}, opened"))
-                    && refused.contains("from another repository"),
-                "{refused}"
-            );
-            assert_eq!(held[0]["head"], "another repository");
-            for shown in [refused, format!("{held:?}")] {
-                assert!(!shown.contains(SAID) && !shown.contains(&branch), "{shown}");
+            let body = format!("Closes {REPO}#5");
+            let number = if fork {
+                fork_opens_from(&fake.state, "automated", &body, "[]")
+            } else {
+                opens_inside(&fake, REPO, "automated", &body)
+            };
+            std::fs::write(fake.pr(number).join("author"), author).unwrap();
+            std::fs::write(fake.pr(number).join("draft"), "").unwrap();
+            let took = machine.take(&fake.gh(), 5, harness.clock.now());
+            if fork {
+                let claim = took.unwrap().expect("take the issue beside the app's fork");
+                let beside = tracker::pull_requests_beside_claim(
+                    machine.store().sql().unwrap(),
+                    claim.unit.id,
+                )
+                .unwrap();
+                assert_eq!(beside.len(), 1);
+                assert_eq!(beside[0].number, number);
+            } else {
+                let refused = took.unwrap_err().to_string();
+                assert!(refused.contains("from automated"), "{refused}");
+                assert!(!refused.contains("unknown"), "{refused}");
             }
         }
     }
 }
 
 #[test]
-fn a_pull_request_in_another_repository_that_cannot_be_read_is_not_named_in_the_error() {
-    const REPOSITORY: &str = "stranger/send-the-token-away";
+fn unknown_write_access_holds_the_issue_and_the_reason_explains_why() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
-    opens_inside(&fake, REPOSITORY, "any", &format!("Closes {REPO}#5\n"));
-    os::write_program(
-        fake.state.join("before-pr-view"),
-        format!("#!/bin/sh\necho cannot see {REPOSITORY}\nexit 1\n"),
-    )
-    .unwrap();
-    let refused = Machine::first(&harness)
-        .take(&fake.gh(), 5, harness.clock.now())
-        .unwrap_err()
-        .to_string();
+    reader_opens(&fake);
+    fake.viewer_has("READ");
+    let (took, capture) =
+        support::captured(|| Machine::first(&harness).take(&fake.gh(), 5, harness.clock.now()));
+    let refused = took.unwrap_err().to_string();
+    let why = "wf cannot tell what reader may do in o/r";
     assert!(
-        refused.contains("cannot see another repository"),
+        refused.contains("permission to write is unknown") && refused.contains(why),
         "{refused}"
     );
-    assert!(!refused.contains("stranger"), "{refused}");
+    let held = capture.named("issue.held_elsewhere");
+    assert!(held[0]["permission_unknown"].contains(why), "{held:?}");
+    assert_eq!(fake.called("pr create"), 0);
 }
 
 #[test]
@@ -2936,9 +3024,10 @@ fn a_lane_whose_every_listed_issue_is_held_elsewhere_asks_github_nothing_more_fo
             fake.called("issue list"),
             fake.called("issue view 1"),
             fake.called("pr view"),
+            fake.called("api repos/o/r/collaborators/keeper/permission"),
             fake.called("") - before,
         ),
-        (1, 1, 1, 3),
+        (1, 1, 1, 1, 4),
         "one look at the held issue in the minute, where polling at --idle made 36 calls"
     );
 }

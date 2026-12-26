@@ -350,6 +350,7 @@ fn opens_what_closes_the_issue(world: &World, remote: &str, head: &str, pushed: 
 fn a_claimed_issues_draft_comes_from_the_fork_and_is_found_again_after_a_crash() {
     for crashed_after_opening in [false, true] {
         let world = World::new();
+        world.gh.viewer_has("READ");
         let (branch, claim) = claims_the_issue(&world);
         if crashed_after_opening {
             let head = format!("{CONTRIBUTOR}:{branch}");
@@ -363,9 +364,41 @@ fn a_claimed_issues_draft_comes_from_the_fork_and_is_found_again_after_a_crash()
         );
         assert_eq!(world.gh.pull_requests(), [1]);
         assert_eq!(world.gh.pr_file(1, "head_owner"), CONTRIBUTOR);
+        assert!(
+            tracker::pull_requests_beside_claim(&world.harness.sql(), UnitId(1))
+                .unwrap()
+                .is_empty(),
+            "keep the recovered draft out of the pull requests beside its own claim"
+        );
         assert_eq!(branches_in(&world.harness.origin), ["main"]);
         assert_eq!(git(&world.fork, &["rev-parse", &branch]), claim);
     }
+}
+
+#[test]
+fn a_second_factory_on_the_same_fork_can_ask_the_holder_of_a_silent_draft() {
+    let world = World::new();
+    let (branch, claim) = claims_the_issue(&world);
+    let head = format!("{CONTRIBUTOR}:{branch}");
+    let pushed = format!("{claim}:refs/heads/{branch}");
+    opens_what_closes_the_issue(&world, FORK, &head, &pushed);
+    world.gh.gives_role(CONTRIBUTOR, "read", "read");
+    std::fs::write(world.gh.pr(1).join("author"), CONTRIBUTOR).unwrap();
+
+    let second = Harness::new();
+    let repo = world.repo();
+    let drafts = lane::Drafts {
+        gh: pull_requests::gh_for(&world.gh, &repo),
+        repo,
+        git_limit: lane::DEFAULT_GIT_LIMIT,
+    };
+    let key = lane::issue_key("o/r", ISSUE);
+    let now = support::long_ago_and_far_ahead()[1];
+    let ask = |at| lane::ask_holder(&second.store(), &drafts, &key, at).unwrap();
+    let asked = ask(now);
+    assert!(asked.now_asked);
+    assert_eq!(asked.holder.as_deref(), Some(CONTRIBUTOR));
+    assert!(ask(now + lane::ANSWER_WITHIN).can_be_taken);
 }
 
 #[test]

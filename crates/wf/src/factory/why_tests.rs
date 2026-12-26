@@ -344,6 +344,7 @@ impl World {
                 pull_request: Some(number),
                 url: None,
                 head: Some(self.gh.branch_of(number)),
+                permission_unknown: None,
                 why: None,
                 by: String::from("lane-1"),
                 at: start(),
@@ -989,6 +990,41 @@ fn an_issue_is_held_for_every_reason_that_would_stop_a_lane_and_for_no_other() {
 
 fn holds_it(world: &World, which: &str, seen: &QueueSeen) -> Vec<Reason> {
     told(&world.why_seeing(which, seen).unwrap())
+}
+
+#[test]
+fn why_explains_a_hold_when_the_lane_could_not_read_the_authors_permission() {
+    let world = World::with_issues();
+    let run = world.up(Up::default());
+    let issue = world.issue("Fold", "", &[READY]);
+    let mut seen = world.seen();
+    let body = format!("Closes {issue}");
+    let number = test_github::fork_opens_from(&world.gh.state, "work", &body, "[]");
+    std::fs::write(world.gh.pr(number).join("author"), "reader").unwrap();
+    world.gh.viewer_has("READ");
+    let log = crate::logging::log_path(&world.state());
+    let (layer, guard) =
+        logdb::open(&log, String::from("lane"), |error| panic!("{error}")).unwrap();
+    test_log::captured_by(layer, || world.a_lane_works(&run, 1, Mode::Once));
+    drop(guard);
+
+    seen.held = crate::status::held_in_log(&world.state(), Timestamp::UNIX_EPOCH).unwrap();
+    let why = world.why_seeing(&issue, &seen).unwrap();
+    assert_eq!(told(&why), [HeldElsewhere], "{why:#?}");
+    let held = &why.held_by[0];
+    assert!(
+        held.why.contains(&format!("pull request #{number}")),
+        "{held:?}"
+    );
+    assert!(
+        held.why.contains("permission to write is unknown"),
+        "{held:?}"
+    );
+    assert!(
+        held.why.contains("wf cannot tell what reader may do"),
+        "{held:?}"
+    );
+    assert!(held.ends_when.contains("cannot push"), "{held:?}");
 }
 
 #[test]

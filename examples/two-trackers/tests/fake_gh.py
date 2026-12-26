@@ -9,6 +9,7 @@ import sys
 state = os.environ["FAKE_GH_STATE"]
 origin = os.environ["FAKE_GH_ORIGIN"]
 args = sys.argv[1:]
+project = "wf-test/no-such-repo"
 
 
 def flag(name):
@@ -34,13 +35,14 @@ def branch_tip(branch):
 
 
 def url_of(number):
-    return f"https://github.test/pull/{number}"
+    return f"https://github.test/{project}/pull/{number}"
 
 
 def shown(pr):
     return {
         "number": pr["number"],
         "url": url_of(pr["number"]),
+        "author": {"login": "keeper"},
         "state": pr["state"],
         "isDraft": pr["draft"],
         "headRefName": pr["branch"],
@@ -131,6 +133,8 @@ with open(os.path.join(state, "lock"), "w") as lock:
         print(json.dumps(listed))
     elif command == ["pr", "view"]:
         print(json.dumps(shown(pr_numbered(prs, args[2]))))
+    elif command == ["api", f"repos/{project}/collaborators/keeper/permission"]:
+        print(json.dumps({"permission": "write", "role_name": "write"}))
     elif args[0] == "api" and args[1].startswith("repos/{owner}/{repo}/pulls/"):
         pr = pr_numbered(prs, args[1])
         print(json.dumps({"state": pr["state"].lower(), "merged": False}))

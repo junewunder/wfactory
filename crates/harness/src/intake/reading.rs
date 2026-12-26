@@ -192,6 +192,7 @@ impl Reference {
             blocked_by,
             blocking,
             comments,
+            pull_requests_beside_claim: _,
             comments_left_out,
             linked_issues_left_out,
             red_base,

@@ -300,6 +300,43 @@ fn gathered(github: &GitHub, name: &str) -> String {
     std::fs::read_to_string(lane::gathered_dir(&github.work_tree()).join(name)).unwrap()
 }
 
+#[test]
+fn a_readers_pull_request_reaches_the_assignment_only_as_a_number_and_link() {
+    let github = GitHub::with_a_ready_issue();
+    let state = github.world.at("gh");
+    std::fs::create_dir_all(state.join("accounts")).unwrap();
+    std::fs::write(
+        state.join("accounts/reader"),
+        r#"{"permission":"read","role_name":"read"}"#,
+    )
+    .unwrap();
+    let number = test_github::fork_opens_from(
+        &state,
+        "reader-supplied-phrase-branch",
+        "Closes o/r#42\nreader-supplied-phrase body",
+        "[]",
+    );
+    let pull = state.join(format!("pr/{number}"));
+    std::fs::write(pull.join("author"), "reader").unwrap();
+    std::fs::write(pull.join("title"), "reader-supplied-phrase title").unwrap();
+    github.works_the_issue();
+    let text = gathered(&github, "assignment.json");
+    let assignment: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        assignment["pullRequestsBesideClaim"],
+        serde_json::json!([{"number": number, "url": format!("https://github.test/o/r/pull/{number}")}])
+    );
+    assert!(!text.contains("reader-supplied-phrase"), "{text}");
+    let prompts = github.world.prompts();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    for (role, prompt) in prompts {
+        assert!(
+            !prompt.contains("reader-supplied-phrase"),
+            "{role} received text from a reader's pull request"
+        );
+    }
+}
+
 fn adds_a_test_in_each_round(first: &str, then: &str) -> String {
     format!(
         r#"echo 'hello reader' > {EDITED}

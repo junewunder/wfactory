@@ -858,7 +858,12 @@ fn separate_lane_processes_share_the_five_minute_wait_for_an_issue_held_elsewher
         .collect();
     assert_eq!(
         commands,
-        ["issue list", "issue view", "pr view"],
-        "share all three calls across lanes and restarts: {calls}"
+        [
+            "issue list",
+            "issue view",
+            "pr view",
+            &format!("api repos/{REPO}/collaborators/keeper/permission")
+        ],
+        "share the listing, both views and the permission lookup across lanes and restarts: {calls}"
     );
 }

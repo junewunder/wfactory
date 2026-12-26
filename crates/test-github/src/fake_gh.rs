@@ -88,7 +88,9 @@ impl FakeGh {
         let place = place.into();
         let program = place.dir.join("fake-gh");
         crate::install(&program, &place.state(), &place.origin).unwrap();
-        FakeGh::installed(place, program)
+        let fake = FakeGh::installed(place, program);
+        fake.gives_role("keeper", "write", "write");
+        fake
     }
 
     pub fn installed(place: Place, program: PathBuf) -> FakeGh {
