@@ -115,6 +115,7 @@ pub struct CheckShown {
     pub should_see: Option<Printable>,
     pub run_by: Printable,
     pub covers: Option<Vec<Printable>>,
+    pub for_each_package: bool,
     pub target: Option<Printable>,
     pub new_tests_target: Option<Printable>,
 }
@@ -415,6 +416,10 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 .covers
                 .as_ref()
                 .map(|paths| format!("; covers {}", listed(paths)));
+            let each = match check.for_each_package {
+                true => "; for each package a change reaches",
+                false => "",
+            };
             let limit = check
                 .time_limit
                 .as_ref()
@@ -431,7 +436,7 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 limit.unwrap_or_default(),
                 check.run_by.to_string(),
                 format!(
-                    "{}{}{}{}",
+                    "{}{each}{}{}{}",
                     judged_by,
                     covers.unwrap_or_default(),
                     may_take.unwrap_or_default(),

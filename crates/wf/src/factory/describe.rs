@@ -111,6 +111,7 @@ impl Factory {
             should_see: None,
             run_by: unprinted.prose(run_by),
             covers: None,
+            for_each_package: false,
             target: None,
             new_tests_target: None,
         };
@@ -118,6 +119,7 @@ impl Factory {
             covers: check
                 .covered_patterns()
                 .map(|paths| paths.iter().map(|path| unprinted.setting(path)).collect()),
+            for_each_package: check.runs_for_each_package(),
             target: check
                 .target()
                 .map(|target| unprinted.first_sentence(&target.description)),
@@ -141,6 +143,7 @@ impl Factory {
                     .map(|path| unprinted.setting(path))
                     .collect(),
             ),
+            for_each_package: false,
             target: None,
             new_tests_target: None,
         });

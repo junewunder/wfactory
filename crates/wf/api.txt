@@ -1200,11 +1200,14 @@ field lane::error::Error::MergeMissingFromBase::commit: String
 field lane::error::Error::MergeMissingFromBase::looks: u32
 field lane::error::Error::MergeMissingFromBase::number: u64
 field lane::error::Error::NameTaken::holder: String
+field lane::error::Error::NoPlaceForAPackage::check: String
 field lane::error::Error::NoScopeNamed::named: String
 field lane::error::Error::NoScopeNamed::names: String
 field lane::error::Error::NoSharedScope::names: String
 field lane::error::Error::NoSuchCheckByEye::name: String
 field lane::error::Error::NoSuchCheckByEye::names: String
+field lane::error::Error::NoSuchPackage::name: String
+field lane::error::Error::NoSuchPackage::names: String
 field lane::error::Error::NoSuchReview::review: i64
 field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
 field lane::error::Error::NotATreeToCheck::trees: String
@@ -2479,6 +2482,9 @@ fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn DecidingFiles::new(impl IntoIterator<Item = impl Into<String>>) -> Result<DecidingFiles, lane::error::Error>, in impl DecidingFiles
 fn DecidingFiles::patterns(&self) -> &[String], in impl DecidingFiles
+fn EachPackage::of_cargo() -> EachPackage, in impl EachPackage
+fn EachPackage::of_javascript() -> EachPackage, in impl EachPackage
+fn EachPackage::reached_from_outside_by(self, impl IntoIterator<Item = impl Into<String>>) -> EachPackage, in impl EachPackage
 fn Effort::name(self) -> &'static str, in impl Effort
 fn EndValue::of<T: serde::Serialize + ?Sized>(&T) -> Result<EndValue, ValueRefused>, in impl EndValue
 fn Ensured::id(&self) -> UnitId, in impl Ensured
@@ -2739,7 +2745,11 @@ fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
 fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::for_each_package(self, EachPackage) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::is_asked_for_by(&self, &str) -> bool, in impl OwnerCheck
+fn OwnerCheck::name_to_ask_for(&self) -> String, in impl OwnerCheck
 fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
@@ -3435,6 +3445,7 @@ impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
 impl Clone for DecidingFiles
+impl Clone for EachPackage
 impl Clone for EarlierText
 impl Clone for Effort
 impl Clone for EndValue
@@ -4055,6 +4066,7 @@ impl Eq for Child
 impl Eq for ClaudeCode
 impl Eq for CommitTree
 impl Eq for DecidingFiles
+impl Eq for EachPackage
 impl Eq for EarlierText
 impl Eq for Effort
 impl Eq for EndValue
@@ -4545,6 +4557,7 @@ impl PartialEq for Child
 impl PartialEq for ClaudeCode
 impl PartialEq for CommitTree
 impl PartialEq for DecidingFiles
+impl PartialEq for EachPackage
 impl PartialEq for EarlierText
 impl PartialEq for Effort
 impl PartialEq for EndValue
@@ -5343,6 +5356,7 @@ impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
 impl std::fmt::Debug for DecidingFiles
+impl std::fmt::Debug for EachPackage
 impl std::fmt::Debug for EarlierText
 impl std::fmt::Debug for Effort
 impl std::fmt::Debug for EndValue
@@ -5993,6 +6007,7 @@ struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
 struct DecidingFiles
+struct EachPackage
 struct EarlierText, open
 struct EndValue
 struct EndedAttempt, open
@@ -6824,9 +6839,11 @@ variant lane::error::Error::MergeMissingFromBase {}
 variant lane::error::Error::MovedOn
 variant lane::error::Error::NameTaken {}
 variant lane::error::Error::NoLandingToWorkIn
+variant lane::error::Error::NoPlaceForAPackage {}
 variant lane::error::Error::NoScopeNamed {}
 variant lane::error::Error::NoSharedScope {}
 variant lane::error::Error::NoSuchCheckByEye {}
+variant lane::error::Error::NoSuchPackage {}
 variant lane::error::Error::NoSuchReview {}
 variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotHeldByHand

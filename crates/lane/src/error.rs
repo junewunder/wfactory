@@ -334,6 +334,14 @@ pub enum Error {
     ReviewDoesNotAsk,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
     NotMayRun { name: String, names: String },
+    #[error("the check {name:?} names no package of this workspace: name one of {names}")]
+    NoSuchPackage { name: String, names: String },
+    #[error(
+        "the check {check} is to run for each package, and its command has no place for one: write {} or {} where its name or its folder belongs",
+        crate::PACKAGE_PLACE,
+        crate::DIRECTORY_PLACE
+    )]
+    NoPlaceForAPackage { check: String },
     #[error("the check {name} takes no target: call run_check with its name alone")]
     CheckTakesNoTarget { name: String },
     #[error("the check {name} was not started on that target: {why}")]

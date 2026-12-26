@@ -360,13 +360,10 @@ impl OwnerScope {
         repo: &Repo,
         finished: &FinishedCheck,
     ) -> Option<FailedBefore> {
-        let check = self.check_named(&finished.check)?;
-        if finished.target.is_some() {
+        if finished.target.is_some() || !matches!(finished.judged, Judged::Fail { .. }) {
             return None;
         }
-        if !matches!(finished.judged, Judged::Fail { .. }) {
-            return None;
-        }
+        let check = &self.check_asked_for(&finished.check).ok()?.1.run;
         let mut looked = || {
             let failed = FailedRun {
                 output: finished.output.clone(),
@@ -391,13 +388,6 @@ impl OwnerScope {
             .ok()
     }
 
-    fn check_named(&self, name: &str) -> Option<&RunCheck> {
-        self.may_run
-            .iter()
-            .map(|check| &check.run)
-            .find(|check| check.name == name)
-    }
-
     pub fn run_before_the_change(
         &self,
         runner: &mut CheckRunner<'_>,
@@ -406,12 +396,7 @@ impl OwnerScope {
         (checks, copies, unanswered): (&OwnerChecks, &mut FilesCopies, &mut Unanswered),
         reader: Option<&ReviewReader<'_>>,
     ) -> Result<BeforeRun, Error> {
-        let check = self
-            .check_named(&ask.check)
-            .ok_or_else(|| Error::NotMayRun {
-                name: ask.check.clone(),
-                names: self.check_names().join(", "),
-            })?;
+        let check = &self.check_asked_for(&ask.check)?.1.run;
         let span = tracing::info_span!(
             "check_before_the_change",
             owner_session = self.server,

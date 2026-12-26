@@ -16,6 +16,7 @@ jobs.workspace = true
 machines.workspace = true
 os.workspace = true
 proof.workspace = true
+packages.workspace = true
 pulldown-cmark.workspace = true
 regex.workspace = true
 rusqlite.workspace = true

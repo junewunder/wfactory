@@ -53,6 +53,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "check.kept_for_every_session",
     "check.not_compared_with_before",
     "check.other_trees_unread",
+    "check.packages_unread",
     "check.tried_by_owner_session",
     "conflict.session_ended",
     "copy.made",
@@ -527,6 +528,10 @@ const WRITERS: &[(&str, Words)] = &[
     (
         "crates/lane/src/asked_review.rs",
         Words::NotKept("a reviewer's prompt beside its copy of the files, removed with the copy"),
+    ),
+    (
+        "crates/lane/src/each_package.rs",
+        Words::NotKept("a workspace's manifests in a temporary folder, removed once it is read"),
     ),
     (
         "crates/lane/src/files_copy.rs",

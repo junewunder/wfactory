@@ -44,6 +44,7 @@ machines = { path = "crates/machines" }
 mining = { path = "crates/mining" }
 ntfy = { path = "crates/ntfy" }
 os = { path = "crates/os" }
+packages = { path = "crates/packages" }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 proof = { path = "crates/proof" }
 pulls = { path = "crates/pulls" }
