@@ -75,6 +75,7 @@ pub fn owner_check(script: &Script, took: SignedDuration, memory: Option<u64>) -
     slots: Vec::new(),
     keyed: None,
     red_at_base: None,
+    must_run_tests: wf::MustRunTests::OnATarget,
 }})
 ",
         place(script),

@@ -182,6 +182,7 @@ mod tests {
                     words: Vec::new(),
                 },
             }],
+            ci: Vec::new(),
             not_read: Vec::new(),
         }
     }

@@ -8,6 +8,7 @@ wf::Factory::new("sample")
     slots: Vec::new(),
     keyed: None,
     red_at_base: None,
+    must_run_tests: wf::MustRunTests::OnATarget,
 })
 .owner_check(wf::RunCheck {
     name: String::from("npm run 'test \"all\"' in web"),
@@ -18,4 +19,5 @@ wf::Factory::new("sample")
     slots: Vec::new(),
     keyed: None,
     red_at_base: None,
+    must_run_tests: wf::MustRunTests::OnATarget,
 })
