@@ -40,7 +40,7 @@ fn wait(check: &str, seconds: i64) -> RunAsk {
     RunAsk {
         check: check.to_owned(),
         wait: SignedDuration::from_secs(seconds),
-        restart: false,
+        restart: lane::Restart::WhenFilesChanged,
     }
 }
 
@@ -330,7 +330,7 @@ fn restart_stops_the_run_in_flight_and_starts_a_fresh_one() {
     let mut unanswered = Unanswered::new();
     run(&harness, &claim, effect, &wait("tests", 0), &mut unanswered).unwrap();
     let restart = RunAsk {
-        restart: true,
+        restart: lane::Restart::Always,
         ..wait("tests", 0)
     };
     run(&harness, &claim, effect, &restart, &mut unanswered).unwrap();
@@ -362,7 +362,7 @@ fn restart_of_a_run_left_under_the_other_runner_is_refused_and_stops_and_starts_
     run(&harness, &claim, effect, &wait("tests", 0), &mut unanswered).unwrap();
     let left = runs(&harness)[0].id;
     let restart = RunAsk {
-        restart: true,
+        restart: lane::Restart::Always,
         ..wait("tests", 0)
     };
     let supervisor = test_services::Scripted::called(os::JOB_SUPERVISOR);
@@ -628,7 +628,11 @@ impl Tried {
     ) -> CheckRun {
         self.harness.clock.advance(SignedDuration::from_secs(1));
         let ask = RunAsk {
-            restart,
+            restart: if restart {
+                lane::Restart::Always
+            } else {
+                lane::Restart::WhenFilesChanged
+            },
             ..wait("tests", 540)
         };
         run(&self.harness, claim, *effect, &ask, &mut Unanswered::new()).unwrap()

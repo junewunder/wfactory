@@ -40,10 +40,13 @@ fn asks(session: &mut OwnerSession<'_>, tree: &Path, wait: SignedDuration) -> Ow
     let ask = RunAsk {
         check: String::from(GATE),
         wait,
-        restart: false,
+        restart: lane::Restart::WhenFilesChanged,
     };
     session.with_runner(|_, runner, checks, unanswered| {
-        there.run_check(runner, &ask, checks, unanswered).unwrap()
+        there
+            .run_check(runner, &ask, checks, unanswered)
+            .unwrap()
+            .run
     })
 }
 

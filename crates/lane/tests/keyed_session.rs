@@ -169,7 +169,7 @@ fn run_under(
         &RunAsk {
             check: String::from(asked.check),
             wait: asked.wait,
-            restart: asked.restart,
+            restart: asked.restart.then_some(true).into(),
         },
         unanswered,
     )
@@ -501,7 +501,7 @@ fn a_sessions_keyed_check_that_sees_a_missing_path_is_refused_by_name() {
             &RunAsk {
                 check: String::from("text"),
                 wait: SignedDuration::from_secs(1),
-                restart: false,
+                restart: lane::Restart::WhenFilesChanged,
             },
             &mut Unanswered::new(),
         )
@@ -610,7 +610,7 @@ fn a_sessions_keyed_check_that_sees_the_state_folder_is_refused_by_name() {
             &RunAsk {
                 check: String::from("text"),
                 wait: SignedDuration::from_secs(1),
-                restart: false,
+                restart: lane::Restart::WhenFilesChanged,
             },
             &mut Unanswered::new(),
         )

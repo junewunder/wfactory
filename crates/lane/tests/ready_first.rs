@@ -157,12 +157,13 @@ fn a_target_of_a_check_that_is_not_ready_is_not_started_either() {
     let ask = RunAsk {
         check: String::from(GATE),
         wait: SignedDuration::ZERO,
-        restart: false,
+        restart: lane::Restart::WhenFilesChanged,
     };
     let run = session.with_runner(|scope, runner, checks, unanswered| {
         scope
             .run_check_on(runner, &ask, Some("one"), checks, unanswered)
             .unwrap()
+            .run
     });
     let words = run.in_words();
     assert!(

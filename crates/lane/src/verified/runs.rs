@@ -8,10 +8,10 @@ use tracker::{CheckVerdict, RunOnTree, Tracker};
 use super::{AskedAbout, KeptRun, RanTo, SettledNothing};
 use crate::already_passed::unit_session_runs;
 use crate::check::{Judged, RunCheck, verdict_of};
-use crate::files_here::{commit_files_checked_out_as, git_tree_of, hold_submodules, submodules_of};
+use crate::files_here::{commit_files_checked_out_as, git_tree_of, hold_submodules};
 use crate::finished_check::Reuse;
 use crate::git::Git;
-use crate::needed_checks::{FilesOfRun, changed_files};
+use crate::needed_checks::{FilesOfRun, files_that_differ};
 use crate::owner::OwnerJobTag;
 use crate::owner_check::{EarlierRun, RanOn, files_of};
 use crate::tests_ran::{NO_TEST_RAN, OUTPUT_GONE_AND_NO_PASS_KEPT, TestsRan};
@@ -133,27 +133,7 @@ impl AskedAbout<'_> {
     }
 
     pub(super) fn files_changed_since(&self, files: &str) -> Result<Option<usize>, Error> {
-        let tree = git_tree_of(files);
-        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
-        let kept = git.ran(
-            self.checkout,
-            &["cat-file", "-e", &format!("{tree}^{{tree}}")],
-        )?;
-        if kept.code != Some(0) {
-            return Ok(None);
-        }
-        Ok(Some(
-            changed_files(&git, self.checkout, tree, self.tree)?
-                .into_iter()
-                .chain(
-                    submodules_of(files)
-                        .not_checked_out
-                        .symmetric_difference(&submodules_of(self.files).not_checked_out)
-                        .cloned(),
-                )
-                .collect::<BTreeSet<String>>()
-                .len(),
-        ))
+        Ok(files_that_differ(self.checkout, files, self.files)?.map(|differ| differ.len()))
     }
 
     fn on(&self, files: String, behind: &BTreeSet<String>, ran_in: Option<&Path>) -> RanOnFiles {

@@ -385,8 +385,9 @@ pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
 pub use crate::owner::{OwnerJobTag, OwnerScope, StoppedOrLeft};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
-    ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, HoldsBy, NeededWait,
-    OwnerCheckRun, OwnerChecks, RunNotCounted, RunToHear,
+    ALL_NEEDED, AllNeededAsk, AllNeededRun, Became, ChangedFiles, CheckTarget, EarlierRun, HoldsBy,
+    NeededWait, OwnerCheckAnswer, OwnerCheckRun, OwnerChecks, RunNotCounted, RunOnEarlierFiles,
+    RunToHear,
 };
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
@@ -503,7 +504,7 @@ pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, DEV_SERVER_TOOL, FAILED_BEFORE_TOOL,
     GITHUB_READ_TOOL, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
-    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, REVIEW_TOOL, RUN_CHECK_TOOL, RunAsk,
+    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, REVIEW_TOOL, RUN_CHECK_TOOL, Restart, RunAsk,
     SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope,
     TOOLS_SERVER, Unanswered, VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit,
     served_name, session_scope,
