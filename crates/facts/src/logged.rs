@@ -456,11 +456,14 @@ impl Log {
         })
     }
 
-    pub(crate) fn recorded_checkouts(&self) -> CheckoutsThen {
+    pub(crate) fn work_trees(&self) -> impl Iterator<Item = PathBuf> {
         let of_lanes = self.lane_sessions().flat_map(|(_, workspaces)| workspaces);
         let looked_at = self.first_looks.values().flatten();
-        let of_opened = looked_at.map(|(work_tree, _)| work_tree.clone());
-        CheckoutsThen::new(of_lanes.chain(of_opened), [])
+        of_lanes.chain(looked_at.map(|(work_tree, _)| work_tree.clone()))
+    }
+
+    pub(crate) fn recorded_checkouts(&self) -> CheckoutsThen {
+        CheckoutsThen::new(self.work_trees(), [])
     }
 
     pub(crate) fn has_a_lane_session(&self, session: &str) -> bool {

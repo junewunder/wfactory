@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::super::{SCRIPT_WRITES, writes_file};
-use super::{FilesWritten, files_written};
+use super::{FilesWritten, files_written, files_written_around};
 
 const FOLDER: &str = "/w/-t";
 
@@ -708,5 +708,44 @@ fn a_command_said_to_write_a_file_names_one_or_says_that_it_cannot() {
         assert!(writes_file(command, None), "{command}");
         let (named, something_not_named) = told(command);
         assert!(!named.is_empty() || something_not_named, "{command}");
+    }
+}
+
+#[test]
+fn what_a_command_writes_is_told_apart_by_the_check_in_it() {
+    let files = |files: FilesWritten| -> Vec<String> {
+        let named = files.named.iter();
+        named
+            .map(|path| path.strip_prefix(FOLDER).unwrap_or(path))
+            .map(|path| path.display().to_string())
+            .chain(files.something_not_named.then(|| String::from("?")))
+            .collect()
+    };
+    for (command, before, by_what_it_printed, after) in [
+        ("echo x > a", &["a"][..], &[][..], &[][..]),
+        ("echo x > a && make check", &["a"], &[], &[]),
+        ("make check && echo x > a", &[], &[], &["a"]),
+        ("make check; rm a", &[], &[], &["a"]),
+        ("make check; > a", &[], &[], &["a"]),
+        ("make check > a", &[], &["a"], &[]),
+        ("make check 2>&1 | tail -5 | tee a", &[], &["a"], &[]),
+        ("make check | tee a; touch b", &[], &["a"], &["b"]),
+        ("touch a; make check; touch b", &["a"], &[], &["b"]),
+        ("make check; touch a; make check", &["a"], &[], &[]),
+        ("cd src && touch a && make check", &["src/a"], &[], &[]),
+        ("cd src && make check && touch a", &[], &[], &["src/a"]),
+        ("f=a; make check; echo x > \"$f\"", &[], &[], &["a"]),
+        ("make check; echo x > \"$UNKNOWN\"", &[], &[], &["?"]),
+    ] {
+        let around = files_written_around(command, Path::new(FOLDER), |ran| {
+            ran.program == "make" && ran.args == ["check"]
+        });
+        assert_eq!(files(around.before), before, "{command}");
+        assert_eq!(
+            files(around.by_what_it_printed),
+            by_what_it_printed,
+            "{command}"
+        );
+        assert_eq!(files(around.after), after, "{command}");
     }
 }

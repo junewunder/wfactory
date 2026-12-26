@@ -30,7 +30,7 @@ pub struct Commits {
     pub some_unread: bool,
 }
 
-fn without_dots(path: &Path) -> PathBuf {
+pub fn without_dots(path: &Path) -> PathBuf {
     let mut found = PathBuf::new();
     for part in path.components() {
         match part {

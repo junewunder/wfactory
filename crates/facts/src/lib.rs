@@ -37,3 +37,4 @@ pub use crate::reading::{Reading, facts_of};
 pub use crate::search::{SEARCH_INDEX, find_tool};
 pub use crate::sessions::{OpenedTranscripts, Sessions};
 pub use crate::view::{View, register, register_with};
+pub use crate::views::{folders, since, since_arg, transcripts_arg};

@@ -32,7 +32,7 @@ pub const fn views<K: Keeping>() -> [View; 7] {
 
 const SINCE: &str = "since";
 
-fn since_arg(by_default: &'static str, help: &'static str) -> Arg {
+pub fn since_arg(by_default: &'static str, help: &'static str) -> Arg {
     Arg::new(SINCE)
         .long(SINCE)
         .value_name("AGO")
@@ -41,7 +41,7 @@ fn since_arg(by_default: &'static str, help: &'static str) -> Arg {
         .help(help)
 }
 
-fn since(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Timestamp> {
+pub fn since(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Timestamp> {
     let ago = asked
         .get_one::<SignedDuration>(SINCE)
         .context("this view looks back over a period: give it as --since AGO")?;
@@ -52,7 +52,7 @@ fn since(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Timestamp> {
 
 const TRANSCRIPTS: &str = "transcripts";
 
-fn transcripts_arg() -> Arg {
+pub fn transcripts_arg() -> Arg {
     Arg::new(TRANSCRIPTS)
         .long(TRANSCRIPTS)
         .value_name("DIR")
@@ -82,7 +82,7 @@ fn where_the_apps_keep_theirs() -> String {
     )
 }
 
-fn folders(asked: &ArgMatches) -> Vec<PathBuf> {
+pub fn folders(asked: &ArgMatches) -> Vec<PathBuf> {
     asked
         .get_many::<PathBuf>(TRANSCRIPTS)
         .unwrap_or_default()

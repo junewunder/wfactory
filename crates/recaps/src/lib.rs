@@ -2,6 +2,7 @@
 
 mod after_compaction;
 mod answers;
+mod checked;
 mod command;
 mod evidence;
 mod exchanges;
@@ -25,6 +26,7 @@ pub use crate::after_compaction::{
     AFTER_COMPACTION, FEWEST_WORDS, MOST_WORDS, register_after_compaction,
     register_after_compaction_within,
 };
+pub use crate::checked::CHECKS;
 pub use crate::command::register;
 pub use crate::evidence::{CheckRun, Evidence, Verdict};
 pub use crate::exchanges::{

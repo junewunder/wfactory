@@ -245,6 +245,72 @@ pub fn files_written(command: &str, folder: &Path) -> FilesWritten {
 }
 
 pub(crate) fn files_written_seen(command: &str, folder: &Path, sight: Sight<'_>) -> FilesWritten {
+    written_in_order(command, folder, sight, |_| false).before
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WrittenAround {
+    pub before: FilesWritten,
+    pub by_what_it_printed: FilesWritten,
+    pub after: FilesWritten,
+}
+
+pub fn files_written_around(
+    command: &str,
+    folder: &Path,
+    is_the_one: impl Fn(&Ran) -> bool,
+) -> WrittenAround {
+    written_in_order(command, folder, Sight::of_the_call_alone(), is_the_one)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Now {
+    Before,
+    InItsPipeline,
+    After,
+}
+
+impl Now {
+    fn then(self, is_the_one: bool, is_fed_by_a_pipe: bool) -> Now {
+        match self {
+            _ if is_the_one => Now::InItsPipeline,
+            Now::InItsPipeline if is_fed_by_a_pipe => Now::InItsPipeline,
+            Now::InItsPipeline | Now::After => Now::After,
+            Now::Before => Now::Before,
+        }
+    }
+}
+
+impl FilesWritten {
+    fn add(&mut self, more: FilesWritten) {
+        self.named.extend(more.named);
+        self.only_removed.extend(more.only_removed);
+        self.something_not_named |= more.something_not_named;
+    }
+}
+
+impl WrittenAround {
+    fn add(&mut self, now: Now, files: FilesWritten) {
+        match now {
+            Now::Before => self.before.add(files),
+            Now::InItsPipeline => self.by_what_it_printed.add(files),
+            Now::After => self.after.add(files),
+        }
+    }
+
+    fn comes_to_the_one_again(&mut self) {
+        let after = std::mem::take(&mut self.after);
+        self.before.add(after);
+    }
+}
+
+fn written_in_order(
+    command: &str,
+    folder: &Path,
+    sight: Sight<'_>,
+    is_the_one: impl Fn(&Ran) -> bool,
+) -> WrittenAround {
     let Walked {
         found, mut opened, ..
     } = walk_telling_its_folder(command, folder, sight);
@@ -259,8 +325,21 @@ pub(crate) fn files_written_seen(command: &str, folder: &Path, sight: Sight<'_>)
             Place::OtherMachine(_) => {}
         }
     };
+    let mut around = WrittenAround::default();
+    let mut now = Now::Before;
     let mut passed_on = None;
     for (nth, found) in found.iter().enumerate() {
+        let then = now.then(
+            is_the_one(&found.ran_in.ran),
+            matches!(found.input, Input::FromAPipe),
+        );
+        if then != now {
+            around.add(now, written_so_far(&mut here, &mut in_a_container));
+            if then == Now::InItsPipeline {
+                around.comes_to_the_one_again();
+            }
+            now = then;
+        }
         while let Some(opened) = opened.next_if(|opened| opened.before_the_command <= nth) {
             open(opened, &mut here, &mut in_a_container);
         }
@@ -278,12 +357,21 @@ pub(crate) fn files_written_seen(command: &str, folder: &Path, sight: Sight<'_>)
             Place::OtherMachine(_) => {}
         }
     }
+    if opened.peek().is_some() {
+        around.add(now, written_so_far(&mut here, &mut in_a_container));
+        now = now.then(false, false);
+    }
     for opened in opened {
         open(opened, &mut here, &mut in_a_container);
     }
-    let mut files = here.files;
-    files.something_not_named |=
-        in_a_container.files.something_not_named || !in_a_container.files.named.is_empty();
+    around.add(now, written_so_far(&mut here, &mut in_a_container));
+    around
+}
+
+fn written_so_far(here: &mut Writes<'_>, in_a_container: &mut Writes<'_>) -> FilesWritten {
+    let mut files = std::mem::take(&mut here.files);
+    let there = std::mem::take(&mut in_a_container.files);
+    files.something_not_named |= there.something_not_named || !there.named.is_empty();
     files
 }
 

@@ -413,6 +413,7 @@ dependencies = [
  "facts",
  "lane",
  "logdb",
+ "recaps",
  "rusqlite",
  "same-features",
  "serde_json",
