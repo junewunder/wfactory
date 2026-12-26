@@ -231,6 +231,7 @@ esac
             root: Path::new(self.dir.path()),
             gh: &self.gh,
             state_dir: &state_dir,
+            default_branch: &wf::DefaultBranch::default(),
             session: None,
             record: CheckRecord::none(),
             starting: &Starting::of(lane::Repo::new(self.dir.path())),

@@ -168,6 +168,7 @@ impl World {
             root: self.root(),
             gh: &self.gh,
             state_dir: &self.root().join("state-dir"),
+            default_branch: &wf::DefaultBranch::default(),
             session: None,
             record: CheckRecord::none(),
             starting: &Starting::of(lane::Repo::new(self.root())),

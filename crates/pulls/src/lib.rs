@@ -2,6 +2,7 @@
 
 mod body;
 mod branch;
+mod brought_in;
 mod discussion;
 mod headings;
 mod issue;
@@ -18,6 +19,7 @@ mod verbs;
 mod waiting;
 
 pub use crate::body::{CHECKED_ENDS, CHECKED_STARTS};
+pub use crate::brought_in::{BaseTold, MergedBy};
 pub use crate::discussion::How;
 pub use crate::issue::link::Asked;
 pub use crate::issue::shown::{IssueShown, Linked, Links, Words};
@@ -31,6 +33,7 @@ pub use crate::rules::titles::{TitleForm, Titles, WithForm};
 pub use crate::rules::{Known, MergeMethod, Requires, Rules, RulesLine, Share, SignOff};
 pub use crate::verb::{NAME, register, register_merging, tool, tool_merging};
 pub use crate::verbs::answer::{Answered, NotAsked};
+pub use crate::verbs::base::{base_undone, bring_in_base};
 pub use crate::verbs::issue::issue;
 pub use crate::verbs::open::opened;
 pub use crate::verbs::remarks::{Comment, MadeIn, OpenRemark, OpenRemarks, remarks};

@@ -140,6 +140,7 @@ impl World {
                 root,
                 gh,
                 state_dir: &clone.state_dir,
+                default_branch: &wf::DefaultBranch::default(),
                 starting: &clone.starting,
                 session: None,
                 record: CheckRecord::none(),

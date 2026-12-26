@@ -83,6 +83,7 @@ impl World {
             root: self.root(),
             gh: &self.gh,
             state_dir: &state_dir,
+            default_branch: &wf::DefaultBranch::default(),
             starting: &Starting::of(lane::Repo::new(self.root())),
             session: None,
             record: CheckRecord::none(),

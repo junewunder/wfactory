@@ -1694,6 +1694,7 @@ impl StackLander {
             path: tree,
             head: one.head(),
             base: stacked,
+            waits_to_be_committed: false,
         };
         let Settlement {
             conflicted: left,

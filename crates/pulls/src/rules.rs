@@ -412,6 +412,12 @@ struct Repository {
 }
 
 impl Repository {
+    fn at(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Repository> {
+        let named = format!("ref=refs/heads/{}", base.unwrap_or_default());
+        let answer: OfRepository<Repository> = asked(gh, root, REPOSITORY, &["-f", &named], &[])?;
+        Ok(answer.repository)
+    }
+
     fn allows(&self, method: MergeMethod) -> bool {
         match method {
             MergeMethod::Merge => self.merge_commit_allowed,
@@ -421,10 +427,15 @@ impl Repository {
     }
 }
 
-fn repository(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Repository> {
-    let named = format!("ref=refs/heads/{}", base.unwrap_or_default());
-    let answer: OfRepository<Repository> = asked(gh, root, REPOSITORY, &["-f", &named], &[])?;
-    Ok(answer.repository)
+pub fn asks_for_rebased_branches(gh: &Gh, root: &Path, base: &str) -> anyhow::Result<bool> {
+    let repository = Repository::at(gh, root, Some(base))?;
+    let only_rebases = |methods: &[MergeMethod]| {
+        methods
+            .iter()
+            .filter(|method| repository.allows(**method))
+            .eq([&MergeMethod::Rebase])
+    };
+    Ok(only_rebases(&MergeMethod::ALL) || only_rebases(&branch::read(gh, root, base)?.methods))
 }
 
 fn allowed(
@@ -440,12 +451,12 @@ fn allowed(
 }
 
 pub fn merge_methods(gh: &Gh, root: &Path, base: &str) -> anyhow::Result<Vec<MergeMethod>> {
-    let repository = repository(gh, root, Some(base))?;
+    let repository = Repository::at(gh, root, Some(base))?;
     Ok(allowed(&repository, &branch::read(gh, root, base)))
 }
 
 pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
-    let mut repository = repository(gh, root, base)?;
+    let mut repository = Repository::at(gh, root, base)?;
     let name = &repository.name_with_owner;
     let default_branch = repository
         .default_branch_ref

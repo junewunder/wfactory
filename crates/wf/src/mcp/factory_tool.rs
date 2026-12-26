@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use tracker::{Unit, UnitId};
 
 use super::{Served, Server, harness_tools};
+use crate::hand::DefaultBranch;
 use crate::kept_answers::{ANSWERED_FROM_THE_CACHE, Answered, KeptAnswers};
 use crate::tool_answer::Answer;
 use crate::verified::{CheckRecord, OF_A_UNIT, VerifiedHere};
@@ -132,6 +133,7 @@ pub struct Checkout<'a> {
     pub root: &'a Path,
     pub gh: &'a lane::Gh,
     pub state_dir: &'a Path,
+    pub default_branch: &'a DefaultBranch,
     pub session: Option<&'a str>,
     pub record: CheckRecord<'a>,
     pub starting: &'a lane::Starting,
@@ -310,6 +312,7 @@ impl Server<'_> {
             session: asking.as_deref(),
             starting: &self.starting,
             record: CheckRecord::answered_by(&asks_the_record),
+            default_branch: &self.default_branch,
         })
     }
 }

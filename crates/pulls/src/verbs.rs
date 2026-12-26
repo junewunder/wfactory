@@ -1,4 +1,5 @@
 pub mod answer;
+pub mod base;
 pub mod issue;
 pub mod merge;
 pub mod open;
@@ -18,6 +19,7 @@ pub const VERBS: &[Entry] = &[
     Entry::of::<issue::BehindIssue>(),
     Entry::of::<start::Start>(),
     Entry::of::<open::Open>(),
+    Entry::of::<base::Base>(),
     Entry::of::<remarks::List>(),
     Entry::of::<answer::Settle>(),
     Entry::of::<wait::UntilItNeedsYou>(),

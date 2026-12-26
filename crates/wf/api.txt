@@ -296,6 +296,7 @@ field CheckOnACopy::env: &'a [(String, String)]
 field CheckOnACopy::time_limit: jiff::SignedDuration
 field CheckTarget::args: fn(&std::path::Path, &str) -> Result<Vec<String>, String>
 field CheckTarget::description: String
+field Checkout::default_branch: &'a DefaultBranch
 field Checkout::gh: &'a Gh
 field Checkout::record: CheckRecord<'a>
 field Checkout::root: &'a std::path::Path
@@ -323,6 +324,10 @@ field Codex::runs_hooks: bool
 field Codex::sessions: Option<std::path::PathBuf>
 field CommitTree::commit: &'c str
 field CommitTree::tree: &'c str
+field DefaultBranch::fork: Option<String>
+field DefaultBranch::name: String
+field DefaultBranch::remote: String
+field DefaultBranch::resolvers: Vec<Resolver>
 field EarlierText::body: Option<String>
 field EarlierText::title: Option<String>
 field EndedAttempt::at: jiff::Timestamp
@@ -2670,6 +2675,8 @@ fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn DecidingFiles::new(impl IntoIterator<Item = impl Into<String>>) -> Result<DecidingFiles, lane::error::Error>, in impl DecidingFiles
 fn DecidingFiles::patterns(&self) -> &[String], in impl DecidingFiles
+fn DefaultBranch::of(&self, &std::path::Path) -> lane::Repo, in impl DefaultBranch
+fn DefaultBranch::tracking(&self) -> String, in impl DefaultBranch
 fn DevServer::command(&self) -> &[String], in impl DevServer
 fn DevServer::memory_max(&self) -> u64, in impl DevServer
 fn DevServer::name(&self) -> &str, in impl DevServer
@@ -2825,6 +2832,7 @@ fn Gh::text_as_of(&self, &std::path::Path, &IssueRef, jiff::Timestamp) -> Result
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
+fn Hand::checkout<'c>(&'c self, Option<&'c str>, CheckRecord<'c>, &'c Starting) -> anyhow::Result<Checkout<'c>>, in impl<S> Hand<'_, S>
 fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_>
 fn Hand::default_branch(&self) -> anyhow::Result<lane::Repo>, in impl<S> Hand<'_, S>
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
@@ -3726,6 +3734,7 @@ impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
 impl Clone for DecidingFiles
+impl Clone for DefaultBranch
 impl Clone for DevServer
 impl Clone for EachPackage
 impl Clone for EarlierText
@@ -4312,6 +4321,7 @@ impl Copy for wf::install::asks::Asks
 impl Copy for wf::install::asks::ShownBy
 impl Default for BaseMoved
 impl Default for Cause
+impl Default for DefaultBranch
 impl Default for EarlierText
 impl Default for LabelFilter
 impl Default for LabelsFrom
@@ -5753,6 +5763,7 @@ impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
 impl std::fmt::Debug for DecidingFiles
+impl std::fmt::Debug for DefaultBranch
 impl std::fmt::Debug for DevServer
 impl std::fmt::Debug for EachPackage
 impl std::fmt::Debug for EarlierText
@@ -6452,6 +6463,7 @@ struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
 struct DecidingFiles
+struct DefaultBranch, open
 struct DevServer
 struct EachPackage
 struct EarlierText, open

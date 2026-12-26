@@ -222,6 +222,7 @@ impl Factory {
         });
         let mut server = Server {
             gh: self.gh.impatient(),
+            default_branch: self.default_branch(),
             factory: &self.name,
             session,
             state_dir: state_dir.to_path_buf(),

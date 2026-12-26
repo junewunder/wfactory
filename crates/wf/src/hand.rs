@@ -35,10 +35,11 @@ pub struct Hand<'a, S = &'a mut Store> {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct DefaultBranch {
+pub struct DefaultBranch {
     pub remote: String,
     pub name: String,
     pub fork: Option<String>,
+    pub resolvers: Vec<lane::Resolver>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -95,6 +96,23 @@ impl<S> Hand<'_, S> {
             issue_queues: self.issue_queues.clone(),
             opens_drafts: !self.starts.without_a_draft,
             holder: lane::SessionIds::of(|name| std::env::var(name).ok()).holder(),
+        })
+    }
+
+    pub fn checkout<'c>(
+        &'c self,
+        session: Option<&'c str>,
+        record: crate::CheckRecord<'c>,
+        starting: &'c lane::Starting,
+    ) -> anyhow::Result<crate::Checkout<'c>> {
+        Ok(crate::Checkout {
+            root: self.root()?,
+            gh: &self.gh,
+            state_dir: self.state_dir,
+            default_branch: &self.default_branch,
+            session,
+            record,
+            starting,
         })
     }
 
