@@ -399,6 +399,8 @@ field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::project: Option<String>
 field Gh::words_from: WordsFrom
+field GithubReply::login: String
+field GithubReply::url: String
 field HandedValue::json: serde_json::Value
 field HandedValue::title: String
 field HandedValue::unit: UnitId
@@ -632,6 +634,7 @@ field Remedy::Job::0: String
 field Remedy::Words::0: String
 field Replies::read_up_to: Option<String>
 field Replies::texts: Vec<String>
+field Reply::Answered::github: Option<GithubReply>
 field Reply::Answered::note: String
 field Reply::Answered::option: Option<QuestionOption>
 field Reply::Defaulted::note: String
@@ -712,6 +715,7 @@ field Stage::worker: std::sync::Arc<dyn Worker + Send + Sync>
 field Standing::on: On
 field Standing::stands: Stands
 field Standing::title: String
+field Stands::Answered::github: Option<GithubReply>
 field Stands::Answered::note: String
 field Stands::Answered::option: Option<QuestionOption>
 field Stands::Defaulted::note: String
@@ -2576,6 +2580,7 @@ field tracker::types::QueuePlace::priority: i64
 field tracker::types::QueuePlace::requeued_at_work: bool
 field tracker::types::Resolution::Answered::at: jiff::Timestamp
 field tracker::types::Resolution::Answered::chosen: Option<String>
+field tracker::types::Resolution::Answered::github: Option<GithubReply>
 field tracker::types::Resolution::Answered::note: String
 field tracker::types::Resolution::Defaulted::at: jiff::Timestamp
 field tracker::types::Resolution::Defaulted::chosen: String
@@ -3237,6 +3242,7 @@ fn Tracker::add_unit(&mut self, &NewUnit<'_>, jiff::Timestamp) -> Result<UnitId,
 fn Tracker::all_needs(&self, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answer(&mut self, &QuestionRef, Option<&str>, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answer_by_eye(&mut self, tracker::check_by_eye::AskedByEye, &str, &tracker::check_by_eye::AnsweredByEye) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::answer_from_github(&mut self, QuestionId, Option<&str>, &str, &GithubReply, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answered_by_eye(&self, &tracker::check_by_eye::AskedByEye) -> Result<Option<tracker::check_by_eye::AnsweredByEye>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
@@ -3911,6 +3917,7 @@ impl Clone for FlakyTest
 impl Clone for FreshReviewer
 impl Clone for Gathered
 impl Clone for Gh
+impl Clone for GithubReply
 impl Clone for Got
 impl Clone for HandedOff
 impl Clone for HandedValue
@@ -4611,6 +4618,7 @@ impl Eq for FlakyTest
 impl Eq for FreshReviewer
 impl Eq for Gathered
 impl Eq for Gh
+impl Eq for GithubReply
 impl Eq for Got
 impl Eq for HandedOff
 impl Eq for HandedValue
@@ -5151,6 +5159,7 @@ impl PartialEq for FlakyTest
 impl PartialEq for FreshReviewer
 impl PartialEq for Gathered
 impl PartialEq for Gh
+impl PartialEq for GithubReply
 impl PartialEq for Got
 impl PartialEq for HandedOff
 impl PartialEq for HandedValue
@@ -5637,6 +5646,7 @@ impl serde::Deserialize for FailureNames
 impl serde::Deserialize for FiledAs
 impl serde::Deserialize for Findings
 impl serde::Deserialize for Gathered
+impl serde::Deserialize for GithubReply
 impl serde::Deserialize for HandedValue
 impl serde::Deserialize for HowItRan
 impl serde::Deserialize for Input
@@ -5743,6 +5753,7 @@ impl serde::Serialize for FiledAs
 impl serde::Serialize for Findings
 impl serde::Serialize for FlakyTest
 impl serde::Serialize for Gathered
+impl serde::Serialize for GithubReply
 impl serde::Serialize for HandedValue
 impl serde::Serialize for Holds
 impl serde::Serialize for Hours
@@ -6018,6 +6029,7 @@ impl std::fmt::Debug for FlakyTest
 impl std::fmt::Debug for FreshReviewer
 impl std::fmt::Debug for Gathered
 impl std::fmt::Debug for Gh
+impl std::fmt::Debug for GithubReply
 impl std::fmt::Debug for Got
 impl std::fmt::Debug for HandedOff
 impl std::fmt::Debug for HandedValue
@@ -6752,6 +6764,7 @@ struct FlakyTest, open
 struct FreshReviewer, open
 struct Gathered
 struct Gh, open
+struct GithubReply, open
 struct Hand<'a, S = &'a mut store::Store>
 struct HandedOff
 struct HandedValue, open

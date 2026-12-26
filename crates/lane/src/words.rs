@@ -29,7 +29,7 @@ pub enum WordsFrom {
     Nobody,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Account {
     login: String,
     #[serde(rename = "__typename", alias = "type")]

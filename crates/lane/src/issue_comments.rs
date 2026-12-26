@@ -1,21 +1,29 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::{Error, Gh};
+use crate::words::{Account, WRITTEN_FIELDS};
+use crate::{Error, Gh, Roles};
 
-const COMMENTS: &str = "query=query OwnIssueComments($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){issue(number:$number){comments(first:100,after:$endCursor){nodes{fullDatabaseId body viewerDidAuthor} pageInfo{hasNextPage endCursor}}}}}";
+const ISSUES_PER_QUERY: usize = 10;
+
+fn fields() -> String {
+    format!(
+        "nodes{{fullDatabaseId body viewerDidAuthor url {WRITTEN_FIELDS}}} pageInfo{{hasNextPage endCursor}}"
+    )
+}
 
 #[derive(Deserialize)]
-struct Page {
-    data: Data,
+struct Page<T> {
+    data: Data<T>,
     #[serde(default)]
     errors: Vec<serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]
-struct Data {
-    repository: Repository,
+struct Data<T> {
+    repository: T,
 }
 
 #[derive(Deserialize)]
@@ -47,10 +55,119 @@ struct PageInfo {
 pub struct Comment {
     pub full_database_id: String,
     pub body: String,
-    viewer_did_author: bool,
+    pub viewer_did_author: bool,
+    pub url: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    author: Option<Account>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    editor: Option<Account>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    last_edited_at: Option<String>,
+}
+
+impl Comment {
+    pub fn approver(
+        &self,
+        roles: &Roles<'_>,
+    ) -> Result<Result<tracker::GithubReply, &'static str>, Error> {
+        if crate::remarks_heard::is_written_by_wf(&self.body)
+            || self.body.contains(crate::WFS_COMMENT_OPENS)
+            || self.body.contains("<!-- written by wfactory unit ")
+        {
+            return Ok(Err("the reply carries the factory's mark"));
+        }
+        let Some(login) = self.author.clone().map(Account::login_to_ask_about) else {
+            return Ok(Err("GitHub cannot identify the writer"));
+        };
+        if !roles.of_now(&login)?.may_approve() {
+            return Ok(Err(
+                "the writer has no confirmed permission to approve work",
+            ));
+        }
+        if self.editor.is_some() || self.last_edited_at.is_some() {
+            let Some(editor) = self.editor.clone().map(Account::login_to_ask_about) else {
+                return Ok(Err("GitHub cannot identify the last editor"));
+            };
+            if !editor.eq_ignore_ascii_case(&login) && !roles.of_now(&editor)?.may_approve() {
+                return Ok(Err(
+                    "the last editor has no confirmed permission to approve work",
+                ));
+            }
+        }
+        Ok(Ok(tracker::GithubReply {
+            login,
+            url: self.url.clone(),
+        }))
+    }
+}
+
+type Batch = Page<BTreeMap<String, Option<Issue>>>;
+
+pub fn short_threads(
+    gh: &Gh,
+    root: &Path,
+    repo: &str,
+    issues: &[u64],
+) -> BTreeMap<u64, Vec<Comment>> {
+    let mut threads = BTreeMap::new();
+    let Some((owner, name)) = repo.split_once('/') else {
+        return threads;
+    };
+    for batch in issues
+        .chunks(ISSUES_PER_QUERY)
+        .filter(|batch| batch.len() > 1)
+    {
+        let requested = batch
+            .iter()
+            .map(|number| {
+                format!(
+                    "i{number}:issue(number:{number}){{comments(first:100){{{}}}}}",
+                    fields()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let query = format!(
+            "query=query QuestionComments($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{requested}}}}}"
+        );
+        let answer = gh.run(
+            root,
+            &[
+                "api",
+                "graphql",
+                "-f",
+                &query,
+                "-f",
+                &format!("owner={owner}"),
+                "-f",
+                &format!("name={name}"),
+            ],
+        );
+        let Ok(answer) = answer else { continue };
+        let Ok(mut page) = serde_json::from_str::<Batch>(&answer) else {
+            continue;
+        };
+        if !page.errors.is_empty() {
+            continue;
+        }
+        for &number in batch {
+            if let Some(Some(issue)) = page.data.repository.remove(&format!("i{number}"))
+                && !issue.comments.page_info.has_next_page
+            {
+                threads.insert(number, issue.comments.nodes);
+            }
+        }
+    }
+    threads
 }
 
 pub fn own_comments(gh: &Gh, root: &Path, repo: &str, issue: u64) -> Result<Vec<Comment>, Error> {
+    let mut comments = all_comments(gh, root, repo, issue)?;
+    comments.retain(|comment| comment.viewer_did_author);
+    Ok(comments)
+}
+
+pub fn all_comments(gh: &Gh, root: &Path, repo: &str, issue: u64) -> Result<Vec<Comment>, Error> {
     let missing = || Error::NoSuchIssue {
         repo: repo.to_owned(),
         issue,
@@ -69,7 +186,7 @@ pub fn own_comments(gh: &Gh, root: &Path, repo: &str, issue: u64) -> Result<Vec<
             "graphql",
             "--paginate",
             "-f",
-            COMMENTS,
+            &format!("query=query OwnIssueComments($owner:String!,$name:String!,$number:Int!,$endCursor:String){{repository(owner:$owner,name:$name){{issue(number:$number){{comments(first:100,after:$endCursor){{{}}}}}}}}}", fields()),
             "-f",
             &format!("owner={owner}"),
             "-f",
@@ -82,24 +199,19 @@ pub fn own_comments(gh: &Gh, root: &Path, repo: &str, issue: u64) -> Result<Vec<
         Err(error) if error.no_such_issue() => return Err(missing()),
         answer => answer?,
     };
-    let mut own = Vec::new();
+    let mut all = Vec::new();
     let mut more = true;
-    for page in serde_json::Deserializer::from_str(&answer).into_iter::<Page>() {
+    for page in serde_json::Deserializer::from_str(&answer).into_iter::<Page<Repository>>() {
         let page = page.map_err(|error| invalid(&error.to_string()))?;
         if !page.errors.is_empty() {
             return Err(invalid("GitHub returned errors while listing comments"));
         }
         let comments = page.data.repository.issue.ok_or_else(missing)?.comments;
         more = comments.page_info.has_next_page;
-        own.extend(
-            comments
-                .nodes
-                .into_iter()
-                .filter(|comment| comment.viewer_did_author),
-        );
+        all.extend(comments.nodes);
     }
     if more {
         return Err(invalid("gh did not return all the pages of comments"));
     }
-    Ok(own)
+    Ok(all)
 }

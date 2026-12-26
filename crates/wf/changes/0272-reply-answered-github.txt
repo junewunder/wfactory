@@ -1,0 +1,2 @@
+What changed: Factory::posts_questions_every also takes answers from GitHub replies whose writer and last editor can approve work. Reply::Answered::github and Stands::Answered::github give the writer's login and the link to the reply.
+What to do: Copy an answer line from the question into a reply. When constructing either variant for a local answer, set github to None. In patterns that ignore the source, use .. to match the remaining fields.

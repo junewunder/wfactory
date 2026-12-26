@@ -205,6 +205,39 @@ fn a_session_asks_its_unit_waits_and_the_answer_reaches_the_next_session_in_the_
 }
 
 #[test]
+fn a_github_decision_releases_the_wait_and_the_next_session_hears_who_chose_what_and_why() {
+    let harness = Harness::new();
+    let painter = add(&harness, "paint the shed", "asker");
+    harness.plan(asks(colour(), "primed"));
+    harness.plan(SessionPlan::writes("paint.txt", "red"));
+    work(&harness);
+    assert_eq!(state(&harness, painter), State::Waiting);
+    let reply = tracker::GithubReply {
+        login: "decider".into(),
+        url: "https://github.test/o/r/issues/4#issuecomment-2".into(),
+    };
+    Tracker::new(&mut harness.store())
+        .answer_from_github(
+            tracker::QuestionId(1),
+            Some("red"),
+            "easy to spot",
+            &reply,
+            harness.clock.now(),
+        )
+        .unwrap();
+    work(&harness);
+    assert_eq!(state(&harness, painter), State::Done);
+    let sessions = starts_of(&harness, "claude");
+    let resumed = prompt_of(&sessions[1]);
+    for expected in ["decider chose red (Red)", "easy to spot", &reply.url] {
+        assert!(
+            resumed.contains(expected),
+            "include {expected} in the next session: {resumed}"
+        );
+    }
+}
+
+#[test]
 fn a_question_matching_an_open_one_is_not_asked_again_and_the_unit_waits_on_the_open_one() {
     let harness = Harness::new();
     Tracker::new(&mut harness.store())
@@ -242,6 +275,7 @@ fn a_question_matching_an_open_one_is_not_asked_again_and_the_unit_waits_on_the_
     let answers = Tracker::new(&mut harness.store()).answers(painter).unwrap();
     assert!(
         matches!(&answers[..], [answer] if answer.reply == tracker::Reply::Answered {
+            github: None,
             option: None,
             note: "blue".into()
         }),

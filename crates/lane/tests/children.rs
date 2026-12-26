@@ -135,6 +135,7 @@ fn painter(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
     let Stands::Answered {
         option: Some(colour),
         note,
+        ..
     } = &answer.stands
     else {
         panic!("the owner chose a colour: {answer:?}");

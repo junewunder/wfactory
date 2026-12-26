@@ -35,7 +35,7 @@ pub(crate) fn without_wfs_mark(comment: &str) -> &str {
         .map_or(comment, str::trim_end)
 }
 
-fn is_written_by_wf(comment: &str) -> bool {
+pub(crate) fn is_written_by_wf(comment: &str) -> bool {
     without_wfs_mark(comment) != comment.trim_end()
         || comment.starts_with(WFS_COMMENT_OPENS)
         || comment.starts_with(RED_AT_BASE_COMMENT)

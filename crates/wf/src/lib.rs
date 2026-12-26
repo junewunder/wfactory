@@ -176,10 +176,10 @@ pub use store::Revision;
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
     Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, DEEPEST_END_VALUE_LEVELS,
-    EarlierText, EndValue, Ensured, FACTORY_ACTOR, FlakyTest, HandedValue, LARGEST_END_VALUE_BYTES,
-    LabelFilter, LatestCheck, NewUnit, NoVerdictRun, On, Outside, Parent, PayloadMisfit,
-    QuestionId, QuestionOption, QuestionRef, QueueCap, QueueHeld, Reply, Sought, Tracker,
-    Transition, Unit, UnitId, ValueMisfit, ValueRefused,
+    EarlierText, EndValue, Ensured, FACTORY_ACTOR, FlakyTest, GithubReply, HandedValue,
+    LARGEST_END_VALUE_BYTES, LabelFilter, LatestCheck, NewUnit, NoVerdictRun, On, Outside, Parent,
+    PayloadMisfit, QuestionId, QuestionOption, QuestionRef, QueueCap, QueueHeld, Reply, Sought,
+    Tracker, Transition, Unit, UnitId, ValueMisfit, ValueRefused,
 };
 pub use tracker::{EndedAttempt, FiledAs, Tried};
 pub use tracker::{

@@ -129,6 +129,7 @@ fn a_pick_can_cite_an_answered_or_withdrawn_question_from_this_unit() {
     let cited = plan(&[pick_citing(json!({"question": 7}))]);
     for reply in [
         Reply::Answered {
+            github: None,
             option: None,
             note: "Use Hello.".to_owned(),
         },

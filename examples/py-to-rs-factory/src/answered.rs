@@ -25,6 +25,7 @@ pub fn ruling_of(answer: &Answer, original: &str, arguments: usize) -> Result<Ru
         Reply::Answered {
             option: Some(option),
             note,
+            ..
         } => (option, note),
         Reply::Answered { option: None, .. } => {
             return Err(String::from("its question offered no options"));
@@ -83,6 +84,7 @@ mod tests {
 
     fn chosen(key: &str, changes: &str) -> Reply {
         Reply::Answered {
+            github: None,
             option: Some(QuestionOption {
                 key: String::from(key),
                 label: String::from("No pages"),
@@ -112,7 +114,7 @@ mod tests {
         ));
         rules(chosen(WAIVE, "nothing calls it"));
 
-        let Reply::Answered { option, note } = chosen("none", RULED) else {
+        let Reply::Answered { option, note, .. } = chosen("none", RULED) else {
             unreachable!("chosen answers");
         };
         let by_silence = Reply::Defaulted { option, note };
@@ -135,6 +137,7 @@ mod tests {
             (
                 &title,
                 Reply::Answered {
+                    github: None,
                     option: None,
                     note: String::from(RULED),
                 },
