@@ -19,7 +19,6 @@ mod types;
 mod wait;
 
 use std::cell::Cell;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
@@ -88,26 +87,13 @@ pub fn output_in(folder: &Path, job: JobId) -> PathBuf {
     folder.join(format!("{}.out", job.0))
 }
 
-const TEMPORARY_ROOT: &str = "/var/tmp";
-const TEMPORARY_PREFIX: &str = "wf-job-";
-
-fn own_tmpdir() -> Result<tempfile::TempDir, Error> {
-    tempfile::Builder::new()
-        .prefix(TEMPORARY_PREFIX)
-        .rand_bytes(16)
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in(TEMPORARY_ROOT)
-        .map_err(Error::TemporaryFolder)
-}
-
 fn remove_tmpdir(job: &Job) {
     let Some(name) = &job.spec.own_tmpdir else {
         return;
     };
-    if !name.starts_with(TEMPORARY_PREFIX) || name.contains('/') {
+    let Some(path) = os::job_tmpdir_path(name) else {
         return;
-    }
-    let path = Path::new(TEMPORARY_ROOT).join(name);
+    };
     if let Err(error) = std::fs::remove_dir_all(&path)
         && error.kind() != std::io::ErrorKind::NotFound
     {
@@ -663,7 +649,11 @@ impl<'a> Jobs<'a> {
         actor: &str,
         now: Timestamp,
     ) -> Result<Recorded, Error> {
-        let temporary = self.own_tmpdir.then(own_tmpdir).transpose()?;
+        let temporary = self
+            .own_tmpdir
+            .then(os::new_job_tmpdir)
+            .transpose()
+            .map_err(Error::TemporaryFolder)?;
         let mut env = request.env.clone();
         if let Some(dir) = &temporary {
             env.insert(

@@ -165,7 +165,9 @@ pub use crate::spelled_path::{
 };
 pub use crate::supervised::{JOB_SUPERVISOR, Supervised};
 pub use crate::supervisor::{DETACHED, SUPERVISE_JOB, supervise_job};
-pub use crate::surroundings::{FROM_THE_CALLER, JobPath, OPEN_FILES, PATH};
+pub use crate::surroundings::{
+    FROM_THE_CALLER, JobPath, OPEN_FILES, PATH, job_tmpdir_path, new_job_tmpdir,
+};
 pub use crate::systemd::{
     DEFAULT_LIMIT, OOM_SCORE_ADJUST, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS,
     Systemd, start_args,
