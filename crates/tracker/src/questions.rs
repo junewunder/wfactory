@@ -27,7 +27,6 @@ const COMMENTS_CURSOR: &str = "question_comments_cursor";
 
 pub struct QuestionChange {
     pub question: Question,
-    pub unit_key: String,
     pub settled_by: Option<String>,
 }
 
@@ -57,13 +56,14 @@ pub fn question_changes(
     };
     let conn = store.sql()?;
     let mut statement = conn.prepare_cached(
-        "SELECT question.id, unit.key, transition.actor FROM question
-         JOIN unit ON unit.id = question.asked_by_unit
-         LEFT JOIN transition ON transition.machine = ?1 AND transition.subject = question.id
-         WHERE unit.key IS NOT NULL AND (
-            (question.resolved_at IS NULL AND question.id > ?2 AND question.id <= ?3)
-            OR (transition.id > ?4 AND transition.id <= ?5)
-         ) ORDER BY question.id",
+        "SELECT id, NULL FROM question
+         WHERE asked_by_unit IS NOT NULL AND resolved_at IS NULL AND id > ?2 AND id <= ?3
+         UNION ALL
+         SELECT question.id, transition.actor FROM transition
+         JOIN question ON question.id = transition.subject
+         WHERE transition.machine = ?1 AND transition.id > ?4 AND transition.id <= ?5
+           AND question.asked_by_unit IS NOT NULL
+         ORDER BY 1",
     )?;
     let mut rows = statement.query(params![
         State::NAME,
@@ -77,8 +77,7 @@ pub fn question_changes(
         let id = QuestionId(row.get(0)?);
         changes.push(QuestionChange {
             question: load_question(conn, &QuestionRef::Id(id))?,
-            unit_key: row.get(1)?,
-            settled_by: row.get(2)?,
+            settled_by: row.get(1)?,
         });
     }
     Ok((through, changes))

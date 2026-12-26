@@ -154,6 +154,13 @@ fn a_lost_post_is_found_on_a_later_page_and_the_cli_answer_edits_it_once() {
     assert!(world.sync(&mut store).is_err());
     drop(store);
     let mut store = world.store("state");
+    let omit = world.dir.path().join("api/omit_last_page");
+    fs::write(&omit, "").unwrap();
+    assert!(
+        world.sync(&mut store).is_err(),
+        "wait for every page before deciding the marked comment is absent"
+    );
+    fs::remove_file(omit).unwrap();
     world.sync(&mut store).unwrap();
     let comments = world.held("comments");
     assert_eq!(
@@ -189,6 +196,8 @@ fn a_lost_post_is_found_on_a_later_page_and_the_cli_answer_edits_it_once() {
             "maintainer",
         ],
     );
+    world.fault(true);
+    assert!(world.sync(&mut store).is_err());
     world.sync(&mut store).unwrap();
     let comments = world.held("comments");
     assert_eq!(comments.len(), 1);
@@ -197,8 +206,44 @@ fn a_lost_post_is_found_on_a_later_page_and_the_cli_answer_edits_it_once() {
     assert!(edited.contains("Answered by maintainer — new"));
     assert!(edited.contains("time to migrate"));
     let calls = world.held("calls");
+    for method in ["POST", "PATCH"] {
+        assert_eq!(
+            calls.iter().filter(|call| call[3] == method).count(),
+            1,
+            "recover a lost {method} by looking at the marked comment"
+        );
+    }
     world.sync(&mut store).unwrap();
     assert_eq!(world.held("calls"), calls);
+}
+
+#[test]
+fn the_issue_recorded_at_claim_is_used_even_with_a_factory_key() {
+    let world = World::new();
+    let mut store = world.store("state");
+    let claim = Tracker::new(&mut store)
+        .claim_outside_fenced(
+            "lane",
+            SignedDuration::from_mins(5),
+            now(),
+            &Outside::new("custom", "Choose a format", "work"),
+            &tracker::NewFence {
+                repo: "o/r".into(),
+                issue: 7,
+                claim: "a".repeat(40),
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let by = AskedBy {
+        unit: claim.unit.id,
+        attempt: claim.attempt,
+    };
+    ask(&mut store, Some(by), "Read the proposal", "Migrate");
+    world.sync(&mut store).unwrap();
+    let comments = world.held("comments");
+    assert_eq!(comments.len(), 1, "look up the issue recorded at claim");
+    assert_eq!(comments[0][0], "issues/7/comments");
 }
 
 #[test]
@@ -247,6 +292,8 @@ fn only_issue_questions_without_private_text_can_reach_github_and_status_says_wh
     ask(&mut store, Some(local), "No issue", "Migrate");
     let issue = claim(&mut store, "github:o/r#4");
     ask(&mut store, Some(issue), "See /home/example/work", "Migrate");
+    ask(&mut store, Some(issue), "See ~example/work", "Migrate");
+    ask(&mut store, Some(issue), "See the plan", "Read $HOME/plan");
     let token = format!("ghp_{}", "abcdefgh1234".repeat(3));
     ask(&mut store, Some(issue), "See the options", &token);
     world.sync(&mut store).unwrap();
@@ -266,6 +313,14 @@ fn only_issue_questions_without_private_text_can_reach_github_and_status_says_wh
     )
     .unwrap();
     explain_local(&mut store, &mut shown.needs_the_owner).unwrap();
+    let json = serde_json::to_value(&shown.needs_the_owner).unwrap();
+    assert!(json["questions"][1].get("kept_local").is_none());
+    for i in 2..5 {
+        assert_eq!(
+            json["questions"][i]["kept_local"],
+            "contains a home directory path"
+        );
+    }
     let text = shown.human();
     for reason in ["a home directory path", "a token"] {
         assert!(

@@ -32,7 +32,7 @@ fn round(store: &mut Store, root: &Path, gh: &Gh, now: Timestamp) -> anyhow::Res
     let (through, changes) = tracker::question_changes(store, now)?;
     let mut failed = None;
     for change in changes {
-        let Some(issue) = issue_of(&change.unit_key) else {
+        let Some(issue) = issue_of(store, &change.question)? else {
             continue;
         };
         let question = &change.question;
@@ -60,30 +60,42 @@ fn round(store: &mut Store, root: &Path, gh: &Gh, now: Timestamp) -> anyhow::Res
     Ok(())
 }
 
-fn issue_of(key: &str) -> Option<IssueRef> {
-    let issue = lane::issue_of_key(key)?;
-    let (owner, name) = issue.repo.split_once('/')?;
+fn issue_of(store: &mut Store, question: &Question) -> anyhow::Result<Option<IssueRef>> {
+    let Some(by) = question.asked_by else {
+        return Ok(None);
+    };
+    let issue = match tracker::fence_of(store.sql()?, by.unit)? {
+        Some(fence) => Some(IssueRef {
+            repo: fence.repo,
+            number: fence.issue,
+        }),
+        None => Tracker::new(store)
+            .show(by.unit)?
+            .0
+            .key
+            .as_deref()
+            .and_then(lane::issue_of_key),
+    };
+    Ok(issue.filter(valid_issue))
+}
+
+fn valid_issue(issue: &IssueRef) -> bool {
+    let Some((owner, name)) = issue.repo.split_once('/') else {
+        return false;
+    };
     let valid = |part: &str| {
         !matches!(part, "" | "." | "..")
             && part
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     };
-    (valid(owner) && valid(name) && issue.number > 0).then_some(issue)
+    valid(owner) && valid(name) && issue.number > 0
 }
 
 pub(super) fn explain_local(store: &mut Store, needs: &mut NeedsTheOwner) -> anyhow::Result<()> {
-    let tracker = Tracker::new(store);
     for line in &mut needs.questions {
-        if let Some(by) = line.full.asked_by
-            && let Some(why) = private(&words(&line.full))
-            && tracker
-                .show(by.unit)?
-                .0
-                .key
-                .as_deref()
-                .and_then(issue_of)
-                .is_some()
+        if let Err(why) = public_question(&line.full)
+            && issue_of(store, &line.full)?.is_some()
         {
             line.kept_local = Some(why);
         }
@@ -93,9 +105,15 @@ pub(super) fn explain_local(store: &mut Store, needs: &mut NeedsTheOwner) -> any
 
 fn private(text: &str) -> Option<&'static str> {
     let normalized = text.replace('\\', "/").to_ascii_lowercase();
-    if ["/home/", "/users/", "/root/", "~/"]
+    if ["/home/", "/users/", "/root/", "$home/", "${home}/"]
         .iter()
         .any(|path| normalized.contains(path))
+        || normalized.split('~').skip(1).any(|rest| {
+            rest.split_once('/').is_some_and(|(user, _)| {
+                user.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+        })
         || std::env::var("HOME").is_ok_and(|home| home.len() > 1 && text.contains(&home))
     {
         Some("contains a home directory path")
@@ -106,7 +124,7 @@ fn private(text: &str) -> Option<&'static str> {
     }
 }
 
-fn words(question: &Question) -> String {
+fn public_question(question: &Question) -> Result<String, &'static str> {
     let mut text = question.title.clone();
     if !question.detail.is_empty() {
         text.push_str(&format!("\n\n{}", question.detail));
@@ -120,7 +138,10 @@ fn words(question: &Question) -> String {
     if let Some(default) = &question.default {
         text.push_str(&format!("\n\nDefault: {default}"));
     }
-    text
+    if let Some(why) = private(&text).or_else(|| question.name.as_deref().and_then(private)) {
+        return Err(why);
+    }
+    Ok(text)
 }
 
 fn quote(text: &str) -> String {
@@ -166,10 +187,9 @@ fn reflect(
     change: &QuestionChange,
 ) -> anyhow::Result<()> {
     let question = &change.question;
-    let text = words(question);
-    if private(&text).is_some() {
+    let Ok(text) = public_question(question) else {
         return Ok(());
-    }
+    };
     let repo = &issue.repo;
     let comments = lane::issue_comments::own_comments(gh, root, repo, issue.number)?;
     let found = comments

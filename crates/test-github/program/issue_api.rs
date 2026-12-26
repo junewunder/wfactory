@@ -106,14 +106,15 @@ fn comments_on(state: &State, words: &Words) -> Answer {
     }
     let on = text(format!("issues/{}/comments", words.field("number")));
     let by_others = held(state, "comments_by_others")?.unwrap_or(Json::List(Vec::new()));
-    let page = |nodes| {
-        let info = object([("hasNextPage", Json::Word(String::from("false")))]);
+    let page = |nodes, more: bool| {
+        let info = object([("hasNextPage", Json::Word(more.to_string()))]);
         let comments = object([("nodes", Json::List(nodes)), ("pageInfo", info)]);
         let issue = object([("comments", comments)]);
         let repository = object([("issue", issue)]);
         object([("data", object([("repository", repository)]))]).to_string()
     };
-    let mut pages = page(Vec::new());
+    let mut pages = String::new();
+    let mut nodes = Vec::new();
     for (at, comment) in list(state, "comments")?.into_iter().enumerate() {
         let id = at + 1;
         let Json::List(held) = comment else { continue };
@@ -124,11 +125,15 @@ fn comments_on(state: &State, words: &Words) -> Answer {
             continue;
         }
         let own = !matches!(&by_others, Json::List(ids) if ids.contains(&number(id as u64)));
-        pages.push_str(&page(vec![object([
+        pages.push_str(&page(nodes, true));
+        nodes = vec![object([
             ("fullDatabaseId", text(id.to_string())),
             ("body", body.clone()),
             ("viewerDidAuthor", Json::Word(own.to_string())),
-        ])]));
+        ])];
+    }
+    if state.text("omit_last_page")?.is_none() {
+        pages.push_str(&page(nodes, false));
     }
     says(pages)
 }
