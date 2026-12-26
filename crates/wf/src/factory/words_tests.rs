@@ -225,6 +225,49 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
 }
 
 #[test]
+fn the_tool_answers_a_long_diff_with_its_files_whole_and_a_trial_with_neither_list_nor_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let factory = factory(dir.path(), Everyone);
+    for (file, answer) in [
+        (
+            "pr view",
+            json!({"id": "PR_5", "number": 5, "state": "OPEN", "url": "u", "isCrossRepository": false, "changedFiles": 1}),
+        ),
+        (
+            "api --paginate",
+            json!({"filename": "long.txt", "status": "added", "additions": 1, "deletions": 0, "patch": "x".repeat(40_000)}),
+        ),
+    ] {
+        std::fs::write(dir.path().join(file), answer.to_string()).unwrap();
+    }
+    let asks = |arguments: Value| {
+        let call = json!({"name": "github_read", "arguments": arguments});
+        tool_answer(&factory, dir.path(), &call)
+    };
+    let changes = || json!({"kind": "changes", "number": 5});
+    let answer = asks(changes());
+    assert!(answer.contains("long.txt +1 -0 (added)"), "{answer}");
+    assert!(answer.contains("its path as file"), "{answer}");
+    assert!(!answer.contains("xxx"), "{answer}");
+    assert!(!answer.contains("wf left out"), "{answer}");
+    let refused = asks(json!({"kind": "issues", "number": 5}));
+    assert!(refused.contains("github_read takes kind"), "{refused}");
+    assert!(refused.contains(r#""isError":true"#), "{refused}");
+
+    lane::KeptTexts {
+        as_of: Timestamp::UNIX_EPOCH,
+        texts: Vec::new(),
+    }
+    .write_in(&dir.path().join("state"))
+    .unwrap();
+    for ask in [changes(), json!({"kind": "issues"})] {
+        let refused = asks(ask);
+        assert!(refused.contains("never reaches GitHub"), "{refused}");
+        assert!(refused.contains(r#""isError":true"#), "{refused}");
+    }
+}
+
+#[test]
 fn status_shows_no_title_while_the_signed_in_account_is_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let factory = factory(dir.path(), SignedInAccount);
