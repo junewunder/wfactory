@@ -133,6 +133,14 @@ impl Locked<'_> {
         lane::forgotten_on_request(&self.folder.state_dir, session).is_some()
     }
 
+    pub fn is_a_units_tree(&self, tree: &Path) -> bool {
+        self.folder.state_dir.canonicalize().is_ok_and(|state| {
+            [lane::WORK_DIR, lane::LANDING_DIR, lane::BASE_DIR]
+                .iter()
+                .any(|trees| tree.starts_with(state.join(trees)))
+        })
+    }
+
     pub fn remove(&self, name: &str) -> anyhow::Result<bool> {
         let path = self.folder.path(name);
         match std::fs::remove_file(&path) {

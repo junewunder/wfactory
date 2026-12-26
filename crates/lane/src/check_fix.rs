@@ -14,7 +14,7 @@ use crate::needed_checks::{OwnerCheck, changed_files};
 use crate::owner::{OwnerJobTag, OwnerScope};
 use crate::session::shell_join;
 use crate::session_jobs::JobStart;
-use crate::tools::{Budget, CheckRunner, Unanswered};
+use crate::tools::{Budget, CheckRunner, Unanswered, unless_begun_meanwhile};
 use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +143,18 @@ impl OwnerScope {
         wait_for_room: SignedDuration,
         unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
+        let budget = Budget::start(runner.clock, wait_for_room);
+        unless_begun_meanwhile(|| self.start_or_find_fix(runner, repo, name, budget, unanswered))
+    }
+
+    fn start_or_find_fix(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        repo: &Repo,
+        name: &str,
+        budget: Budget,
+        unanswered: &mut Unanswered,
+    ) -> Result<JobStart, Error> {
         let fixes = |check: &OwnerCheck| check.fix().is_some_and(|fix| fix.run.name == name);
         let found = self.may_run.iter().position(fixes);
         let Some((index, check, fix)) = found.and_then(|index| {
@@ -156,7 +168,6 @@ impl OwnerScope {
         };
         let span = tracing::info_span!("start_job", owner_session = self.server, job_name = name);
         let _entered = span.enter();
-        let budget = Budget::start(runner.clock, wait_for_room);
         let offered = self.offer_of_fix(index);
         let now = runner.clock.now();
         let earlier = self.earlier_runs((runner.store, runner.os), now, offered, &fix.run)?;

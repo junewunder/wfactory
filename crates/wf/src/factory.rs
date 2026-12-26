@@ -66,6 +66,7 @@ use crate::start::{DEFAULT_START_TEXT_BYTES, StartLine};
 pub use chosen::{Chosen, ChosenBy};
 pub use clock::SystemClock;
 pub(crate) use git_hook::REFUSES_EXIT as GIT_HOOK_REFUSES_EXIT;
+pub use git_hook::{SET_BY_AN_AGENT_APP, set_by_an_agent_app};
 pub use rehearsed::{Rehearsed, Stage};
 pub(crate) use run_answers::ANSWERS_ITSELF_ENV;
 pub(crate) use run_check::NO_VERDICT_EXIT;
@@ -103,6 +104,7 @@ pub struct Factory {
     tools: Vec<SessionTool>,
     script_folders: Vec<std::path::PathBuf>,
     explains_failures: Vec<ExplainsFailures>,
+    searches_sessions: Option<crate::mcp::SearchesSessions>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
     checkout_jobs: BTreeSet<String>,
@@ -198,6 +200,7 @@ impl Factory {
             tools: Vec::new(),
             script_folders: Vec::new(),
             explains_failures: Vec::new(),
+            searches_sessions: None,
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
             checkout_jobs: BTreeSet::new(),
@@ -425,7 +428,10 @@ impl Factory {
     pub fn lane(
         mut self,
         name: &str,
-        take: impl Fn(&mut lane::Take<'_>) -> Result<lane::Took, lane::TakeFailed> + 'static,
+        take: impl Fn(&mut lane::Take<'_>) -> Result<lane::Took, lane::TakeFailed>
+        + Send
+        + Sync
+        + 'static,
     ) -> Factory {
         self.kinds.push(lane::LaneKind::new(name, take));
         self
@@ -804,6 +810,14 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    pub fn past_answers_search_sessions(
+        mut self,
+        searches: crate::mcp::SearchesSessions,
+    ) -> Factory {
+        self.searches_sessions = Some(searches);
+        self
+    }
+
     pub fn ground_rules(mut self, text: &str) -> Factory {
         self.ground_rules.push(text.to_owned());
         self
@@ -1082,13 +1096,13 @@ A declaration that cannot be used is named as the server starts, and the other t
             .chain(self.named_workers.values().filter_map(|w| w.plan()))
     }
 
-    fn worker_for(&self, choice: &lane::WorkerChoice) -> Option<&dyn Worker> {
+    fn worker_for(&self, choice: &lane::WorkerChoice) -> Option<&(dyn Worker + Send + Sync)> {
         match &choice.name {
             None => Some(&**self.worker),
             Some(name) => self
                 .named_workers
                 .get(name)
-                .map(|worker| &**worker as &dyn Worker),
+                .map(|worker| &**worker as &(dyn Worker + Send + Sync)),
         }
     }
 

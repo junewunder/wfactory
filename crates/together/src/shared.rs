@@ -1,6 +1,6 @@
 mod heard;
 mod open;
-mod taken;
+pub mod taken;
 mod words;
 
 use std::collections::{BTreeMap, BTreeSet};

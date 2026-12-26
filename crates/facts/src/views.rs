@@ -1,3 +1,4 @@
+mod find;
 mod forget;
 mod harness;
 mod kept;
@@ -16,10 +17,11 @@ use crate::view::View;
 
 pub use self::forget::forget_the_old;
 
-pub const fn views<K: Keeping>() -> [View; 5] {
+pub const fn views<K: Keeping>() -> [View; 6] {
     [
         list::view::<K>(),
         show::view::<K>(),
+        find::view(),
         harness::view::<K>(),
         kept::view::<K>(),
         forget::view::<K>(),

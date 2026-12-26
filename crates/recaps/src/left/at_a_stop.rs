@@ -112,8 +112,9 @@ fn tell_the_agent<T: ToldOf>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Resu
         return Ok(Answer::Nothing);
     }
     let changed = own.changed.iter().map(|changed| changed.at);
-    let made = own.stashes.iter().chain(&own.commits).map(|made| made.at);
-    let Some(first) = changed.chain(made).min() else {
+    let stashed = own.stashes.iter().map(|made| made.at);
+    let committed = own.commits.iter().map(|made| made.at);
+    let Some(first) = changed.chain(stashed).chain(committed).min() else {
         return Ok(Answer::Nothing);
     };
     let look = Look {

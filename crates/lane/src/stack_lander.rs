@@ -33,7 +33,6 @@ use crate::{Error, Gh, Merges, Repo};
 mod by_named_tests;
 mod company;
 mod conflicts;
-mod finished_meanwhile;
 mod gives_back;
 mod kept_still;
 mod moved;
@@ -47,7 +46,6 @@ pub use conflicts::{
     ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
     STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
 };
-use finished_meanwhile::Joined;
 pub use gives_back::remove_stack_lander_builds;
 use kept_still::KeptStill;
 pub use kept_still::{KEPT_STILL_AT_MOST, KEPT_STILL_DIR};
@@ -709,14 +707,6 @@ impl StackLander {
                             return Ok(round);
                         };
                         sorted.left_out = pass_alone;
-                        let passed = std::mem::take(&mut sorted.pass_together);
-                        match self.joined_by_what_finished_meanwhile(passed, &mut round, gate)? {
-                            Joined::Group(group) => sorted.pass_together = group,
-                            Joined::Stopped { why } => {
-                                round.no_verdict = Some(why);
-                                return Ok(round);
-                            }
-                        }
                         to_try.try_sorted(sorted);
                         continue;
                     }

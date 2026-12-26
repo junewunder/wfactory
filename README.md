@@ -170,6 +170,9 @@ With `recaps::tells_a_session_what_it_leaves` a session that is about to stop
 goes on once if files it changed are uncommitted, a stash it made is still
 there, or commits it made are on no remote although their branch follows one.
 The factory picks which of the three it is told.
+With `recaps::register` a session, or you in a terminal, can leave word for
+another open session in any app with `sessions tell ID TEXT`. That session
+reads it once, at its next step, with who left it.
 With `tells_a_session_of_a_failure_a_pipe_hid` a session that pipes a check
 into a program such as `tail` is told when the output shows that the check
 failed, since the exit code is then `tail`'s.

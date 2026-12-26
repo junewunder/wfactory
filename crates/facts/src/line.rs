@@ -516,7 +516,7 @@ impl Attached {
 }
 
 pub enum Said {
-    Text,
+    Text(String),
     Call {
         id: Option<String>,
         tool: String,
@@ -556,7 +556,7 @@ impl Assistant {
         blocks
             .into_iter()
             .filter_map(|block| match block {
-                Block::Text { text } => (!text.trim().is_empty()).then_some(Said::Text),
+                Block::Text { text } => (!text.trim().is_empty()).then_some(Said::Text(text)),
                 Block::ToolUse { id, name, input } => Some(Said::Call {
                     id,
                     tool: name,

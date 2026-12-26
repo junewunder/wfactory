@@ -34,6 +34,7 @@ pub(crate) const REBASE_START_STEP: &str = "rebase_start";
 pub(crate) const LANDING_WORKSPACE_STEP: &str = "landing_workspace";
 pub(crate) const BASE_WORKSPACE_STEP: &str = "base_workspace";
 pub(crate) const REBASE_STEP: &str = "rebase_onto_tip";
+pub(crate) const KEPT_WHEN_TAKEN: &str = "kept when attempt";
 
 #[derive(Serialize, Deserialize)]
 struct RebaseStart {
@@ -341,7 +342,7 @@ impl Cx<'_> {
             made_for.map_or(self.attempt, |(_, attempt)| attempt),
         )?;
         let message = format!(
-            "{title}\n\nWork left {left_by}, kept when attempt {} took the branch.",
+            "{title}\n\nWork left {left_by}, {KEPT_WHEN_TAKEN} {} took the branch.",
             self.attempt
         );
         let git = made_for.map_or(*git, |(unit, attempt)| {
@@ -408,7 +409,7 @@ impl Cx<'_> {
             "kept in history only, since it conflicts with the claim's branch"
         };
         let message = format!(
-            "{}\n\nWork left on {branch} at {kept}, kept when attempt {} took the branch: {how}.",
+            "{}\n\nWork left on {branch} at {kept}, {KEPT_WHEN_TAKEN} {} took the branch: {how}.",
             self.kept_branch_title(branch, base, [start, kept])?,
             self.attempt
         );

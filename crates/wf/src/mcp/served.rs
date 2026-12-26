@@ -1,10 +1,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use lane::{FilesCopies, OwnerChecks, OwnerScope, ReviewReader, SessionScope, Unanswered};
 use os::Os;
 use tracker::ServerWas;
 
-use super::{OwnerText, Server};
+use super::{OwnerText, Server, ThisCall};
 use crate::asked_review::Reviewing;
 use crate::jobs_heard::JobsHeard;
 use crate::opened::Opened;
@@ -13,20 +14,22 @@ use crate::owner_take::Taking;
 pub const NEEDS_A_UNIT: &str =
     "is for a session a lane started on a unit, and this session has none";
 
+#[derive(Clone)]
 pub enum Served {
     Lane(Box<SessionScope>),
     Owner(Box<OwnerSession>),
 }
 
+#[derive(Clone)]
 pub struct OwnerSession {
     pub ids: lane::SessionIds,
     pub scope: OwnerScope,
     pub instructions: OwnerText,
     pub taking: Option<Taking>,
-    pub started: Vec<StartedHere>,
+    pub started: StartedJobs,
     pub checks: OwnerChecks,
     pub repo: lane::Repo,
-    pub session_lock: Option<Result<lane::NameGuard, String>>,
+    pub session_lock: Option<Result<Arc<lane::NameGuard>, String>>,
     pub opened: Option<Opened>,
     pub hands_over_to: Option<lane::Repo>,
     pub command_from_any_folder: String,
@@ -37,6 +40,25 @@ pub struct StartedHere {
     pub run: String,
     pub job: jobs::JobId,
     pub unit: os::JobName,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StartedJobs(Arc<Mutex<Vec<StartedHere>>>);
+
+impl StartedJobs {
+    pub fn all(&self) -> Vec<StartedHere> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn remember(&self, job: StartedHere) {
+        let mut started = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !started.iter().any(|known| known.job == job.job) {
+            started.push(job);
+        }
+    }
 }
 
 impl StartedHere {
@@ -177,7 +199,10 @@ impl Server<'_> {
     }
 
     pub(super) fn session_heard_the_end_of(&self, job: jobs::JobId) {
-        if let Served::Owner(owner) = &self.session {
+        let is_cancelled = self.this_call.as_ref().is_some_and(ThisCall::is_cancelled);
+        if let Served::Owner(owner) = &self.session
+            && !is_cancelled
+        {
             JobsHeard::by_the_session_of(&self.state_dir, &owner.scope)
                 .add_or_log([job], self.clock.now());
         }
@@ -189,18 +214,15 @@ impl Server<'_> {
             .sql()
             .map_err(jobs::Error::from)
             .and_then(|conn| jobs::load_job(conn, job));
-        let Served::Owner(owner) = &mut self.session else {
+        let Served::Owner(owner) = &self.session else {
             return;
         };
         match loaded {
-            Ok(loaded) if !owner.started.iter().any(|started| started.job == job) => {
-                owner.started.push(StartedHere {
-                    run: run.to_owned(),
-                    job,
-                    unit: loaded.name,
-                });
-            }
-            Ok(_) => {}
+            Ok(loaded) => owner.started.remember(StartedHere {
+                run: run.to_owned(),
+                job,
+                unit: loaded.name,
+            }),
             Err(error) => tracing::warn!(
                 name: "mcp.started_job_not_remembered",
                 job = job.0,

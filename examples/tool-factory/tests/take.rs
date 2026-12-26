@@ -3027,3 +3027,45 @@ fn a_resumed_codex_session_hears_of_its_unit_and_job_before_and_after_its_next_s
     assert!(greeted["serverInfo"].is_object(), "{greeted}");
     hears_of_both("its server had no call yet");
 }
+
+#[test]
+fn a_call_to_job_is_answered_while_an_owners_submit_waits_for_its_units_program() {
+    let (factory, id) = Factory::with_notes_to_write();
+    let checkout = factory.session_checkout("session");
+    let mut mcp = mcp_in(&checkout, Some(SESSION));
+    let job = job_started(&mcp.answered("start_job", json!({"name": "count_notes"})));
+    mcp.answered("job", json!({"id": job, "wait_seconds": 60}));
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    let tree = work_tree_asked(&asked);
+
+    let pipe = factory.root.join(".wf").join("read-by-the-check");
+    std::fs::write(&pipe, "").unwrap();
+    hold_open(&pipe);
+    std::fs::remove_file(tree.join("notes.txt")).unwrap();
+    std::os::unix::fs::symlink(&pipe, tree.join("notes.txt")).unwrap();
+    git(&tree, &["commit", "-q", "-am", "notes"]);
+    mcp.next_id += 1;
+    let submit = mcp.next_id;
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": submit,
+        "method": "tools/call",
+        "params": {
+            "name": "submit",
+            "arguments": {"outcome": "done", "report": "wrote done", "wait_seconds": 120},
+        },
+    }));
+    let mut check = open_once_read(&pipe, "the check says_done", A_JOB_OPENS_ITS_PIPE_WITHIN)
+        .unwrap_or_else(|why| panic!("{why}"));
+
+    let looked = mcp.answered("job", json!({"id": job, "wait_seconds": 0}));
+    assert!(looked.contains("count_notes"), "{looked}");
+
+    check.write_all(b"done\n").unwrap();
+    drop(check);
+    let mut line = String::new();
+    mcp.stdout.read_line(&mut line).unwrap();
+    let ended: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(ended["id"], submit, "{ended}");
+    assert!(line.contains("landed"), "{line}");
+}

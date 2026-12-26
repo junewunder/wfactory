@@ -120,7 +120,7 @@ fn is_open(session: &OpenedSession, now: Timestamp) -> bool {
         }
 }
 
-fn ago(since: Timestamp, now: Timestamp) -> String {
+pub fn ago(since: Timestamp, now: Timestamp) -> String {
     let minutes = now.duration_since(since).as_mins();
     let hours = minutes / 60;
     if minutes < 1 {
@@ -181,6 +181,14 @@ fn lanes_at_work(store: &mut Store) -> anyhow::Result<usize> {
     Ok(lane::count_sessions_running(store, &*os)?)
 }
 
+pub fn request_of(session: &Session, state_dir: &Path, text: &Text) -> Option<String> {
+    if lane::forgotten_on_request(state_dir, &session.id).is_some() {
+        return None;
+    }
+    let asked = together::first_asked(session).ok().flatten()?;
+    Some(cut_to(&text.on_one_line(&asked), LONGEST_REQUEST))
+}
+
 fn listed(
     opened: Vec<OpenedSession>,
     state_dir: &Path,
@@ -202,10 +210,7 @@ fn listed(
             id: session.session,
         };
         let forgotten = lane::forgotten_on_request(state_dir, &named.id).is_some();
-        let request = match forgotten {
-            true => None,
-            false => together::first_asked(&named).ok().flatten(),
-        };
+        let request = request_of(&named, state_dir, &text);
         let uncommitted = match notes.of(&named) {
             Ok(Some(note)) => trees.uncommitted_of(&note),
             Ok(None) if !forgotten && session.reached_by.includes(ReachedBy::Hooks) => {
@@ -221,7 +226,7 @@ fn listed(
             app: named.app,
             session: named.id,
             started_by: session.parent,
-            request: request.map(|asked| cut_to(&text.on_one_line(&asked), LONGEST_REQUEST)),
+            request,
             branch: tree.and_then(|tree| tree.branch.clone()),
             work_tree: tree.map_or(session.checkout, |tree| tree.tree.folder().to_path_buf()),
             open,
@@ -244,16 +249,19 @@ fn cannot_read(database: &Path, error: store::Error) -> anyhow::Error {
     }
 }
 
-pub fn list(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
-    let now = hand.now();
+pub fn store_to_read(hand: &Hand<'_, ()>) -> anyhow::Result<Store> {
     let database = hand.state_dir().join(wf::DATABASE_FILE);
     anyhow::ensure!(
         database.exists(),
         "there is no factory state in {}, so no session is on record there: run this in the factory's checkout or name its state directory with --state-dir",
         hand.state_dir().display()
     );
-    let mut store =
-        Store::open_to_read(&database).map_err(|error| cannot_read(&database, error))?;
+    Store::open_to_read(&database).map_err(|error| cannot_read(&database, error))
+}
+
+pub fn list(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
+    let now = hand.now();
+    let mut store = store_to_read(hand)?;
     let all = matches.get_flag(ALL);
     let mut opened = tracker::opened_sessions(store.sql()?)?;
     opened.retain(|session| all || is_open(session, now));

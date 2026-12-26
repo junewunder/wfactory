@@ -1,7 +1,7 @@
 use lane::{READ_INPUTS_TOOL, SessionScope};
 use serde_json::{Value, json};
 
-use super::harness_tool::{HarnessTool, Place};
+use super::harness_tool::{Beside, HarnessTool, Place};
 use super::{Served, Server};
 use crate::tool_answer::Answer;
 
@@ -11,6 +11,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: true,
     owners_sessions: |owners| owners.takes_units,
     waits: false,
+    beside: Beside::AnyCall,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => {

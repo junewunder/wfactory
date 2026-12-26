@@ -135,10 +135,12 @@ Leave it out where no command can judge the work, or where there are too few ses
    - something to tell at a set moment in every session → `Factory::on_hook`, as in `examples/hook-factory`, or `Factory::start_line`;
    - which files each session changed, and what one did that nobody remembers → `crates/together` and `crates/recaps`;
    - a session that looks up again what it did before its conversation was compacted → `recaps::register_after_compaction`;
+   - a question a person already answered in another chat → `recaps::register_hook`, whose recaps `past_answers` searches;
    - a session that reasons from a file someone else has changed since → `together::tells_of_changes_elsewhere`;
    - two sessions asked to work the same issue → `together::register_same_issue`;
    - two sessions changing one uncommitted file of one checkout → `together::tells_of_shared_files`;
    - a session that stops with its own work uncommitted, stashed or unpushed → `recaps::tells_a_session_what_it_leaves`;
+   - work that must go on in another session or another app → `recaps::register`, whose `sessions hand-over` prints what the next session needs;
    - what units cost and what sessions stumble over → `crates/cost` and `crates/mining`, as in `examples/toy`;
    - a rule no check can hold → a line of `Factory::ground_rules`.
      Every session pays for those, so keep them few.

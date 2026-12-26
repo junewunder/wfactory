@@ -138,6 +138,7 @@ pub(crate) struct Conversation {
     given_by_a_setting: bool,
 }
 
+pub const APPS_OWN_ID_IN_A_RESULT: &str = "$.owner.native";
 pub(crate) const OWNERS_SESSION: &str = "the owner's session";
 
 impl Conversation {

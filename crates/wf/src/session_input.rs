@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsFd;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -78,6 +78,7 @@ struct Heard {
     failed: Option<std::io::Error>,
     signal: Option<i32>,
     lines_given: u64,
+    answers_sent: u64,
     leaves_the_rest_to_the_next_server: bool,
 }
 
@@ -215,6 +216,10 @@ impl SessionInput {
         }
     }
 
+    pub fn noting_each_answer<W: Write>(&self, sends: W) -> NotesEachAnswer<'_, W> {
+        NotesEachAnswer { input: self, sends }
+    }
+
     pub fn closed(&self) -> Option<Closed> {
         self.lock().closed()
     }
@@ -230,9 +235,10 @@ impl SessionInput {
         let mut heard = self.lock();
         loop {
             let closed = heard.closed();
-            let given = heard.lines_given;
-            let nothing_new =
-                |heard: &mut Heard| heard.closed() == closed && heard.lines_given == given;
+            let (given, sent) = (heard.lines_given, heard.answers_sent);
+            let nothing_new = |heard: &mut Heard| {
+                heard.closed() == closed && (heard.lines_given, heard.answers_sent) == (given, sent)
+            };
             let a_call_may_run = given > 0 || matches!(closed, Some(Closed::Signal(_)));
             let Some(closed) = closed.filter(|_| a_call_may_run) else {
                 heard = self
@@ -260,6 +266,23 @@ impl SessionInput {
 
     pub fn go_on_reading(&self) {
         self.change(|heard| heard.leaves_the_rest_to_the_next_server = false);
+    }
+}
+
+pub struct NotesEachAnswer<'i, W> {
+    input: &'i SessionInput,
+    sends: W,
+}
+
+impl<W: Write> Write for NotesEachAnswer<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.sends.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.sends.flush()?;
+        self.input.change(|heard| heard.answers_sent += 1);
+        Ok(())
     }
 }
 

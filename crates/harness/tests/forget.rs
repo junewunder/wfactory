@@ -71,6 +71,7 @@ impl Checkout {
         for session in [OWNERS, OTHER] {
             checkout.writes_a_recap(session);
         }
+        checkout.finds(MARK);
         checkout
     }
 
@@ -217,6 +218,13 @@ impl Checkout {
         succeeds(self.wfactory(&["sessions", "write", session]));
     }
 
+    fn finds(&self, words: &str) -> Vec<String> {
+        let found = answers(self.wfactory(&["facts", "find", words, "--json"]));
+        let sessions = found["sessions"].as_array().unwrap();
+        let ids = sessions.iter().map(|found| found["session"].as_str());
+        ids.map(|id| id.unwrap().to_owned()).collect()
+    }
+
     fn wfactory(&self, args: &[&str]) -> Command {
         let mut command = wfactory(self.dir.path());
         command
@@ -357,7 +365,11 @@ fn a_forgotten_sessions_words_are_in_no_file_and_nothing_brings_them_back_from_i
         .map(|place| place["path"].as_str().unwrap())
         .collect();
     let before = checkout.files_with(MARK);
-    for file in ["follow-ups/records.jsonl", "jobs/70.out"] {
+    for file in [
+        "follow-ups/records.jsonl",
+        "jobs/70.out",
+        "search-index/of-the-owner.json",
+    ] {
         assert!(before.contains(&String::from(file)), "{before:?}");
     }
     assert!(before.iter().any(|file| file.starts_with("log.db")));
@@ -390,6 +402,8 @@ fn a_forgotten_sessions_words_are_in_no_file_and_nothing_brings_them_back_from_i
     checkout.copy_calls(OWNERS);
     checkout.makes_a_call_a_guard_answers(OWNERS, MARK);
     checkout.makes_a_call_a_guard_refuses(OWNERS, MARK);
+    assert_eq!(checkout.finds(MARK), [""; 0]);
+    assert_eq!(checkout.finds(OTHERS_MARK), [OTHER]);
     let collected = checkout.collect();
 
     assert_eq!(
@@ -591,9 +605,11 @@ fn what_is_kept_is_listed_by_place_goes_by_itself_nowhere_and_an_unknown_session
             ("job-output", 0, false),
             ("lane-output", 0, true),
             ("prompts", 0, true),
+            ("search-index", 2, true),
             ("follow-ups", 2, true),
             ("readings", 0, false),
             ("recaps", 2, true),
+            ("words", 0, true),
             ("changed-files", 1, false)
         ]
     );
@@ -1762,6 +1778,73 @@ fn what_jobs_of_a_persons_session_and_gates_of_a_stack_printed_goes_with_whose_t
 }
 
 #[test]
+fn a_subagent_whose_file_is_gone_is_told_as_its_recap_saw_it_end_until_it_is_sent_on() {
+    let checkout = Checkout::new();
+    let folder = checkout
+        .projects()
+        .join(lane::project_dir_name(&checkout.root()));
+    let line = |at: usize, kind: &str, message: Value| {
+        json!({
+            "type": kind, "uuid": format!("u{at}"), "sessionId": OWNERS, "entrypoint": "cli",
+            "timestamp": format!("2026-01-01T00:01:{at:02}Z"), "message": message,
+        })
+        .to_string()
+    };
+    let calls = |at: usize, tool: &str, input: Value, answer: &str| {
+        let id = format!("call-{at}");
+        let call = json!({
+            "id": id, "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": id, "name": tool, "input": input}],
+        });
+        let result = json!({"content": [
+            {"type": "tool_result", "tool_use_id": id, "is_error": false, "content": answer},
+        ]});
+        let lines = [line(at, "assistant", call), line(at + 1, "user", result)];
+        lines.join("\n") + "\n"
+    };
+    let launched = calls(
+        1,
+        "Agent",
+        json!({"description": "Look", "prompt": "p"}),
+        "Async agent launched successfully.\nagentId: a0 (internal)",
+    );
+    let transcript = folder.join(format!("{OWNERS}.jsonl"));
+    let subagents = folder.join(OWNERS).join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::write(&transcript, &launched).unwrap();
+    let about = json!({"description": "Look", "toolUseId": "call-1", "spawnDepth": 1});
+    std::fs::write(subagents.join("agent-a0.meta.json"), about.to_string()).unwrap();
+    let answer = json!({
+        "id": "r", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Two bugs."}],
+    });
+    let its_own = line(9, "assistant", answer);
+    std::fs::write(subagents.join("agent-a0.jsonl"), its_own).unwrap();
+    checkout.writes_a_recap(OWNERS);
+    std::fs::remove_dir_all(&subagents).unwrap();
+    let printed = || {
+        let mut show = checkout.wfactory(&["sessions", "show", OWNERS, "--subagent", "1"]);
+        String::from_utf8(show.output().unwrap().stdout).unwrap()
+    };
+
+    let gone = printed();
+
+    assert!(
+        gone.contains("It finished after 8s, changed no file."),
+        "{gone}"
+    );
+    assert!(gone.contains("Its report is no longer kept."), "{gone}");
+
+    let resumed = r#"{"success":true,"message":"Resuming agent a0","resumedAgentId":"a0"}"#;
+    let sent_on = calls(20, "SendMessage", json!({"to": "a0"}), resumed);
+    std::fs::write(&transcript, launched + &sent_on).unwrap();
+    let runs = printed();
+    assert!(
+        runs.contains("It was still running when last seen"),
+        "{runs}"
+    );
+}
+
+#[test]
 fn the_recap_of_a_forgotten_session_is_gone_and_is_not_made_again() {
     let checkout = Checkout::with_everything_kept();
     let shown = |session: &str| {
@@ -1770,6 +1853,41 @@ fn the_recap_of_a_forgotten_session_is_gone_and_is_not_made_again() {
         (output.status.success(), format!("{output:?}"))
     };
     assert!(shown(OWNERS).0);
+    let subagents = checkout
+        .projects()
+        .join(lane::project_dir_name(&checkout.root()))
+        .join(OWNERS)
+        .join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::write(
+        subagents.join("agent-a0.meta.json"),
+        json!({"description": "Look", "spawnDepth": 1}).to_string(),
+    )
+    .unwrap();
+    let report = "Two bugs.\nThe second is in the greeting.";
+    let answers = json!({
+        "type": "assistant", "uuid": "u", "sessionId": OWNERS, "isSidechain": true,
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"id": "r", "stop_reason": "end_turn", "content": [{"type": "text", "text": report}]},
+    });
+    std::fs::write(subagents.join("agent-a0.jsonl"), answers.to_string()).unwrap();
+    let whole_report = || {
+        let mut show = checkout.wfactory(&["sessions", "show", OWNERS, "--subagent", "1"]);
+        show.output().unwrap()
+    };
+    let printed = whole_report();
+    let printed = String::from_utf8(printed.stdout).unwrap();
+    assert!(
+        printed.contains(&format!("nothing checked:\n\n{report}")),
+        "{printed}"
+    );
+    checkout.writes_a_recap(OWNERS);
+    std::fs::remove_dir_all(&subagents).unwrap();
+    let printed = String::from_utf8(whole_report().stdout).unwrap();
+    assert!(
+        printed.contains("Its report is no longer kept."),
+        "{printed}"
+    );
     let told = checkout
         .state()
         .join("recaps")
@@ -1791,6 +1909,7 @@ fn the_recap_of_a_forgotten_session_is_gone_and_is_not_made_again() {
 
     let (found, said) = shown(OWNERS);
     assert!(!found && said.contains("forgotten on request"), "{said}");
+    assert!(!whole_report().status.success());
     let recaps = checkout.state().join("recaps");
     let kept: Vec<String> = std::fs::read_dir(recaps)
         .unwrap()

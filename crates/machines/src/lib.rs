@@ -132,6 +132,7 @@ machines! {
     pub mod guards_watch;
     pub mod opened_session;
     pub mod tools_watch;
+    pub mod tool_call;
     pub mod tool_panics;
     pub mod branch_watch;
     pub mod known_branch;
@@ -152,6 +153,7 @@ machines! {
     pub mod look;
     pub mod planned_command;
     pub mod told_message;
+    pub mod session_word;
     pub mod wanted_call;
     pub mod message;
     pub mod question;

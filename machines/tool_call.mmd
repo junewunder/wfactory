@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> open
+    open --> answers_now: hurry
+    open --> cancelled: cancel
+    answers_now --> cancelled: cancel
+    open --> answered: end
+    answers_now --> answered: end
+    cancelled --> left_unanswered: end
+    answered --> [*]
+    left_unanswered --> [*]

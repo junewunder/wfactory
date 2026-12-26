@@ -10,6 +10,7 @@ mod logged;
 pub mod past;
 mod read;
 mod reading;
+mod search;
 mod sessions;
 mod view;
 mod views;
@@ -21,7 +22,7 @@ pub use crate::harness::{Harness, INSTRUCTION_FILES, Kind, Part};
 pub use crate::kept::{
     COPIED_CALLS, COPIED_EVENTS, Goes, Held, JOB_OUTPUT, Keeping, LANE_OUTPUT, LOGGED_WORDS,
     PRINTED, PROMPTS, Place, REFUSALS, REFUSED_CALLS, SharedRow, Threads, WORDS_IN_EVENTS,
-    WORDS_IN_SPANS,
+    WORDS_IN_SPANS, unit_a_lanes_session_ran_for,
 };
 pub use crate::line::{
     ASKED_FOR_ANOTHER_ROUND, CLOSED_BY_A_CHAT_MESSAGE, FROM_THE_APP, PersonsAnswers,
@@ -30,5 +31,6 @@ pub use crate::line::{
 pub use crate::logged::{GUIDES, GUIDES_AFTER_SHELL, GUIDES_NOTES_IN_A_LANE};
 pub use crate::read::{LINE_LIMIT_BYTES, read};
 pub use crate::reading::{Reading, facts_of};
+pub use crate::search::{SEARCH_INDEX, find_tool};
 pub use crate::sessions::{OpenedTranscripts, Sessions};
 pub use crate::view::{View, register, register_with};

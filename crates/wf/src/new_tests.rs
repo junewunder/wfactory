@@ -13,7 +13,9 @@ use proof::{NewTests, RUNS_AT_MOST, Reading, TestFiles, new_tests, readings_tabl
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::mcp::{Followed, HarnessTool, JobTarget, Place, Served, Server, TargetOf, target_args};
+use crate::mcp::{
+    Beside, Followed, HarnessTool, JobTarget, Place, Served, Server, TargetOf, target_args,
+};
 use crate::output;
 use crate::tool_answer::Answer;
 
@@ -23,6 +25,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: true,
     owners_sessions: |owners| owners.proves_new_tests,
     waits: true,
+    beside: Beside::CallsThatWait,
     place: |_| Place::AfterTheFactorys,
     offer: |server| {
         let copied_for = server.proves_new_tests_for()?;

@@ -3,7 +3,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use together::{Changed, Content, Made, Note, Session, Whose, content_of};
+use together::{Changed, Content, Made, MadeCommit, Note, Session, Whose, content_of};
 use wf::first_look::WorkTree;
 
 use super::in_a_file::is_still_in;
@@ -36,8 +36,8 @@ type ByOneSession<'a, T> = Vec<(&'a Session, &'a T)>;
 pub struct Noted<'a> {
     changed: HashMap<&'a Path, ByOneSession<'a, Changed>>,
     stashes: HashMap<&'a str, ByOneSession<'a, Made>>,
-    commits: HashMap<&'a str, ByOneSession<'a, Made>>,
-    commits_as_written: HashMap<&'a str, ByOneSession<'a, Made>>,
+    commits: HashMap<&'a str, ByOneSession<'a, MadeCommit>>,
+    commits_as_written: HashMap<&'a str, ByOneSession<'a, MadeCommit>>,
 }
 
 struct Held {
@@ -108,17 +108,14 @@ impl<'a> Noted<'a> {
                 let of_path = noted.changed.entry(&changed.path).or_default();
                 of_path.push((&note.session, changed));
             }
-            for (found, made) in [
-                (&mut noted.stashes, &note.stashes),
-                (&mut noted.commits, &note.commits),
-            ] {
-                for made in made {
-                    let of_id = found.entry(&made.id).or_default();
-                    of_id.push((&note.session, made));
-                }
+            for made in &note.stashes {
+                let of_id = noted.stashes.entry(&made.id).or_default();
+                of_id.push((&note.session, made));
             }
             for made in &note.commits {
-                if let Some(written) = &made.written {
+                let of_id = noted.commits.entry(&made.id).or_default();
+                of_id.push((&note.session, made));
+                if let Some(written) = made.written.as_ref().filter(|_| !made.only_replays) {
                     let as_written = noted.commits_as_written.entry(written).or_default();
                     as_written.push((&note.session, made));
                 }
@@ -128,14 +125,69 @@ impl<'a> Noted<'a> {
     }
 
     pub fn makers_of_stash(&self, id: &str) -> Vec<Its<'a>> {
-        makers(self.stashes.get(id))
+        let made = self.stashes.get(id).into_iter().flatten();
+        made.map(|(session, made)| Its::made(session, &made.whose))
+            .collect()
+    }
+
+    pub fn notes_on(&self, commit: &str) -> &[(&'a Session, &'a MadeCommit)] {
+        self.commits.get(commit).map_or(&[], Vec::as_slice)
     }
 
     pub fn made(&self, commit: &Commit) -> Vec<Its<'a>> {
-        match self.commits.get(commit.id.as_str()) {
-            Some(made) => makers(Some(made)),
-            None => makers_before_a_rewrite(self.commits_as_written.get(commit.written.as_str())),
+        let wrote = self.wrote(&commit.id, &mut HashSet::new());
+        if wrote.is_empty()
+            && self
+                .notes_on(&commit.id)
+                .iter()
+                .all(|(_, made)| made.only_replays)
+        {
+            return makers_before_a_rewrite(self.commits_as_written.get(commit.written.as_str()));
         }
+        wrote
+    }
+
+    pub fn came_from(&self, commit: &Commit) -> Vec<(&'a Session, &'a MadeCommit)> {
+        let mut found = self.notes_on(&commit.id).to_vec();
+        if found
+            .iter()
+            .all(|(_, made)| made.only_replays && made.replaced.is_empty())
+        {
+            let as_written = self.commits_as_written.get(commit.written.as_str());
+            found.extend(as_written.into_iter().flatten());
+        }
+        let mut seen: HashSet<&str> = found.iter().map(|(_, made)| made.id.as_str()).collect();
+        let mut nth = 0;
+        while let Some((_, made)) = found.get(nth).copied() {
+            for replaced in &made.replaced {
+                if seen.insert(replaced) {
+                    found.extend(self.notes_on(replaced));
+                }
+            }
+            nth += 1;
+        }
+        found
+    }
+
+    fn wrote(&self, commit: &str, seen: &mut HashSet<&'a str>) -> Vec<Its<'a>> {
+        let mut found: Vec<Its<'a>> = Vec::new();
+        for (session, made) in self.notes_on(commit) {
+            let its = match made.only_replays {
+                false => vec![Its::made(session, &made.whose)],
+                true if seen.insert(&made.id) => {
+                    let replaced = made.replaced.iter();
+                    replaced.flat_map(|old| self.wrote(old, seen)).collect()
+                }
+                true => Vec::new(),
+            };
+            for its in its {
+                match found.iter_mut().find(|known| known.session == its.session) {
+                    Some(known) => known.perhaps &= its.perhaps,
+                    None => found.push(its),
+                }
+            }
+        }
+        found
     }
 
     pub fn makers_of_commits(
@@ -234,15 +286,9 @@ impl<'a> Its<'a> {
     }
 }
 
-fn makers<'a>(made: Option<&ByOneSession<'a, Made>>) -> Vec<Its<'a>> {
-    made.into_iter()
-        .flatten()
-        .map(|(session, made)| Its::made(session, &made.whose))
-        .collect()
-}
-
-fn makers_before_a_rewrite<'a>(made: Option<&ByOneSession<'a, Made>>) -> Vec<Its<'a>> {
-    let newest_of_each: BTreeMap<&Session, &Made> = made.into_iter().flatten().copied().collect();
+fn makers_before_a_rewrite<'a>(made: Option<&ByOneSession<'a, MadeCommit>>) -> Vec<Its<'a>> {
+    let newest_of_each: BTreeMap<&Session, &MadeCommit> =
+        made.into_iter().flatten().copied().collect();
     let all: Vec<Session> = newest_of_each.keys().copied().cloned().collect();
     newest_of_each
         .into_iter()

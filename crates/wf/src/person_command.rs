@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use signal_hook::consts::{SIGINT, SIGQUIT};
 
-use crate::mcp::{HarnessTool, OwnerSession, Place, Served, Server};
+use crate::mcp::{Beside, HarnessTool, OwnerSession, Place, Served, Server};
 use crate::output::{Output, Render};
 use crate::tool_answer::Answer;
 
@@ -32,6 +32,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: false,
     owners_sessions: |_| true,
     waits: true,
+    beside: Beside::CallsThatWait,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Owner(_) => Some(tool()),
