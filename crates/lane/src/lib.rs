@@ -1177,6 +1177,11 @@ impl<'a> Cx<'a> {
         self.endings.add_to_why(outcome, more)
     }
 
+    pub fn issue_people(&self) -> Result<Option<tracker::IssuePeople>, Stop> {
+        tracker::issue_people_at(self.store.sql()?, self.unit.id, Some(self.attempt))
+            .map_err(|error| Stop::Broken(Error::Tracker(error)))
+    }
+
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {
         tracker::answers(self.store.sql()?, self.unit.id)
             .map_err(|error| Stop::Broken(Error::Tracker(error)))

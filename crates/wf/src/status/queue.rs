@@ -7,7 +7,9 @@ use machines::unit::State;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use store::Store;
-use tracker::{Exemption, HeldByLevel, LabelFilter, ParkedIssue, QueuePlace, Tracker, UnitId};
+use tracker::{
+    Exemption, HeldByLevel, IssuePeople, LabelFilter, ParkedIssue, QueuePlace, Tracker, UnitId,
+};
 
 use super::clock_time;
 use super::held_back::{HeldIssue, in_short};
@@ -71,6 +73,8 @@ pub struct QueuedCounts {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TakeableLine {
     pub unit: UnitId,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: String,
     #[serde(skip)]
     pub(super) labels: Vec<String>,
@@ -89,6 +93,8 @@ pub struct InLine {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct UnderLevelLine {
     pub unit: Option<UnitId>,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub key: Option<String>,
     pub title: String,
     pub why: String,
@@ -97,9 +103,10 @@ pub struct UnderLevelLine {
 }
 
 impl UnderLevelLine {
-    fn of(unit: &tracker::Unit, why: &str) -> UnderLevelLine {
+    fn of(unit: &tracker::Unit, why: &str, issue_people: Option<IssuePeople>) -> UnderLevelLine {
         UnderLevelLine {
             unit: Some(unit.id),
+            issue_people,
             key: unit.key.clone(),
             title: unit.title.clone(),
             why: why.to_owned(),
@@ -121,6 +128,8 @@ impl UnderLevelLine {
 pub struct HeldLine {
     pub key: String,
     pub unit: Option<UnitId>,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: String,
     pub pull_request: Option<u64>,
     pub url: Option<String>,
@@ -133,6 +142,8 @@ pub struct HeldLine {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct StaleLine {
     pub unit: UnitId,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: String,
     pub key: String,
     pub label: String,
@@ -155,6 +166,8 @@ impl StaleLine {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct KeptLine {
     pub unit: UnitId,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: String,
     pub session: String,
 }
@@ -289,6 +302,8 @@ impl RunsDry {
 pub struct NextIssue {
     pub number: u64,
     pub unit: Option<UnitId>,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub priority: i64,
     pub title: String,
     #[serde(skip)]
@@ -774,8 +789,18 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             since: hold.since,
         })
     };
+    let all = lane::in_lane_order(Tracker::new(store).list(None)?, &seen.issue_kinds);
+    let mut people = BTreeMap::new();
+    for unit in &all {
+        if matches!(unit.state, State::Queued | State::ReadyToLand)
+            && unit.attempt > 0
+            && let Some(found) =
+                tracker::issue_people_at(store.sql()?, unit.id, Some(unit.attempt))?
+        {
+            people.insert(unit.id, found);
+        }
+    }
     let tracker = Tracker::new(store);
-    let all = lane::in_lane_order(tracker.list(None)?, &seen.issue_kinds);
     let unmet: BTreeSet<UnitId> = tracker
         .all_needs(now)?
         .into_iter()
@@ -800,6 +825,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     let held_line = |held: &HeldSeen, unit: Option<UnitId>, title: &str| HeldLine {
         key: held.key.clone(),
         unit,
+        issue_people: unit.and_then(|id| people.get(&id).cloned()),
         title: title.to_owned(),
         pull_request: held.pull_request,
         url: held.url.clone(),
@@ -816,7 +842,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             .filter(|unit| unit.state == State::ReadyToLand)
             .filter_map(|unit| {
                 let why = seen.held_by_level.why(Some(unit.id), &unit.kind)?;
-                Some(UnderLevelLine::of(unit, why))
+                Some(UnderLevelLine::of(unit, why, people.get(&unit.id).cloned()))
             })
             .collect(),
         ..Queue::default()
@@ -831,6 +857,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             shown.queued.kept_for_sessions += 1;
             shown.kept_for_sessions.push(KeptLine {
                 unit: unit.id,
+                issue_people: people.get(&unit.id).cloned(),
                 title: unit.title.clone(),
                 session,
             });
@@ -843,6 +870,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             shown.queued.stale += 1;
             shown.stale.push(StaleLine {
                 unit: unit.id,
+                issue_people: people.get(&unit.id).cloned(),
                 title: unit.title.clone(),
                 key: at.key(),
                 label: listed.label.clone(),
@@ -867,12 +895,17 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             }
         } else if let Some(why) = seen.held_by_level.why(Some(unit.id), &unit.kind) {
             shown.queued.under_their_level += 1;
-            shown.under_their_level.push(UnderLevelLine::of(unit, why));
+            shown.under_their_level.push(UnderLevelLine::of(
+                unit,
+                why,
+                people.get(&unit.id).cloned(),
+            ));
         } else {
             takeable_issues.extend(key.and_then(lane::issue_of_key).map(|at| (at, unit)));
             shown.queued.takeable += 1;
             shown.takeable.push(TakeableLine {
                 unit: unit.id,
+                issue_people: people.get(&unit.id).cloned(),
                 title: unit.title.clone(),
                 labels: unit.labels.clone(),
                 kind: unit.kind.clone(),
@@ -925,6 +958,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             .map(|(at, unit)| NextIssue {
                 number: at.number,
                 unit: Some(unit.id),
+                issue_people: people.get(&unit.id).cloned(),
                 priority: unit.priority,
                 title: unit.title.clone(),
                 labels: unit.labels.clone(),
@@ -968,6 +1002,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                 (None, None, Some(why)) => {
                     shown.under_their_level.push(UnderLevelLine {
                         unit: None,
+                        issue_people: None,
                         key: Some(key),
                         title: issue.title.clone(),
                         why: why.to_owned(),
@@ -979,6 +1014,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                     next.push(NextIssue {
                         number: issue.number,
                         unit: None,
+                        issue_people: None,
                         priority,
                         place: QueuePlace::at_priority(priority),
                         title: issue.title.clone(),

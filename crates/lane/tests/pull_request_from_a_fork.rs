@@ -177,6 +177,13 @@ fn a_reader_takes_an_unapproved_issue_locally_beside_open_pulls_then_publishes_o
             .unwrap()
             .is_none()
     );
+    let people = tracker::issue_people_at(&world.harness.sql(), claim.unit.id, Some(claim.attempt))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        people.approved_by, "keeper",
+        "the signed-in reader took the unlabeled issue"
+    );
     assert!(
         claim.unit.labels.is_empty(),
         "a reader cannot approve the issue"

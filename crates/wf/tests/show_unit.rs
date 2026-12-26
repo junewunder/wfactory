@@ -130,6 +130,57 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+#[test]
+fn show_reads_issue_people_from_each_claim_and_omits_them_on_older_units() {
+    let checkout = Checkout::new();
+    let state = checkout.state();
+    std::fs::create_dir_all(&state).unwrap();
+    let mut store = store::Store::open(&state.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    let issue = tracker::Outside::new("github:o/r#1", "Fix", "issue");
+    for approver in [None, Some("first"), Some("second")] {
+        let mut tracker =
+            tracker::Tracker::new(&mut store).with_issue_people(approver.map(|login| {
+                tracker::IssuePeople {
+                    asked_by: "reporter".into(),
+                    approved_by: login.into(),
+                }
+            }));
+        let claim = tracker
+            .claim_outside(
+                "lane",
+                jiff::SignedDuration::from_mins(1),
+                now,
+                std::slice::from_ref(&issue),
+            )
+            .unwrap()
+            .unwrap();
+        tracker
+            .let_go(claim.unit.id, claim.attempt, "retry", now)
+            .unwrap();
+        let text = checkout.wf(&["tracker", "show", "1"]);
+        let json = checkout.json();
+        if let Some(login) = approver {
+            assert!(
+                text.contains(&format!("asked by: reporter\napproved by: {login}")),
+                "{text}"
+            );
+            assert_eq!(json["approved_by"], login);
+            assert_eq!(json["asked_by"], "reporter");
+            assert!(
+                text.contains("approved by first"),
+                "keep the earlier approval in the history: {text}"
+            );
+        } else {
+            assert!(
+                !text.contains("asked by") && !text.contains("approved by"),
+                "{text}"
+            );
+            assert!(json.get("approved_by").is_none() && json.get("asked_by").is_none());
+        }
+    }
+}
+
 fn block(shown: &str) -> Vec<&str> {
     shown
         .lines()

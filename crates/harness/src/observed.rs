@@ -94,6 +94,7 @@ pub struct Observed {
     command: String,
     hidden: Hidden,
     gate_passed: Option<String>,
+    people: Option<tracker::IssuePeople>,
     rounds: Vec<Vec<Observation>>,
 }
 
@@ -107,8 +108,14 @@ impl Observed {
             command,
             hidden,
             gate_passed: None,
+            people: None,
             rounds: Vec::new(),
         }
+    }
+
+    pub fn with_issue_people(mut self, people: Option<tracker::IssuePeople>) -> Self {
+        self.people = people;
+        self
     }
 
     pub fn gated_with(&mut self, command: String) {
@@ -248,7 +255,14 @@ impl Observed {
             .gate_passed
             .clone()
             .unwrap_or_else(|| format!("`{}` has passed on no commit.", self.command));
-        let mut parts = vec![said.to_owned(), HEADING.to_owned(), gate, FROM.to_owned()];
+        let mut parts = vec![said.to_owned(), HEADING.to_owned()];
+        if let Some(people) = &self.people {
+            parts.push(format!(
+                "Asked by: {}  \nApproved by: {}",
+                people.asked_by, people.approved_by
+            ));
+        }
+        parts.extend([gate, FROM.to_owned()]);
         for (index, round) in self.rounds.iter().enumerate() {
             parts.push(format!("### Round {}", index + 1));
             parts.extend(round.iter().map(Observation::to_markdown));
@@ -268,6 +282,21 @@ mod tests {
             crate::check().command.join(" "),
             Hidden::with_home(Path::new("/made/up/tree"), Some(Path::new("/made/up"))),
         )
+    }
+
+    #[test]
+    fn only_recorded_issue_people_are_shown_and_neither_is_mentioned() {
+        assert!(!observed().below("Done").contains("Asked by"));
+        let body = observed()
+            .with_issue_people(Some(tracker::IssuePeople {
+                asked_by: "reporter".into(),
+                approved_by: "maintainer".into(),
+            }))
+            .below("Done");
+        let (_, observed) = body.split_once(HEADING).unwrap();
+        assert!(observed.contains("Asked by: reporter"), "{observed}");
+        assert!(observed.contains("Approved by: maintainer"), "{observed}");
+        assert!(!observed.contains('@'), "{observed}");
     }
 
     #[test]

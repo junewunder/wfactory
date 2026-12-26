@@ -1,0 +1,2 @@
+What changed: Transition::issue_people records who opened the issue and who approved the work when a lane or session claimed it. Cx::issue_people reads those logins for the current attempt. Factories that post questions on issues mention the approver in the question.
+What to do: When constructing a Transition, set issue_people to None unless the claim recorded both fields. Use asked_by and approved_by on IssuePeople to read the logins.

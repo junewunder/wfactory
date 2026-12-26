@@ -337,6 +337,7 @@ fn ten_lanes_with_a_session_each_keep_their_model_and_effort_within_80_columns()
     shown.lanes.clear();
     for n in 1..=10 {
         shown.lanes.push(LaneLine {
+            issue_people: None,
             lane: format!("lane-{n}"),
             running: true,
             job: None,

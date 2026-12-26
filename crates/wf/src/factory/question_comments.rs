@@ -51,7 +51,12 @@ fn round(store: &mut Store, root: &Path, gh: &Gh, now: Timestamp) -> anyhow::Res
             issue = issue.number
         )
         .entered();
-        if let Err(error) = reflect(gh, root, &issue, &marker, &change, &secrets) {
+        let people = match question.asked_by {
+            Some(by) => tracker::issue_people_at(store.sql()?, by.unit, Some(by.attempt))?,
+            None => None,
+        };
+        let approver = people.as_ref().map(|people| people.approved_by.as_str());
+        if let Err(error) = reflect(gh, root, &issue, &marker, &change, &secrets, approver) {
             if change.settled_by.is_some()
                 && let Some(status) = permanent_refusal(&error)
             {
@@ -246,6 +251,7 @@ fn reflect(
     marker: &str,
     change: &QuestionChange,
     secrets: &Secrets,
+    approver: Option<&str>,
 ) -> Result<(), lane::Error> {
     let question = &change.question;
     let Ok(text) = public_question(question, secrets) else {
@@ -256,7 +262,18 @@ fn reflect(
     let found = comments
         .iter()
         .find(|comment| comment.body.lines().next() == Some(marker));
-    let mut body = format!("{marker}\n\n### Question\n\n{}", quote(&text));
+    let mention = approver
+        .filter(|login| {
+            !login.is_empty()
+                && *login != "unknown"
+                && login
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                && private(login, secrets).is_none()
+        })
+        .map(|login| format!("@{login}\n\n"))
+        .unwrap_or_default();
+    let mut body = format!("{marker}\n\n### Question\n\n{mention}{}", quote(&text));
     let (method, path) = match (found, change.settled_by.as_deref()) {
         (None, None) => (
             "POST",

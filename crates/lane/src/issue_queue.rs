@@ -7,12 +7,14 @@ use machines::unit::State;
 use rusqlite::Connection;
 use serde::Deserialize;
 use store::Store;
-use tracker::{ClosedIssue, LabelFilter, Outside, QueuePlace, Tracker, UnderKey, Unit, Wait};
+use tracker::{
+    ClosedIssue, IssuePeople, LabelFilter, Outside, QueuePlace, Tracker, UnderKey, Unit, Wait,
+};
 
 use crate::issue_titles::Titles;
 use crate::issues::{KEEP_LISTING, OfferedBy, issue_key, issue_of_key};
-use crate::labels_from::{Approvers, Labelings, LabelsFrom};
-use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
+use crate::labels_from::{Approval, Approvers, Labelings, LabelsFrom};
+use crate::words::{Account, NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
 
 pub const TITLE_LEFT_OUT: &str =
@@ -133,13 +135,14 @@ pub struct IssueQueue {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadFor {
+enum ReadFor<'a> {
     Listing,
+    Verify,
     Take,
-    WithoutApproval,
+    WithoutApproval(&'a str),
 }
 
-impl ReadFor {
+impl ReadFor<'_> {
     fn is_fresh(self) -> bool {
         self != ReadFor::Listing
     }
@@ -244,6 +247,7 @@ struct ClosedEvent {
 pub(crate) struct Record {
     #[serde(flatten)]
     pub(crate) issue: Issue,
+    author: Option<Account>,
     #[serde(default, rename = "closedByPullRequestsReferences")]
     closing: Closing,
     #[serde(default, rename = "timelineItems")]
@@ -287,14 +291,16 @@ pub(crate) fn records(
     issues: &Issues,
     batch: &[u64],
     fresh: bool,
-    labels_from: LabelsFrom,
+    with_labelings: bool,
 ) -> Result<Vec<Record>, TakeFailed> {
     let asked_at = issues.gh.clock.now();
     let (owner, name) = issues
         .repo()
         .split_once('/')
         .ok_or_else(|| "expected owner/repo".to_owned())?;
-    let labelings = labels_from.asked_with_each_issue();
+    let labelings = with_labelings
+        .then(crate::labels_from::labelings_query)
+        .unwrap_or_default();
     let fields: String = batch.iter().map(|n| format!(
         "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {WRITTEN_FIELDS} \
         blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}} \
@@ -474,23 +480,31 @@ impl IssueQueue {
         &self,
         issues: &Issues,
         numbers: &[u64],
-        read_for: ReadFor,
+        read_for: ReadFor<'_>,
     ) -> Result<IssueListing, TakeFailed> {
+        Ok(self.read_with_people(issues, numbers, read_for)?.0)
+    }
+
+    fn read_with_people(
+        &self,
+        issues: &Issues,
+        numbers: &[u64],
+        read_for: ReadFor<'_>,
+    ) -> Result<(IssueListing, Option<IssuePeople>), TakeFailed> {
         let fresh = read_for.is_fresh();
         let mut listing = IssueListing::default();
-        let mut approvers = match read_for {
-            ReadFor::WithoutApproval => None,
-            ReadFor::Listing | ReadFor::Take => Approvers::of(issues, self.label, fresh),
+        let mut people = None;
+        let with_labelings = match read_for {
+            ReadFor::Listing | ReadFor::Verify => issues.gh.labels_from != LabelsFrom::Anyone,
+            ReadFor::Take => true,
+            ReadFor::WithoutApproval(_) => false,
         };
-        let labels_from = if read_for == ReadFor::WithoutApproval {
-            LabelsFrom::Anyone
-        } else {
-            issues.gh.labels_from
-        };
+        let mut approvers = with_labelings.then(|| Approvers::of(issues, self.label, fresh));
         for batch in numbers.chunks(ASKED_AT_ONCE) {
-            for record in records(issues, batch, fresh, labels_from)? {
+            for record in records(issues, batch, fresh, with_labelings)? {
                 let Record {
                     issue,
+                    author,
                     closing,
                     closings,
                     labelings,
@@ -511,13 +525,13 @@ impl IssueQueue {
                             }),
                     );
                 match read_for {
-                    ReadFor::WithoutApproval if !issue.is_open() => {
+                    ReadFor::WithoutApproval(_) if !issue.is_open() => {
                         return Err(format!(
                             "#{n} is closed, so there is nothing to take: reopen it on GitHub first"
                         )
                         .into());
                     }
-                    ReadFor::Take if !self.admits(&issue) => {
+                    ReadFor::Verify | ReadFor::Take if !self.admits(&issue) => {
                         return Err(
                             format!("open #{n} and apply {} before taking it", self.label).into(),
                         );
@@ -534,10 +548,24 @@ impl IssueQueue {
                         .factory_holds
                         .insert(n, NOT_THE_FACTORYS_WORDS.to_owned().into());
                 }
-                if let Some(approvers) = &mut approvers
-                    && let Some(why) = approvers.hold(n, labelings)?
-                {
-                    listing.holds.entry(n).or_default().push(why);
+                let approved_by = if let Some(approvers) = &mut approvers {
+                    match approvers.approval(n, labelings)? {
+                        Approval::By(login) => Some(login),
+                        Approval::Held(why) => {
+                            listing.holds.entry(n).or_default().push(why);
+                            None
+                        }
+                    }
+                } else if let ReadFor::WithoutApproval(operator) = read_for {
+                    Some(operator.to_owned())
+                } else {
+                    None
+                };
+                if matches!(read_for, ReadFor::Take | ReadFor::WithoutApproval(_)) {
+                    people = Some(crate::issues::issue_people(
+                        author.map(Account::login_to_ask_about),
+                        approved_by,
+                    ));
                 }
                 listing.pull_requests.extend(
                     closing
@@ -617,11 +645,11 @@ impl IssueQueue {
                 listing.open.push(issue);
             }
         }
-        Ok(listing)
+        Ok((listing, people))
     }
 
     pub fn verify(&self, issues: &Issues, n: u64) -> Result<Issue, TakeFailed> {
-        waits_on_nothing_else(self.read(issues, &[n], ReadFor::Take)?, n)
+        waits_on_nothing_else(self.read(issues, &[n], ReadFor::Verify)?, n)
     }
 
     pub(crate) fn verify_to_take(
@@ -629,25 +657,16 @@ impl IssueQueue {
         take: &mut Take<'_>,
         issues: &Issues,
         n: u64,
-    ) -> Result<Issue, TakeFailed> {
-        let read_for = if take.is_of_a_wish()? {
-            ReadFor::WithoutApproval
-        } else {
-            ReadFor::Take
-        };
-        self.verified(take, issues, n, read_for)
-    }
-
-    fn verified(
-        &self,
-        take: &mut Take<'_>,
-        issues: &Issues,
-        n: u64,
-        read_for: ReadFor,
-    ) -> Result<Issue, TakeFailed> {
-        let listing = self.read(issues, &[n], read_for)?;
+        operator: Option<&str>,
+    ) -> Result<(Issue, IssuePeople), TakeFailed> {
+        let read_for = operator.map_or(ReadFor::Take, ReadFor::WithoutApproval);
+        let (listing, people) = self.read_with_people(issues, &[n], read_for)?;
         Tracker::new(take.store).end_kept_priorities(&listing.closed_before, take.now)?;
-        waits_on_nothing_else(listing, n)
+        let issue = waits_on_nothing_else(listing, n)?;
+        Ok((
+            issue,
+            people.ok_or_else(|| format!("cannot verify who asked for #{n}"))?,
+        ))
     }
 
     pub(crate) fn take(&self, take: &mut Take<'_>) -> Result<Took, TakeFailed> {
@@ -657,14 +676,16 @@ impl IssueQueue {
             let Some(at) = issue_of_key(key).filter(|at| at.repo == repo) else {
                 return Ok(Took::Nothing(Wait::Empty));
             };
-            if issues.as_reader(take)? {
-                let issue = self.verified(take, &issues, at.number, ReadFor::WithoutApproval)?;
+            let role = issues.operator(take)?;
+            let as_reader = !role.may_merge();
+            let operator = (as_reader || take.is_of_a_wish()?).then_some(role.login.as_str());
+            let (issue, people) = self.verify_to_take(take, &issues, at.number, operator)?;
+            if as_reader {
                 let candidate = issues.outside(&issue, self.kind);
-                return issues.take_first_checked(take, [candidate], OfferedBy::Reader);
+                return issues.take_first_checked(take, [candidate], OfferedBy::Reader(&people));
             }
-            let asked = [self.verify_to_take(take, &issues, at.number)?];
-            let mut under_other_labels = 0;
-            let took = self.take_among(take, &issues, &asked, &mut under_other_labels)?;
+            let (offered, under_other_labels) = self.offered(take, &issues, &[issue])?;
+            let took = issues.take_first_checked(take, offered, OfferedBy::ByKey(&people))?;
             return Ok(or_only_other_labels(took, under_other_labels));
         }
         Tracker::new(take.store).end_parks_whose_time_is_up(take.now)?;

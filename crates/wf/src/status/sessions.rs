@@ -12,6 +12,8 @@ use super::within;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionLine {
     pub unit: i64,
+    #[serde(flatten)]
+    pub issue_people: Option<tracker::IssuePeople>,
     pub attempt: u32,
     pub step: String,
     pub job: i64,
@@ -198,16 +200,23 @@ pub fn sessions<'w>(
             lane::secrets_near(trees.iter().map(std::path::PathBuf::as_path))
         })
     };
-    Ok(found
+    found
         .into_iter()
-        .map(|(session, last_output, latest)| SessionLine {
-            unit: session.unit.0,
-            attempt: session.attempt,
-            step: session.step,
-            job: session.job.id.0,
-            runs_at: session.runs_at,
-            last_output,
-            last_call: latest.map(|latest| CallLine::of(&latest, secrets.as_ref())),
+        .map(|(session, last_output, latest)| {
+            Ok(SessionLine {
+                unit: session.unit.0,
+                issue_people: tracker::issue_people_at(
+                    store.sql()?,
+                    session.unit,
+                    Some(session.attempt),
+                )?,
+                attempt: session.attempt,
+                step: session.step,
+                job: session.job.id.0,
+                runs_at: session.runs_at,
+                last_output,
+                last_call: latest.map(|latest| CallLine::of(&latest, secrets.as_ref())),
+            })
         })
-        .collect())
+        .collect()
 }

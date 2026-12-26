@@ -102,6 +102,7 @@ use machines::unit::{
     leaves_the_unit_where_it_is,
 };
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use store::{Change, Store};
 
@@ -276,7 +277,7 @@ pub use crate::types::{
     is_spelled_as_no_unit,
 };
 pub use crate::undoes::newest_undo_of_each;
-pub use crate::units_of_issue::{UnitOfIssue, units_of_issue};
+pub use crate::units_of_issue::{IssuePeople, UnitOfIssue, issue_people_at, units_of_issue};
 pub use crate::waits::{
     LastLanding, Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting,
     WaitingSince, Woke, jobs_waited_for, landed_commit, last_landing, refuse_wait_cycle,
@@ -318,6 +319,7 @@ pub struct Tracker<'store> {
     takes_parked_issues: bool,
     held_by_level: HeldByLevel,
     brings: Option<Brought>,
+    issue_people: Option<IssuePeople>,
     acting: Acting,
 }
 
@@ -330,6 +332,7 @@ enum Keeps {
     Cause(Cause),
     Nothing,
     Lease(Hold),
+    Issue(Hold, IssuePeople),
     Candidate(CandidateId),
     Attempts(NonZeroU32),
     Value(EndValue),
@@ -352,6 +355,7 @@ impl<'store> Tracker<'store> {
             takes_parked_issues: false,
             held_by_level: HeldByLevel::default(),
             brings: None,
+            issue_people: None,
             acting: Acting::default(),
         }
     }
@@ -1973,8 +1977,14 @@ fn apply(
         Keeps::Value(value) => Some(value.clone().into_json()),
         _ => None,
     };
+    let mut detail = json!({ ATTEMPT: attempt });
+    if let Keeps::Issue(_, people) = &keeps {
+        detail["issue_people"] = json!(people);
+    }
     let (holder, lease_until, candidate) = match (to, keeps) {
-        (to, Keeps::Lease(hold)) if is_held(to) => (Some(hold.holder), Some(hold.until), None),
+        (to, Keeps::Lease(hold) | Keeps::Issue(hold, _)) if is_held(to) => {
+            (Some(hold.holder), Some(hold.until), None)
+        }
         (State::Claimed, _) => return Err(Error::ClaimWithoutLease { id, event }),
         (to, _) if is_called_off(to) => (before.holder.clone(), before.lease_until, None),
         (to, Keeps::Candidate(candidate)) if holds_a_candidate(to) => (None, None, Some(candidate)),
@@ -1990,7 +2000,6 @@ fn apply(
         },
         _ => (None, None, None),
     };
-    let mut detail = json!({ ATTEMPT: attempt });
     if let Some(attempts) = given {
         detail[ATTEMPTS] = json!(attempts);
     }
@@ -2235,6 +2244,11 @@ fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, 
             value: row.detail.to_string(),
         })?;
     Ok(Transition {
+        issue_people: row
+            .detail
+            .get("issue_people")
+            .map(IssuePeople::deserialize)
+            .transpose()?,
         cause: row
             .detail
             .get("cause")

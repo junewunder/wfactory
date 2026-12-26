@@ -434,6 +434,8 @@ field Issue::url: String
 field IssueHold::cause: String
 field IssueHold::waits_on: Vec<String>
 field IssueHold::why: String
+field IssuePeople::approved_by: String
+field IssuePeople::asked_by: String
 field IssueQueue::holds: Option<HoldsFn>
 field IssueQueue::kind: &'static str
 field IssueQueue::label: &'static str
@@ -868,6 +870,7 @@ field Transition::cause: Cause
 field Transition::event: UnitEvent
 field Transition::from: UnitState
 field Transition::id: i64
+field Transition::issue_people: Option<IssuePeople>
 field Transition::note: String
 field Transition::to: UnitState
 field Transition::unit: UnitId
@@ -2739,6 +2742,7 @@ fn Cx::gather_after_fixes(&mut self, usize, &'static str, impl Fn(&[FixRound], &
 fn Cx::gather_pictures<E: std::fmt::Display>(&mut self, &Workspace, &[&str], impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Vec<Gathered>, Stop>, in impl Cx<'_>
 fn Cx::gh(&self) -> &Gh, in impl<'a> Cx<'a>
 fn Cx::hand_off(&mut self, &Workspace, Checked, &[Check]) -> Result<HandedOff, Stop>, in impl Cx<'_>
+fn Cx::issue_people(&self) -> Result<Option<IssuePeople>, Stop>, in impl<'a> Cx<'a>
 fn Cx::land(&mut self, &Workspace, Checked, &[Check]) -> Result<Result<Landed, Refusal>, Stop>, in impl Cx<'_>
 fn Cx::land_by_pull_request(&mut self, &Workspace, Checked, &PullRequest) -> Result<Outcome, Stop>, in impl Cx<'_>
 fn Cx::limit_moved_base_rounds(&mut self, u32), in impl Cx<'_>
@@ -3387,6 +3391,7 @@ fn Tracker::wish_is_filed(&mut self, &str, &str, &FiledAs, jiff::Timestamp) -> R
 fn Tracker::wish_of(&self, &str, &str) -> Result<Option<tracker::wishes::Wish>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::with_fenced_keys(self, &str) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_held_by_level(self, &tracker::held_by_level::HeldByLevel) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_issue_people(self, Option<IssuePeople>) -> Self, in impl Tracker<'_>
 fn Tracker::with_labels(self, LabelFilter) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_max_attempts(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_max_put_backs(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
@@ -3923,6 +3928,7 @@ impl Clone for InputKind
 impl Clone for Install
 impl Clone for Issue
 impl Clone for IssueHold
+impl Clone for IssuePeople
 impl Clone for IssueQueue
 impl Clone for IssueRef
 impl Clone for Issues
@@ -4622,6 +4628,7 @@ impl Eq for InputKind
 impl Eq for Install
 impl Eq for Issue
 impl Eq for IssueHold
+impl Eq for IssuePeople
 impl Eq for IssueRef
 impl Eq for JobId
 impl Eq for JobVariables
@@ -5162,6 +5169,7 @@ impl PartialEq for InputKind
 impl PartialEq for Install
 impl PartialEq for Issue
 impl PartialEq for IssueHold
+impl PartialEq for IssuePeople
 impl PartialEq for IssueRef
 impl PartialEq for JobId
 impl PartialEq for JobVariables
@@ -5642,6 +5650,7 @@ impl serde::Deserialize for HowItRan
 impl serde::Deserialize for Input
 impl serde::Deserialize for InputKind
 impl serde::Deserialize for Issue
+impl serde::Deserialize for IssuePeople
 impl serde::Deserialize for IssueRef
 impl serde::Deserialize for JobId
 impl serde::Deserialize for Judged
@@ -5750,6 +5759,7 @@ impl serde::Serialize for HowItRan
 impl serde::Serialize for Input
 impl serde::Serialize for InputKind
 impl serde::Serialize for Issue
+impl serde::Serialize for IssuePeople
 impl serde::Serialize for IssueRef
 impl serde::Serialize for JobId
 impl serde::Serialize for Judged
@@ -6030,6 +6040,7 @@ impl std::fmt::Debug for InputKind
 impl std::fmt::Debug for Install
 impl std::fmt::Debug for Issue
 impl std::fmt::Debug for IssueHold
+impl std::fmt::Debug for IssuePeople
 impl std::fmt::Debug for IssueQueue
 impl std::fmt::Debug for IssueRef
 impl std::fmt::Debug for Issues
@@ -6761,6 +6772,7 @@ struct Input, open
 struct Install, open
 struct Issue, open
 struct IssueHold, open
+struct IssuePeople, open
 struct IssueQueue, open
 struct IssueRef, open
 struct Issues
