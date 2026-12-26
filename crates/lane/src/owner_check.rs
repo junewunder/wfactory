@@ -422,7 +422,7 @@ impl OwnerScope {
         }))
     }
 
-    fn keep_start(
+    pub(crate) fn keep_start(
         &self,
         runner: &CheckRunner<'_>,
         check: &RunCheck,
@@ -444,7 +444,7 @@ impl OwnerScope {
         Ok(())
     }
 
-    fn keep_end(
+    pub(crate) fn keep_end(
         &self,
         runner: &CheckRunner<'_>,
         check: &RunCheck,
@@ -473,7 +473,7 @@ impl OwnerScope {
         Ok(ran_on)
     }
 
-    fn tree_of(&self, checkout: &Path) -> Option<String> {
+    pub(crate) fn tree_of(&self, checkout: &Path) -> Option<String> {
         match files_as_they_stand(checkout, &self.server) {
             Ok(tree) => Some(tree),
             Err(error) => {

@@ -1,0 +1,113 @@
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FoundIn {
+    Test { binary: Option<String> },
+    Build { file: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub name: String,
+    pub found_in: FoundIn,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Results {
+    pub failed: Vec<Named>,
+    pub passed: Vec<Named>,
+    pub ran_to_their_end: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Before<'r> {
+    Passed,
+    Failed(&'r Results),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    Earlier,
+    New,
+    NoResultBefore,
+    SeveralOfThatName,
+}
+
+fn without_its_line(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|name| name.rsplit_once(" (line "))
+        .filter(|(_, line)| line.parse::<u32>().is_ok())
+        .map_or(name, |(name, _)| name)
+}
+
+impl Named {
+    fn may_be(&self, other: &Named) -> bool {
+        let same = |one: &Option<String>, other: &Option<String>| match (one, other) {
+            (Some(one), Some(other)) => one == other,
+            _ => true,
+        };
+        without_its_line(&self.name) == without_its_line(&other.name)
+            && match (&self.found_in, &other.found_in) {
+                (FoundIn::Test { binary: one }, FoundIn::Test { binary: other })
+                | (FoundIn::Build { file: one }, FoundIn::Build { file: other }) => {
+                    same(one, other)
+                }
+                _ => false,
+            }
+    }
+
+    fn times_in(&self, among: &[Named]) -> usize {
+        among.iter().filter(|other| self.may_be(other)).count()
+    }
+}
+
+impl Results {
+    pub fn told_beside(&self, before: Before<'_>) -> Vec<(&str, Told)> {
+        self.failed
+            .iter()
+            .map(|failure| {
+                let told = match before {
+                    Before::Passed => Told::New,
+                    Before::Failed(before) => self.told_of(failure, before),
+                };
+                (failure.name.as_str(), told)
+            })
+            .collect()
+    }
+
+    fn told_of(&self, failure: &Named, before: &Results) -> Told {
+        let failed_before = failure.times_in(&before.failed);
+        let passed_before = failure.times_in(&before.passed);
+        if failed_before > 0 {
+            let as_often = failed_before >= failure.times_in(&self.failed);
+            return match as_often && passed_before == 0 {
+                true => Told::Earlier,
+                false => Told::SeveralOfThatName,
+            };
+        }
+        match passed_before > 0 || before.would_show(&failure.found_in) {
+            true => Told::New,
+            false => Told::NoResultBefore,
+        }
+    }
+
+    fn would_show(&self, found_in: &FoundIn) -> bool {
+        match found_in {
+            FoundIn::Test { binary } => binary
+                .as_ref()
+                .is_some_and(|binary| self.ran_to_their_end.contains(binary)),
+            FoundIn::Build { file } => {
+                let mut of_the_build = self
+                    .failed
+                    .iter()
+                    .filter_map(|failure| match &failure.found_in {
+                        FoundIn::Build { file } => Some(file),
+                        FoundIn::Test { .. } => None,
+                    })
+                    .peekable();
+                match of_the_build.peek() {
+                    Some(_) => file.is_some() && of_the_build.any(|other| other == file),
+                    None => true,
+                }
+            }
+        }
+    }
+}

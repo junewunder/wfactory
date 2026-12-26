@@ -9,6 +9,7 @@ use store::Store;
 
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
+use crate::files_copy::FilesCopy;
 use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job, why_never_started};
@@ -287,6 +288,9 @@ impl OwnerScope {
                 earlier.last_run = earlier.last_run.max(tag.run);
             }
             if earlier.live.is_some() || job.spec.command != run.command {
+                continue;
+            }
+            if FilesCopy::of_an_owner_is_worked_by(&job) {
                 continue;
             }
             if self.offers_a_check_at(offered) && !self.is_of_this_tree(&tag, &job) {

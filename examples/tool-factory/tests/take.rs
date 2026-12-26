@@ -454,6 +454,7 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
             "count_words",
             "show_file",
             "needed_checks",
+            "failed_before",
             "verified",
             "github_read"
         ]

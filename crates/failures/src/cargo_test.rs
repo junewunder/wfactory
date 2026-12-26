@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
 use crate::excerpt::Excerpt;
-use crate::{Failure, Format, Found, Place, Shown};
+use crate::{Failure, Format, Found, FoundIn, Named, Place, Shown};
 
 const AFTER_THE_NAME: [&str; 3] = [" - should panic", " - compile fail", " - compile"];
 const RUNNING_LONG: &str = " has been running for over ";
 const LIST_OF_FAILURES: &str = "failures:";
+const BUILD_HASH_CHARS: usize = 16;
 const LIST_OF_SUCCESSES: &str = "successes:";
 const NOT_FROM_THE_PANIC: [&str; 3] = [
     "note: run with `RUST_BACKTRACE",
@@ -23,6 +24,8 @@ pub struct CargoTest {
     printed_by_passing_tests: Vec<std::ops::RangeInclusive<usize>>,
     started_and_not_finished: Vec<String>,
     ran: u64,
+    passed: Vec<Named>,
+    ran_to_their_end: Vec<String>,
 }
 
 #[derive(Default)]
@@ -60,6 +63,7 @@ struct Listed {
 
 struct Failed {
     binary: String,
+    found_in: FoundIn,
     name: String,
     on: Vec<std::ops::RangeInclusive<usize>>,
     said: Option<Said>,
@@ -377,6 +381,36 @@ fn running_long(line: &str) -> Option<&str> {
     Some(name)
 }
 
+fn without_what_differs_between_builds(title: &str) -> String {
+    let Some((what, program)) = title
+        .strip_suffix(')')
+        .and_then(|title| title.rsplit_once(" ("))
+    else {
+        return title.to_owned();
+    };
+    let file = program.rsplit('/').next().unwrap_or(program);
+    let named = match file.rsplit_once('-') {
+        Some((named, hash)) if is_a_build_hash(hash) => named,
+        _ => file,
+    };
+    format!("{what} ({named})")
+}
+
+fn is_a_build_hash(text: &str) -> bool {
+    text.len() == BUILD_HASH_CHARS && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+impl Binary {
+    fn tests_in(&self) -> FoundIn {
+        FoundIn::Test {
+            binary: self
+                .title
+                .as_deref()
+                .map(without_what_differs_between_builds),
+        }
+    }
+}
+
 impl CargoTest {
     fn begin_binary(&mut self, title: Option<&str>) {
         self.end_binary();
@@ -407,7 +441,15 @@ impl CargoTest {
             }
         }
         match totals {
-            Some(totals) => self.ran += totals.ran,
+            Some(totals) => {
+                self.ran += totals.ran;
+                self.ran_to_their_end.extend(
+                    binary
+                        .title
+                        .as_deref()
+                        .map(without_what_differs_between_builds),
+                );
+            }
             None => {
                 self.ran += binary.finished;
                 self.started_and_not_finished.extend(binary.running_long);
@@ -434,6 +476,7 @@ impl CargoTest {
             }
             None => self.failed.push(Failed {
                 binary: self.binary.id.clone(),
+                found_in: self.binary.tests_in(),
                 name: name.to_owned(),
                 on: vec![on],
                 said,
@@ -445,6 +488,12 @@ impl CargoTest {
         self.binary.running_long.retain(|long| long != name);
         if verdict != Verdict::Ignored {
             self.binary.finished += 1;
+        }
+        if verdict == Verdict::Passed {
+            self.passed.push(Named {
+                name: name.to_owned(),
+                found_in: self.binary.tests_in(),
+            });
         }
         if verdict == Verdict::Failed {
             self.recognised = true;
@@ -633,6 +682,7 @@ impl Format for CargoTest {
                     let said = failed.said.unwrap_or_default();
                     Shown {
                         on: failed.on,
+                        found_in: failed.found_in,
                         failure: Failure {
                             name: failed.name,
                             at: said.at,
@@ -644,6 +694,8 @@ impl Format for CargoTest {
             printed_by_passing_tests: self.printed_by_passing_tests,
             started_and_not_finished: self.started_and_not_finished,
             tests_ran: Some(self.ran),
+            passed: self.passed,
+            ran_to_their_end: self.ran_to_their_end,
         })
     }
 }

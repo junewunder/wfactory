@@ -1,6 +1,7 @@
 mod cargo_test;
 mod clean;
 mod excerpt;
+mod results;
 mod rustc;
 
 use std::io::BufRead;
@@ -8,6 +9,7 @@ use std::ops::RangeInclusive;
 
 pub use crate::clean::lines_in;
 pub use crate::excerpt::{MESSAGE_LINE_CHARS, MESSAGE_LINES};
+pub use crate::results::{Before, FoundIn, Named, Results, Told};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Place {
@@ -44,6 +46,7 @@ pub struct WhatFailed {
 
 struct Shown {
     on: Vec<RangeInclusive<usize>>,
+    found_in: FoundIn,
     failure: Failure,
 }
 
@@ -53,6 +56,8 @@ struct Found {
     printed_by_passing_tests: Vec<RangeInclusive<usize>>,
     started_and_not_finished: Vec<String>,
     tests_ran: Option<u64>,
+    passed: Vec<Named>,
+    ran_to_their_end: Vec<String>,
 }
 
 trait Format {
@@ -69,6 +74,14 @@ fn formats() -> Vec<Box<dyn Format>> {
 }
 
 pub fn read(output: impl BufRead) -> std::io::Result<Option<WhatFailed>> {
+    Ok(read_whole(output)?.map(|(what_failed, _)| what_failed))
+}
+
+pub fn results(output: impl BufRead) -> std::io::Result<Option<Results>> {
+    Ok(read_whole(output)?.map(|(_, results)| results))
+}
+
+fn read_whole(output: impl BufRead) -> std::io::Result<Option<(WhatFailed, Results)>> {
     let mut formats = formats();
     let mut number = 0;
     for raw in output.split(b'\n') {
@@ -98,10 +111,11 @@ pub fn first_error(output: impl BufRead) -> std::io::Result<Option<String>> {
     Ok(None)
 }
 
-fn together(found: Vec<Found>) -> WhatFailed {
+fn together(found: Vec<Found>) -> (WhatFailed, Results) {
     let mut shown: Vec<Shown> = Vec::new();
     let mut printed_by_passing_tests: Vec<RangeInclusive<usize>> = Vec::new();
     let mut all = WhatFailed::default();
+    let mut results = Results::default();
     for format in found {
         let printed_by_a_test = |on: &RangeInclusive<usize>| {
             shown
@@ -122,11 +136,22 @@ fn together(found: Vec<Found>) -> WhatFailed {
         printed_by_passing_tests.extend(format.printed_by_passing_tests);
         all.started_and_not_finished
             .extend(format.started_and_not_finished);
+        results.passed.extend(format.passed);
+        results.ran_to_their_end.extend(format.ran_to_their_end);
         if let Some(ran) = format.tests_ran {
             *all.tests_ran.get_or_insert(0) += ran;
         }
     }
     shown.sort_by_key(|shown| shown.on.first().map(|on| *on.start()));
-    all.failures = shown.into_iter().map(|shown| shown.failure).collect();
-    all
+    for Shown {
+        found_in, failure, ..
+    } in shown
+    {
+        results.failed.push(Named {
+            name: failure.name.clone(),
+            found_in,
+        });
+        all.failures.push(failure);
+    }
+    (all, results)
 }
