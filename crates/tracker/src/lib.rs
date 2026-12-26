@@ -154,7 +154,7 @@ pub use crate::end_value::{
 pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
 pub use crate::failed_stacks::{FailedCheck, FailedStack, FailedStacks, last_failed_stack};
-pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of, pull_requests_beside_claim};
 pub use crate::find::{Found, Place, Search, Subject, Where};
 pub use crate::first_looks::{
     Content, FirstLook, FirstLookId, FirstLooks, FoundChanged, Looked, first_look,

@@ -29,6 +29,8 @@ pub struct Assignment {
     pub blocked_by: LinkedIssues,
     pub blocking: LinkedIssues,
     pub comments: Vec<Comment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pull_requests_beside_claim: Vec<tracker::FencePullRequest>,
     #[serde(default)]
     pub comments_left_out: usize,
     #[serde(default)]
@@ -125,6 +127,7 @@ impl Assignment {
             blocked_by,
             blocking,
             comments,
+            pull_requests_beside_claim: Vec::new(),
             comments_left_out,
             linked_issues_left_out,
             red_base: RedBase::Strict,

@@ -2,12 +2,12 @@ use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
 use serde::Serialize;
-use tracker::branch_from_key;
+use tracker::{FencePullRequest, branch_from_key};
 
-use crate::claim_part::{ClaimStands, part, shown_login};
+use crate::claim_part::shown_login;
 use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, ClaimSeen, Closing, DRAFT_TRAILER, FENCE_ROUNDS, NO_DRAFT,
-    Ours, Site, age_in_words, closes_line, held_elsewhere, newest_claim, trailer_of,
+    Ours, Site, age_in_words, held_elsewhere, newest_claim, trailer_of,
 };
 use crate::fork::repository_on;
 use crate::git::Git;
@@ -170,18 +170,9 @@ impl Subject {
         })
     }
 
-    fn body(&self, login: Option<&str>, site: &Site<'_>) -> String {
+    fn body(&self, login: Option<&str>, site: &Site<'_>, beside: &[FencePullRequest]) -> String {
         match &self.issue {
-            Some(at) => format!(
-                "{}\n\n{}",
-                closes_line(&at.repo, at.number),
-                part(
-                    login,
-                    site.gh.factory.as_deref(),
-                    ClaimStands::BeingWorked,
-                    site.now
-                )
-            ),
+            Some(at) => site.draft_body(&at.repo, at.number, login, beside),
             None => String::from(
                 "The work on this has begun, and this draft shows it. Closing it says that nobody goes on with it.",
             ),
@@ -208,6 +199,7 @@ struct Start<'a> {
     asked: &'a WorkStart<'a>,
     site: Site<'a>,
     subject: Subject,
+    beside: Vec<FencePullRequest>,
     login: Option<String>,
 }
 
@@ -287,8 +279,9 @@ impl WorkStart<'_> {
                 None
             }
         };
-        let start = Start {
+        let mut start = Start {
             asked: self,
+            beside: Vec::new(),
             site: Site {
                 git: GIT,
                 gh: self.gh,
@@ -298,7 +291,8 @@ impl WorkStart<'_> {
             subject,
             login,
         };
-        start.logged(start.begin())
+        let began = start.begin();
+        start.logged(began)
     }
 
     pub fn begin_without_a_remote(&self) -> Result<WorkStarted, StartRefused> {
@@ -308,6 +302,7 @@ impl WorkStart<'_> {
         };
         let start = Start {
             asked: self,
+            beside: Vec::new(),
             site: Site {
                 git: GIT,
                 gh: self.gh,
@@ -367,6 +362,7 @@ impl Start<'_> {
                 work_in = %started.work_in.display(),
                 started_before = started.started_before,
                 held_by = ?started.held_by,
+                beside = ?self.beside,
                 replaced = started.replaced,
                 "work.started"
             ),
@@ -397,7 +393,7 @@ impl Start<'_> {
         self.starting().holder.as_deref().unwrap_or(A_SHELL)
     }
 
-    fn begin(&self) -> Result<WorkStarted, StartRefused> {
+    fn begin(&mut self) -> Result<WorkStarted, StartRefused> {
         let mut lapsed = match self.look()? {
             Found::Ours { tip, claim } => return self.go_on(&tip, &claim),
             Found::Free { lapsed } => lapsed,
@@ -477,7 +473,7 @@ impl Start<'_> {
         }
     }
 
-    fn look(&self) -> Result<Found, StartRefused> {
+    fn look(&mut self) -> Result<Found, StartRefused> {
         let Subject {
             key, branch, issue, ..
         } = &self.subject;
@@ -488,6 +484,7 @@ impl Start<'_> {
                 if looked.closed {
                     return Err(StartRefused::Closed(key.clone()));
                 }
+                self.beside = looked.beside;
                 looked.closing
             }
             None => Vec::new(),
@@ -723,7 +720,7 @@ impl Start<'_> {
         let draft = match open()? {
             Some(draft) => draft,
             None => {
-                let body = self.subject.body(self.login.as_deref(), site);
+                let body = self.subject.body(self.login.as_deref(), site, &self.beside);
                 match site.new_draft(branch, title, &body) {
                     Ok(draft) => draft,
                     Err(error) => match open() {

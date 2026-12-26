@@ -840,6 +840,7 @@ impl Issues {
                 pull_request = closing.number,
                 url = closing.shown_url(),
                 head = closing.shown_head(),
+                permission_unknown = closing.permission_unknown.as_deref(),
                 holder = take.holder,
                 relook = ?relook,
                 "issue.held_elsewhere"

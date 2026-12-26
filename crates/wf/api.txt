@@ -2741,6 +2741,7 @@ fn Cx::place(&mut self, &Workspace, &BuiltEntry) -> Result<Placed, Stop>, in imp
 fn Cx::plan_pause(&mut self, &Workspace, &WorkerChoice) -> Result<Option<Pause>, Stop>, in impl Cx<'_>
 fn Cx::previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop>, in impl<'a> Cx<'a>
 fn Cx::previous_refusal(&self) -> Result<Option<PreviousRefusal>, Stop>, in impl Cx<'_>
+fn Cx::pull_requests_beside_claim(&self) -> Result<Vec<tracker::fences::FencePullRequest>, Stop>, in impl<'a> Cx<'a>
 fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>, in impl Cx<'_>
 fn Cx::repo(&self) -> &lane::Repo, in impl<'a> Cx<'a>
 fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>, in impl Cx<'_>
@@ -3261,6 +3262,7 @@ fn Tracker::exemptions(&self) -> Result<Vec<tracker::exemptions::Exemption>, tra
 fn Tracker::expire(&mut self, jiff::Timestamp, &dyn Fn(&str) -> bool) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::failure_on_tree(&self, &str, &[String], tracker::checks::OnTree<'_>) -> Result<Option<tracker::checks::VerdictRun>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_opened(&mut self, UnitId, u32, &tracker::fences::FencePullRequest) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::fence_opened_beside(&mut self, UnitId, u32, &tracker::fences::FencePullRequest, &[tracker::fences::FencePullRequest]) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::find(&self, &str, Option<tracker::find::Place>) -> Result<tracker::find::Search, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -5689,6 +5691,7 @@ impl serde::Deserialize for os::name::JobName
 impl serde::Deserialize for os::process::Process
 impl serde::Deserialize for os::slot_use::HeldFor
 impl serde::Deserialize for tracker::check_by_eye::AskedByEye
+impl serde::Deserialize for tracker::fences::FencePullRequest
 impl serde::Deserialize for tracker::grants::Grantable
 impl serde::Deserialize for tracker::opened_sessions::OpenedSessionId
 impl serde::Deserialize for tracker::opened_sessions::ReachedBy
@@ -5852,6 +5855,7 @@ impl serde::Serialize for store::Transition
 impl serde::Serialize for tracker::branch_turns::TurnId
 impl serde::Serialize for tracker::check_by_eye::AskedByEye
 impl serde::Serialize for tracker::exemptions::Exemption
+impl serde::Serialize for tracker::fences::FencePullRequest
 impl serde::Serialize for tracker::find::Found
 impl serde::Serialize for tracker::find::Place
 impl serde::Serialize for tracker::find::Search

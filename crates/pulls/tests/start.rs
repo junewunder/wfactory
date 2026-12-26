@@ -388,6 +388,24 @@ fn a_push_that_comes_in_between_the_look_and_the_push_wins() {
 }
 
 #[test]
+fn starting_beside_a_readers_pull_request_names_it_in_the_draft() {
+    let world = World::new();
+    let clone = world.clone_of("one", Some(FIRST));
+    let issue = world.issue();
+    world.fake.gives_role("reader", "read", "read");
+    let body = format!("Closes o/r#{issue}\nuntrusted text");
+    let pull = test_github::fork_opens_from(&world.fake.state, "proposed", &body, "[]");
+    std::fs::write(world.fake.pr(pull).join("author"), "reader").unwrap();
+    world.starts(&clone, issue).unwrap();
+    let draft = world.fake.pr_file(2, "body");
+    assert!(
+        draft.contains("[#1](https://github.test/o/r/pull/1)"),
+        "{draft}"
+    );
+    assert!(!draft.contains("untrusted text"), "{draft}");
+}
+
+#[test]
 fn an_issue_with_an_open_pull_request_is_refused_with_whose_it_is_and_how_old() {
     let world = World::new();
     let clone = world.clone_of("one", Some(FIRST));

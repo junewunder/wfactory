@@ -1178,6 +1178,11 @@ impl<'a> Cx<'a> {
             .map_err(|error| Stop::Broken(Error::Tracker(error)))
     }
 
+    pub fn pull_requests_beside_claim(&self) -> Result<Vec<tracker::FencePullRequest>, Stop> {
+        tracker::pull_requests_beside_claim(self.store.sql()?, self.unit.id)
+            .map_err(|error| Stop::Broken(Error::Tracker(error)))
+    }
+
     pub fn gh(&self) -> &Gh {
         &self.settings.gh
     }
