@@ -19,7 +19,7 @@ use wf::first_look::WorkTree;
 
 pub use self::at_a_stop::{EveryKind, Kind, LEAVING, ToldOf, tells_a_session_what_it_leaves};
 use self::landed::Landed;
-use self::noted::{Its, Noted};
+use self::noted::{Its, Noted, PossiblePartialCommits};
 pub(crate) use self::reading::names_of_stashes;
 use self::reading::{
     Commit, FileLeft, Stash, Tree, commit_at, commits_on_no_remote, stashes, trees_of,
@@ -145,7 +145,11 @@ fn left(hand: &Hand<'_, ()>) -> anyhow::Result<Left> {
             .filter(|file| !landed.holds(&file.file, file.at))
             .collect();
         let paths: Vec<&Path> = files.iter().map(|file| file.file.path.as_path()).collect();
-        let makers = noted.who_left(&tree.tree, &paths)?;
+        let makers = noted.who_left(
+            &tree.tree,
+            &paths,
+            PossiblePartialCommits::OfClosedSessions(&mut sessions),
+        )?;
         for (file, makers) in files.iter().zip(makers) {
             found.add(&mut sessions, makers, |left, its| {
                 InATree::among(&mut left.uncommitted, tree)

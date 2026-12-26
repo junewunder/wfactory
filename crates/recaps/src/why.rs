@@ -16,7 +16,7 @@ use self::asked::Transcripts;
 use self::blame::{Part, ToIgnore, blame, is_in};
 use self::shown::{BySession, Commit, How, PullRequests, ShownPart, UnitOfIt, Why};
 use crate::hand_over::quoted;
-use crate::left::noted::Noted;
+use crate::left::noted::{Noted, PossiblePartialCommits};
 use crate::left::reading::{self, commit_at, commit_named};
 use crate::left::sessions::Sessions;
 use crate::of_commit::{OfUnit, WhoMade, on_one_line, told_of, who_made};
@@ -152,7 +152,9 @@ impl Asking<'_> {
 
     fn of_no_commit(&mut self, part: &Part) -> anyhow::Result<ShownPart> {
         let file = &part.from.file;
-        let left = self.noted.who_left(self.here, &[file])?;
+        let left = self
+            .noted
+            .who_left(self.here, &[file], PossiblePartialCommits::Include)?;
         let mut named = Named::default();
         let mut changed_since_by_someone_not_known = false;
         for its in left.iter().flatten() {
