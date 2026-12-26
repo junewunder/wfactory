@@ -45,6 +45,7 @@ pub fn register(factory: Factory) -> Factory {
         [
             (show, WithoutStore(print_recap)),
             (write, WithoutStore(write_recap)),
+            together::move_out_command(),
         ],
     )
 }

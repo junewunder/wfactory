@@ -39,14 +39,17 @@ struct Moved<'a> {
 
 impl Looker<'_> {
     pub fn at_a_start(folder: &Folder, event: &Event) -> anyhow::Result<()> {
-        let Some(tree) = WorkTree::around(&event.folder) else {
-            return Ok(());
-        };
-        let locked = folder.lock()?;
-        let mut calls = Calls::read(&locked)?;
-        let known = git::baseline_of(&locked, &tree)?;
+        match WorkTree::around(&event.folder) {
+            Some(tree) => Looker::now(&folder.lock()?, tree),
+            None => Ok(()),
+        }
+    }
+
+    pub fn now(locked: &Locked<'_>, tree: WorkTree) -> anyhow::Result<()> {
+        let mut calls = Calls::read(locked)?;
+        let known = git::baseline_of(locked, &tree)?;
         Looker {
-            locked: &locked,
+            locked,
             tree,
             known,
         }
@@ -177,6 +180,7 @@ impl Looker<'_> {
                             path: path.clone(),
                             at: as_time(when.time())?,
                             content: content.clone(),
+                            mode: seen.map(|seen| seen.mode),
                             whose: credit.whose,
                             named_by_its_call,
                             likely: credit.likely,

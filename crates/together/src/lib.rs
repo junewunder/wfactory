@@ -8,6 +8,7 @@ mod git;
 mod index;
 mod kept;
 mod look;
+mod move_out;
 mod note;
 mod on_disk;
 mod path_text;
@@ -31,6 +32,7 @@ pub use crate::asked::{first_asked, transcript_of};
 pub use crate::beside::{Beside, Claim, Compared};
 pub use crate::git::{Commit, branch, commits_made, last_commit_of, uncommitted};
 pub use crate::kept::as_file_name;
+pub use crate::move_out::{MOVED_OUT, move_out_command};
 pub use crate::note::{
     Changed, Content, Likely, LookedAfter, Note, Notes, Read, Session, Version, Whose,
 };
@@ -47,7 +49,13 @@ pub fn register(factory: Factory) -> Factory {
     if factory.has_hook(NAME) {
         return factory;
     }
-    factory.on_hook_where(NAME, is_concerned_by, HANDLER)
+    factory
+        .on_hook_where(NAME, is_concerned_by, HANDLER)
+        .on_hook_where(
+            MOVED_OUT,
+            move_out::has_news_for,
+            Handler::WithoutStore(move_out::tell_of_the_new_folder),
+        )
 }
 
 pub fn may_change_files(app: App, call: &Call) -> bool {

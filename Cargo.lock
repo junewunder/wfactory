@@ -1902,6 +1902,7 @@ dependencies = [
  "lane",
  "machines",
  "os",
+ "proof",
  "same-features",
  "secrets",
  "serde",

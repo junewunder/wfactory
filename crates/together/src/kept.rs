@@ -12,6 +12,7 @@ use crate::on_disk::changed_at;
 pub const DIR: &str = "together";
 const KEPT: &str = ".json";
 const LOCK: &str = "lock";
+const LOCK_OF_MOVES: &str = "move-out.lock";
 const OWNER_ONLY: u32 = 0o700;
 
 pub struct Folder {
@@ -36,17 +37,28 @@ impl Folder {
         self.dir.join(name)
     }
 
-    pub fn lock(&self) -> anyhow::Result<Locked<'_>> {
+    fn open_lock(&self, name: &str) -> anyhow::Result<File> {
         make(&self.dir)?;
-        let path = self.dir.join(LOCK);
-        let cannot = || format!("cannot lock {}", path.display());
-        let lock = File::options()
+        let path = self.dir.join(name);
+        File::options()
             .create(true)
             .truncate(false)
             .write(true)
             .open(&path)
-            .with_context(cannot)?;
-        lock.lock().with_context(cannot)?;
+            .with_context(|| format!("cannot open {}", path.display()))
+    }
+
+    pub fn lock_moves(&self) -> anyhow::Result<File> {
+        let lock = self.open_lock(LOCK_OF_MOVES)?;
+        lock.try_lock()
+            .context("another sessions move-out runs here: run this again once it has ended")?;
+        Ok(lock)
+    }
+
+    pub fn lock(&self) -> anyhow::Result<Locked<'_>> {
+        let lock = self.open_lock(LOCK)?;
+        lock.lock()
+            .with_context(|| format!("cannot lock {}", self.dir.join(LOCK).display()))?;
         Ok(Locked {
             folder: self,
             _until_dropped: lock,

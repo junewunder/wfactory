@@ -81,7 +81,7 @@ impl Budget {
     }
 }
 
-fn hash_of(path: &Path, there: &Metadata) -> Option<String> {
+pub fn hash_of(path: &Path, there: &Metadata) -> Option<String> {
     let mut digest = Sha256::new();
     if there.is_symlink() {
         digest.update(std::fs::read_link(path).ok()?.as_os_str().as_bytes());

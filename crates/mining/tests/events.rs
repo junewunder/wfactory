@@ -99,6 +99,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "session.fresh_instead",
     "session.lost_its_tools",
     "together.call",
+    "together.move_out",
     "together.shared_change",
     "tools.offered",
     "trial.leaks",

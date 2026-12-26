@@ -109,6 +109,7 @@ machines! {
     pub mod owner_view;
     pub mod fault;
     pub mod move_back;
+    pub mod move_out;
     pub mod run_move;
     pub mod run_finish;
     pub mod migration_route;
