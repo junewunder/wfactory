@@ -26,12 +26,18 @@ impl Noted {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
+pub struct NotedInEach {
+    pub noted: Vec<Noted>,
+    pub history_is_whole: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Said {
     paths: BTreeSet<String>,
     spans: Vec<String>,
 }
 
-pub fn noted_in(tree: &WorkTree, files: &[PathBuf], texts: &[&str]) -> anyhow::Result<Vec<Noted>> {
+pub fn noted_in(tree: &WorkTree, files: &[PathBuf], texts: &[&str]) -> anyhow::Result<NotedInEach> {
     let history = History::of(tree)?;
     let past = Past::default();
     let repo = Repo {
@@ -48,7 +54,7 @@ pub fn noted_in(tree: &WorkTree, files: &[PathBuf], texts: &[&str]) -> anyhow::R
         .map(String::as_str)
         .collect();
     let gone = history.gone(missing)?;
-    every_said
+    let noted = every_said
         .iter()
         .map(|said| {
             let mut noted = Noted {
@@ -68,7 +74,11 @@ pub fn noted_in(tree: &WorkTree, files: &[PathBuf], texts: &[&str]) -> anyhow::R
             }
             Ok(noted)
         })
-        .collect()
+        .collect::<anyhow::Result<_>>()?;
+    Ok(NotedInEach {
+        noted,
+        history_is_whole: history.is_whole,
+    })
 }
 
 fn said_in(text: &str) -> Said {

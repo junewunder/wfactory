@@ -17,7 +17,7 @@ use commands::{Judged, Past, Repo};
 use history::{Gone, History};
 use spans::{PathNamed, Written};
 
-pub use noted::{Noted, noted_in};
+pub use noted::{Noted, NotedInEach, noted_in};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Text {

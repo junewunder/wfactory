@@ -39,7 +39,7 @@ const END_NO_DOMAIN: [&str; 9] = [
 
 static HOME: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:^|[^\w./~-]|://)(?:/var)?(?:/home|/Users|[a-z]:[\\/]+Users)[\\/]+([\w.-]*\w)",
+        r"(?:^|[^\w./~-]|://|(?:^|[^\w./~-])-[A-Za-z])(?:/var)?(?:/home|/Users|(?i:[a-z]:[\\/]+Users))[\\/]+([\w.-]*\w)",
     )
     .ok()
 });
@@ -90,7 +90,12 @@ impl ThisMachine {
     fn has_its_home_in(&self, line: &str) -> bool {
         self.home.as_ref().is_some_and(|home| {
             let as_claude_code_names_its_folder = lane::project_dir_name(Path::new(home));
-            holds_whole(line, home) || holds_whole(line, &as_claude_code_names_its_folder)
+            holds(line, home, may_come_before_a_path)
+                || holds(
+                    line,
+                    &as_claude_code_names_its_folder,
+                    may_come_before_a_folder_name,
+                )
         })
     }
 
@@ -106,11 +111,32 @@ impl ThisMachine {
 }
 
 fn holds_whole(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(at, _)| {
-        let before = text[..at].chars().next_back();
-        let after = text[at + word.len()..].chars().next();
-        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    holds(text, word, |before| {
+        !before.ends_with(char::is_alphanumeric)
     })
+}
+
+fn holds(text: &str, word: &str, may_come_before: impl Fn(&str) -> bool) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        may_come_before(&text[..at]) && !text[at + word.len()..].starts_with(char::is_alphanumeric)
+    })
+}
+
+fn may_come_before_a_path(before: &str) -> bool {
+    !before.ends_with(char::is_alphanumeric) || ends_with_a_flag_of_one_letter(before)
+}
+
+fn ends_with_a_flag_of_one_letter(text: &str) -> bool {
+    text.strip_suffix(|letter: char| letter.is_ascii_alphabetic())
+        .and_then(|text| text.strip_suffix('-'))
+        .is_some_and(|before| {
+            !before.ends_with(|it: char| it.is_alphanumeric() || "_./~-".contains(it))
+        })
+}
+
+fn may_come_before_a_folder_name(before: &str) -> bool {
+    before.is_empty()
+        || before.ends_with(|it: char| it.is_whitespace() || matches!(it, '/' | '"' | '\'' | '`'))
 }
 
 fn held_in(line: &str, here: Option<&ThisMachine>, stand_ins: StandIns) -> Vec<&'static str> {
@@ -222,11 +248,19 @@ mod tests {
             (r"C:\Users\ann\x", vec![IN_A_HOME]),
             ("in /data/people/ann/x", vec![IN_A_HOME]),
             ("projects/-data-people-ann-repo", vec![IN_A_HOME]),
+            ("cc -L/home/ann/lib", vec![IN_A_HOME]),
+            ("`-I/Users/ann/include`", vec![IN_A_HOME]),
+            (r"cl -Ic:\users\ann\include", vec![IN_A_HOME]),
+            ("cc -L/data/people/ann/lib", vec![IN_A_HOME]),
+            ("${DIR:-/data/people/ann}", vec![IN_A_HOME]),
             ("Ask ann@mail.example.co, on den.", vec![EMAIL, MACHINE]),
             ("on den.lan", vec![MACHINE]),
             ("den-tmp fills up", vec![MACHINE]),
             ("a garden, sudden", vec![]),
             ("web/home/page.tsx and ~/x", vec![]),
+            ("web-a/home/page.tsx and a/-b/home/page.tsx", vec![]),
+            ("backup-a/data/people/ann", vec![]),
+            ("`GET /users/search` and the route /users/profile", vec![]),
             ("https://a.example/home/page", vec![]),
             ("git@github.com:a/b", vec![]),
             ("user@1000.service, icon@2x.png, a@1.2.3", vec![]),
@@ -236,6 +270,22 @@ mod tests {
                 found,
                 "{line}"
             );
+        }
+    }
+
+    #[test]
+    fn a_short_home_is_found_as_a_path_and_as_a_folder_but_not_in_a_flag() {
+        let root = ThisMachine::of(Some("/root"), "den");
+        for (line, found) in [
+            ("in /root/x", vec![IN_A_HOME]),
+            ("cc -I/root/include", vec![IN_A_HOME]),
+            ("~/.claude/projects/-root-repo", vec![IN_A_HOME]),
+            ("`-root-repo`", vec![IN_A_HOME]),
+            ("Run `git log --root`", vec![]),
+            ("cargo install --root DIR", vec![]),
+            ("web/root/x", vec![]),
+        ] {
+            assert_eq!(held_in(line, Some(&root), StandIns::Count), found, "{line}");
         }
     }
 

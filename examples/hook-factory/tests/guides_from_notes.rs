@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use serde_json::Value;
@@ -13,9 +13,13 @@ struct World(tempfile::TempDir);
 
 impl World {
     fn new() -> World {
+        World::made_with(&[])
+    }
+
+    fn made_with(init: &[&str]) -> World {
         let world = World(tempfile::tempdir().unwrap());
         std::fs::create_dir(world.repo()).unwrap();
-        world.git(&["init", "-q", "-b", "main"]);
+        world.git(&[&["init", "-q", "-b", "main"], init].concat());
         world.put("src/kept.rs", "one\n");
         world.put("src/old.rs", "two\n");
         world.commit();
@@ -33,7 +37,11 @@ impl World {
     }
 
     fn notes(&self) -> PathBuf {
-        let name = lane_folder(&self.repo().to_string_lossy());
+        self.notes_about(&self.repo())
+    }
+
+    fn notes_about(&self, checkout: &Path) -> PathBuf {
+        let name = lane_folder(&checkout.to_string_lossy());
         self.at("config/projects").join(name).join("memory")
     }
 
@@ -44,12 +52,17 @@ impl World {
     }
 
     fn note(&self, file: &str, kind: &str, body: &str) {
-        std::fs::create_dir_all(self.notes()).unwrap();
+        self.note_about(&self.repo(), file, kind, body);
+    }
+
+    fn note_about(&self, checkout: &Path, file: &str, kind: &str, body: &str) {
+        let notes = self.notes_about(checkout);
+        std::fs::create_dir_all(&notes).unwrap();
         let title = format!("Title of {file}");
         let text = format!(
             "---\nname: {title}\ndescription: {SECRET_OF_A_BODY}\nmetadata:\n  node_type: memory\n  type: {kind}\n---\n\n{body}\n"
         );
-        std::fs::write(self.notes().join(file), text).unwrap();
+        std::fs::write(notes.join(file), text).unwrap();
     }
 
     fn git(&self, args: &[&str]) {
@@ -67,11 +80,11 @@ impl World {
         self.git(&["commit", "-q", "-m", "a change"]);
     }
 
-    fn guides(&self, args: &[&str]) -> Output {
+    fn guides_in(&self, checkout: &Path, args: &[&str]) -> Output {
         command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.0.path())
             .arg("guides")
             .args(args)
-            .current_dir(self.repo())
+            .current_dir(checkout)
             .env("HOME", self.at("home-of-ann"))
             .env("CLAUDE_CONFIG_DIR", self.at("config"))
             .env("WF_STATE_DIR", self.at("state"))
@@ -81,13 +94,21 @@ impl World {
     }
 
     fn says(&self, args: &[&str]) -> String {
-        let ran = self.guides(args);
+        self.says_in(&self.repo(), args)
+    }
+
+    fn says_in(&self, checkout: &Path, args: &[&str]) -> String {
+        let ran = self.guides_in(checkout, args);
         assert!(ran.status.success(), "{args:?}: {ran:?}");
         String::from_utf8(ran.stdout).unwrap()
     }
 
     fn refuses(&self, args: &[&str]) -> String {
-        let ran = self.guides(args);
+        self.refuses_in(&self.repo(), args)
+    }
+
+    fn refuses_in(&self, checkout: &Path, args: &[&str]) -> String {
+        let ran = self.guides_in(checkout, args);
         assert!(!ran.status.success(), "{args:?}: {ran:?}");
         String::from_utf8(ran.stderr).unwrap()
     }
@@ -246,4 +267,73 @@ fn with_no_folder_of_notes_it_says_where_it_looked() {
         refused.contains("no note here is called \"any\""),
         "{refused}"
     );
+}
+
+#[test]
+fn a_shallow_clone_says_that_notes_naming_a_gone_path_could_not_be_told() {
+    let world = World::new();
+    let shallow = world.at("shallow");
+    let from = format!("file://{}", world.repo().display());
+    world.git(&["clone", "-q", "--depth", "1", &from, "../shallow"]);
+    let unread = "History was not checked";
+    for checkout in [world.repo(), shallow.clone()] {
+        world.note_about(&checkout, "kept.md", "project", "Mind `src/kept.rs`.");
+        let listed = world.says_in(&checkout, &["from-notes"]);
+        assert!(!listed.contains(unread), "{listed}");
+        world.note_about(&checkout, "gone.md", "project", "Mind `src/old.rs`.");
+    }
+    let listed = world.says(&["from-notes"]);
+    assert!(listed.contains("Name a path that is gone:"), "{listed}");
+    assert!(!listed.contains(unread), "{listed}");
+    let json: Value = serde_json::from_str(&world.says(&["from-notes", "--json"])).unwrap();
+    assert_eq!(json["history_checked"], true);
+
+    let listed = world.says_in(&shallow, &["from-notes"]);
+    assert!(
+        listed.contains("None of these:\n  Title of gone.md (gone.md)\nHistory was not checked"),
+        "{listed}"
+    );
+    assert!(listed.contains("git fetch --unshallow"), "{listed}");
+    let json = world.says_in(&shallow, &["from-notes", "--json"]);
+    let json: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["history_checked"], false);
+}
+
+#[test]
+fn a_main_checkout_git_does_not_record_is_said_to_be_unread() {
+    let world = World::made_with(&["--separate-git-dir=../store.git"]);
+    let linked = world.at("linked");
+    world.git(&["worktree", "add", "-q", "../linked"]);
+    world.note("main.md", "project", "Done.");
+    let unread = format!(
+        "its notes are not read, because git does not record where it is in {}: run guides from-notes in the main checkout",
+        world.at("store.git").display()
+    );
+
+    let none = world.says_in(&linked, &["from-notes"]);
+    assert!(none.contains("keeps no notes"), "{none}");
+    assert!(none.contains(&unread), "{none}");
+    let refused = world.refuses_in(&linked, &["from-notes", "--draft", "main"]);
+    assert!(refused.contains(&unread), "{refused}");
+
+    world.note_about(&linked, "linked.md", "project", "Done.");
+    let listed = world.says_in(&linked, &["from-notes"]);
+    assert!(listed.contains("Title of linked.md"), "{listed}");
+    assert!(listed.contains(&unread), "{listed}");
+    let refused = world.refuses_in(&linked, &["from-notes", "--draft", "main"]);
+    assert!(refused.contains("no note here is called"), "{refused}");
+    assert!(refused.contains(&unread), "{refused}");
+    let json = world.says_in(&linked, &["from-notes", "--json"]);
+    let json: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        json["main_checkout_not_recorded_in"],
+        world.at("store.git").to_str().unwrap()
+    );
+
+    let from_main = world.says(&["from-notes"]);
+    assert!(from_main.contains("Title of main.md"), "{from_main}");
+    assert!(from_main.contains("Title of linked.md"), "{from_main}");
+    assert!(!from_main.contains("not read"), "{from_main}");
+    let json: Value = serde_json::from_str(&world.says(&["from-notes", "--json"])).unwrap();
+    assert!(json.get("main_checkout_not_recorded_in").is_none());
 }

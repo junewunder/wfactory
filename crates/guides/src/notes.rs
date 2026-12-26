@@ -11,7 +11,7 @@ use crate::checkout::{self, files_in, tree_around};
 use crate::correction::{AppliesTo, front_matter, write_new};
 use crate::document::words;
 use crate::guide::FENCE;
-use crate::names::{Noted, noted_in};
+use crate::names::{Noted, NotedInEach, noted_in};
 use crate::private::ThisMachine;
 
 const FOLDER: &str = "memory";
@@ -20,6 +20,7 @@ const KIND: &str = "type";
 const ABOUT_THE_PERSON: &str = "user";
 const TITLE: &str = "name";
 const BEGINS_A_NAME: &str = "note";
+const GONE_PATHS_NOT_TOLD: &str = "History was not checked, since this clone does not have all of it: a note that names a path a commit moved or removed is listed under none of these. Get the rest with git fetch --unshallow";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,6 +116,7 @@ fn stem_of(file: &Path) -> String {
 
 struct Kept {
     looked_in: Vec<PathBuf>,
+    main_checkout_not_recorded_in: Option<String>,
     notes: Vec<Note>,
 }
 
@@ -144,7 +146,26 @@ impl Kept {
                 notes.push(Note::read(file)?);
             }
         }
-        Ok(Kept { looked_in, notes })
+        Ok(Kept {
+            looked_in,
+            main_checkout_not_recorded_in: found.main_checkout_not_recorded_in,
+            notes,
+        })
+    }
+
+    fn main_checkout_unread(&self) -> Option<String> {
+        self.main_checkout_not_recorded_in.as_ref().map(|store| {
+            format!(
+                "The main checkout was not found and its notes are not read, because git does not record where it is in {store}: run guides from-notes in the main checkout to read them too"
+            )
+        })
+    }
+
+    fn and_what_is_unread(&self, said: String) -> String {
+        std::iter::once(said)
+            .chain(self.main_checkout_unread())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn where_it_looked(&self) -> String {
@@ -153,10 +174,10 @@ impl Kept {
             .iter()
             .map(|folder| format!("  {}", folder.display()))
             .collect();
-        format!(
+        self.and_what_is_unread(format!(
             "Claude Code keeps no notes about this checkout here. Looked in:\n{}",
             folders.join("\n")
-        )
+        ))
     }
 
     fn the_one_called(&self, asked: &str) -> anyhow::Result<&Note> {
@@ -171,7 +192,10 @@ impl Kept {
         match meant.as_slice() {
             [note] => Ok(note),
             [] => bail!(
-                "no note here is called {asked:?}: name one by its file, as guides from-notes lists it"
+                "{}",
+                self.and_what_is_unread(format!(
+                    "no note here is called {asked:?}: name one by its file, as guides from-notes lists it"
+                ))
             ),
             several => {
                 let files: Vec<String> = several
@@ -204,7 +228,7 @@ fn files_of_notes(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn what_they_name(tree: &WorkTree, notes: &[&Note]) -> anyhow::Result<Vec<Noted>> {
+fn what_they_name(tree: &WorkTree, notes: &[&Note]) -> anyhow::Result<NotedInEach> {
     let bodies: Vec<&str> = notes.iter().map(|note| note.body.as_str()).collect();
     noted_in(tree, &files_in(tree)?, &bodies)
 }
@@ -212,7 +236,10 @@ fn what_they_name(tree: &WorkTree, notes: &[&Note]) -> anyhow::Result<Vec<Noted>
 pub fn list(hand: &Hand<'_>) -> anyhow::Result<()> {
     let kept = Kept::about_this_checkout(hand)?;
     let notes: Vec<&Note> = kept.notes.iter().collect();
-    let noted = what_they_name(&tree_around(hand.root()?)?, &notes)?;
+    let NotedInEach {
+        noted,
+        history_is_whole,
+    } = what_they_name(&tree_around(hand.root()?)?, &notes)?;
     let sorted: Vec<(Sort, &Note)> = notes
         .iter()
         .zip(&noted)
@@ -229,23 +256,35 @@ pub fn list(hand: &Hand<'_>) -> anyhow::Result<()> {
             }
             lines.extend(of_it.map(|(_, note)| format!("  {} ({})", note.title, note.file_name())));
         }
-        lines.join("\n")
+        let some_are_none_of_these = sorted.iter().any(|(sort, _)| *sort == Sort::NoneOfThese);
+        if !history_is_whole && some_are_none_of_these {
+            lines.push(GONE_PATHS_NOT_TOLD.to_owned());
+        }
+        kept.and_what_is_unread(lines.join("\n"))
     };
     let shown: Vec<_> = sorted
         .iter()
         .map(|(sort, note)| json!({ "title": note.title, "file": note.file, "sort": sort }))
         .collect();
-    hand.show(
-        &human,
-        &json!({ "notes": shown, "looked_in": kept.looked_in }),
-    )
+    let mut json = json!({
+        "notes": shown,
+        "looked_in": kept.looked_in,
+        "history_checked": history_is_whole,
+    });
+    if let Some(store) = &kept.main_checkout_not_recorded_in {
+        json["main_checkout_not_recorded_in"] = json!(store);
+    }
+    hand.show(&human, &json)
 }
 
 pub fn draft(asked: &str, hand: &Hand<'_>) -> anyhow::Result<()> {
     let kept = Kept::about_this_checkout(hand)?;
     let note = kept.the_one_called(asked)?;
     let tree = tree_around(hand.root()?)?;
-    let noted = what_they_name(&tree, &[note])?.pop().unwrap_or_default();
+    let noted = what_they_name(&tree, &[note])?
+        .noted
+        .pop()
+        .unwrap_or_default();
     let Draft { text, marked } = Draft::of(note, noted, &ThisMachine::read())?;
     let file = checkout::file_of(&name_from(&stem_of(&note.file)));
     write_new(tree.folder(), &file, &text)?;
