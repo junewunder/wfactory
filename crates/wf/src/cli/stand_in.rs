@@ -109,7 +109,7 @@ impl Command {
     pub(super) fn only_reads_what_is_recorded(&self) -> bool {
         match self {
             Command::Find { .. }
-            | Command::Log { .. }
+            | Command::Log(_)
             | Command::Report(_)
             | Command::Checks(_)
             | Command::RepoChecks(_)
@@ -121,6 +121,7 @@ impl Command {
             Command::Submit { .. }
             | Command::Changes { .. }
             | Command::Machines
+            | Command::TryChecks(_)
             | Command::WriteLauncher(_)
             | Command::SuperviseJob { .. } => false,
         }

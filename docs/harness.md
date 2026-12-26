@@ -137,9 +137,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 
    Then open a fresh session and try the jobs and tools.
 3. **Name the checks.**
-   `wf repo-checks` lists those the repo already has.
+   `wf repo-checks` lists the repo's, and `wf try-checks` tries them.
    Decide with the owner which commands say a unit is done.
-   Done when each runs from a clean work tree and fails on work known to be wrong.
+   Done when each runs from a clean work tree and fails on work known wrong.
 4. **Write one kind's program and work it by hand.**
    Rehearse it in a test first, with `test_factory::rehearse` as `examples/two-trackers/tests/change.rs` does.
    Then add a few units and `take` each in an owner's session.

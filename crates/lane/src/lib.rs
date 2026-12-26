@@ -267,8 +267,8 @@ pub use crate::fence::{
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
 pub use crate::files_copy::{
-    CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, FilesToCopy, OWNER_COPIES_DIR,
-    UNIT_COPIES_DIR,
+    CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, FilesToCopy, OWNER_COPIES_DIR, TRIALS_DIR,
+    TrialTree, UNIT_COPIES_DIR,
 };
 pub use crate::findings::{Finding, FindingKind, STILL_OPEN, as_one_list};
 pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};

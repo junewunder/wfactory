@@ -1,3 +1,5 @@
+mod trial;
+
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,8 @@ use crate::tools::{
 use crate::work::{NameGuard, SessionCopyTag, hold, name_free, name_lock};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{DEFAULT_GIT_LIMIT, Error};
+
+pub use trial::{TRIALS_DIR, TrialTree};
 
 pub const OWNER_COPIES_DIR: &str = "owner-copies";
 pub const UNIT_COPIES_DIR: &str = "unit-copies";

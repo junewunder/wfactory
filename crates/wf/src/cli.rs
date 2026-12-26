@@ -7,6 +7,7 @@ mod guards_command;
 mod hook_args;
 mod hosts_command;
 mod job_command;
+mod log_command;
 mod machine_command;
 mod mcp_args;
 mod news_kinds;
@@ -24,18 +25,17 @@ mod submit_outcome;
 #[cfg(test)]
 mod tests;
 mod tracker_command;
+mod try_checks_command;
 mod view_args;
 mod where_no_state_is;
 mod worker_args;
 mod write_launcher_command;
 
 use clap::{Parser, Subcommand};
-use jiff::SignedDuration;
 use tracker::{Acting, OWNER_ACTOR, OwnerAction};
 
-use self::parsers::{parse_duration, parse_overseer, parse_place};
+use self::parsers::{parse_overseer, parse_place};
 use crate::on_machine::{MACHINE, SENT_TO};
-use crate::unit_name::{UnitName, VALUE_NAME};
 
 pub use self::at_command::*;
 pub use self::cache_command::*;
@@ -46,6 +46,7 @@ pub use self::guards_command::*;
 pub use self::hook_args::*;
 pub use self::hosts_command::*;
 pub use self::job_command::*;
+pub use self::log_command::*;
 pub use self::machine_command::*;
 pub use self::mcp_args::*;
 pub use self::parsers::{MIN_ROOM_POLL, parse_report_window};
@@ -60,6 +61,7 @@ pub use self::settings_command::*;
 pub use self::stand_in::{FOR_ITS_RUN, STAND_IN, StandInArgs};
 pub use self::submit_outcome::*;
 pub use self::tracker_command::*;
+pub use self::try_checks_command::*;
 pub use self::view_args::*;
 pub use self::worker_args::*;
 pub use self::write_launcher_command::*;
@@ -548,44 +550,7 @@ pub enum Command {
         about = "Show logged events, oldest first, or run one read-only SQL query on the log",
         after_help = "The log is log.db in the state directory; --sql also sees the state, whose tables are named as in state.unit and state.job. log --tables prints every table and view of both with its columns.\n\nTimes are in microseconds in the log and in milliseconds in the state, except state.job_memory.minute, which is in minutes. Two functions of --sql know all three:\n- local_time(at) gives any of them as local text.\n- ago('2h') gives the time that long ago, in the unit of the tables the query reads: log --sql \"SELECT local_time(at), name FROM event WHERE at >= ago('2h')\". A query whose tables hold more than one unit says which: ago('2h', 'us') for the log, ago('2h', 'ms') for the state, ago('2h', 'min') for state.job_memory.\n\nThe log is not fit to share: known forms of passwords and tokens are hidden in logged calls, but a secret of another form or in odd quoting stays, and so do prompts and paths."
     )]
-    Log {
-        #[arg(
-            long,
-            help = "Only events with this name, such as transition or cmd.end"
-        )]
-        name: Option<String>,
-        #[arg(
-            long,
-            value_name = VALUE_NAME,
-            help = "Only events about this unit, named by its id, its key, OWNER/REPO#N or issue:N: its transitions, and events carrying it or logged inside a span that carries it"
-        )]
-        unit: Option<UnitName>,
-        #[arg(long, help = "Only events about this job id")]
-        job: Option<i64>,
-        #[arg(long, value_parser = parse_duration, help = "Only events this recent, such as 90s, 30m or 2h")]
-        since: Option<SignedDuration>,
-        #[arg(
-            long,
-            help = "Only events at this level or more severe: trace, debug, info, warn or error"
-        )]
-        level: Option<tracing::Level>,
-        #[arg(
-            long,
-            default_value_t = 50,
-            help = "Show at most this many of the newest matching events"
-        )]
-        limit: u32,
-        #[arg(long, conflicts_with_all = ["name", "unit", "job", "level"], help = "Run this one query instead, read-only, and print its rows")]
-        sql: Option<String>,
-        #[arg(
-            long,
-            value_name = "NAME",
-            num_args = 0..=1,
-            conflicts_with_all = ["name", "unit", "job", "since", "level", "limit", "sql"],
-            help = "Print instead what a row of each table and view of the log and the state is, with its columns and the unit of each time, or only those called NAME, such as state.unit"
-        )]
-        tables: Option<Option<String>>,
-    },
+    Log(LogAsked),
     #[command(
         about = format!("Run commands detached under {} and follow them to their end", crate::job::runner_in_use()),
         after_help = "One heavy command: job run -- COMMAND waits for room and for the end, and exits with its code.\n\nStarting many jobs:\n- Run one before many: one run gives its peak, its time and whether it ends at all (wf job show).\n- Name the need from a peak you measured (wf job earlier -- COMMAND finds those of earlier runs), or guess and say so. Never copy the cap or another command's number. wf replaces it with what the job shows after the settle time.\n- wf fills memory, not cores. After a fan-out has run past its settle time, read wf job room: idle cores with nothing waiting mean wider or more jobs are yours to start.\n- Let wf wait: job start --wait 8h starts each job as soon as it has room. Never write a loop around start, or a default need for one.\n- A job refused or waiting while memory is available is a fault to fix then, not a status to report.\n- Work every job repeats is one job of its own, whose result the others read, and a result that depends only on its inputs is kept in the cache, so the next run copies it rather than running again (cache --help).\n- wf counts one machine.",
@@ -634,6 +599,11 @@ pub enum Command {
         after_help = "It runs none of them, needs no factory and leaves no state directory behind. It reads the files git tracks and the new ones git does not ignore, and none under node_modules, target or a submodule.\n\nKIND is format, lint, types, tests, build or cannot tell, and FROM says what it was read from: the name, the tools the command runs, or the scripts it calls. A script that deploys, publishes, installs or starts a server, itself or through one it calls, is listed apart as not a check. That is read from the text of the command alone, so look at a script before you run it: what a program it starts does is not seen. For pyproject.toml the command is the usual one for each tool that has a section.\n\nA file that does not parse is named with its error."
     )]
     RepoChecks(RepoChecksAsked),
+    #[command(
+        about = "Try commands repo-checks lists once each in a clean work tree, and print the lines of Rust that declare those that work as a factory's checks",
+        after_help = crate::try_checks::HELP.as_str()
+    )]
+    TryChecks(TryChecksAsked),
     #[command(
         about = "Write wf.sh at the top of this checkout: a script to commit that fetches the wf this repository pins, checks it and runs it",
         after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` only fetches. Started as an agent app's server, `sh wf.sh mcp`, it fetches nothing: without the program it answers the app itself, and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. It needs no factory and leaves no state directory behind."
@@ -700,12 +670,13 @@ impl Command {
         match self {
             Command::Tracker(tracker) => tracker.name(),
             Command::Find { .. } => "find",
-            Command::Log { .. } => "log",
+            Command::Log(_) => "log",
             Command::Job(job) => job.name(),
             Command::Report(report) => report.name(),
             Command::Submit { .. } => "submit",
             Command::Checks(_) => "checks",
             Command::RepoChecks(_) => "repo-checks",
+            Command::TryChecks(_) => "try-checks",
             Command::WriteLauncher(_) => "write-launcher",
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",
