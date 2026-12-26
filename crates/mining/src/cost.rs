@@ -51,6 +51,7 @@ pub struct Pattern<'a> {
     pub title: String,
     pub cost: Cost,
     pub behind: Vec<&'a Call>,
+    pub units: BTreeSet<i64>,
     pub failed_check: Option<FailedCheck>,
 }
 
@@ -152,6 +153,7 @@ impl Pattern<'_> {
             title: one_line(title),
             cost: Cost::of_units(times),
             behind: Vec::new(),
+            units: times.iter().map(|once| once.unit).collect(),
             failed_check: None,
         }
     }
@@ -279,6 +281,7 @@ fn in_calls(calls: &Calls, until_micros: Option<i64>) -> Vec<Pattern<'_>> {
                     }),
                     title: one_line(&title_of(kind, shape)),
                     behind,
+                    units: BTreeSet::new(),
                     failed_check: None,
                 })
         })

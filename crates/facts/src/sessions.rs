@@ -20,7 +20,7 @@ use crate::by_session::Folder;
 use crate::check::NamedChecks;
 use crate::codex;
 use crate::facts::{DerivedAs, Facts};
-use crate::harness::{Around, Checkout, Harness, History, Parts};
+use crate::harness::{Around, Checkout, Harness, History, Parts, Sought};
 use crate::kept::Keeping;
 use crate::kept_facts::{KeptFacts, bring_up_to_date, is_gone};
 use crate::logged::Log;
@@ -175,7 +175,7 @@ impl Sessions {
         Ok(found)
     }
 
-    pub fn with_harness<K: Keeping>(self, hand: &Hand<'_, ()>) -> anyhow::Result<Sessions> {
+    pub fn with_harness<K: Keeping>(self, hand: &Hand<'_, impl Sized>) -> anyhow::Result<Sessions> {
         let parts = Parts::with(K::HARNESS)?;
         let checkout = Checkout::of(hand.root()?, parts, self.log.commits_started_at())?;
         Ok(Sessions {
@@ -202,7 +202,7 @@ impl Sessions {
         })
     }
 
-    fn landed_on(&self, hand: &Hand<'_, ()>) -> anyhow::Result<(&Checkout, Tip)> {
+    fn landed_on(&self, hand: &Hand<'_, impl Sized>) -> anyhow::Result<(&Checkout, Tip)> {
         let checkout = self
             .checkout
             .as_ref()
@@ -213,16 +213,15 @@ impl Sessions {
 
     pub fn around(
         &self,
-        hand: &Hand<'_, ()>,
-        since: Timestamp,
-        piece: &str,
+        hand: &Hand<'_, impl Sized>,
+        sought: Sought<'_>,
     ) -> anyhow::Result<Around> {
         let (checkout, tip) = self.landed_on(hand)?;
-        let seen = self.since(Some(since))?;
+        let seen = self.since(Some(sought.since))?;
         let tip = (tip.reference.as_str(), tip.shown_as);
         Ok(Around {
             sessions_derived_another_way: seen.derived_another_way,
-            ..Around::of(checkout, tip, since, piece, seen.sessions)?
+            ..Around::of(checkout, tip, sought, seen.sessions)?
         })
     }
 

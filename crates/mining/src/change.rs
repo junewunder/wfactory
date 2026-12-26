@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::offered::counted;
 
@@ -15,7 +15,8 @@ pub enum Verdict {
     StillThere,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HadIt {
     pub sessions: usize,
     pub judged: usize,
@@ -39,7 +40,7 @@ impl HadIt {
         percent(self.sessions as f64 / self.judged.max(1) as f64)
     }
 
-    fn clean(judged: usize) -> HadIt {
+    pub(crate) fn clean(judged: usize) -> HadIt {
         HadIt {
             sessions: 0,
             judged,

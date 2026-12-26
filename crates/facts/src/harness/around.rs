@@ -1,4 +1,6 @@
-use anyhow::{Context, bail};
+use std::path::Path;
+
+use anyhow::Context;
 use jiff::Timestamp;
 use serde::Serialize;
 
@@ -26,6 +28,35 @@ pub enum OnNeitherSide {
     AfterItWasRemoved,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum Which<'a> {
+    At(&'a str),
+    CalledOneOf(&'a [String]),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Sought<'a> {
+    pub piece: Which<'a>,
+    pub since: Timestamp,
+    pub changed_from: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoTurn {
+    NoSuchPiece {
+        named: String,
+        branch: String,
+        since: Timestamp,
+        some: Vec<String>,
+        more: usize,
+    },
+    DidNotChange {
+        piece: String,
+        branch: String,
+        since: Timestamp,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct Around {
     pub piece: String,
@@ -47,10 +78,71 @@ pub(super) enum Met<'a> {
     Under(&'a Fingerprint),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Compares {
+    AnyStateWithNone,
+    StateWithTheOneBefore,
+    StatesFromItWithThoseBefore,
+}
+
 struct Turn<'a> {
     states: &'a [State],
     at: usize,
-    any_state_is_after: bool,
+    compares: Compares,
+}
+
+impl std::error::Error for NoTurn {}
+
+impl std::fmt::Display for NoTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoTurn::NoSuchPiece {
+                named,
+                branch,
+                since,
+                some,
+                more,
+            } => {
+                write!(
+                    f,
+                    "no piece of the harness is named {named} on {branch} since {since:.0}: give one of {}",
+                    some.join(", ")
+                )?;
+                match more {
+                    0 => Ok(()),
+                    more => write!(f, " and {more} more, which facts harness lists"),
+                }
+            }
+            NoTurn::DidNotChange {
+                piece,
+                branch,
+                since,
+            } => write!(
+                f,
+                "{piece} did not change on {branch} since {since:.0}, so no session ran before it: --since AGO looks further back"
+            ),
+        }
+    }
+}
+
+impl Which<'_> {
+    fn is(self, name: &str) -> bool {
+        match self {
+            Which::At(piece) => piece == name,
+            Which::CalledOneOf(names) => Path::new(name)
+                .file_stem()
+                .is_some_and(|stem| names.iter().any(|name| stem == name.as_str())),
+        }
+    }
+}
+
+impl std::fmt::Display for Which<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Which::At(piece) => f.write_str(piece),
+            Which::CalledOneOf(names) => f.write_str(&names.join(" or ")),
+        }
+    }
 }
 
 impl std::fmt::Display for OnNeitherSide {
@@ -85,13 +177,24 @@ impl Harness {
 }
 
 impl<'a> Turn<'a> {
-    fn of(states: &'a [State]) -> Option<Turn<'a>> {
+    fn of(states: &'a [State], changed_from: Option<Timestamp>) -> Option<Turn<'a>> {
         let was_added_here = states.first()?.change == Change::Added;
-        let at = if was_added_here { 0 } else { states.len() - 1 };
+        let at = match changed_from {
+            Some(from) => states.iter().position(|state| {
+                state.change != Change::Removed && state.at.is_some_and(|at| at >= from)
+            })?,
+            None if was_added_here => 0,
+            None => states.len() - 1,
+        };
+        let compares = match changed_from {
+            _ if at == 0 && was_added_here => Compares::AnyStateWithNone,
+            Some(_) => Compares::StatesFromItWithThoseBefore,
+            None => Compares::StateWithTheOneBefore,
+        };
         states[at].at.is_some().then_some(Turn {
             states,
             at,
-            any_state_is_after: was_added_here,
+            compares,
         })
     }
 
@@ -118,7 +221,18 @@ impl<'a> Turn<'a> {
             Met::Without => None,
             Met::Under(known) => Some(*known),
         };
-        if self.any_state_is_after {
+        if self.compares == Compares::StatesFromItWithThoseBefore {
+            let stood = (0..self.states.len()).rev().find(|state| {
+                self.states[*state].fingerprint.as_ref() == known && self.began_in(*state, began)
+            });
+            return match stood {
+                None => Err(OnNeitherSide::UnderAnotherState),
+                Some(state) if state < self.at => Ok(Side::Before),
+                Some(_) if known.is_none() => Err(OnNeitherSide::AfterItWasRemoved),
+                Some(_) => Ok(Side::After),
+            };
+        }
+        if self.compares == Compares::AnyStateWithNone {
             let removed = self
                 .states
                 .iter()
@@ -145,29 +259,33 @@ impl Around {
     pub(crate) fn of(
         checkout: &Checkout,
         (tip, branch): (&str, String),
-        since: Timestamp,
-        piece: &str,
+        sought: Sought<'_>,
         sessions: Vec<Facts>,
     ) -> anyhow::Result<Around> {
+        let since = sought.since;
         let line = checkout.line(tip, since)?;
-        let (kind, states) = states_of(piece, &line);
-        let Some(kind) = kind else {
-            let mut names = names_in(&line).into_iter();
-            let some: Vec<String> = names.by_ref().take(MOST_NAMED).collect();
-            let more = match names.count() {
-                0 => String::new(),
-                left => format!(" and {left} more, which facts harness lists"),
-            };
-            bail!(
-                "no piece of the harness is named {piece} on {branch} since {since:.0}: give one of {}{more}",
-                some.join(", ")
-            );
+        let names = names_in(&line);
+        let found = names.iter().find(|name| sought.piece.is(name));
+        let Some((piece, (Some(kind), states))) =
+            found.map(|piece| (piece.as_str(), states_of(piece, &line)))
+        else {
+            return Err(NoTurn::NoSuchPiece {
+                named: sought.piece.to_string(),
+                branch,
+                since,
+                more: names.len().saturating_sub(MOST_NAMED),
+                some: names.into_iter().take(MOST_NAMED).collect(),
+            }
+            .into());
         };
-        let turn = Turn::of(&states).with_context(|| {
-            format!(
-                "{piece} did not change on {branch} since {since:.0}, so no session ran before it: --since AGO looks further back"
-            )
-        })?;
+        let Some(turn) = Turn::of(&states, sought.changed_from) else {
+            return Err(NoTurn::DidNotChange {
+                piece: piece.to_owned(),
+                branch,
+                since: sought.changed_from.unwrap_or(since),
+            }
+            .into());
+        };
         let changed = &states[turn.at];
         let (at, commit) = changed
             .at
@@ -205,7 +323,7 @@ impl Around {
 mod tests {
     use jiff::Timestamp;
 
-    use super::{Met, OnNeitherSide, Side, Turn};
+    use super::{Met, OnNeitherSide, Side, Turn, Which};
     use crate::harness::pieces::Fingerprint;
     use crate::harness::{Change, State};
 
@@ -233,7 +351,9 @@ mod tests {
     fn side(states: &[State], words: Option<&str>, began: i8) -> Result<Side, OnNeitherSide> {
         let known = words.map(worded);
         let met = known.as_ref().map_or(Met::Without, Met::Under);
-        Turn::of(states).unwrap().side_of(&met, Some(day(began)))
+        Turn::of(states, None)
+            .unwrap()
+            .side_of(&met, Some(day(began)))
     }
 
     #[test]
@@ -289,6 +409,57 @@ mod tests {
 
     #[test]
     fn a_piece_that_only_stood_has_no_change_to_compare_across() {
-        assert!(Turn::of(&states(&[(Change::StoodBefore, 0, Some("a"))])).is_none());
+        assert!(Turn::of(&states(&[(Change::StoodBefore, 0, Some("a"))]), None).is_none());
+    }
+
+    #[test]
+    fn a_change_looked_for_from_a_day_on_splits_every_state_at_the_first_one_since() {
+        let mut states = states(&[
+            (Change::StoodBefore, 0, Some("a")),
+            (Change::Changed, 3, Some("b")),
+            (Change::Changed, 5, Some("c")),
+            (Change::Changed, 7, Some("d")),
+        ]);
+        let side = |states: &[State], words: Option<&str>, began| {
+            let known = words.map(worded);
+            let met = known.as_ref().map_or(Met::Without, Met::Under);
+            let turn = Turn::of(states, Some(day(4))).unwrap();
+            assert_eq!(turn.at, 2);
+            turn.side_of(&met, Some(day(began)))
+        };
+        for (words, expected) in [
+            (Some("a"), Ok(Side::Before)),
+            (Some("b"), Ok(Side::Before)),
+            (Some("c"), Ok(Side::After)),
+            (Some("d"), Ok(Side::After)),
+            (Some("on-a-branch"), Err(OnNeitherSide::UnderAnotherState)),
+        ] {
+            assert_eq!(side(&states, words, 8), expected, "{words:?}");
+        }
+        assert!(Turn::of(&states, Some(day(8))).is_none());
+        states.push(State {
+            change: Change::Removed,
+            at: Some(day(9)),
+            commit: None,
+            fingerprint: None,
+            sessions: 0,
+        });
+        assert_eq!(
+            side(&states, None, 10),
+            Err(OnNeitherSide::AfterItWasRemoved)
+        );
+        assert!(Turn::of(&states, Some(day(8))).is_none());
+    }
+
+    #[test]
+    fn a_piece_is_found_by_the_name_of_its_file_in_any_folder() {
+        let names = ["read-1a", "read_1a"].map(String::from);
+        for (path, is_it) in [
+            ("guides/read-1a.md", true),
+            ("crates/a/guards/read_1a.rs", true),
+            ("guides/read-1ab.md", false),
+        ] {
+            assert_eq!(Which::CalledOneOf(&names).is(path), is_it, "{path}");
+        }
     }
 }

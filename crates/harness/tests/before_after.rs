@@ -14,6 +14,17 @@ const CHECK: &str = "cargo xtask check";
 const SLEEPS: &str = "sleep 60; wfactory job show 7";
 const UNCHECKED: &str = "unchecked-last-edits";
 const SLEEP_POLL: &str = "detour:sleep-poll";
+const DRAFTED: &str = "guides/detour-sleep-poll.md";
+const DRAFTED_WORDS: &str =
+    "+++\ncue = \"This waits by hand.\"\ncommands = [\"sleep\"]\n+++\n\nWait with the job tool.\n";
+const SLEEPS_NO_MORE: Lane = Lane {
+    is_given_the_guide: true,
+    ..USUAL
+};
+const SLEEPER: Lane = Lane {
+    sleeps: true,
+    ..USUAL
+};
 
 #[derive(Clone, Copy)]
 struct Lane {
@@ -24,6 +35,8 @@ struct Lane {
     tokens: u64,
     sleeps: bool,
     has_a_transcript: bool,
+    is_given_the_guide: bool,
+    day: u8,
 }
 
 const USUAL: Lane = Lane {
@@ -34,6 +47,8 @@ const USUAL: Lane = Lane {
     tokens: 100,
     sleeps: false,
     has_a_transcript: true,
+    is_given_the_guide: false,
+    day: 10,
 };
 
 struct Checkout {
@@ -46,13 +61,38 @@ struct Checkout {
 
 impl Checkout {
     fn new() -> Checkout {
+        Checkout::where_lands(GUIDE, "Greet everyone.")
+    }
+
+    fn with_an_accepted_guide(piece: &str) -> Checkout {
+        let checkout = Checkout::where_lands(piece, DRAFTED_WORDS);
+        let accepted = json!({
+            "counted_in": "sessions", "seen_in": 9, "calls": 9, "calls_not_timed": 0, "waited_seconds": 600
+        });
+        let answer = improve::Answer::of(
+            "accept".parse().unwrap(),
+            "2026-01-08".parse().unwrap(),
+            serde_json::from_value(accepted).unwrap(),
+        );
+        improve::Answers::default()
+            .take(
+                SLEEP_POLL,
+                answer,
+                &checkout.root(),
+                &improve::CostBefore::never_read(),
+            )
+            .unwrap();
+        checkout
+    }
+
+    fn where_lands(piece: &str, text: &str) -> Checkout {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
         std::fs::write(root.join(".gitignore"), "/.wf\n").unwrap();
         make_an_empty_state(&root.join(".wf"));
         let before = lands(&root, "2026-01-01", LINTS, "");
-        let after = lands(&root, "2026-01-10", GUIDE, "Greet everyone.");
+        let after = lands(&root, "2026-01-10", piece, text);
         Checkout {
             dir,
             config: tempfile::tempdir().unwrap(),
@@ -85,6 +125,10 @@ impl Checkout {
     }
 
     fn logged(self) -> Checkout {
+        self.logged_from(1)
+    }
+
+    fn logged_from(self, first: i64) -> Checkout {
         let (layer, guard) = logdb::open(
             &wf::log_path(&self.state()),
             String::from("fixture"),
@@ -92,7 +136,7 @@ impl Checkout {
         )
         .unwrap();
         test_log::captured_by(layer, || {
-            for (n, (commit, lane)) in (1i64..).zip(&self.lanes) {
+            for (n, (commit, lane)) in (first..).zip(&self.lanes) {
                 self.log_a_session(n, commit, lane);
             }
         });
@@ -132,6 +176,11 @@ impl Checkout {
                 ..lane::Transcript::default()
             },
         });
+        if lane.is_given_the_guide {
+            tracing::info!(
+                name: "guide.delivered", session, guide = "detour-sleep-poll", "guide.delivered"
+            );
+        }
         if lane.has_a_transcript {
             let folder = self
                 .config
@@ -144,10 +193,26 @@ impl Checkout {
         }
     }
 
+    fn improve(&self, args: &[&str]) -> Command {
+        self.command("improve", args)
+    }
+
+    fn accepted(&self) -> Value {
+        answers(self.improve(&["list", "--json"]))["accepted"][0].clone()
+    }
+
+    fn kept(&self) -> String {
+        std::fs::read_to_string(self.root().join(improve::FILE)).unwrap()
+    }
+
     fn facts(&self, args: &[&str]) -> Command {
+        self.command("facts", args)
+    }
+
+    fn command(&self, name: &str, args: &[&str]) -> Command {
         let mut command = wfactory(self.dir.path());
         command
-            .arg("facts")
+            .arg(name)
             .args(args)
             .current_dir(self.dir.path())
             .env(lane::CONFIG_DIR_VAR, self.config.path());
@@ -225,7 +290,12 @@ fn transcript(session: &str, work_tree: &Path, lane: &Lane) -> String {
             line["version"] = json!(lane.version);
             line["cwd"] = json!(work_tree);
             line["entrypoint"] = json!("sdk-cli");
-            line["timestamp"] = json!(format!("2026-01-10T00:{:02}:{:02}Z", n / 60, n % 60));
+            line["timestamp"] = json!(format!(
+                "2026-01-{:02}T00:{:02}:{:02}Z",
+                lane.day,
+                n / 60,
+                n % 60
+            ));
             format!("{line}\n")
         })
         .collect()
@@ -440,4 +510,100 @@ fn a_piece_that_is_not_there_or_a_measure_that_is_none_says_what_to_give() {
         let words = String::from_utf8(output.stderr).unwrap();
         assert!(words.contains(said), "{said:?} is not in: {words}");
     }
+}
+
+#[test]
+fn an_accepted_piece_whose_pattern_vanished_worked_and_the_verdict_is_taken_once() {
+    let mut checkout = Checkout::with_an_accepted_guide(DRAFTED)
+        .ran_before(20, SLEEPER)
+        .ran_with_it(19, SLEEPS_NO_MORE)
+        .logged();
+    let early = checkout.accepted();
+    assert_eq!(early["verdict"], "too early", "{early}");
+    assert_eq!(
+        early["too_early"],
+        format!("19 of 20 sessions ran with {DRAFTED} so far")
+    );
+    assert!(!checkout.kept().contains("found_"));
+
+    checkout.lanes.clear();
+    let mut checkout = checkout.ran_with_it(1, SLEEPS_NO_MORE).logged_from(40);
+    let told = checkout.accepted();
+    assert_eq!(told["verdict"], "worked", "{told}");
+    let looked = &told["looked"];
+    assert_eq!(looked["before"], json!({"sessions": 20, "judged": 20}));
+    assert_eq!(looked["after"], json!({"sessions": 0, "judged": 20}));
+    assert_eq!(looked["costs"]["words_each_time"], 5);
+    assert_eq!(looked["costs"]["times"], 20);
+    let kept = checkout.kept();
+
+    checkout.lanes.clear();
+    let checkout = checkout.ran_with_it(25, SLEEPER).logged_from(41);
+    assert_eq!(checkout.accepted(), told);
+    assert_eq!(checkout.kept(), kept);
+    let again = answers(checkout.improve(&["look", SLEEP_POLL, "--json"]));
+    assert_eq!(
+        again["looked"]["after"],
+        json!({"sessions": 25, "judged": 45})
+    );
+}
+
+#[test]
+fn a_piece_whose_pattern_had_already_stopped_has_no_clear_effect_and_is_offered_to_be_taken_out() {
+    let on = |day, lane| Lane { day, ..lane };
+    let checkout = Checkout::with_an_accepted_guide(DRAFTED)
+        .ran_before(12, on(2, SLEEPER))
+        .ran_before(12, on(6, USUAL))
+        .ran_with_it(20, on(12, USUAL))
+        .logged();
+    let told = checkout.accepted();
+    assert_eq!(told["verdict"], "no clear effect", "{told}");
+    assert_eq!(
+        told["looked"]["because"],
+        "it had stopped before the piece was there"
+    );
+    let next = answers(checkout.improve(&["next", "--json"]));
+    assert_eq!(next["take_out"]["id"], SLEEP_POLL, "{next}");
+    assert_eq!(next["suggestion"], Value::Null);
+    let out = answers(checkout.improve(&["take-out", SLEEP_POLL, "--json"]));
+    let how = out["how"].as_str().unwrap();
+    assert!(
+        how.contains(&format!("experiment retire --title 'Take out {DRAFTED}'")),
+        "{how}"
+    );
+    assert!(checkout.root().join(DRAFTED).exists());
+    let next = answers(checkout.improve(&["next", "--json"]));
+    assert_eq!(next["take_out"], Value::Null);
+}
+
+#[test]
+fn what_cannot_be_told_stands_after_forty_sessions_and_is_not_asked_again() {
+    let other = Lane {
+        model: "model-b",
+        ..USUAL
+    };
+    let elsewhere = "guides/waiting.md";
+    let mut checkout = Checkout::with_an_accepted_guide(elsewhere)
+        .ran_before(20, SLEEPER)
+        .ran_with_it(39, other)
+        .logged();
+    let early = checkout.accepted();
+    let why = early["too_early"].as_str().unwrap();
+    assert!(why.contains("--piece PATH"), "{why}");
+    let look = ["look", SLEEP_POLL, "--piece", elsewhere, "--json"];
+    let early = answers(checkout.improve(&look));
+    let why = early["too_early"].as_str().unwrap();
+    assert!(why.contains("since the model changed too"), "{why}");
+
+    checkout.lanes.clear();
+    let checkout = checkout.ran_with_it(1, other).logged_from(60);
+    let told = checkout.accepted();
+    assert_eq!(told["verdict"], "no clear effect", "{told}");
+    assert_eq!(
+        told["looked"]["because"],
+        "whether it helped cannot be told: the model changed too"
+    );
+    let kept = checkout.kept();
+    assert_eq!(checkout.accepted(), told);
+    assert_eq!(checkout.kept(), kept);
 }

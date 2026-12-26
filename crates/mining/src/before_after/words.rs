@@ -21,7 +21,7 @@ fn listed(words: &[&str]) -> String {
     }
 }
 
-fn after(change: Change) -> &'static str {
+pub(super) fn after(change: Change) -> &'static str {
     match change {
         Change::Added | Change::StoodBefore => "with it",
         Change::Changed => "since it changed",
@@ -52,7 +52,7 @@ fn sides(before: usize, after: usize, with: &str) -> String {
 }
 
 impl CannotTell {
-    fn in_words(&self, with: &str) -> String {
+    pub(super) fn in_words(&self, with: &str) -> String {
         match self {
             CannotTell::TooFewSessions { before, after } => format!(
                 "too few sessions: {}, and each side needs {FEWEST_ON_EACH_SIDE}",

@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, bail, ensure};
 use jiff::Timestamp;
 use lane::{FailedCheckStep, FixAsked};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wf::report::BASH_TOOL;
 
 use self::pieces::{Cue, DraftedGuard};
@@ -69,7 +69,8 @@ pub struct Fix {
     piece: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InSessions {
     pub words_in_every_session: usize,
     pub words_where_it_applies: usize,
@@ -98,7 +99,7 @@ fn written_with(name: &str, between: char) -> String {
         .collect()
 }
 
-pub(crate) fn names_of_the_draft(name: &str) -> [String; 2] {
+pub fn names_of_the_draft(name: &str) -> [String; 2] {
     [written_with(name, '_'), written_with(name, '-')]
 }
 

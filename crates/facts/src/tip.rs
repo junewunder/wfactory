@@ -8,7 +8,7 @@ pub struct Tip {
 }
 
 pub fn tip_of_the_default_branch(
-    hand: &Hand<'_, ()>,
+    hand: &Hand<'_, impl Sized>,
     git: impl Fn(&[&str]) -> anyhow::Result<String>,
 ) -> anyhow::Result<Tip> {
     let repo = hand.default_branch()?;

@@ -4,6 +4,7 @@ use mining::{Cost, CountedIn, EACH_CALL, Fix, Remedy};
 use serde_json::{Value, json};
 
 use crate::next::{Answered, Next, Suggestion};
+use crate::taken_out::Useless;
 
 pub fn times(count: usize, what: &str) -> String {
     if count == 1 {
@@ -112,7 +113,17 @@ impl Answered {
             .filter(|(count, _)| *count > 0)
             .map(|(count, how)| format!("{count} {how}"))
             .collect();
-        (!said.is_empty()).then(|| format!("Answered before and not shown: {}.", said.join(", ")))
+        let how_they_did = if self.accepted > 0 {
+            " How those accepted did: improve list."
+        } else {
+            ""
+        };
+        (!said.is_empty()).then(|| {
+            format!(
+                "Answered before and not shown: {}.{how_they_did}",
+                said.join(", ")
+            )
+        })
     }
 }
 
@@ -165,6 +176,9 @@ impl Suggestion<'_> {
 
 impl Next<'_> {
     pub fn in_words(&self, days: i64, min_sessions: usize) -> String {
+        if let Some(useless) = &self.to_take_out {
+            return useless.in_words();
+        }
         let mut parts = vec![self.suggestion.as_ref().map_or_else(
             || {
                 format!(
@@ -204,6 +218,7 @@ impl Next<'_> {
             .map(|passed| json!({"id": passed.id, "covered_by": passed.covered_by}))
             .collect();
         json!({
+            "take_out": self.to_take_out.as_ref().map(Useless::json),
             "suggestion": self.suggestion.as_ref().map(Suggestion::json),
             "passed_over": passed_over,
             "answered": {

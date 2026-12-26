@@ -5,11 +5,11 @@ use std::path::Path;
 use std::process::Command;
 
 use facts::OpenedTranscripts;
-use improve::{Answer, Answers, CostBefore, Here, Issues, Next, Refused, next};
+use improve::{Answer, Answers, CostBefore, Here, Issues, Looked, Next, Refused, Upkeep, next};
 use jiff::Timestamp;
 use jiff::civil::{Date, date};
 use machines::improvement::{Event, State};
-use mining::{Cost, NamedCommand, Offered, Past, Picked, StateLog};
+use mining::{Cost, CountedIn, HadIt, NamedCommand, Offered, Past, Picked, StateLog};
 use serde_json::{Value, json};
 use wf::guard::{Advice, CommandLine, Example, Examples, Guard};
 
@@ -254,11 +254,8 @@ fn cost_of(found: &Next<'_>) -> Cost {
 
 fn no(cost: Cost) -> Answer {
     Answer {
-        answer: Event::Decline,
-        on: DAY_OF_THE_NO,
         why: Some(String::from("It is slow on purpose.")),
-        until: None,
-        cost,
+        ..Answer::of(Event::Decline, DAY_OF_THE_NO, cost)
     }
 }
 
@@ -572,11 +569,8 @@ fn a_reason_is_still_shown_once_what_came_back_was_put_off() {
     world.answered(
         &id,
         Answer {
-            answer: Event::PutOff,
-            on: TODAY.yesterday().unwrap(),
-            why: None,
             until: Some(TODAY),
-            cost,
+            ..Answer::of(Event::PutOff, TODAY.yesterday().unwrap(), cost)
         },
     );
     let after = world.next();
@@ -692,4 +686,65 @@ fn an_issue_or_unit_that_names_the_id_or_the_name_of_an_empty_input_covers_it() 
     let none = OnGithub(Vec::new());
     let after = world.next_with(|here| here.units = units, &none);
     assert!(covered_by(&after)[0].starts_with("the open unit "));
+}
+
+#[test]
+fn a_piece_that_did_not_help_is_put_first_until_it_is_kept_or_gone() {
+    let world = World::of(&[(10, SLOW, 300)]);
+    let id = id_of(&world.next());
+    let useless = |id: &str, verdict: Event, piece: &str| {
+        std::fs::write(world.root().join(piece), "words").unwrap();
+        let mut answers = Answers::read(world.root()).unwrap();
+        let of = |answer| Answer::of(answer, DAY_OF_THE_NO, Cost::default());
+        let looked = Looked {
+            piece: piece.to_owned(),
+            commit: String::from("abc"),
+            in_use_since: DAY_OF_THE_NO,
+            is_new_there: true,
+            ran_with_it: 40,
+            because: None,
+            counted_in: CountedIn::Sessions,
+            before: HadIt {
+                sessions: 0,
+                judged: 40,
+            },
+            after: HadIt {
+                sessions: 0,
+                judged: 40,
+            },
+            costs: Upkeep::default(),
+        };
+        let told = Answer {
+            looked: Some(looked),
+            ..of(verdict)
+        };
+        for answer in [of(Event::Accept), told] {
+            answers
+                .take(id, answer, world.root(), &world.before())
+                .unwrap();
+        }
+    };
+    useless("command:00000001", Event::FoundNoClearEffect, "one.md");
+    useless("command:00000002", Event::FoundWorse, "two.md");
+    useless("command:00000003", Event::FoundWorked, "three.md");
+    let asked = || {
+        let found = world.next();
+        let id = found.to_take_out.as_ref().map(|one| one.id.clone());
+        assert_eq!(found.suggestion.is_none(), id.is_some());
+        id
+    };
+    assert_eq!(asked().as_deref(), Some("command:00000002"));
+    std::fs::remove_file(world.root().join("two.md")).unwrap();
+    assert_eq!(asked().as_deref(), Some("command:00000001"));
+    let said = world.next().in_words(28, MIN);
+    assert!(
+        said.contains("0 of 40 sessions before it and 0 of 40 sessions with it"),
+        "{said}"
+    );
+    world.answered(
+        "command:00000001",
+        Answer::of(Event::Keep, TODAY, Cost::default()),
+    );
+    assert_eq!(asked(), None);
+    assert_eq!(id_of(&world.next()), id);
 }

@@ -8,13 +8,14 @@ use jiff::SignedDuration;
 use jiff::civil::Date;
 use machines::improvement::{Event, State};
 use machines::{Machine, step};
-use mining::Cost;
+use mining::{Cost, InSessions};
 use serde::{Deserialize, Serialize};
 
 use crate::cost_before::CostBefore;
+use crate::look::Looked;
 
 pub const FILE: &str = "improvements.toml";
-const HEADING: &str = "# What people here answered to the suggestions of the improve command, oldest first.\n# Commit this file, so that a no holds for everyone. It names a pattern only by its kind and a hash.\n\n";
+const HEADING: &str = "# What people here answered to the suggestions of the improve command, oldest first,\n# and how the pieces they accepted did.\n# Commit this file, so that a no holds for everyone. It names a pattern only by its kind and a hash.\n\n";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,7 +27,13 @@ pub struct Answer {
     pub why: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Date>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<String>,
     pub cost: Cost,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafted: Option<InSessions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looked: Option<Looked>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,12 +52,18 @@ pub struct Standing<'a> {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("{id} is {state} already, {last}, and that stands: {way_on}")]
+#[error("{id} is {} already, {last}, and that stands: {way_on}", in_words(*.state))]
 pub struct Refused {
     id: String,
     state: State,
     last: String,
     way_on: &'static str,
+}
+
+pub struct Accepted<'a> {
+    pub id: &'a str,
+    pub state: State,
+    given: &'a [Answer],
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -75,7 +88,42 @@ mod as_text {
     }
 }
 
+pub fn in_words(state: State) -> String {
+    state.to_string().replace('_', " ")
+}
+
+fn way_on(state: State, answer: Event) -> &'static str {
+    match (state, answer) {
+        (State::Open, _) => "accept it first",
+        (State::Declined, _) => {
+            "it comes back by itself once its cost has doubled, or accept it now"
+        }
+        (State::Accepted, Event::Keep) => "it has no verdict yet, which improve list gives",
+        (State::Accepted, _) => {
+            "decline it if the fix is not wanted after all, and accept it again later for a new draft"
+        }
+        (State::TakenOut, _) => "accept it again for a new draft",
+        (_, Event::Keep) => {
+            "only a piece with no clear effect, or that made things worse, is asked about"
+        }
+        _ => "say with improve take-out that it goes",
+    }
+}
+
 impl Answer {
+    pub fn of(answer: Event, on: Date, cost: Cost) -> Answer {
+        Answer {
+            answer,
+            on,
+            why: None,
+            until: None,
+            piece: None,
+            cost,
+            drafted: None,
+            looked: None,
+        }
+    }
+
     pub fn in_words(&self) -> String {
         let why = self.why.iter().map(|why| format!(", because: {why}"));
         let until = self.until.iter().map(|until| format!(", until {until}"));
@@ -86,7 +134,64 @@ impl Answer {
     }
 }
 
+impl<'a> Accepted<'a> {
+    fn since_it_was_accepted(&self) -> &'a [Answer] {
+        let at = self
+            .given
+            .iter()
+            .rposition(|answer| answer.answer == Event::Accept);
+        &self.given[at.unwrap_or_default()..]
+    }
+
+    pub fn on(&self) -> Option<Date> {
+        self.since_it_was_accepted().first().map(|answer| answer.on)
+    }
+
+    pub fn drafted(&self) -> Option<InSessions> {
+        self.since_it_was_accepted().first()?.drafted
+    }
+
+    pub fn placed(&self) -> Option<&'a str> {
+        self.since_it_was_accepted()
+            .iter()
+            .rev()
+            .find_map(|answer| answer.piece.as_deref())
+    }
+
+    pub fn looked(&self) -> Option<(Event, &'a Looked)> {
+        self.since_it_was_accepted()
+            .iter()
+            .rev()
+            .take_while(|answer| answer.answer != Event::Place)
+            .find_map(|answer| Some((answer.answer, answer.looked.as_ref()?)))
+    }
+
+    pub fn last(&self) -> Option<&'a Answer> {
+        self.given.last()
+    }
+}
+
 impl Answers {
+    pub fn accepted(&self) -> anyhow::Result<Vec<Accepted<'_>>> {
+        let mut accepted = Vec::new();
+        for (id, given) in &self.by_pattern {
+            let state = state_after(given)?;
+            if !matches!(state, State::Open | State::Declined | State::Later) {
+                accepted.push(Accepted { id, state, given });
+            }
+        }
+        Ok(accepted)
+    }
+
+    pub fn accepted_as(&self, id: &str) -> anyhow::Result<Accepted<'_>> {
+        self.accepted()?
+            .into_iter()
+            .find(|accepted| accepted.id == id)
+            .with_context(|| {
+                format!("no improvement named {id} was accepted here: improve list shows those that were")
+            })
+    }
+
     pub fn path(root: &Path) -> PathBuf {
         root.join(FILE)
     }
@@ -166,6 +271,26 @@ impl Answers {
         Some(self.by_pattern.get(id)?.last()?.cost)
     }
 
+    pub fn about_the_accepted(&self, id: &str, answer: Event, on: Date) -> anyhow::Result<Answer> {
+        self.accepted_as(id)?;
+        let cost = self.last_cost(id).unwrap_or_default();
+        Ok(Answer::of(answer, on, cost))
+    }
+
+    pub fn keep_verdict(
+        &mut self,
+        id: &str,
+        (verdict, looked): (Event, Looked),
+        on: Date,
+        root: &Path,
+    ) -> anyhow::Result<()> {
+        let answer = Answer {
+            looked: Some(looked),
+            ..self.about_the_accepted(id, verdict, on)?
+        };
+        self.take(id, answer, root, &CostBefore::never_read())
+    }
+
     pub fn may_take(
         &self,
         id: &str,
@@ -178,12 +303,7 @@ impl Answers {
                 id: id.to_owned(),
                 state: standing.state,
                 last: standing.last.map(Answer::in_words).unwrap_or_default(),
-                way_on: match standing.state {
-                    State::Accepted => {
-                        "decline it if the fix is not wanted after all, and accept it again later for a new draft"
-                    }
-                    _ => "it comes back by itself once its cost has doubled, or accept it now",
-                },
+                way_on: way_on(standing.state, answer.answer),
             }
             .into()
         })
@@ -206,12 +326,7 @@ impl Answers {
         let mut given = self.by_pattern.get(id).cloned().unwrap_or_default();
         if let Some(event) = came_back_by {
             moves.push((state_after(&given)?, event, state));
-            given.push(Answer {
-                answer: event,
-                why: None,
-                until: None,
-                ..answer.clone()
-            });
+            given.push(Answer::of(event, answer.on, answer.cost));
         }
         moves.push((state, answer.answer, to));
         given.push(answer);

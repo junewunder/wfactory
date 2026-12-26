@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-pub use self::around::{Around, OnNeitherSide, Side};
+pub use self::around::{Around, NoTurn, OnNeitherSide, Side, Sought, Which};
 pub(crate) use self::checkout::Checkout;
 pub use self::history::Change;
 pub(crate) use self::history::{Changed, History, State};
