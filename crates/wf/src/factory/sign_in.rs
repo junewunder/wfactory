@@ -181,9 +181,29 @@ impl Factory {
             .context("up started nothing: it could not ask gh whether it holds a sign-in")?;
         match held {
             lane::HeldSignIn::Missing => anyhow::bail!(crate::up::missing_github_sign_in(&host)),
-            lane::HeldSignIn::OnlyByTheLoginSession => Ok(Some(SignInLostAtReboot::of(&host))),
-            lane::HeldSignIn::WithNobodyLoggedIn => Ok(None),
+            lane::HeldSignIn::OnlyByTheLoginSession | lane::HeldSignIn::WithNobodyLoggedIn => {}
         }
+        let mut checked = std::collections::BTreeSet::new();
+        for queue in self.issue_queues() {
+            let repo = (queue.repository)(root).map_err(anyhow::Error::msg)?;
+            if checked.insert(repo.clone()) {
+                let role = lane::Roles::new(&question.gh, root, &repo)
+                    .signed_in(Some(&question.lanes_env))
+                    .with_context(|| {
+                        format!("up cannot check write access to {repo} for the issue lane")
+                    })?;
+                if !role.may_merge() {
+                    anyhow::bail!(
+                        "up needs write access for an issue lane. {}. Use `take` in a session to work on one issue.",
+                        role.why
+                    );
+                }
+            }
+        }
+        Ok(
+            (held == lane::HeldSignIn::OnlyByTheLoginSession)
+                .then(|| SignInLostAtReboot::of(&host)),
+        )
     }
 
     pub(super) fn open_run_loses_its_sign_in_at_reboot(
@@ -329,7 +349,18 @@ mod tests {
             .unwrap();
         assert!(git.success());
         let program = dir.path().join("gh");
-        os::write_program(&program, "#!/bin/sh\ntest -n \"$GH_TOKEN\"\n").unwrap();
+        os::write_program(
+            &program,
+            r#"#!/bin/sh
+test -n "$GH_TOKEN" || exit 1
+if test "$1" = api; then
+    role=WRITE
+    test "$GH_TOKEN" != reader || role=READ
+    printf '{"data":{"viewer":{"login":"keeper"},"repository":{"viewerPermission":"%s"}}}\n' "$role"
+fi
+"#,
+        )
+        .unwrap();
         let plain = || {
             Factory::new("f").gh(lane::Gh {
                 program: program.clone(),
@@ -356,8 +387,33 @@ mod tests {
             prerequisites: None,
             holds: None,
         };
+        let issues = plain().issue_lane("issues", queue);
+        let refused = missing(&issues, Some("reader")).unwrap();
+        assert!(
+            refused.contains("cannot push")
+                && refused.contains("o/r")
+                && refused.contains("`take`"),
+            "{refused}"
+        );
+        let refused = up_of(
+            &plain()
+                .issue_lane("issues", queue)
+                .env("GH_TOKEN", "reader"),
+            &Scripted::new(),
+            dir.path(),
+            &["--dry-run"],
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("write access") && refused.contains("`take`"),
+            "{refused}"
+        );
+        assert_eq!(
+            missing(&plain().needs_github_sign_in(), Some("reader")),
+            None
+        );
         for factory in [
-            plain().issue_lane("issues", queue),
+            issues,
             plain().pull_requests(jiff::SignedDuration::from_mins(1)),
             plain().needs_github_sign_in(),
         ] {

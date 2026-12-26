@@ -514,7 +514,7 @@ impl Server<'_> {
             (Some(claim), _) if args.bring_commits && !self.brought_commits_to(&claim) => {
                 Answer::refused(brings_only_as_taken(&claim))
             }
-            (Some(claim), _) => self.follow(claim, &patience),
+            (Some(claim), _) => self.follow(claim, &patience, ""),
             (None, None) if args.bring_commits => Answer::refused(format!(
                 "{shape}: bring_commits needs the unit to bring them into"
             )),
@@ -526,8 +526,8 @@ impl Server<'_> {
                 Some(None) | None => Answer::refused(self.no_unit_words()),
             },
             (None, Some(named)) => match self.take_first(&named, &patience, args.bring_commits) {
-                Ok(claim) => match self.run_its_program(&claim, &patience) {
-                    Ok(()) => self.follow(claim, &patience),
+                Ok((claim, notice)) => match self.run_its_program(&claim, &patience) {
+                    Ok(()) => self.follow(claim, &patience, &notice),
                     Err(text) => Answer::refused(text),
                 },
                 Err(Untaken::Ended(says)) => Answer::ok(says),
@@ -559,7 +559,7 @@ impl Server<'_> {
         named: &Named,
         patience: &Patience,
         bring_commits: bool,
-    ) -> Result<Claim, Untaken> {
+    ) -> Result<(Claim, String), Untaken> {
         let (Some(taking), Some(checkout)) = (self.taking(), self.owners_checkout()) else {
             return Err(String::from(TAKE_A_UNIT_FIRST).into());
         };
@@ -596,7 +596,7 @@ impl Server<'_> {
                     if bring_commits && !self.brought_commits_to(&claim) {
                         return Answer::refused(brings_only_as_taken(&claim));
                     }
-                    self.follow(claim, patience)
+                    self.follow(claim, patience, "")
                 }
                 Ok(_) => Answer::refused(holds_another(&claim)),
                 Err(text) => Answer::refused(text),
@@ -609,14 +609,14 @@ impl Server<'_> {
         let FiledAs { key, shown } = &filed;
         let taken = self
             .take_first(&Named::Key(key.clone()), patience, bring_commits)
-            .and_then(|claim| {
+            .and_then(|(claim, notice)| {
                 self.run_its_program(&claim, patience)?;
-                Ok(claim)
+                Ok((claim, notice))
             });
         match taken {
-            Ok(claim) => match self.what_follows(claim, patience) {
+            Ok((claim, notice)) => match self.what_follows(claim, patience) {
                 Ok(says) => Answer::ok(format!(
-                    "The person's words are filed as {key}: {shown}.\n\n{says}"
+                    "The person's words are filed as {key}: {shown}.\n\n{notice}{says}"
                 )),
                 Err(why) => Answer::refused(why),
             },
@@ -653,9 +653,9 @@ impl Server<'_> {
         handover.unheard_ending(Duration::ZERO)
     }
 
-    fn follow(&mut self, claim: Claim, patience: &Patience) -> Answer {
+    fn follow(&mut self, claim: Claim, patience: &Patience, notice: &str) -> Answer {
         match self.what_follows(claim, patience) {
-            Ok(says) => Answer::ok(says),
+            Ok(says) => Answer::ok(format!("{notice}{says}")),
             Err(why) => Answer::refused(why),
         }
     }
@@ -668,7 +668,7 @@ impl Server<'_> {
             }
             let named = Named::Id(claim.unit.id);
             claim = match self.take_once_its_wait_is_over(&named, patience, None) {
-                Ok(claim) => claim,
+                Ok((claim, _)) => claim,
                 Err(Untaken::WaitNotOver { says, .. } | Untaken::Ended(says)) => {
                     return Ok(format!("{says}. This session holds no unit now."));
                 }
@@ -716,7 +716,7 @@ impl Server<'_> {
         named: &Named,
         patience: &Patience,
         brings: Option<&Brought>,
-    ) -> Result<Claim, Untaken> {
+    ) -> Result<(Claim, String), Untaken> {
         let mut answer_no_older_than = AN_ANSWER_IS_FRESH_FOR;
         let mut waited = false;
         loop {
@@ -740,7 +740,7 @@ impl Server<'_> {
         named: &Named,
         answer_no_older_than: SignedDuration,
         brings: Option<&Brought>,
-    ) -> Result<Claim, Untaken> {
+    ) -> Result<(Claim, String), Untaken> {
         let id = match named {
             Named::Id(id) => Some(*id),
             Named::Key(key) => {
@@ -815,7 +815,7 @@ impl Server<'_> {
             .bringing(brings.cloned())
             .take_unit(id, &holder, lease, now)
         {
-            Ok(Ok(claim)) => Ok(claim),
+            Ok(Ok(claim)) => Ok((claim, String::new())),
             Ok(Err(not)) => {
                 let title = Tracker::new(&mut self.store)
                     .show(id)
@@ -889,7 +889,7 @@ impl Server<'_> {
         (holder, brings): (&str, Option<&Brought>),
         held_by_level: &HeldByLevel,
         now: Timestamp,
-    ) -> Result<Claim, String> {
+    ) -> Result<(Claim, String), String> {
         let Some(taking) = self.taking() else {
             return Err(String::from(TAKE_A_UNIT_FIRST));
         };
@@ -907,9 +907,9 @@ impl Server<'_> {
             gh: &gh,
             held_by_level,
         };
-        match lane::take_by_key_bringing(&mut self.store, &kinds, &by_key, brings) {
-            Ok(Took::Claimed(claim)) => Ok(*claim),
-            Ok(Took::Nothing(Wait::UnderTheirLevel { why, .. })) => {
+        match lane::take_by_key_with_notice(&mut self.store, &kinds, &by_key, brings) {
+            Ok((Took::Claimed(claim), notice)) => Ok((*claim, notice)),
+            Ok((Took::Nothing(Wait::UnderTheirLevel { why, .. }), _)) => {
                 tracing::info!(
                     name: "mcp.owner_take_held",
                     asked = key,
@@ -919,7 +919,7 @@ impl Server<'_> {
                 );
                 Err(held_for_usage(key, &why))
             }
-            Ok(Took::Nothing(_)) => Err(format!(
+            Ok((Took::Nothing(_), _)) => Err(format!(
                 "no unit has the key {key:?}, and none of the factory's kinds of lane ({}) offers an item with that key",
                 kinds
                     .iter()
@@ -1267,6 +1267,97 @@ mod tests {
             .acting(&Acting::new("overseer-1", "a made-up reason").unwrap())
             .set(set_for, &[level], now)
             .unwrap();
+    }
+
+    #[test]
+    fn a_readers_take_answers_with_the_open_pull_requests_age_and_checks_without_its_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let os = every_job_runs();
+        let mut server = serving(owner_session(true), root, &os);
+        let clock = Arc::new(lane::VirtualClock::new(Timestamp::UNIX_EPOCH));
+        server.clock = clock.as_ref();
+        let fake = test_github::FakeGh::new(test_github::Place {
+            dir: root.to_owned(),
+            origin: root.join(".git"),
+            clock: clock.clone(),
+        });
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-qm",
+                "base",
+            ],
+            &["remote", "add", "origin", "https://github.com/o/r"],
+            &["remote", "add", "mine", "https://github.com/contributor/r"],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        fake.viewer_has("READ");
+        let issue = fake.issue_opened("greeting", "fix it", &[]);
+        let body = format!("Closes o/r#{issue}\nwords from elsewhere");
+        let pr = test_github::fork_opens_from(&fake.state, "untrusted", &body, "[]");
+        std::fs::write(fake.pr(pr).join("created"), clock.now().to_string()).unwrap();
+        clock.advance(SignedDuration::from_mins(34));
+        if let Served::Owner(owner) = &mut server.session
+            && let Some(taking) = &mut owner.taking
+        {
+            taking.holder = Some(String::from("owner-session"));
+            taking.gh = fake.gh();
+            taking.repo = lane::Repo::new(root);
+            taking.kinds = vec![lane::LaneKind::issues(
+                "issues",
+                lane::IssueQueue {
+                    kind: "issue",
+                    label: "ready",
+                    repository: |_| Ok(String::from("o/r")),
+                    prerequisites: None,
+                    holds: None,
+                },
+            )];
+        }
+        let args = serde_json::json!({
+            "unit": lane::issue_key("o/r", issue),
+            "wait_seconds": 0
+        });
+        let missing = server.take(args.clone()).within_limit();
+        assert!(
+            missing.refused && missing.text.contains("pushes_to_fork"),
+            "{}",
+            missing.text
+        );
+        if let Served::Owner(owner) = &mut server.session
+            && let Some(taking) = &mut owner.taking
+        {
+            taking.repo.fork = Some(String::from("mine"));
+        }
+        let answer = server.take(args).within_limit();
+        let says = answer.text;
+        assert!(
+            !answer.refused
+                && says.contains(&format!("pull request #{pr} "))
+                && says.contains("34 minutes ago")
+                && says.contains("no checks reported"),
+            "{says}"
+        );
+        assert!(
+            !says.contains("words from elsewhere") && !says.contains("untrusted"),
+            "{says}"
+        );
     }
 
     #[test]

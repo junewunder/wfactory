@@ -1065,7 +1065,7 @@ fn unknown_write_access_holds_the_issue_and_the_reason_explains_why() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
     reader_opens(&fake);
-    fake.viewer_has("READ");
+    std::fs::remove_file(fake.state.join("accounts/reader")).unwrap();
     let (took, capture) =
         support::captured(|| Machine::first(&harness).take(&fake.gh(), 5, harness.clock.now()));
     let refused = took.unwrap_err().to_string();

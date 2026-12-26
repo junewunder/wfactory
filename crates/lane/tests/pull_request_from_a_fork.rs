@@ -104,6 +104,177 @@ impl World {
     }
 }
 
+fn take_issue(
+    world: &World,
+    number: u64,
+    gh: &lane::Gh,
+) -> Result<(lane::Took, String), lane::TakeFailed> {
+    let queue = lane::IssueQueue {
+        kind: "factory",
+        label: "approved",
+        repository: |_| Ok(String::from("o/r")),
+        holds: None,
+        prerequisites: None,
+    };
+    lane::take_by_key_with_notice(
+        &mut world.harness.store(),
+        &[lane::LaneKind::issues("issues", queue)],
+        &lane::ByKey {
+            key: &lane::issue_key("o/r", number),
+            holder: "lane",
+            ttl: EVERY,
+            now: world.harness.clock.now(),
+            max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+            repo: &world.repo(),
+            git_limit: lane::DEFAULT_GIT_LIMIT,
+            gh,
+            held_by_level: &tracker::HeldByLevel::default(),
+        },
+        None,
+    )
+}
+
+#[test]
+fn a_reader_takes_an_unapproved_issue_locally_beside_open_pulls_then_publishes_only_from_the_fork()
+{
+    let world = World::new();
+    let fake = &world.gh;
+    fake.viewer_has("READ");
+    let n = fake.issue_opened(
+        "fix the greeting",
+        "Make the greeting say hello, world.",
+        &[],
+    );
+    let closes = format!("Closes o/r#{n}");
+    let body = format!("{closes}\nstranger words");
+    for (branch, checks) in [
+        ("one", PASSED_TEST),
+        ("two", r#"[{"context":"stranger words","state":"FAILURE"}]"#),
+        ("three", r#"[{"state":"PENDING"}]"#),
+    ] {
+        let number = fork_opens_from(&fake.state, branch, &body, checks);
+        std::fs::write(
+            fake.pr(number).join("created"),
+            world.harness.clock.now().to_string(),
+        )
+        .unwrap();
+    }
+    fork_opens_from(&fake.state, "other", "unrelated", "[]");
+    world
+        .harness
+        .clock
+        .advance(jiff::SignedDuration::from_hours(5));
+    let gh = lane::Gh {
+        labels_from: lane::LabelsFrom::WhoMayApprove,
+        ..pull_requests::gh_for(fake, &world.repo())
+    };
+    let (took, notice) = take_issue(&world, n, &gh).unwrap();
+    let lane::Took::Claimed(claim) = took else {
+        panic!("take the issue despite the other pull requests")
+    };
+    assert!(
+        tracker::fence_of(&world.harness.sql(), claim.unit.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        claim.unit.labels.is_empty(),
+        "a reader cannot approve the issue"
+    );
+    for (number, checks) in [(1, "passed"), (2, "failed"), (3, "pending")] {
+        assert!(
+            notice
+                .lines()
+                .any(|line| line.contains(&format!("pull request #{number} "))
+                    && line.contains("5 hours ago")
+                    && line.contains(&format!("checks {checks}"))),
+            "{notice}"
+        );
+    }
+    assert!(
+        !notice.contains("stranger") && !notice.contains("#4"),
+        "{notice}"
+    );
+    assert_eq!(branches_in(&world.harness.origin), ["main"]);
+    assert_eq!(branches_in(&world.fork), ["main"]);
+    for call in fake.calls() {
+        assert!(
+            call.starts_with("api graphql ")
+                || call.starts_with("issue view ")
+                || call.starts_with("pr view "),
+            "{call}"
+        );
+        assert!(!call.contains("LABELED_EVENT"), "{call}");
+        if call.starts_with("pr view ") {
+            assert!(
+                call.ends_with("--json number,state,createdAt,statusCheckRollup"),
+                "{call}"
+            );
+        }
+    }
+    world.harness.plan(SessionPlan::done("hello, world"));
+    let mut store = world.harness.store();
+    let mut setup = world.harness.setup(&mut store, &world.harness.worker);
+    setup.repo = world.repo();
+    setup.settings.gh = gh;
+    setup.settings.probes = world
+        .lane()
+        .probes
+        .iter()
+        .map(|probe| probe.name.clone())
+        .collect();
+    let programs = Programs::new().with("factory", pull_requests::factory_merges);
+    let settled = lane::work_one(&mut setup, &programs, &claim);
+    assert!(
+        matches!(settled.ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(branches_in(&world.harness.origin), ["main"]);
+    assert_eq!(branches_in(&world.fork), ["main", &world.branch()]);
+    assert_eq!(fake.called("pr create"), 1);
+    assert_eq!(fake.pr_file(5, "head_owner"), CONTRIBUTOR);
+    assert!(!fake.is_draft(5));
+    assert!(fake.pr_file(5, "body").contains(&closes));
+    assert_eq!(fake.called("pr merge"), 0);
+}
+
+#[test]
+fn unknown_permission_and_untrusted_text_each_refuse_before_creating_a_unit() {
+    let world = World::new();
+    let fake = &world.gh;
+    let n = 8;
+    let fresh = serde_json::json!({"data":{
+        "viewer":{"login":"keeper","__typename":"User"},
+        "repository":{"i8":{
+            "number":n,"state":"OPEN","title":"issue","body":"words",
+            "author":{"login":"other","__typename":"User"},"editor":null,"lastEditedAt":null,
+            "labels":{"nodes":[]},"blockedBy":{"totalCount":0,"nodes":[]}
+        }}
+    }});
+    std::fs::write(fake.state.join("fresh"), fresh.to_string()).unwrap();
+    let gh = pull_requests::gh_for(fake, &world.repo());
+    fake.viewer_has("UNKNOWN");
+    let refused = take_issue(&world, n, &gh).unwrap_err().to_string();
+    assert!(
+        refused.contains("permission") && refused.contains("o/r"),
+        "{refused}"
+    );
+    fake.viewer_has("TRIAGE");
+    let gh = lane::Gh {
+        words_from: lane::WordsFrom::SignedInAccount,
+        ..gh
+    };
+    let refused = take_issue(&world, n, &gh).unwrap_err().to_string();
+    assert!(refused.contains("another account"), "{refused}");
+    assert!(
+        Tracker::new(&mut world.harness.store())
+            .list(None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fake.called("pr create"), 0);
+}
+
 fn branches_in(repository: &Path) -> Vec<String> {
     let format = "--format=%(refname:short)";
     git(repository, &["for-each-ref", format, "refs/heads"])

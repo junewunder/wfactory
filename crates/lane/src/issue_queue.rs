@@ -10,7 +10,7 @@ use store::Store;
 use tracker::{ClosedIssue, LabelFilter, Outside, QueuePlace, Tracker, UnderKey, Unit, Wait};
 
 use crate::issue_titles::Titles;
-use crate::issues::{KEEP_LISTING, issue_key, issue_of_key};
+use crate::issues::{KEEP_LISTING, OfferedBy, issue_key, issue_of_key};
 use crate::labels_from::{Approvers, Labelings, LabelsFrom};
 use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
@@ -136,7 +136,7 @@ pub struct IssueQueue {
 enum ReadFor {
     Listing,
     Take,
-    Wish,
+    WithoutApproval,
 }
 
 impl ReadFor {
@@ -479,11 +479,16 @@ impl IssueQueue {
         let fresh = read_for.is_fresh();
         let mut listing = IssueListing::default();
         let mut approvers = match read_for {
-            ReadFor::Wish => None,
+            ReadFor::WithoutApproval => None,
             ReadFor::Listing | ReadFor::Take => Approvers::of(issues, self.label, fresh),
         };
+        let labels_from = if read_for == ReadFor::WithoutApproval {
+            LabelsFrom::Anyone
+        } else {
+            issues.gh.labels_from
+        };
         for batch in numbers.chunks(ASKED_AT_ONCE) {
-            for record in records(issues, batch, fresh, issues.gh.labels_from)? {
+            for record in records(issues, batch, fresh, labels_from)? {
                 let Record {
                     issue,
                     closing,
@@ -506,7 +511,7 @@ impl IssueQueue {
                             }),
                     );
                 match read_for {
-                    ReadFor::Wish if !issue.is_open() => {
+                    ReadFor::WithoutApproval if !issue.is_open() => {
                         return Err(format!(
                             "#{n} is closed, so there is nothing to take: reopen it on GitHub first"
                         )
@@ -626,10 +631,20 @@ impl IssueQueue {
         n: u64,
     ) -> Result<Issue, TakeFailed> {
         let read_for = if take.is_of_a_wish()? {
-            ReadFor::Wish
+            ReadFor::WithoutApproval
         } else {
             ReadFor::Take
         };
+        self.verified(take, issues, n, read_for)
+    }
+
+    fn verified(
+        &self,
+        take: &mut Take<'_>,
+        issues: &Issues,
+        n: u64,
+        read_for: ReadFor,
+    ) -> Result<Issue, TakeFailed> {
         let listing = self.read(issues, &[n], read_for)?;
         Tracker::new(take.store).end_kept_priorities(&listing.closed_before, take.now)?;
         waits_on_nothing_else(listing, n)
@@ -642,6 +657,11 @@ impl IssueQueue {
             let Some(at) = issue_of_key(key).filter(|at| at.repo == repo) else {
                 return Ok(Took::Nothing(Wait::Empty));
             };
+            if issues.as_reader(take)? {
+                let issue = self.verified(take, &issues, at.number, ReadFor::WithoutApproval)?;
+                let candidate = issues.outside(&issue, self.kind);
+                return issues.take_first_checked(take, [candidate], OfferedBy::Reader);
+            }
             let asked = [self.verify_to_take(take, &issues, at.number)?];
             let mut under_other_labels = 0;
             let took = self.take_among(take, &issues, &asked, &mut under_other_labels)?;
@@ -723,7 +743,7 @@ impl IssueQueue {
     ) -> Result<Took, TakeFailed> {
         let (offered, refused) = self.offered(take, issues, candidates)?;
         *under_other_labels += refused;
-        issues.take_first_checked(take, offered, Some(self))
+        issues.take_first_checked(take, offered, OfferedBy::Queue(self))
     }
 
     fn offered(

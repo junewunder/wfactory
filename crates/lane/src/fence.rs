@@ -592,6 +592,42 @@ pub struct Looked {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosingChecks {
+    number: u64,
+    state: String,
+    created_at: Timestamp,
+    status_check_rollup: Option<Vec<crate::pull_request::CheckState>>,
+}
+
+impl ClosingChecks {
+    fn checks(&self) -> &'static str {
+        use crate::pull_request::{Standing, every_check_passed};
+
+        let checks = self.status_check_rollup.as_deref().unwrap_or_default();
+        let standings: Vec<_> = crate::latest_checks::latest_of(checks)
+            .iter()
+            .map(|check| check.standing())
+            .collect();
+        if every_check_passed(&standings) {
+            "checks passed"
+        } else if standings.contains(&Standing::Failed) {
+            "checks failed"
+        } else if standings.contains(&Standing::Cancelled) {
+            "checks cancelled"
+        } else if standings.contains(&Standing::NeedsApproval) {
+            "checks need approval"
+        } else if standings.contains(&Standing::Pending) {
+            "checks pending"
+        } else if standings.is_empty() {
+            "no checks reported"
+        } else {
+            "checks skipped"
+        }
+    }
+}
+
+#[derive(Deserialize)]
 struct ClosingRef {
     url: String,
 }
@@ -677,7 +713,7 @@ impl Site<'_> {
         format!("refs/remotes/{}/{branch}", self.pushes_to())
     }
 
-    pub(crate) fn look(&self, repo: &str, number: u64) -> Result<Looked, Error> {
+    fn closing_refs(&self, repo: &str, number: u64) -> Result<ClosingRefs, Error> {
         let shown_number = number.to_string();
         let asked = format!("issue view {number} --json state,closedByPullRequestsReferences");
         let shown = self.gh.run(
@@ -692,8 +728,48 @@ impl Site<'_> {
                 "state,closedByPullRequestsReferences",
             ],
         )?;
-        let refs: ClosingRefs = serde_json::from_str(&shown)
-            .map_err(|error| gh_answer(&asked, "issue references omitted", error))?;
+        serde_json::from_str(&shown)
+            .map_err(|error| gh_answer(&asked, "issue references omitted", error))
+    }
+
+    pub(crate) fn closing_notice(
+        &self,
+        repo: &str,
+        number: u64,
+    ) -> Result<String, crate::TakeFailed> {
+        let refs = self.closing_refs(repo, number)?;
+        if refs.state.eq_ignore_ascii_case("CLOSED") {
+            return Err(format!(
+                "{repo}#{number} is closed. Reopen it on GitHub before taking it."
+            )
+            .into());
+        }
+        let mut notice = String::new();
+        for closing in refs.closed_by_pull_requests_references {
+            if !is_in(&closing.url, repo) {
+                continue;
+            }
+            let fields = "number,state,createdAt,statusCheckRollup";
+            let shown = self
+                .gh
+                .run(self.dir(), &["pr", "view", &closing.url, "--json", fields])
+                .map_err(Error::from)?;
+            let pull: ClosingChecks = serde_json::from_str(&shown)
+                .map_err(|error| gh_answer("pr view", "pull request omitted", error))?;
+            if pull.state.eq_ignore_ascii_case("OPEN") {
+                let age = age_in_words(self.now.duration_since(pull.created_at));
+                notice.push_str(&format!(
+                    "Open pull request #{} would close {repo}#{number} (opened {age} ago, {}).\n",
+                    pull.number,
+                    pull.checks()
+                ));
+            }
+        }
+        Ok(notice)
+    }
+
+    pub(crate) fn look(&self, repo: &str, number: u64) -> Result<Looked, Error> {
+        let refs = self.closing_refs(repo, number)?;
         let mut looked = Looked {
             closed: refs.state.eq_ignore_ascii_case("CLOSED"),
             closing: Vec::new(),
