@@ -25,7 +25,7 @@ fn command() -> Command {
             "Only sessions with an event this recent, such as 12h or 30d",
         ))
         .arg(transcripts_arg())
-        .after_help("facts show ID says what each fact counts and shows the rest of them. --json has all of them but the fingerprint of each piece of the harness.")
+        .after_help("The sessions are those of Claude Code and of Codex in this checkout and its worktrees, and those of lanes. facts show ID says what each fact counts and shows the rest of them. --json has all of them but the fingerprint of each piece of the harness.")
 }
 
 fn without_each_piece(listed: &[Facts]) -> anyhow::Result<Vec<Value>> {
