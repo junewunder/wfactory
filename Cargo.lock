@@ -704,6 +704,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "improve"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "facts",
+ "guides",
+ "jiff",
+ "lane",
+ "logdb",
+ "machines",
+ "mining",
+ "same-features",
+ "secrets",
+ "serde",
+ "serde_json",
+ "store",
+ "tempfile",
+ "test-log",
+ "thiserror",
+ "toml",
+ "tracing",
+ "wf",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2269,6 +2295,7 @@ dependencies = [
  "goals",
  "guards",
  "guides",
+ "improve",
  "jiff",
  "jobs",
  "lane",
