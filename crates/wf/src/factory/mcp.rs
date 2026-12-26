@@ -221,6 +221,7 @@ impl Factory {
             harness_tools: crate::mcp::HARNESS_TOOLS,
             tools: &tools,
             job_targets: &self.job_targets,
+            job_variables: &self.job_variables,
             dev_servers: &self.dev_servers,
             passed_env: self.passed_env(),
             memory_reserve: settings.memory_reserve,

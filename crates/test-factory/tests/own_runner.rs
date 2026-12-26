@@ -481,3 +481,51 @@ fn job_stop_ends_a_job_whose_supervisor_was_killed_and_which_was_listed_as_runni
     });
     assert!(!runs(pid));
 }
+
+#[test]
+fn a_job_of_the_tool_server_gets_the_variables_it_names_and_is_refused_without_one_it_needs() {
+    let world = World::new();
+    let start = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "start_job", "arguments": {"name": "deploy"}},
+    });
+    let supervised = ("WF_TEST_SUPERVISES_ITS_JOBS", "1");
+    let asked = |vars: &[(&str, &str)]| {
+        let vars = [&[supervised, ("WF_TEST_OTHER", "unasked")], vars].concat();
+        let served = world.told_with(&vars, &["mcp"], Some(&start));
+        assert!(served.status.success(), "{served:?}");
+        let answer: Value = serde_json::from_slice(&served.stdout).unwrap();
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        (answer["result"]["isError"] == true, text.to_owned())
+    };
+    let (refused, why) = asked(&[("WF_TEST_DISPLAY", ":7")]);
+    assert!(
+        refused
+            && why.starts_with(
+                "the job deploy is not started: it needs WF_TEST_TOKEN, which is not set."
+            ),
+        "{why}"
+    );
+    let output = |id: u32| world.at("state/jobs").join(format!("{id}.out"));
+    assert!(!output(1).exists());
+    for (id, vars, said) in [
+        (1, &[("WF_TEST_TOKEN", "")][..], "|not set|not set\n"),
+        (
+            2,
+            &[
+                ("WF_TEST_TOKEN", "a-made-up-value"),
+                ("WF_TEST_DISPLAY", ":7"),
+            ],
+            "a-made-up-value|:7|not set\n",
+        ),
+    ] {
+        let (refused, answer) = asked(vars);
+        assert!(!refused, "{answer}");
+        assert!(!answer.contains("a-made-up-value"), "{answer}");
+        test_services::until("the job to say its variables", || {
+            std::fs::read_to_string(output(id)).is_ok_and(|told| told == said)
+        });
+    }
+}

@@ -519,6 +519,7 @@ impl Factory {
         self.scoped = self.checked_scopes()?;
         self.refused_owner_checks()?;
         self.refused_checks_by_eye()?;
+        self.refused_job_variables()?;
         self.refused_dev_servers()?;
         self.refused_reviewer()?;
         self.checked_own_build()?;

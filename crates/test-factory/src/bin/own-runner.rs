@@ -6,7 +6,10 @@ use guards::heavy::{self, Heavy};
 use os::{HeldFolder, JobName, JobRunner, JobSpec, Observed};
 use test_services::Scripted;
 use wf::hook::Limits;
-use wf::{Cx, DevServer, Factory, Outcome, ReadyWhen, Run, Script, SignedDuration, Stop, Unit};
+use wf::{
+    Cx, DevServer, Factory, JobVariables, Outcome, ReadyWhen, Run, Script, SignedDuration, Stop,
+    Unit,
+};
 
 const STARTS_ENV: &str = "WF_TEST_STARTS";
 const PROCESS_OF_A_JOB_ENV: &str = "WF_TEST_PROCESS_OF_A_JOB";
@@ -22,6 +25,8 @@ const READY_ADDRESS_ENV: &str = "WF_TEST_DEV_SERVER_READY_ADDRESS";
 const READY_WITHIN_SECS_ENV: &str = "WF_TEST_DEV_SERVER_READY_WITHIN_SECS";
 const LISTENS_ENV: &str = "WF_TEST_LISTENS_ON";
 const DEV_SERVER_PORTS_ENV: &str = "WF_TEST_DEV_SERVER_PORTS";
+const SAYS_ITS_VARIABLES: &str =
+    r#"echo "${WF_TEST_TOKEN-not set}|${WF_TEST_DISPLAY-not set}|${WF_TEST_OTHER-not set}""#;
 const RUNNER: &str = "the runner of this test";
 
 const FAILED: os::End = os::End {
@@ -207,6 +212,19 @@ fn main() -> ExitCode {
             memory_needed: Some(1 << 30),
             slots: Vec::new(),
         })
+        .owner_job(Run {
+            name: String::from("deploy"),
+            command: ["sh", "-c", SAYS_ITS_VARIABLES].map(String::from).to_vec(),
+            time_limit: SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        })
+        .job_variables(
+            JobVariables::of("deploy")
+                .needs(["WF_TEST_TOKEN"])
+                .takes(["WF_TEST_DISPLAY"]),
+        )
         .checkout_job(Run {
             name: String::from("load"),
             command: vec![String::from("asked-for-the-checkout")],

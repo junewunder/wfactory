@@ -707,6 +707,7 @@ impl<'a> Jobs<'a> {
             memory_margin = expected.map(|expected| expected.margin),
             memory_basis = expected.map(|expected| expected.why()),
             slots = request.slots.join(","),
+            env_names = stored.env_names.join(","),
             held_for = stored.held_for.as_ref().map(tracing::field::display),
             inside_hold = stored.inside_hold.as_ref().map(tracing::field::display),
             cpu_weight = admitted.cpu_weight,

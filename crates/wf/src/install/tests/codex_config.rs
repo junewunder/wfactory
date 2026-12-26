@@ -259,6 +259,35 @@ fn a_persons_own_settings_are_not_made_where_their_folder_is_not_there_yet() {
 }
 
 #[test]
+fn the_variables_that_jobs_name_reach_a_server_codex_or_gemini_starts_and_adding_one_is_drift() {
+    let repo = Repo::holding("");
+    repo.installs();
+    let named_by_jobs = [
+        "DEPLOY_TOKEN",
+        "DATABASE_URL",
+        "deploy_token",
+        "HOME",
+        "GH_TOKEN",
+    ];
+    let mut install = gbaa();
+    install.job_variables = named_by_jobs.map(String::from).to_vec();
+    let drift = install.codex_drift(repo.top()).map(|drift| drift.found);
+    assert_eq!(drift, Some(Found::Differs));
+    install.write_entries(repo.top(), &[App::Gemini]).unwrap();
+    let entry = repo.entry();
+    let named = entry["env_vars"].as_array().unwrap();
+    let times = |name: &str| named.iter().filter(|it| *it == name).count();
+    assert_eq!(named_by_jobs.map(times), [1, 1, 1, 0, 1]);
+    assert_eq!(install.codex_drift(repo.top()), None);
+    let gemini = std::fs::read_to_string(repo.top().join(".gemini/settings.json")).unwrap();
+    let gemini: Value = serde_json::from_str(&gemini).unwrap();
+    let env = &gemini["mcpServers"]["wf"]["env"];
+    for name in named_by_jobs {
+        assert_eq!(env[name], format!("${name}"), "{env}");
+    }
+}
+
+#[test]
 fn every_variable_wf_hands_to_a_job_reaches_a_server_codex_starts() {
     let repo = Repo::holding("");
     repo.installs();

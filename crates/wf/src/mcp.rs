@@ -103,6 +103,7 @@ pub struct Server<'a> {
     pub harness_tools: &'a [HarnessTool],
     pub tools: &'a [SessionTool],
     pub job_targets: &'a [JobTarget],
+    pub job_variables: &'a [crate::JobVariables],
     pub dev_servers: &'a [lane::DevServer],
     pub passed_env: BTreeMap<String, String>,
     pub memory_reserve: u64,
