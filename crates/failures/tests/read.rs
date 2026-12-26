@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use failures::{
-    Failure, MESSAGE_LINE_CHARS, MESSAGE_LINES, Place, WhatFailed, first_panic, read, tests_ran,
+    Failure, MESSAGE_LINE_CHARS, MESSAGE_LINES, Place, WhatFailed, first_panic, read,
+    read_actions_log, tests_ran,
 };
 
 fn known(output: impl AsRef<[u8]>) -> WhatFailed {
@@ -699,4 +700,54 @@ fn the_first_panic_of_a_program_is_read_with_its_place_and_message() {
             "{output}"
         );
     }
+}
+
+#[test]
+fn an_error_line_of_an_actions_log_is_a_failure_unless_another_failure_holds_it() {
+    let log = format!(
+        "##[group]Run make\n##[error]no such lint\n##[error]no such lint\n##[error]src/a.ts(3,1): error TS1005: no\nmake: failed\n{}##[error]error: cannot link\n##[error]Process completed with exit code 101.\n",
+        one_failed("first", "tests::adds_up", 1)
+            .replace("it printed this first", "##[error]printed by the test")
+    );
+    let read = read_actions_log(log.lines()).unwrap();
+    assert_eq!(
+        read.failures,
+        [
+            failure("no such lint", None, &[]),
+            failure("error TS1005: no", Some(("src/a.ts", 3)), &[]),
+            adds_up("first", 1),
+            failure("error: cannot link", None, &[]),
+        ]
+    );
+}
+
+#[test]
+fn a_line_that_says_only_how_a_step_ended_is_no_failure() {
+    for ended in [
+        "Process completed with exit code 1.",
+        "The operation was canceled.",
+        "The process '/usr/bin/git' failed with exit code 128",
+        "The action 'Run tests' has timed out after 5 minutes.",
+    ] {
+        for said in [ended.to_owned(), format!("Error: {ended}")] {
+            assert_eq!(read_actions_log([&*format!("##[error]{said}")]), None);
+        }
+    }
+}
+
+#[test]
+fn an_error_of_several_lines_is_one_failure_with_the_lines_after_its_first_as_its_message() {
+    let messages = [
+        "##[error]Deploy failed:\nno such host",
+        "##[error]Deploy failed:\nno such host",
+        "##[error]Deploy failed:\nno such user",
+        "cleaning up",
+    ];
+    assert_eq!(
+        read_actions_log(messages).unwrap().failures,
+        [
+            failure("Deploy failed:", None, &["no such host"]),
+            failure("Deploy failed:", None, &["no such user"]),
+        ]
+    );
 }

@@ -4,6 +4,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::job_log::{in_the_log, whole_log_of};
 use crate::{Error, Gh, ToolAnswer};
 
 pub const NOT_THE_FACTORYS_WORDS: &str = "another account wrote its text or edited it last, and a label does not make that safe to read: copy it into an issue of your own and label that one";
@@ -14,6 +15,7 @@ pub(crate) const WRITTEN_FIELDS: &str =
 pub(crate) const GITHUBS_NAME_FOR_A_DELETED_ACCOUNT: &str = "ghost";
 pub(crate) const BOT_SUFFIX: &str = "[bot]";
 const ASKED_AT_ONCE: usize = 100;
+const END_OF_A_LOG_BYTES: usize = 24 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WordsFrom {
@@ -296,7 +298,10 @@ pub fn github_read(
         ),
         GithubRead::Job => {
             let log = gh.job_log(dir, &number)?;
-            return Ok(ToolAnswer::new().outside(format!("the failed log of job {number}"), log));
+            return Ok(ToolAnswer::from(whole_log_of([number.as_str()])).outside(
+                format!("the failed log of job {number}"),
+                in_the_log(&number, &log, END_OF_A_LOG_BYTES),
+            ));
         }
     };
     let of = match kind {

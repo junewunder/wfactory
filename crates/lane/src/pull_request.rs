@@ -20,6 +20,7 @@ use crate::fence::closes_line;
 use crate::fork::Head;
 use crate::git::{AUTHOR, Ran, Tool, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
+use crate::job_log::{FailedJob, in_the_logs};
 use crate::labels_from::LabelsFrom;
 use crate::latest_checks::{holding_a_landing, latest_of};
 use crate::merge_ended::{MergeAsk, MergeEnded};
@@ -2583,39 +2584,41 @@ impl Cx<'_> {
         let gh = &self.settings.gh;
         let dir = &workspace.path;
         Ok(match said {
-            PrSaid::ChecksFailed { checks, .. } | PrSaid::Conflicts { failed: checks } => checks
-                .iter()
-                .filter_map(|check| {
+            PrSaid::ChecksFailed { checks, .. } | PrSaid::Conflicts { failed: checks } => {
+                let mut logs = Vec::new();
+                let mut others = Vec::new();
+                for check in checks {
                     let link = check.link.as_deref();
-                    let read = if let Some(job) = link.and_then(job_of_link) {
-                        gh.job_log(dir, job).map(|log| tail(&log, LOG_TAIL_CHARS))
-                    } else if let Some(comment) = link.and_then(comment_of_link) {
-                        linked_comment(gh, dir, opened.number, comment)
-                    } else {
-                        Ok(String::from("no log GitHub Actions can show"))
-                    };
-                    let log = match read {
-                        Ok(said)
-                            if check.name == STACK_LANDER_STATUS && is_a_repair_note(&said) =>
-                        {
-                            return None;
-                        }
-                        Ok(log) => log,
-                        Err(error) if may_be_read_later(&error) => return Some(Err(error)),
-                        Err(error) => format!("its log could not be read: {error}"),
-                    };
-                    Some(Ok(format!(
-                        "### The check {} failed{}\n\n{log}",
+                    let heading = format!(
+                        "### The check {} failed{}",
                         check.name,
-                        check
-                            .link
-                            .as_deref()
-                            .map(|link| format!(" ({link})"))
-                            .unwrap_or_default()
-                    )))
-                })
-                .collect::<Result<Vec<_>, Error>>()?
-                .join("\n\n"),
+                        link.map(|link| format!(" ({link})")).unwrap_or_default()
+                    );
+                    let read = if let Some(job) = link.and_then(job_of_link) {
+                        gh.job_log(dir, job).map(|log| {
+                            logs.push(FailedJob::read(job, &check.name, &heading, &log));
+                            None
+                        })
+                    } else if let Some(comment) = link.and_then(comment_of_link) {
+                        linked_comment(gh, dir, opened.number, comment).map(|said| {
+                            let left_out =
+                                check.name == STACK_LANDER_STATUS && is_a_repair_note(&said);
+                            (!left_out).then_some(said)
+                        })
+                    } else {
+                        Ok(Some(String::from("no log GitHub Actions can show")))
+                    };
+                    let said = match read {
+                        Ok(said) => said,
+                        Err(error) if may_be_read_later(&error) => return Err(error.into()),
+                        Err(error) => Some(format!("its log could not be read: {error}")),
+                    };
+                    others.extend(said.map(|said| format!("{heading}\n\n{said}")));
+                }
+                let mut findings = in_the_logs(&logs, LOG_TAIL_CHARS);
+                findings.extend(others);
+                findings.join("\n\n")
+            }
             PrSaid::ChangesRequested { reviews } => {
                 let inline = match comments_on_lines(gh, dir, opened.number, head) {
                     Ok(inline) => inline,

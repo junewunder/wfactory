@@ -115,7 +115,12 @@ fn the_repository_answers(github: &GitHub, words: Words) -> Answer {
         ("issue", "close") => held_issues::close(github, &rest),
         ("run", "view") => {
             github.refuses_as_told_in("refuse-log")?;
-            github.shows_if_there("log")
+            let of_this_job = format!("log-{}", rest.get(1));
+            github.shows_if_there(if github.has(&of_this_job) {
+                &of_this_job
+            } else {
+                "log"
+            })
         }
         ("auth", "token") => says("fake-token"),
         ("api", path) => api::answers(github, path, &rest),
