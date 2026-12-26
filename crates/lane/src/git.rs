@@ -296,11 +296,7 @@ impl Git<'_> {
         Ok(self.run(dir, &["status", "--porcelain"])?.is_empty())
     }
 
-    pub(crate) fn ignored(
-        &self,
-        dir: &Path,
-        paths: &[PathBuf],
-    ) -> Result<BTreeSet<PathBuf>, ToolError> {
+    pub fn ignored(&self, dir: &Path, paths: &[PathBuf]) -> Result<BTreeSet<PathBuf>, ToolError> {
         let args = ["check-ignore", "-z", "--stdin"];
         let mut asked = Vec::new();
         for path in paths {

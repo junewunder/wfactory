@@ -136,6 +136,7 @@ mod plan_try;
 mod posts_status;
 mod preview;
 mod pull_request;
+mod pull_requests_merged_since;
 mod pull_requests_of_commits;
 mod question_defaults;
 mod ready_first;
@@ -480,6 +481,9 @@ pub use crate::pull_request::{
     pr_ref, pr_said, pull_request_probes, still_reports_earlier_head, unit_of_pr_arg,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
+pub use crate::pull_requests_merged_since::{
+    CommitOfPullRequest, MergedPullRequest, MergedSince, pull_requests_merged_since,
+};
 pub use crate::pull_requests_of_commits::{
     MadeFrom, PullRequestOfCommit, pull_requests_of_commits,
 };

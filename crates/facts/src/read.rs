@@ -45,6 +45,21 @@ pub fn read(lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result
     })
 }
 
+pub(crate) fn read_seeing_each_line(
+    lines: impl BufRead,
+    mut see: impl FnMut(&[u8]),
+    mut take: impl FnMut(Event),
+) -> std::io::Result<u64> {
+    each_line(lines, |line| {
+        see(line);
+        let Ok(line) = serde_json::from_slice::<Line>(line) else {
+            return false;
+        };
+        events_of(line).into_iter().for_each(&mut take);
+        true
+    })
+}
+
 pub fn read_with_the_apps_totals(
     lines: impl BufRead,
     mut take: impl FnMut(Told),

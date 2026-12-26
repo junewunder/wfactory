@@ -698,6 +698,7 @@ const READS_THROUGH_FACTS: &[&str] = &[
 
 const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/cost/src/opened.rs", None),
+    ("crates/facts/src/changes.rs", None),
     ("crates/facts/src/lib.rs", None),
     ("crates/facts/src/past.rs", None),
     ("crates/facts/src/picked_up.rs", None),
@@ -709,6 +710,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/search/tool.rs", None),
     ("crates/facts/src/sessions.rs", Some(&facts::SESSION_FACTS)),
     ("crates/facts/src/views.rs", None),
+    ("crates/facts/src/views/changes.rs", None),
     ("crates/facts/src/views/find.rs", None),
     ("crates/facts/src/views/forget.rs", None),
     ("crates/facts/src/views/formats.rs", None),

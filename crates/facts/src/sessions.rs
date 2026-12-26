@@ -88,6 +88,12 @@ fn files_if_any(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     }
 }
 
+pub(crate) struct Written {
+    pub session: String,
+    pub files: Vec<PathBuf>,
+    pub is_of_codex: bool,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct TranscriptsRead {
     pub read: usize,
@@ -314,6 +320,17 @@ impl Sessions {
         session
     }
 
+    fn files_of_codex_subagents(&self) -> BTreeMap<&str, Vec<PathBuf>> {
+        let mut of_subagents: BTreeMap<&str, Vec<PathBuf>> = BTreeMap::new();
+        for subagent in self.codex_subagents.values() {
+            of_subagents
+                .entry(self.codex_session_of(subagent))
+                .or_default()
+                .push(subagent.path.clone());
+        }
+        of_subagents
+    }
+
     fn add_folder(&mut self, folder: &Path) -> anyhow::Result<()> {
         self.add_files(folder, lane::transcript_files(folder)?)
     }
@@ -442,13 +459,7 @@ impl Sessions {
         &self,
         since: Option<Timestamp>,
     ) -> anyhow::Result<Vec<OpenedTranscripts>> {
-        let mut of_subagents: BTreeMap<&str, Vec<PathBuf>> = BTreeMap::new();
-        for subagent in self.codex_subagents.values() {
-            of_subagents
-                .entry(self.codex_session_of(subagent))
-                .or_default()
-                .push(subagent.path.clone());
-        }
+        let mut of_subagents = self.files_of_codex_subagents();
         let found = self
             .codex_histories
             .iter()
@@ -462,6 +473,51 @@ impl Sessions {
             })
             .collect();
         written_since(found, since)
+    }
+
+    pub(crate) fn written_since(&self, since: Timestamp) -> anyhow::Result<Vec<Written>> {
+        let of_claude_code = self.found(|_| true)?.into_iter().map(|found| Written {
+            files: found.files().map(Path::to_path_buf).collect(),
+            session: found.session,
+            is_of_codex: false,
+        });
+        let mut of_subagents = self.files_of_codex_subagents();
+        let of_codex = self
+            .codex_histories
+            .iter()
+            .filter(|(session, _)| !self.forgotten.has(session))
+            .map(|(session, own)| {
+                let of_its_subagents = of_subagents.remove(session.as_str()).unwrap_or_default();
+                Written {
+                    session: session.clone(),
+                    files: [vec![own.path.clone()], of_its_subagents].concat(),
+                    is_of_codex: true,
+                }
+            });
+        let mut written = Vec::new();
+        for session in of_claude_code.chain(of_codex) {
+            for path in &session.files {
+                if written_at(path)? >= since {
+                    written.push(session);
+                    break;
+                }
+            }
+        }
+        Ok(written)
+    }
+
+    pub(crate) fn that_edited_and_are_gone(&self, since: Timestamp) -> anyhow::Result<usize> {
+        let folder = Folder::<KeptFacts>::open(&self.state_dir)?;
+        let mut gone = 0;
+        for (session, kept) in folder.every()? {
+            let edited = kept.facts.edits.is_none_or(|edits| edits > 0);
+            let is_in_the_period = kept.facts.last_event.is_none_or(|last| last >= since);
+            let is_asked_for = edited && is_in_the_period && !self.forgotten.has(&session);
+            if is_asked_for && self.transcript_now(&session, Some(&kept))?.is_none() {
+                gone += 1;
+            }
+        }
+        Ok(gone)
     }
 
     pub fn lane_sessions_without_an_id(&self) -> usize {
