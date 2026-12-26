@@ -66,6 +66,7 @@ impl Factory {
                     owner_jobs,
                     issue_queues,
                     guards,
+                    default_worker,
                 ) = (
                     every.run.clone(),
                     state_dir.to_path_buf(),
@@ -80,6 +81,7 @@ impl Factory {
                     self.owner_jobs.clone(),
                     self.issue_queues(),
                     self.guards.in_force().to_vec(),
+                    self.default_worker(),
                 );
                 let factory = self.name.clone();
                 let run = by_hand.taken.clone();
@@ -102,6 +104,7 @@ impl Factory {
                             answer_by: None,
                             guards,
                             owner_jobs,
+                            default_worker: Some(default_worker),
                             issue_queues,
                             out,
                         };

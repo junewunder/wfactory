@@ -272,6 +272,10 @@ field Cause::MissingCheckProgram::program: String
 field Cause::Named::0: String
 field Check::MayChange::0: MayChange
 field Check::Run::0: RunCheck
+field CheckOnACopy::command: &'a [String]
+field CheckOnACopy::copy: &'a std::path::Path
+field CheckOnACopy::env: &'a [(String, String)]
+field CheckOnACopy::time_limit: jiff::SignedDuration
 field CheckTarget::args: fn(&std::path::Path, &str) -> Result<Vec<String>, String>
 field CheckTarget::description: String
 field Checkout::gh: &'a Gh
@@ -304,6 +308,9 @@ field EndedAttempt::at: jiff::Timestamp
 field EndedAttempt::attempt: u32
 field EndedAttempt::event: UnitEvent
 field EndedAttempt::why: String
+field EndedOnACopy::job: JobId
+field EndedOnACopy::judged: Judged
+field EndedOnACopy::output: std::path::PathBuf
 field Ensured::Added::0: UnitId
 field Ensured::Exists::0: Box<Unit>
 field Entry::Hit::0: Hit<'c>
@@ -614,6 +621,10 @@ field SessionEnv::session: SessionStart
 field SessionEnv::submit_command: Vec<String>
 field SessionEnv::tools_command: Option<Vec<String>>
 field SessionEnv::workspace: std::path::PathBuf
+field SessionOnACopy::copy: &'a std::path::Path
+field SessionOnACopy::prompt: &'a str
+field SessionOnACopy::state_dir: &'a std::path::Path
+field SessionOnACopy::time_limit: jiff::SignedDuration
 field SessionStart::Continues::id: String
 field SessionStart::Fresh::id: String
 field SessionTool::call: ToolFn
@@ -2583,6 +2594,7 @@ fn Hand::guards(&self) -> &[guard::Guard], in impl<S> Hand<'_, S>
 fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>, in impl Hand<'_>
 fn Hand::memory_reserve(&self) -> u64, in impl<S> Hand<'_, S>
 fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
+fn Hand::on_a_copy(&self, &str) -> anyhow::Result<OnACopy>, in impl Hand<'_>
 fn Hand::owner_checks(&self) -> &[OwnerCheck], in impl<S> Hand<'_, S>
 fn Hand::owner_jobs(&self) -> &[Run], in impl<S> Hand<'_, S>
 fn Hand::root(&self) -> anyhow::Result<&std::path::Path>, in impl<S> Hand<'_, S>
@@ -2700,6 +2712,8 @@ fn NewsKind::named(&str) -> Option<NewsKind>, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
 fn NewsKind::told_when(self) -> &'static str, in impl NewsKind
 fn On::waits_on_the_owner(&self) -> bool, in impl On
+fn OnACopy::check(&self, &mut Hand<'_>, &CheckOnACopy<'_>) -> anyhow::Result<EndedOnACopy>, in impl OnACopy
+fn OnACopy::session(&self, &mut Hand<'_>, &SessionOnACopy<'_>) -> anyhow::Result<EndedOnACopy>, in impl OnACopy
 fn Outcome::finished(impl Into<String>) -> Outcome, in impl Outcome
 fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -> Result<Outcome, ValueRefused>, in impl Outcome
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
@@ -3389,6 +3403,7 @@ impl Clone for CandidateId
 impl Clone for Cause
 impl Clone for Check
 impl Clone for CheckByEye
+impl Clone for CheckOnACopy
 impl Clone for CheckTarget
 impl Clone for CheckVerdict
 impl Clone for Checked
@@ -3402,6 +3417,7 @@ impl Clone for EarlierText
 impl Clone for Effort
 impl Clone for EndValue
 impl Clone for EndedAttempt
+impl Clone for EndedOnACopy
 impl Clone for Ensured
 impl Clone for FailedAt
 impl Clone for FailedHere
@@ -3495,6 +3511,7 @@ impl Clone for Scopes
 impl Clone for Script
 impl Clone for SessionEntry
 impl Clone for SessionEnv
+impl Clone for SessionOnACopy
 impl Clone for SessionRef
 impl Clone for SessionStart
 impl Clone for SessionTool
@@ -3834,6 +3851,7 @@ impl Copy for BaseMoved
 impl Copy for CachedInput
 impl Copy for CallRefused
 impl Copy for CandidateId
+impl Copy for CheckOnACopy
 impl Copy for CheckVerdict
 impl Copy for Checkout
 impl Copy for CommitTree
@@ -3856,6 +3874,7 @@ impl Copy for QuestionId
 impl Copy for QueueCap
 impl Copy for QueueHeld
 impl Copy for Revision
+impl Copy for SessionOnACopy
 impl Copy for Submitter
 impl Copy for Tier
 impl Copy for ToolFn
@@ -4011,6 +4030,7 @@ impl Eq for EarlierText
 impl Eq for Effort
 impl Eq for EndValue
 impl Eq for EndedAttempt
+impl Eq for EndedOnACopy
 impl Eq for Ensured
 impl Eq for FailedAt
 impl Eq for FailedHere
@@ -4496,6 +4516,7 @@ impl PartialEq for EarlierText
 impl PartialEq for Effort
 impl PartialEq for EndValue
 impl PartialEq for EndedAttempt
+impl PartialEq for EndedOnACopy
 impl PartialEq for Ensured
 impl PartialEq for FailedAt
 impl PartialEq for FailedHere
@@ -5273,6 +5294,7 @@ impl std::fmt::Debug for CandidateId
 impl std::fmt::Debug for Cause
 impl std::fmt::Debug for Check
 impl std::fmt::Debug for CheckByEye
+impl std::fmt::Debug for CheckOnACopy
 impl std::fmt::Debug for CheckTarget
 impl std::fmt::Debug for CheckVerdict
 impl std::fmt::Debug for Checked
@@ -5286,6 +5308,7 @@ impl std::fmt::Debug for EarlierText
 impl std::fmt::Debug for Effort
 impl std::fmt::Debug for EndValue
 impl std::fmt::Debug for EndedAttempt
+impl std::fmt::Debug for EndedOnACopy
 impl std::fmt::Debug for Ensured
 impl std::fmt::Debug for FailedAt
 impl std::fmt::Debug for FailedHere
@@ -5379,6 +5402,7 @@ impl std::fmt::Debug for Scopes
 impl std::fmt::Debug for Script
 impl std::fmt::Debug for SessionEntry
 impl std::fmt::Debug for SessionEnv
+impl std::fmt::Debug for SessionOnACopy
 impl std::fmt::Debug for SessionRef
 impl std::fmt::Debug for SessionStart
 impl std::fmt::Debug for SessionTool
@@ -5916,6 +5940,7 @@ struct Cache
 struct Candidate
 struct CandidateId, open
 struct CheckByEye
+struct CheckOnACopy<'a>, open
 struct CheckTarget, open
 struct Checked
 struct Checkout<'a>, open
@@ -5928,6 +5953,7 @@ struct Cx<'a>
 struct EarlierText, open
 struct EndValue
 struct EndedAttempt, open
+struct EndedOnACopy, open
 struct Factory
 struct FailedAt, open
 struct FailedHere, open
@@ -5972,6 +5998,7 @@ struct Message, open
 struct MessageOption, open
 struct NewUnit<'a>, open
 struct NoVerdictRun, open
+struct OnACopy
 struct OpenPullRequest, open
 struct Outside, open
 struct OwnerCheck
@@ -6002,6 +6029,7 @@ struct Scopes
 struct Script, open
 struct SessionEntry, open
 struct SessionEnv, open
+struct SessionOnACopy<'a>, open
 struct SessionRef
 struct SessionTool, open
 struct SincePass, open

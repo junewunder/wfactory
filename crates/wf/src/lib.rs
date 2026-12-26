@@ -40,6 +40,7 @@ mod move_back;
 mod needed_checks;
 mod new_tests;
 mod no_state;
+mod on_a_copy;
 mod on_machine;
 mod opened;
 mod output;
@@ -96,6 +97,7 @@ pub use crate::mcp::{
     Checkout, ExplainsFailures, FailedHere, FailedRun, JobTarget, SessionTool, ToolFn, ToolScope,
     harness_tools,
 };
+pub use crate::on_a_copy::{CheckOnACopy, EndedOnACopy, OnACopy, SessionOnACopy};
 pub use crate::own_build::KeepsCurrent;
 pub use crate::run_copy::{Holds, RunCopy};
 pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};

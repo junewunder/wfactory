@@ -14,7 +14,7 @@ use crate::given::ForUnits;
 use crate::guide::{Guide, Read};
 use crate::limits::never_given_together;
 use crate::tried::{self, Tried};
-use crate::{NAME, idle, names, notes, personal, private, retired, used};
+use crate::{NAME, idle, names, notes, personal, private, retired, tested, used};
 
 const HISTORY_NOT_CHECKED: &str = "History was not checked, since this clone does not have all of it: a path that a commit moved or removed is listed as unsure. Get the rest with git fetch --unshallow, or in a workflow check out with fetch-depth: 0";
 
@@ -135,6 +135,24 @@ enum GuideCommand {
         )]
         since: Option<SignedDuration>,
     },
+    #[command(
+        about = "Give a guide's small tasks to sessions with it and without it, and fail unless those with it did better",
+        after_help = "This starts real sessions of the factory's default worker, one after another, and they count towards the plan's usage. Without --yes it says how many it would start, starts none and fails. No gate should run it.\n\nA case of guides/NAME.md is a folder guides/NAME/CASE/ that git sees. Its case.toml has prompt = \"the task\" and check = [\"sh\", \"-c\", \"grep -q word out.txt\"], the command that judges what the session left: exit 0 passes, 75, 126 and 127 give no verdict, and any other exit fails. It may have time_limit = \"15m\", the usual one, for each session and each check, and control = true. Its folder files/ holds the small tree the session starts from, which stands for the folder that holds guides, so the guide's paths are relative to its top. Write a task that sessions get wrong without the guide. A control is one they get right either way, and shows that the guide does no harm: it must pass every time, both ways.\n\nEach run gets a new copy of files/ outside the checkout, a git repository with no commit and none of the checkout's other files. With the guide, the copy also holds its file and the document its from names. Both are taken out again before the check runs, unless files/ has the document itself. The check runs at the top of the copy and finds the case's folder in $GUIDE_CASE, so what the session should not see can be kept there. In both kinds of run .claude/settings.json asks this factory's hooks. A worker whose sessions do not ask them never gets the guide.\n\nA run has no verdict when the guide never reached its session, when the session did not end by itself within the limit or ended with an error, and when the check could not run. A case with such a run is not compared, unless sessions without the guide all passed, which already shows that it proves nothing. Sessions and checks run as jobs, and each line names the file with what the session printed. Ctrl-C stops the one that runs. The copies are removed."
+    )]
+    Test {
+        #[arg(value_name = "NAME", help = "The guide, by the name guides list shows")]
+        name: String,
+        #[arg(
+            long,
+            value_name = "N",
+            default_value_t = 3,
+            value_parser = clap::value_parser!(u32).range(1..),
+            help = "Run each case N times with the guide and N times without it"
+        )]
+        runs: u32,
+        #[arg(long, help = "Start the sessions")]
+        yes: bool,
+    },
 }
 
 pub fn register<U: ForUnits>(factory: Factory) -> Factory {
@@ -171,6 +189,7 @@ fn run<U: ForUnits>(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result
         GuideCommand::FromNotes { draft: None } => notes::list(hand),
         GuideCommand::FromNotes { draft: Some(note) } => notes::draft(&note, hand),
         GuideCommand::Used { since } => used::show(since, U::GIVES_INSTRUCTIONS, hand),
+        GuideCommand::Test { name, runs, yes } => tested::run(&name, runs, yes, hand),
         GuideCommand::Try {
             name,
             edit,

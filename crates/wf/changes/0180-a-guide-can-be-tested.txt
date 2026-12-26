@@ -1,0 +1,2 @@
+What changed: The command guides has test. guides test NAME --yes gives the small tasks kept beside a guide to sessions of the factory's default worker, half of them with the guide, and fails unless those with it did better. A factory's own command can run a session, and a check of what it left, on a copy with Hand::on_a_copy.
+What to do: Nothing. To test a guide, give it a case as guides test --help says. Let no gate run this, since it starts real sessions.

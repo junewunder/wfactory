@@ -605,6 +605,10 @@ const WRITERS: &[(&str, Words)] = &[
         "crates/wf/src/guard/script_tests.rs",
         Words::NotKept("a test's own files"),
     ),
+    (
+        "crates/wf/src/on_a_copy.rs",
+        Words::NotKept("the task a command gives, in the state directory made for that session"),
+    ),
 ];
 
 const READS_TRANSCRIPTS: &[&str] = &[

@@ -132,6 +132,15 @@ fn main() -> ExitCode {
         Ok(_) => guides::register(factory),
         Err(_) => factory,
     };
+    let factory = match (std::env::var("HOOK_WORKER"), std::env::var("HOOK_GUIDES")) {
+        (Ok(worker), Ok(guides)) => factory
+            .worker(Script {
+                command: vec![worker],
+            })
+            .env("HOOK_GUIDES", &guides)
+            .env("HOOK_LIMIT_MS", "60000"),
+        _ => factory,
+    };
     let factory = if std::env::var_os("HOOK_SCRIPTS").is_some() {
         ["folds", "lints"]
             .map(script_of_the_checkout)

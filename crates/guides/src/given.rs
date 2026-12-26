@@ -670,6 +670,15 @@ fn key_logged_in(row: &EventRow) -> Option<Key> {
     })
 }
 
+pub fn has_delivered(state_dir: &Path, guide: &str) -> anyhow::Result<bool> {
+    if !wf::log_path(state_dir).exists() {
+        return Ok(false);
+    }
+    Ok(logged(state_dir, DELIVERED)?
+        .iter()
+        .any(|row| row.fields["guide"] == guide && row.fields["personal"].is_null()))
+}
+
 fn logged(state_dir: &Path, name: &str) -> anyhow::Result<Vec<EventRow>> {
     logdb::Reader::open(&wf::log_path(state_dir), None)
         .and_then(|log| {

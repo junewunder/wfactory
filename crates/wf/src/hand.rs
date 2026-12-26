@@ -8,6 +8,7 @@ use store::Store;
 use tracker::Tracker;
 
 use crate::mcp::ToolsOffered;
+use crate::on_a_copy::DefaultWorker;
 use crate::output::{Output, Render};
 
 pub struct Hand<'a, S = &'a mut Store> {
@@ -21,6 +22,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) checks_by_eye: Vec<lane::CheckByEye>,
     pub(crate) issue_queues: Vec<lane::IssueQueue>,
     pub(crate) owner_jobs: Vec<lane::Run>,
+    pub(crate) default_worker: Option<DefaultWorker>,
     pub(crate) default_branch: DefaultBranch,
     pub(crate) memory_reserve: u64,
     pub(crate) offers: ToolsOffered,
@@ -210,6 +212,7 @@ impl Hand<'_, ()> {
             checks_by_eye: self.checks_by_eye,
             issue_queues: self.issue_queues,
             owner_jobs: self.owner_jobs,
+            default_worker: self.default_worker,
             default_branch: self.default_branch,
             memory_reserve: self.memory_reserve,
             offers: self.offers,

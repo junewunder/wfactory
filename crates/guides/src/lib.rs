@@ -20,6 +20,7 @@ mod private;
 mod quotes;
 mod ranking;
 mod retired;
+mod tested;
 mod tried;
 mod used;
 
