@@ -803,7 +803,7 @@ impl OwnerScope {
             diffed_from = review.diffed_from,
             "asked_review.started"
         );
-        copies.0.insert(job.id, held);
+        copies.hold(job.id, held);
         let review = load(runner.store.sql()?, review.id)?;
         self.follow_review(runner, settings, offer, review, budget, copies, unanswered)
     }
@@ -930,7 +930,7 @@ impl OwnerScope {
     ) -> Result<(), Error> {
         if let Some(job) = review.job {
             runner.stop_to_restart(job)?;
-            unanswered.ran.remove(&job);
+            unanswered.times_no_more(job);
         }
         let now = runner.clock.now();
         let copy = FilesCopy::of_an_owners_session(runner.state_dir, &review.copy)?;
@@ -959,7 +959,7 @@ impl OwnerScope {
         }
         copy.remove_or_warn(&self.checkout);
         if let Some(job) = &job {
-            copies.0.remove(&job.id);
+            copies.holds_no_more(job.id);
         }
         Ok(())
     }
@@ -984,11 +984,11 @@ impl OwnerScope {
             return self.tell(runner, ended);
         };
         let copy = FilesCopy::of_an_owners_session(runner.state_dir, &review.copy)?;
-        if !copies.0.contains_key(&id)
+        if !copies.holds(id)
             && copy.dir().exists()
             && let Ok(held) = HeldCopy::of_a_review(copy.clone(), &review.files)
         {
-            copies.0.insert(id, held);
+            copies.hold(id, held);
         }
         let run = run_of(offer.time_limit);
         loop {
@@ -1020,13 +1020,17 @@ impl OwnerScope {
                 });
             }
         }
-        unanswered.ran.remove(&id);
+        unanswered.times_no_more(id);
+        let stands = load(runner.store.sql()?, review.id)?;
+        if stands.reviewed.is_some() {
+            return self.tell(runner, stands);
+        }
         let job = jobs::load_job(runner.store.sql()?, id)?;
         let now = runner.clock.now();
         let reader = ReviewReader::of(offer, settings);
         let ended = reader.settle(runner.store, &review, &copy, &job, now)?;
         copy.remove_or_warn(&self.checkout);
-        copies.0.remove(&id);
+        copies.holds_no_more(id);
         self.tell(runner, ended)
     }
 

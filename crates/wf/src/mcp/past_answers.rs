@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracker::{Question, QuestionOption, Resolution, Tracker, UnitId};
 
-use super::harness_tool::{HarnessTool, Place};
+use super::harness_tool::{Beside, HarnessTool, Place};
 use super::{Served, Server};
 use crate::tool_answer::Answer;
 
@@ -13,6 +13,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: true,
     owners_sessions: |_| true,
     waits: false,
+    beside: Beside::AnyCall,
     place: |session| match session {
         Served::Owner(owner) if owner.taking.is_none() => Place::First,
         Served::Owner(_) | Served::Lane(_) => Place::BeforeTheFactorys,

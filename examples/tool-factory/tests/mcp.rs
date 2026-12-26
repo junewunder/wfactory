@@ -1,21 +1,39 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod newer_build;
+mod waits_beside;
 
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Output, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use newer_build::MovedStore;
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{RUNTIME_DIR_ENV, StandIn, command_in_world};
 use wf::{ANSWER_LIMIT_BYTES, Ask, MustRunTests, ReviewAsk, Run, RunCheck, SignedDuration};
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 
+fn services_beside(state_dir: &Path) -> PathBuf {
+    state_dir.with_file_name("services")
+}
+
+fn factory_in(state_dir: &Path) -> Command {
+    let mut factory = command_in_world(FACTORY, state_dir);
+    let services = services_beside(state_dir);
+    if services.exists() {
+        let inherited = std::env::var_os("PATH").unwrap();
+        let path = std::iter::once(services.clone()).chain(std::env::split_paths(&inherited));
+        factory
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env(RUNTIME_DIR_ENV, services.join("runtime"));
+    }
+    factory
+}
+
 fn factory(state_dir: &Path, args: &[&str]) -> Output {
-    command_in_world(FACTORY, state_dir)
+    factory_in(state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .env_remove("WF_UNIT")
@@ -58,7 +76,16 @@ struct Session {
 
 impl Session {
     fn new() -> Session {
+        Session::within(tempfile::tempdir().unwrap())
+    }
+
+    fn with_stand_in_services() -> Session {
         let dir = tempfile::tempdir().unwrap();
+        StandIn::install(services_beside(&dir.path().join("state"))).unwrap();
+        Session::within(dir)
+    }
+
+    fn within(dir: tempfile::TempDir) -> Session {
         let state_dir = dir.path().join("state");
         let added = factory(&state_dir, &["tracker", "add", "count the words"]);
         assert!(added.status.success(), "{added:?}");
@@ -195,7 +222,7 @@ impl Session {
     }
 
     fn mcp_with(&self, unit: i64, effect: i64, vars: &[(&str, &OsStr)]) -> Mcp {
-        let mut child = command_in_world(FACTORY, &self.state_dir)
+        let mut child = factory_in(&self.state_dir)
             .arg("mcp")
             .envs(vars.iter().copied())
             .env("WF_STATE_DIR", &self.state_dir)
@@ -755,7 +782,7 @@ fn a_factory_tools_long_answer_keeps_its_beginning_and_the_log_says_how_much_was
     let fields = |bytes: usize| {
         json!({
             "unit": 1, "attempt": 1, "effect": 1,
-            "tool": "show_file", "refused": false, "bytes": bytes,
+            "tool": "show_file", "refused": false, "bytes": bytes, "cancelled": false,
         })
     };
     let mut cut = fields(answer.len());

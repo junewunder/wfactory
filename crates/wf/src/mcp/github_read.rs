@@ -1,7 +1,7 @@
 use lane::{GITHUB_READ_TOOL, GithubAsk};
 use serde_json::{Value, json};
 
-use super::harness_tool::{HarnessTool, Place};
+use super::harness_tool::{Beside, HarnessTool, Place};
 use super::{Served, Server};
 use crate::tool_answer::{ANSWER_LIMIT_BYTES, Answer};
 
@@ -11,6 +11,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: true,
     owners_sessions: |_| true,
     waits: false,
+    beside: Beside::AnyCall,
     place: |_| Place::AfterTheFactorys,
     offer: |_| Some(github_read_tool()),
     call: |server, arguments| server.github_read(arguments),

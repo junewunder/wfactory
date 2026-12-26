@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{FIRST_IN_LINE_POLL, JobId};
-use lane::{CheckRunner, Clock, JobStart, OwnerScope, SessionScope, StartsLater, Unanswered};
+use lane::{
+    CheckRunner, Clock, JobStart, OwnerScope, SessionScope, StartsLater, Stopwatch, Unanswered,
+};
 use os::{JobName, JobRunner};
 use store::Store;
 
@@ -14,6 +16,7 @@ use crate::panics::caught;
 use crate::takeover::WaitedBefore;
 
 const WAITS_LEAVE_WITHIN: Duration = Duration::from_millis(100);
+const LOOKS_AT_A_START_EVERY: SignedDuration = SignedDuration::from_millis(50);
 const A_START_UNDER_WAY_IS_HANDED_OVER_WITHIN: Duration = Duration::from_secs(2);
 const LEFT_TO_THE_NEXT_SERVER: &str = "a newer wf build takes this session over and waits anew";
 const ASKED_FOR_AGAIN: &str =
@@ -67,7 +70,6 @@ pub struct Asked {
     no_room: Option<String>,
     unit: Option<JobName>,
     is_remembered: bool,
-    pub looked: Unanswered,
     pub answer: Option<Result<JobStart, String>>,
 }
 
@@ -256,27 +258,25 @@ impl RoomWaits {
 
     pub fn wait_until(
         &self,
+        clock: &dyn Clock,
         named: &Named,
         at_most: SignedDuration,
         done: impl Fn(&Asked) -> bool,
     ) -> Option<Asked> {
-        let not_yet = |heard: &mut Heard| {
-            heard.over.is_none()
-                && heard
-                    .asked
-                    .iter()
-                    .any(|asked| asked.named == *named && !done(asked))
-        };
-        let (heard, _) = self
-            .0
-            .changed
-            .wait_timeout_while(self.lock(), at_most.unsigned_abs(), not_yet)
-            .unwrap_or_else(PoisonError::into_inner);
-        heard
-            .asked
-            .iter()
-            .find(|asked| asked.named == *named)
-            .cloned()
+        let waited = Stopwatch::start(clock);
+        loop {
+            let is_over = self.lock().over.is_some();
+            let asked = self.of(named);
+            let left = at_most.saturating_sub(waited.elapsed(clock));
+            if is_over
+                || clock.is_called_off()
+                || left <= SignedDuration::ZERO
+                || asked.as_ref().is_none_or(&done)
+            {
+                return asked;
+            }
+            clock.sleep(left.min(LOOKS_AT_A_START_EVERY));
+        }
     }
 
     pub fn goes_on_inside(&self, named: &Named, inside: Option<JobId>) -> bool {
@@ -313,7 +313,6 @@ impl RoomWaits {
                 no_room: None,
                 unit: None,
                 is_remembered: false,
-                looked: Unanswered::new(),
                 answer: None,
             });
             heard.threads += 1;
@@ -370,7 +369,6 @@ impl RoomWaits {
                 break answer;
             }
         };
-        self.change(&named, |asked| asked.looked = looked);
         let job = answer.as_ref().ok().and_then(JobStart::job);
         let goes_on_in_the_next_server =
             job.is_none() && (self.lock().over.is_some() || matches!(store.moved(), Ok(Some(_))));

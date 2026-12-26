@@ -7,7 +7,7 @@ use lane::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::mcp::{Followed, HarnessTool, Place, Served, Server, names_to_offer};
+use crate::mcp::{Beside, Followed, HarnessTool, Place, Served, Server, names_to_offer};
 use crate::tool_answer::Answer;
 
 pub(crate) const TOOL: HarnessTool = HarnessTool {
@@ -16,6 +16,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: false,
     owners_sessions: |owners| owners.has_checks,
     waits: true,
+    beside: Beside::CallsThatWait,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => None,

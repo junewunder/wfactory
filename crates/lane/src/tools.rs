@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
@@ -355,15 +356,39 @@ impl CheckRunner<'_> {
 
 const CALLED_OFF: &str = "its caller was told to stop waiting";
 
+pub(crate) fn not_begun_meanwhile(store: &Store, tag: &str) -> Result<(), Error> {
+    let begun = jobs::jobs_tagged_from(store.sql()?, tag)?
+        .into_iter()
+        .any(|job| job.tag.as_deref() == Some(tag));
+    match begun {
+        true => Err(Error::BegunMeanwhile),
+        false => Ok(()),
+    }
+}
+
+pub(crate) fn unless_begun_meanwhile<T>(
+    mut begin: impl FnMut() -> Result<T, Error>,
+) -> Result<T, Error> {
+    loop {
+        match begin() {
+            Err(Error::BegunMeanwhile) => {}
+            answered => return answered,
+        }
+    }
+}
+
 pub fn no_room_within(patience: SignedDuration) -> String {
     format!("no room within the {patience:#} its caller waits")
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Unanswered {
+#[derive(Debug, Clone, Default)]
+pub struct Unanswered(Arc<Mutex<Followed>>);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Followed {
     open: BTreeSet<JobId>,
-    pub(crate) ran: BTreeMap<JobId, Stopwatch>,
-    pub(crate) looks: BTreeMap<JobId, LastLook>,
+    ran: BTreeMap<JobId, Stopwatch>,
+    looks: BTreeMap<JobId, LastLook>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -446,14 +471,61 @@ impl Unanswered {
         Unanswered::default()
     }
 
-    pub(crate) fn forget(&mut self, job: JobId) {
-        self.open.remove(&job);
-        self.ran.remove(&job);
-        self.looks.remove(&job);
+    fn lock(&self) -> MutexGuard<'_, Followed> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn forget(&self, job: JobId) {
+        let mut followed = self.lock();
+        followed.open.remove(&job);
+        followed.ran.remove(&job);
+        followed.looks.remove(&job);
     }
 
     pub fn has_a_check_under_way(&self) -> bool {
-        !self.open.is_empty()
+        !self.lock().open.is_empty()
+    }
+
+    pub fn follows_nothing(&self) -> bool {
+        *self.lock() == Followed::default()
+    }
+
+    fn is_open(&self, check_run: JobId) -> bool {
+        self.lock().open.contains(&check_run)
+    }
+
+    fn opens(&self, check_run: JobId) {
+        self.lock().open.insert(check_run);
+    }
+
+    fn closes(&self, check_run: JobId) {
+        let mut followed = self.lock();
+        followed.open.remove(&check_run);
+        followed.ran.remove(&check_run);
+    }
+
+    pub(crate) fn times_no_more(&self, job: JobId) {
+        self.lock().ran.remove(&job);
+    }
+
+    pub(crate) fn time_run(
+        &self,
+        (clock, os): (&dyn Clock, &dyn os::Os),
+        job: &Job,
+    ) -> SignedDuration {
+        self.lock()
+            .ran
+            .entry(job.id)
+            .or_insert_with(|| Stopwatch::of_a_job(clock, os, job))
+            .elapsed(clock)
+    }
+
+    pub(crate) fn last_look_at(&self, job: JobId) -> Option<LastLook> {
+        self.lock().looks.remove(&job)
+    }
+
+    pub(crate) fn looked_at(&self, job: JobId, look: LastLook) {
+        self.lock().looks.insert(job, look);
     }
 }
 
@@ -650,7 +722,10 @@ impl SessionScope {
         );
         let _entered = span.enter();
         let call = CheckCall::begin(runner.store, self.effect, ask.wait, runner.clock.now())?;
-        let answer = self.run_or_follow(runner, (index, check), ask, unanswered);
+        let budget = Budget::start(runner.clock, ask.wait);
+        let answer = unless_begun_meanwhile(|| {
+            self.run_or_follow(runner, (index, check), (ask, budget), unanswered)
+        });
         call.end(runner.store, runner.clock.now());
         answer
     }
@@ -659,11 +734,10 @@ impl SessionScope {
         &self,
         runner: &mut CheckRunner<'_>,
         (index, check): (usize, &RunCheck),
-        ask: &RunAsk,
+        (ask, budget): (&RunAsk, Budget),
         unanswered: &mut Unanswered,
     ) -> Result<CheckRun, Error> {
         let restart = ask.restart == Restart::Always;
-        let budget = Budget::start(runner.clock, ask.wait);
         let prefix = CheckRunTag::of_check(self.unit.id, self.attempt, self.effect, index);
         let mut last_run = 0;
         let mut latest: Option<Job> = None;
@@ -685,7 +759,7 @@ impl SessionScope {
         if !restart
             && in_flight.is_none()
             && let Some(job) = latest
-            && unanswered.open.contains(&job.id)
+            && unanswered.is_open(job.id)
         {
             let answer = follow(runner, check, job.id, budget, unanswered)?;
             let answer = self.ended_on_tree(runner, check, answer)?;
@@ -707,8 +781,7 @@ impl SessionScope {
             found => {
                 if let Some(job) = found {
                     runner.stop_to_restart(job.id)?;
-                    unanswered.open.remove(&job.id);
-                    unanswered.ran.remove(&job.id);
+                    unanswered.closes(job.id);
                 }
                 let tag = CheckRunTag {
                     unit: self.unit.id,
@@ -760,8 +833,7 @@ impl SessionScope {
                                 }
                             };
                             let answer = self.answered(answer, unanswered);
-                            unanswered.open.remove(&still.id);
-                            unanswered.ran.remove(&still.id);
+                            unanswered.closes(still.id);
                             return Ok(answer);
                         }
                         match self.keyed_tree(runner, &place, keyed, &placed, &tag.to_string())? {
@@ -942,11 +1014,10 @@ impl SessionScope {
     fn answered(&self, answer: CheckRun, unanswered: &mut Unanswered) -> CheckRun {
         match &answer {
             CheckRun::Running { job, .. } => {
-                unanswered.open.insert(*job);
+                unanswered.opens(*job);
             }
             CheckRun::Ended(finished) => {
-                unanswered.open.remove(&finished.job);
-                unanswered.ran.remove(&finished.job);
+                unanswered.closes(finished.job);
             }
             CheckRun::AlreadyPassed { .. }
             | CheckRun::WaitingForRoom { .. }
@@ -1111,12 +1182,15 @@ impl SessionScope {
             slots: run.slots.clone(),
             stop_timeout: runner.stop_timeout,
             time_limit: Some(run.time_limit),
-            tag: Some(tag),
+            tag: Some(tag.clone()),
         };
         let patience = patience.into();
-        runner.launch_within(&request, patience, |store| match patience.later {
-            Some(_) => self.still_open_and_not_submitted(store),
-            None => self.still_open(store),
+        runner.launch_within(&request, patience, |store| {
+            not_begun_meanwhile(store, &tag)?;
+            match patience.later {
+                Some(_) => self.still_open_and_not_submitted(store),
+                None => self.still_open(store),
+            }
         })
     }
 }
@@ -1136,11 +1210,7 @@ fn follow(
         }
         runner.jobs().refuse_one_under_another_runner(&job)?;
         let (clock, os) = (runner.clock, runner.os);
-        let ran = unanswered
-            .ran
-            .entry(id)
-            .or_insert_with(|| Stopwatch::of_a_job(clock, os, &job))
-            .elapsed(clock);
+        let ran = unanswered.time_run((clock, os), &job);
         if job.state != State::Stopping && ran > check.time_limit {
             runner.jobs().stop_past_limit(
                 id,
@@ -1165,11 +1235,7 @@ fn running(
     unanswered: &mut Unanswered,
 ) -> Result<CheckRun, Error> {
     let (clock, os) = (runner.clock, runner.os);
-    let ran = unanswered
-        .ran
-        .entry(job.id)
-        .or_insert_with(|| Stopwatch::of_a_job(clock, os, job))
-        .elapsed(clock);
+    let ran = unanswered.time_run((clock, os), job);
     Ok(CheckRun::Running {
         check: check.name.clone(),
         job: job.id,

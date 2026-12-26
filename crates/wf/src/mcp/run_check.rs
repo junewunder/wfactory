@@ -7,7 +7,7 @@ use lane::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::harness_tool::{HarnessTool, Place};
+use super::harness_tool::{Beside, HarnessTool, Place};
 use super::start_job::listed_runs;
 use super::{FailedRun, Followed, NEEDS_A_UNIT, Served, Server};
 use crate::tool_answer::Answer;
@@ -18,6 +18,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: true,
     owners_sessions: |owners| owners.takes_units || owners.has_checks,
     waits: true,
+    beside: Beside::CallsThatWait,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => (!scope.ask.may_run.is_empty()).then(|| lanes_run_check_tool(scope)),

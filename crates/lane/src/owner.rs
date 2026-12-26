@@ -23,7 +23,7 @@ use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job, why_never_started};
 use crate::tools::{
     Budget, CheckRunner, Patience, REVIEW_TOOL, RoomWithin, SESSION_ACTOR, StartsLater, Unanswered,
-    past_its_limit,
+    not_begun_meanwhile, past_its_limit, unless_begun_meanwhile,
 };
 use crate::tree_asked::tree_mark;
 use crate::{Error, JOBS_DIR};
@@ -366,8 +366,11 @@ impl OwnerScope {
         wait_for_room: SignedDuration,
         unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
-        let within = RoomWithin::TheCall(wait_for_room);
-        self.start_with_room(runner, name, more_args, within, unanswered)
+        let budget = Budget::start(runner.clock, wait_for_room);
+        unless_begun_meanwhile(|| {
+            let within = RoomWithin::TheCall(budget.left(runner.clock));
+            self.start_with_room(runner, name, more_args, within, unanswered)
+        })
     }
 
     pub fn start_job_later(
@@ -606,12 +609,17 @@ impl OwnerScope {
         dir: &Path,
         tag: &OwnerJobTag,
         (called, run): (&str, &Run),
-        (patience, ready): (
+        (patience, mut ready): (
             impl Into<Patience<'p>>,
             impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
         ),
     ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
-        let launched = launch(runner, dir, run, tag.to_string(), (patience, ready))?;
+        let tag = tag.to_string();
+        let ready = |runner: &mut CheckRunner<'_>| {
+            not_begun_meanwhile(runner.store, &tag)?;
+            ready(runner)
+        };
+        let launched = launch(runner, dir, run, tag.clone(), (patience, ready))?;
         if let Ok((job, _)) = &launched
             && why_never_started(job).is_none()
         {

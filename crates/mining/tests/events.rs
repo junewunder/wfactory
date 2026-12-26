@@ -101,6 +101,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "together.call",
     "together.move_out",
     "together.shared_change",
+    "tool.call_moved",
     "tools.offered",
     "trial.leaks",
 ];

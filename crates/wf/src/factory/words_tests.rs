@@ -118,7 +118,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
             scope: lane::OwnerScope::new(dir.to_path_buf(), Vec::new(), None),
             instructions: crate::mcp::OwnerText::default(),
             taking: None,
-            started: Vec::new(),
+            started: crate::mcp::StartedJobs::default(),
             checks: lane::OwnerChecks::new(),
             repo: lane::Repo::new(dir),
             session_lock: None,
@@ -153,6 +153,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         guards: crate::mcp::GuardsHere::default(),
         explainers: crate::mcp::Explainers::default(),
         room_waits: None,
+        this_call: None,
     };
     let asked = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call});
     let mut answered = Vec::new();

@@ -2,7 +2,7 @@ use lane::HAND_OVER_TOOL;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::harness_tool::{HarnessTool, Place};
+use super::harness_tool::{Beside, HarnessTool, Place};
 use super::{Served, Server};
 use crate::output::Render;
 use crate::tool_answer::Answer;
@@ -13,6 +13,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: false,
     owners_sessions: |owners| owners.hands_over,
     waits: false,
+    beside: Beside::CallsThatWait,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => None,

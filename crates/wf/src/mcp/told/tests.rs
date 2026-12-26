@@ -60,7 +60,7 @@ fn told(state: &Path, unit: UnitId) -> Vec<ToldMessage> {
     tracker::told_messages(open(state).sql().unwrap(), unit).unwrap()
 }
 
-fn call_into(server: &mut Server<'_>, tool: &str, arguments: Value, output: impl Write) {
+fn call_into(server: &mut Server<'_>, tool: &str, arguments: Value, output: impl Write + Send) {
     let request = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": tool, "arguments": arguments },

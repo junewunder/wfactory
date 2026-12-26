@@ -3,7 +3,7 @@ use lane::{Submitter, VirtualClock};
 use serde_json::{Value, json};
 
 use super::for_tests::{lane_session, owner_session, serving};
-use super::harness_tool::{HarnessTool, Place};
+use super::harness_tool::{Beside, HarnessTool, Place};
 use super::{HARNESS_TOOLS, INVALID_PARAMS, Served, Server};
 use crate::tool_answer::Answer;
 
@@ -13,6 +13,7 @@ const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: true,
     owners_sessions: |_| false,
     waits: false,
+    beside: Beside::CallsThatWait,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => Some(json!({
@@ -81,6 +82,7 @@ const REFUSING: HarnessTool = HarnessTool {
     lanes_sessions: true,
     owners_sessions: |_| true,
     waits: false,
+    beside: Beside::CallsThatWait,
     place: |_| Place::AfterTheFactorys,
     offer: |_| Some(json!({ "name": "refusing", "inputSchema": { "type": "object" } })),
     call: |server, _| {
