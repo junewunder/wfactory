@@ -11,7 +11,7 @@ use super::{Ran, SHELLS, interpreter_run_by, program_named};
 pub(super) const DEEPEST_FILE_READ: usize = 3;
 pub(super) const MOST_FILES_IN_A_CALL: usize = 64;
 const LONGEST_FILE_READ: u64 = 64 * 1024;
-const READS_INTO_THIS_SHELL: [&str; 2] = [".", "source"];
+pub(super) const READS_INTO_THIS_SHELL: [&str; 2] = [".", "source"];
 const HOME: [&str; 3] = ["~", "$HOME", "${HOME}"];
 const HOLDS_ITS_PLACE: [char; 2] = ['$', '`'];
 const RUNS_A_COMMAND: [&str; 2] = ["$(", "`"];

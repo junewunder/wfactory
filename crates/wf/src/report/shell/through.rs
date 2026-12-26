@@ -6,6 +6,7 @@ use super::{Ran, SHELLS, Word};
 pub(crate) const FILLED_IN_LATER: &str = "{}";
 const ENDS_THE_FLAGS: &str = "--";
 pub(super) const TIMEOUT: &str = "timeout";
+pub(super) const SUDO: &str = "sudo";
 const XARGS: &str = "xargs";
 const FLOCK: &str = "flock";
 const SYSTEMD_RUN: &str = "systemd-run";
@@ -83,7 +84,7 @@ const WRAPPERS: [Wrapper; 13] = [
     hidden("exec", flags("a", &[]), 0),
     hidden("nice", flags("n", &["adjustment"]), 0),
     told(
-        "sudo",
+        SUDO,
         flags(
             "ughpCDRrtTU",
             &[
@@ -403,7 +404,7 @@ pub(super) fn wrapped_by(program: &str, words: &[Word]) -> Wrapped {
 
 fn runs_no_argument(program: &str, given: &Given<'_>, command: &[Word]) -> bool {
     match program {
-        "sudo" => given.has(&["e", "edit", "l", "list"]),
+        SUDO => given.has(&["e", "edit", "l", "list"]),
         "ionice" => given.has(&["p", "pid", "P", "pgid", "u", "uid"]),
         FLOCK => is_a_script_flag(&command[0].text),
         SYSTEMD_RUN => runs_elsewhere(given).is_some(),
@@ -429,7 +430,7 @@ fn with_the_arguments_left_open(given: &Given<'_>, command: &[Word]) -> Vec<Word
 fn runs_in_another_folder(program: &str, given: &Given<'_>) -> bool {
     match program {
         "env" => given.has(&["C", "chdir"]),
-        "sudo" => given.has(&["D", "chdir", "R", "chroot", "i", "login"]),
+        SUDO => given.has(&["D", "chdir", "R", "chroot", "i", "login"]),
         SYSTEMD_RUN => given.has(&["working-directory"]) || !given.has(&["scope", "d", "same-dir"]),
         _ => false,
     }
@@ -441,7 +442,7 @@ fn exit_of(program: &str, given: &Given<'_>) -> ExitOfTheWrapper {
             ExitOfTheWrapper::IsItsOwnWhenZero
         }
         XARGS => ExitOfTheWrapper::SaysNothingOfIt,
-        "sudo" if given.has(&["b", "background"]) => ExitOfTheWrapper::SaysNothingOfIt,
+        SUDO if given.has(&["b", "background"]) => ExitOfTheWrapper::SaysNothingOfIt,
         "setsid" if given.has(&["f", "fork"]) && !given.has(&["w", "wait"]) => {
             ExitOfTheWrapper::SaysNothingOfIt
         }

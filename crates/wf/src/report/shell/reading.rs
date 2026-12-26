@@ -6,6 +6,7 @@ use super::files_run::{
     TextWritten, UpTo, as_a_script, first_lines, with_commands_whole,
 };
 use super::loops::{Around, FoundLoop, Loop, OpenLoops};
+use super::printed::whose_output_it_runs;
 use super::scope::{Input, Target};
 use super::sure::{Spot, Stand, Sure};
 use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper, TIMEOUT};
@@ -23,12 +24,15 @@ pub(super) const MOVES_THE_SHELL: [&str; 3] = ["cd", "pushd", "popd"];
 #[non_exhaustive]
 pub struct RanIn {
     pub ran: Ran,
+    pub program_as_typed: String,
+    pub is_run_by_sudo: bool,
     pub folder: Option<PathBuf>,
     pub place: Place,
     pub redirected_into: Vec<String>,
     pub filled_in_later: Vec<String>,
     pub(crate) fed_by: Vec<RanIn>,
     pub given_on_its_input: Option<String>,
+    pub runs_output_of: Vec<Ran>,
     pub variables: Variables,
     pub shell_script_is_read_whole: bool,
 }
@@ -406,7 +410,7 @@ impl<'s> Walk<'s> {
         let mut open_loops = OpenLoops::default();
         let mut open: &[usize] = &[];
         let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
-        for (nth, step) in steps.into_iter().enumerate() {
+        for (nth, step) in steps.iter().copied().enumerate() {
             let still_open = open
                 .iter()
                 .zip(step.subshells)
@@ -456,6 +460,9 @@ impl<'s> Walk<'s> {
                     .iter_mut()
                     .find(|found| found.itself_in_step == Some(nth));
                 if let Some(itself) = itself {
+                    let around = (&steps[..nth], (step, at), &steps[nth + 1..]);
+                    itself.ran_in.runs_output_of =
+                        whose_output_it_runs(&itself.ran_in, simple, around, &scope);
                     let feeds_the_next = itself.ran_in.clone();
                     itself.ran_in.fed_by.clone_from(&fed_by);
                     fed_by.push(feeds_the_next);
@@ -538,6 +545,8 @@ impl<'s> Walk<'s> {
             walked.found.push(Found {
                 ran_in: RanIn {
                     ran: ran.clone(),
+                    program_as_typed: read.typed.clone(),
+                    is_run_by_sudo: read.is_run_by_sudo,
                     folder: its_folder.clone(),
                     place: self.around.place.clone(),
                     redirected_into: scope.redirected_into(simple),
@@ -549,6 +558,7 @@ impl<'s> Walk<'s> {
                         .collect(),
                     fed_by: Vec::new(),
                     given_on_its_input: read.input.text().map(str::to_owned),
+                    runs_output_of: Vec::new(),
                     variables,
                     shell_script_is_read_whole: false,
                 },
@@ -915,6 +925,67 @@ mod tests {
             .into_iter()
             .map(|part| part.because)
             .collect()
+    }
+
+    #[test]
+    fn a_python_environment_is_held_as_the_folder_it_is_from_anywhere() {
+        for (command, removed) in [
+            (
+                ". .venv/bin/activate && cd /tmp && rm $VIRTUAL_ENV",
+                "/w/.venv",
+            ),
+            ("source ../a/Scripts/activate.fish; rm $VIRTUAL_ENV", "/a"),
+            (". bin/activate; rm $VIRTUAL_ENV", "/w"),
+            (". /a/bin/activate; rm $VIRTUAL_ENV", "/a"),
+            (". ~/a/bin/activate; rm $VIRTUAL_ENV", "~/a"),
+            (". \"$HOME/a/bin/activate\"; rm $VIRTUAL_ENV", "$HOME/a"),
+            (
+                "cd $A; . .venv/bin/activate; rm $VIRTUAL_ENV",
+                "$VIRTUAL_ENV",
+            ),
+            (". $(pwd)/a/bin/activate; rm $VIRTUAL_ENV", "$VIRTUAL_ENV"),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/w"));
+            let last = ran.iter().find(|found| found.ran.program == "rm").unwrap();
+            assert_eq!(last.ran.args, [removed], "{command}");
+            assert_eq!(last.variables["VIRTUAL_ENV"], removed, "{command}");
+        }
+    }
+
+    #[test]
+    fn only_the_scripts_of_a_python_environment_enter_one() {
+        for (command, name, held) in [
+            (". bin/activate-hermit", "VIRTUAL_ENV", None),
+            (". ./sbin/activate", "VIRTUAL_ENV", None),
+            (". ./activate", "VIRTUAL_ENV", None),
+            (". a/bin/activate/b", "VIRTUAL_ENV", None),
+            (". a/bin/activate; deactivate", "VIRTUAL_ENV", None),
+            (". /c/bin/activate a", "CONDA_DEFAULT_ENV", Some("a")),
+            ("conda activate --stack a", "CONDA_DEFAULT_ENV", Some("a")),
+            ("conda activate", "CONDA_DEFAULT_ENV", Some("base")),
+        ] {
+            let ran = everything_ran_from(&format!("{command}; ls"), Path::new("/w"));
+            let last = ran.last().unwrap();
+            let told = last.variables.get(name).map(String::as_str);
+            assert_eq!(told, held, "{command}");
+        }
+    }
+
+    #[test]
+    fn sudo_leaves_the_environment_outside_and_is_told_for_all_it_runs() {
+        for (command, is_run_by_sudo, held) in [
+            (". /a/bin/activate; ls", false, Some("/a")),
+            (". /a/bin/activate; sudo ls", true, None),
+            (". /a/bin/activate; sudo -E nice sh -c 'ls'", true, None),
+            ("sudo sh -c '. /a/bin/activate; ls'", true, Some("/a")),
+            (". /a/bin/activate; sudo true; ls", false, Some("/a")),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/w"));
+            let last = ran.iter().find(|found| found.ran.program == "ls").unwrap();
+            assert_eq!(last.is_run_by_sudo, is_run_by_sudo, "{command}");
+            let told = last.variables.get("VIRTUAL_ENV").map(String::as_str);
+            assert_eq!(told, held, "{command}");
+        }
     }
 
     #[test]

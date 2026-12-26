@@ -11,6 +11,7 @@ mod in_time;
 pub mod kept;
 pub mod killing;
 pub mod lost_tests;
+pub mod machine_install;
 pub mod no_verify;
 pub mod no_way_back;
 pub mod packs;
@@ -23,6 +24,7 @@ pub mod sent_secret;
 pub mod shared_stash;
 pub mod switch_off;
 pub mod switched_checkout;
+mod tool_words;
 pub mod tried;
 pub mod uncommitted;
 pub mod waiting;
@@ -49,6 +51,7 @@ pub fn all() -> Vec<Guard> {
         lost_tests::guard(),
         no_way_back::guard(),
         persons_settings::guard(),
+        machine_install::guard(),
     ]
 }
 

@@ -509,7 +509,12 @@ pub fn hooked(checkout: &Path, state: &Path, step: Option<[&str; 3]>, input: &Va
         panic!("not one hook at {event}: {hooks:?}");
     };
     let mut shell = in_the_shell_of(checkout, state, step, command);
-    for name in ["T3CODE_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID"] {
+    for name in [
+        "T3CODE_THREAD_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_PID",
+        "CI",
+    ] {
         shell.env_remove(name);
     }
     told(shell, input)

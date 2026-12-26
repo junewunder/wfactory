@@ -9,6 +9,7 @@ pub mod git;
 mod loops;
 mod options;
 mod places;
+mod printed;
 mod public;
 mod readers;
 mod reading;
