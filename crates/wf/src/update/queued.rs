@@ -325,7 +325,9 @@ mod tests {
         ];
         let failed = "error[E0425]: no `lamp`\n  --> harness/src/main.rs:3:5\n";
         for place in &names_a_place {
-            let repeated = format!("  --> {place}\n").repeat(120);
+            let repeated = (0..120)
+                .map(|line| format!("  {line} --> {place}\n"))
+                .collect::<String>();
             for start in ["", failed] {
                 for after in 0..100 {
                     let long_line = format!("error: {} {place}\n", "x".repeat(300 + after));

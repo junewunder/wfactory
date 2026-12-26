@@ -1246,7 +1246,7 @@ fn a_failed_check_of_a_unit_is_answered_with_its_compiler_error_before_the_end_o
     harness.check_does("fast-tests", |spec| {
         let output = format!(
             "\u{1b}[1;31merror[E0308]\u{1b}[0m: mismatched types\n --> src/lib.rs:3:18\n  |\n3 | made up\n\n{}",
-            "and more\n".repeat(6_000)
+            support::and_more(0..6_000)
         );
         std::fs::write(&spec.output, output).unwrap();
         vec![exited(1)]

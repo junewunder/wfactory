@@ -516,7 +516,7 @@ fn the_next_session_reads_the_recorded_failure_though_50_kb_follow_it_and_the_ou
         assert!(prompt.contains(shown), "{shown} is missing from {prompt}");
     }
     assert!(
-        prompt.contains("The output ends:\n") && prompt.contains("and more\nand more\n"),
+        prompt.contains("The output ends:\n") && prompt.contains("5998 and more\n5999 and more\n"),
         "{prompt}"
     );
 }
@@ -529,7 +529,7 @@ fn a_failed_check_an_earlier_build_recorded_replays_with_the_end_of_its_output_a
         1
     );
     let prompt = second_prompt_and_the_same_end_replayed(&harness, &claim);
-    let output = "and more\n".repeat(6_000);
+    let output = support::and_more(0..6_000);
     let tail = &output[output.len() - MOST_SHOWN..];
     assert!(
         prompt.contains(&format!(

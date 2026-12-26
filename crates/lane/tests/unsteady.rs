@@ -283,7 +283,7 @@ fn a_long_note_says_how_many_it_leaves_out_and_the_answer_keeps_its_size() {
     let printed: String = names
         .iter()
         .map(|name| format!("test {name} ... FAILED\n"))
-        .chain([String::from("and more\n").repeat(1_000)])
+        .chain([support::and_more(0..1_000)])
         .collect();
     harness.check_does(GATE, move |spec| {
         std::fs::write(&spec.output, &printed).unwrap();

@@ -220,7 +220,9 @@ fn a_gate_that_exits_red_fails_with_the_end_of_its_output() {
 fn a_red_gate_names_the_failure_however_much_was_printed_after_it() {
     let fixture = Fixture::new();
     fixture.os.on_start(|spec| {
-        let more = "and more\n".repeat(6_000);
+        let more: String = (0..6_000)
+            .map(|line| format!("{line} and more\n"))
+            .collect();
         let output = format!("error: no comma\n --> src/lib.rs:3:18\n\n{more}");
         std::fs::write(&spec.output, output).unwrap();
         vec![ended(How::Exited { code: 101 })]

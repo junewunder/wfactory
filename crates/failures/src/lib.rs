@@ -17,7 +17,7 @@ mod vitest;
 use std::io::BufRead;
 use std::ops::RangeInclusive;
 
-pub use crate::clean::lines_in;
+pub use crate::clean::{lines_in, without_escapes};
 pub use crate::excerpt::{MESSAGE_LINE_CHARS, MESSAGE_LINES};
 use crate::packages::Packages;
 pub use crate::results::{Before, FoundIn, Named, Results, Told};

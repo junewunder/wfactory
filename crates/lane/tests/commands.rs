@@ -190,6 +190,22 @@ fn a_run_says_how_it_ended_where_its_output_is_and_how_long_it_took() {
 }
 
 #[test]
+fn an_error_before_a_redrawn_line_is_read_and_the_file_stays_whole() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("job.out");
+    let mut printed = String::from("\x1b[31merror\x1b[0m: no such crate\n");
+    for percent in 1..=1000 {
+        printed.push_str(&format!("\rdownloading {percent}/1000"));
+    }
+    std::fs::write(&path, &printed).unwrap();
+    let shown = "error: no such crate\ndownloading 1000/1000";
+    assert_eq!(lane::output_tail(&path).unwrap(), shown);
+    let said = lane::output_of_a_failure_with_each_line(&path, str::to_owned).unwrap();
+    assert!(said.ends_with(&format!("{shown}\n")), "{said}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), printed);
+}
+
+#[test]
 fn a_run_past_its_limit_is_stopped_and_timed_out() {
     let harness = Harness::new();
     let claim = harness.claim("build");
