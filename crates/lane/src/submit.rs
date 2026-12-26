@@ -8,7 +8,7 @@ use crate::Error;
 use crate::ask_owner::{OwnerQuestion, ask_in, log_asked, open_step};
 use crate::findings::{Finding, as_one_list};
 use crate::session_jobs::{job_list, started_by_session};
-use crate::wanted_calls::asked_before_done;
+use crate::wanted_calls::{HeldDone, asked_before_done};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Submitted {
@@ -251,6 +251,7 @@ pub fn submit(
         (unit, attempt, effect),
         Submission {
             outcome,
+            took_held_done: false,
             job: None,
             report,
             findings: &[],
@@ -275,6 +276,7 @@ pub fn submit_fix(
         (unit, attempt, effect),
         Submission {
             outcome: Submitted::Fix,
+            took_held_done: false,
             job: None,
             report: &as_one_list(findings.iter().map(|one| one.finding.as_str())),
             findings,
@@ -298,6 +300,7 @@ pub fn submit_waits(
         (unit, attempt, effect),
         Submission {
             outcome: Submitted::Waits,
+            took_held_done: false,
             job: Some(job),
             report,
             findings: &[],
@@ -309,9 +312,34 @@ pub fn submit_waits(
 
 struct Submission<'r> {
     outcome: Submitted,
+    took_held_done: bool,
     job: Option<JobId>,
     report: &'r str,
     findings: &'r [Finding],
+}
+
+pub(crate) fn take_held_done(
+    store: &mut Store,
+    step @ (_, _, effect): (UnitId, u32, i64),
+    dir: &std::path::Path,
+    now: Timestamp,
+) -> Result<bool, Error> {
+    let Some(report) = HeldDone::on_same_files(store.sql()?, effect, dir)? else {
+        return Ok(false);
+    };
+    record(
+        store,
+        step,
+        Submission {
+            outcome: Submitted::Done,
+            took_held_done: true,
+            report: &report,
+            job: None,
+            findings: &[],
+        },
+        now,
+    )?;
+    Ok(true)
 }
 
 fn record(
@@ -322,6 +350,7 @@ fn record(
 ) -> Result<Vec<Question>, Error> {
     let Submission {
         outcome,
+        took_held_done,
         job,
         report,
         findings,
@@ -329,6 +358,12 @@ fn record(
     let findings = match findings {
         [] => None,
         findings => Some(serde_json::to_string(findings)?),
+    };
+    let held = match outcome {
+        Submitted::Done if !took_held_done => {
+            HeldDone::if_wanted(store, (unit, attempt, effect), report)
+        }
+        _ => None,
     };
     let sessions_from = store.sessions_from();
     let mut change = store.change()?;
@@ -352,7 +387,13 @@ fn record(
         }
     }
     if outcome == Submitted::Done {
-        let uncalled = asked_before_done(&mut change, (unit, attempt, effect), sessions_from, now)?;
+        let uncalled = asked_before_done(
+            &mut change,
+            (unit, attempt, effect),
+            sessions_from,
+            held,
+            now,
+        )?;
         if !uncalled.is_empty() {
             change.commit()?;
             return Err(Error::AskedToCallFirst {
@@ -378,11 +419,16 @@ fn record(
             .collect::<Result<Vec<_>, _>>()?,
         _ => Vec::new(),
     };
-    change.sql().execute(
-        "INSERT INTO submission (effect, outcome, report, at, job, findings) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT (effect) DO UPDATE SET outcome = excluded.outcome, report = excluded.report, at = excluded.at, job = excluded.job, findings = excluded.findings",
-        params![effect, outcome.stored(), report, now.as_millisecond(), job.map(|job| job.0), findings],
+    let acted_on = took_held_done.then_some(ActedOn::Result.stored());
+    let recorded = change.sql().execute(
+        "INSERT INTO submission (effect, outcome, report, at, job, findings, acted_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (effect) DO UPDATE SET outcome = excluded.outcome, report = excluded.report, at = excluded.at, job = excluded.job, findings = excluded.findings
+         WHERE excluded.acted_on IS NULL",
+        params![effect, outcome.stored(), report, now.as_millisecond(), job.map(|job| job.0), findings, acted_on],
     )?;
+    if recorded == 0 {
+        return Ok(waits_on);
+    }
     change.commit()?;
     if let Some(asked) = &filed {
         log_asked(unit, attempt, effect, asked);
@@ -394,6 +440,7 @@ fn record(
         effect,
         outcome = outcome.stored(),
         job = job.map(|job| job.0),
+        took_held_done,
         "session.submitted"
     );
     Ok(waits_on)

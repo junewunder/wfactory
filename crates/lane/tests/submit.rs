@@ -285,6 +285,116 @@ fn moved(events: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+fn after_held_done(plan: SessionPlan) -> (Said, Harness, support::Capture) {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let db = harness.db.clone();
+    harness.sessions_know_their_unit(move |unit, spec| {
+        let effect = session_effect(&db);
+        let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+        std::fs::write(spec.dir.join(support::GREETING), "hello, world").unwrap();
+        let held = lane::submit(
+            &mut store,
+            unit,
+            1,
+            effect,
+            Submitted::Done,
+            "wrote the greeting",
+            support::start(),
+        );
+        assert!(
+            matches!(held, Err(Error::AskedToCallFirst { .. })),
+            "{held:?}"
+        );
+        plan.clone()
+    });
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let (said, log) = captured(|| {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.poll = SignedDuration::from_mins(1);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        let mut ask = asks_for(&[TOOL]);
+        ask.time_limit = SignedDuration::from_mins(5);
+        cx.session(&workspace, &ask).unwrap()
+    });
+    (said, harness, log)
+}
+
+#[test]
+fn a_session_that_exits_on_its_own_keeps_the_held_done_and_its_report() {
+    let (said, harness, log) = after_held_done(SessionPlan::ends(vec![exited(0)]));
+    assert!(
+        matches!(&said, Said::Done { report, .. } if report == "wrote the greeting"),
+        "{said:?}"
+    );
+    let effect = session_effect(&harness.db);
+    assert_eq!(
+        submission(&harness, effect),
+        Some((String::from("done"), String::from("wrote the greeting")))
+    );
+    assert!(matches!(
+        submit_again(&harness.db),
+        Err(Error::SubmittedAlready { .. })
+    ));
+    let submitted = log.named("session.submitted");
+    assert_eq!(submitted.len(), 1);
+    assert_eq!(submitted[0]["took_held_done"], "true");
+    assert!(
+        log.named("transition")
+            .iter()
+            .filter(|event| event["machine"] == "wanted_call")
+            .all(|event| !event["detail"].contains("wrote the greeting")),
+        "keep the held report out of the transition log"
+    );
+}
+
+#[test]
+fn changing_the_same_file_after_a_held_done_leaves_the_session_silent() {
+    let (said, harness, _) = after_held_done(SessionPlan {
+        greeting: Some(String::from("hello, again")),
+        ..SessionPlan::ends(vec![exited(0)])
+    });
+    assert_eq!(said, Said::Silent);
+    assert_eq!(submission(&harness, session_effect(&harness.db)), None);
+}
+
+#[test]
+fn a_session_stopped_at_its_time_limit_loses_the_held_done() {
+    let (said, harness, _) = after_held_done(SessionPlan::ends(vec![Observed::Running {
+        pid: 4,
+        memory_in_use: None,
+    }]));
+    assert_eq!(
+        said,
+        Said::Lost {
+            how: String::from("ran past its limit of 5m")
+        }
+    );
+    assert_eq!(harness.os.stops().len(), 1);
+    assert_eq!(submission(&harness, session_effect(&harness.db)), None);
+}
+
+#[test]
+fn a_lost_session_does_not_get_its_held_done() {
+    let (said, harness, _) = after_held_done(SessionPlan::ends(vec![
+        Observed::Running {
+            pid: 4,
+            memory_in_use: None,
+        },
+        Observed::Absent,
+    ]));
+    assert!(matches!(said, Said::Lost { .. }), "{said:?}");
+    assert_eq!(submission(&harness, session_effect(&harness.db)), None);
+}
+
+#[test]
+fn an_explicit_submission_takes_precedence_over_a_held_done() {
+    let (said, _, _) = after_held_done(SessionPlan::says(Submitted::HandsBack, "try again"));
+    assert!(matches!(said, Said::HandsBack { .. }), "{said:?}");
+}
+
 #[test]
 fn the_first_done_without_a_wanted_call_is_not_recorded_and_the_second_is_with_or_without_it() {
     for calls_it in [true, false] {
