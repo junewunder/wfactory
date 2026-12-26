@@ -634,6 +634,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
         Some(&follow_ups::FOLLOW_UPS),
     ),
     ("crates/guards/src/tried/past_calls.rs", None),
+    ("crates/guides/src/notes.rs", None),
     ("crates/lane/src/claude.rs", None),
     ("crates/lane/src/claude_calls.rs", None),
     ("crates/lane/src/lib.rs", None),

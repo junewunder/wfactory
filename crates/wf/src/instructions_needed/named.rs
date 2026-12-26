@@ -7,79 +7,6 @@ use super::package_scripts::with_the_script_run_in_full;
 use super::past::{Ran, Session, Touched};
 use crate::report::shell::{self, Variables};
 
-const PROGRAMS: [&str; 71] = [
-    "ansible",
-    "ansible-playbook",
-    "apt",
-    "aws",
-    "az",
-    "bash",
-    "bazel",
-    "brew",
-    "bun",
-    "bunx",
-    "bundle",
-    "cargo",
-    "cmake",
-    "composer",
-    "curl",
-    "deno",
-    "dnf",
-    "docker",
-    "docker-compose",
-    "dotnet",
-    "eslint",
-    "fly",
-    "flyctl",
-    "gcloud",
-    "gh",
-    "git",
-    "glab",
-    "go",
-    "gradle",
-    "gradlew",
-    "helm",
-    "jest",
-    "journalctl",
-    "just",
-    "kubectl",
-    "make",
-    "mix",
-    "mvn",
-    "ninja",
-    "nix",
-    "node",
-    "npm",
-    "npx",
-    "nx",
-    "pip",
-    "pip3",
-    "pipenv",
-    "playwright",
-    "pnpm",
-    "podman",
-    "poetry",
-    "prettier",
-    "psql",
-    "pytest",
-    "python",
-    "python3",
-    "rake",
-    "rsync",
-    "ruff",
-    "rustup",
-    "scp",
-    "sqlite3",
-    "ssh",
-    "systemctl",
-    "terraform",
-    "tofu",
-    "tsc",
-    "turbo",
-    "uv",
-    "vitest",
-    "yarn",
-];
 const ONLY_SETS_THE_SCENE: [&str; 5] = ["cd", "export", "pushd", "popd", "source"];
 const FILLED_IN: &str = "PLACEHOLDER";
 
@@ -259,7 +186,7 @@ impl Repository<'_> {
             .filter(|ran| !ONLY_SETS_THE_SCENE.contains(&ran.program.as_str()))
             .filter(|ran| {
                 let program = ran.program.as_str();
-                PROGRAMS.contains(&program)
+                shell::is_well_known(program)
                     || (typed > 1 && self.programs_seen.contains(program))
                     || runs_a_file
             })

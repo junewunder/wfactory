@@ -1,5 +1,6 @@
 mod commands;
 mod history;
+mod noted;
 mod spans;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +16,8 @@ use crate::guide::Guide;
 use commands::{Judged, Past, Repo};
 use history::{Gone, History};
 use spans::{PathNamed, Written};
+
+pub use noted::{Noted, noted_in};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Text {
