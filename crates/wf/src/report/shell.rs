@@ -841,6 +841,7 @@ struct Part {
     follows: Joint,
     then: Joint,
     subshells: Vec<usize>,
+    input_of_piped_subshell: Option<Box<Simple>>,
 }
 
 #[derive(Default)]
@@ -850,11 +851,18 @@ struct Parts {
     grouped: bool,
     subshells_open: Vec<usize>,
     subshells_seen: usize,
+    closed_piped_subshell: Option<usize>,
     is_cut_off: bool,
 }
 
 impl Parts {
     fn end_one(&mut self, commands: &mut Vec<Simple>, text: &mut Vec<String>, then: Joint) {
+        if let Some(first) = self.closed_piped_subshell.take()
+            && let Some(part) = self.parts.get_mut(first)
+            && let Some(redirects) = commands.first()
+        {
+            part.input_of_piped_subshell = Some(Box::new(redirects.clone()));
+        }
         let piped = commands.len() > 1;
         let (taken, mut redirects_alone): (Vec<Simple>, Vec<Simple>) = std::mem::take(commands)
             .into_iter()
@@ -872,6 +880,7 @@ impl Parts {
                 follows: std::mem::replace(&mut self.follows, then),
                 then,
                 subshells: self.subshells_open.clone(),
+                input_of_piped_subshell: None,
             });
         } else {
             let goes_on_in_the_next_line = matches!(self.follows, Joint::And | Joint::Or)
@@ -943,6 +952,7 @@ fn parts(command: &str) -> Parts {
         ..Parts::default()
     };
     let mut commands = vec![Simple::default()];
+    let mut piped_subshells = Vec::new();
     let mut text: Vec<String> = Vec::new();
     let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
@@ -956,14 +966,23 @@ fn parts(command: &str) -> Parts {
                 simple.words.push(word);
             }
             Token::Paren(paren) => {
+                let piped = simple.is_fed_by_a_pipe && simple.words.is_empty();
                 found.end_one(&mut commands, &mut text, Joint::Group);
                 match paren {
                     Paren::Opens => {
+                        if piped {
+                            piped_subshells.push((found.subshells_seen, found.parts.len()));
+                        }
                         found.subshells_open.push(found.subshells_seen);
                         found.subshells_seen += 1;
                     }
                     Paren::Closes => {
-                        found.subshells_open.pop();
+                        if let Some(closed) = found.subshells_open.pop()
+                            && let Some((_, first)) =
+                                piped_subshells.pop_if(|(id, _)| *id == closed)
+                        {
+                            found.closed_piped_subshell = Some(first);
+                        }
                         found.follows = Joint::Group;
                     }
                 }
@@ -1101,6 +1120,12 @@ fn placeholder_without_a_path(word: &Word) -> String {
 }
 
 impl Simple {
+    fn redirects_input(&self) -> bool {
+        self.heredoc.is_some()
+            || self.here_string.is_some()
+            || self.redirects.iter().any(|(op, _)| op.ends_with('<'))
+    }
+
     fn substitutions_it_runs(&self) -> impl Iterator<Item = &String> {
         self.words
             .iter()
