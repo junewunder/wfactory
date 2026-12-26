@@ -184,6 +184,20 @@ fn processor_time_that_cannot_be_read_is_said_to_be_unread_and_is_no_zero() {
 }
 
 #[test]
+fn start_job_names_the_other_runner_instead_of_reporting_the_owners_job_still_running() {
+    let harness = that_runs();
+    let mut session = OwnerSession::of(&harness);
+    let job = starts(&mut session).job().unwrap();
+    looks_at(&mut session, job);
+    let refused = session.refused_under_the_supervisor(|scope, runner, _, unanswered| {
+        scope.start_job(runner, "gate as a job", NOW, unanswered)
+    });
+    support::left_running_under_systemd(&harness, job, &refused);
+    assert_eq!(starts(&mut session).job(), Some(job));
+    assert_eq!(session.started(), 1);
+}
+
+#[test]
 fn a_job_asked_for_while_it_runs_is_answered_with_how_long_it_has_run_and_what_it_did() {
     let harness = that_runs();
     let mut session = OwnerSession::of(&harness);
