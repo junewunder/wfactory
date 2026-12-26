@@ -920,7 +920,7 @@ When you are finished, end the session by running exactly one of these commands,
 - `{submit} --outcome cant --report \"<why it cannot be done>\"` if it cannot be done.
 - `{submit} --outcome needs --report \"<the question>\"` if the owner must decide something first.
 - `{submit} --outcome hands-back --report \"<why>\"` if it should be tried again later.
-Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped.
+Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped. A submit whose answer says that it is not recorded does not count: do what the answer says, then submit again.
 Only make an intermediate commit if the factory asks for one. Leave the final commit to the harness.";
 
 pub const TOOLS_FOOTER: &str = "
@@ -931,7 +931,7 @@ When you are finished, end the session by calling the `submit` tool ({submit_too
 - `cant` if it cannot be done; `report` says why.
 - `needs` if the owner must decide something first; `report` is the question.
 - `hands_back` if it should be tried again later; `report` says why.
-{waits}Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped.
+{waits}Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped. A submit whose answer says that it is not recorded does not count: do what the answer says, then submit again.
 {ask}{checks}{jobs}{inputs}Only make an intermediate commit if the factory asks for one. Leave the final commit to the harness.";
 
 pub fn shell_join(words: &[String]) -> String {
@@ -2003,6 +2003,10 @@ mod tests {
         );
         assert!(prompt.contains("poll it with sleep"), "{prompt}");
         assert!(prompt.contains("Submitting ends the session"), "{prompt}");
+        assert!(
+            prompt.contains("not recorded does not count: do what the answer says"),
+            "{prompt}"
+        );
         assert!(
             prompt.contains("look first with `past_answers` (mcp__wf__past_answers)")
                 && prompt.contains("ask with `ask_owner` (mcp__wf__ask_owner)"),

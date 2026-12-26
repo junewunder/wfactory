@@ -564,7 +564,7 @@ pub enum Error {
     )]
     SubmittedAlready { first: String, acted: &'static str },
     #[error(
-        "done is not recorded yet: this session has not called {tools}, which is asked for once before done. Call it now, then submit done again. Submitting done again without it ends the session all the same"
+        "done is not recorded yet: this session has not called {tools}, which is asked for once before done. This submit does not count and the session goes on: ending it here would leave the work not handed in. Call it now, then submit done again with the same report. Submitting done again without it ends the session all the same"
     )]
     AskedToCallFirst { tools: String },
     #[error("{outcome} is not how a {step} ends: submit one of {offered}")]
