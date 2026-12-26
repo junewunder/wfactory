@@ -1,4 +1,5 @@
 mod named;
+mod package_scripts;
 mod past;
 
 use std::cmp::Reverse;
@@ -55,6 +56,7 @@ struct PartNeeded {
     need: Need,
     words_times_sessions_without_need: Option<usize>,
     already_held: Vec<Held>,
+    code_spans_not_recognised: Vec<String>,
 }
 
 impl Need {
@@ -198,6 +200,11 @@ fn judged(
                     .map(|needed| part.words * (sessions.len() - needed)),
                 need,
                 already_held: held(part, &named, &check_commands, &checks.lints),
+                code_spans_not_recognised: named
+                    .not_recognised
+                    .into_iter()
+                    .filter(|span| checks.lints.configured_in(span).is_none())
+                    .collect(),
             }
         })
         .collect()
@@ -293,9 +300,28 @@ impl Render for InstructionsNeeded {
                 &std::iter::once(heads).chain(rows).collect::<Vec<_>>(),
             ));
         }
-        if self.parts.iter().any(|part| part.need == Need::CannotTell) {
+        let cannot_tell = || {
+            let parts = self.parts.iter();
+            parts.filter(|part| part.need == Need::CannotTell)
+        };
+        if cannot_tell().next().is_some() {
             sections.push(String::from(
-                "cannot tell: the part names no path or command in a code span, so past sessions do not show whether it was needed.",
+                "cannot tell: no code span of the part was recognised as a path or a command, so past sessions do not show whether it was needed.",
+            ));
+        }
+        let not_recognised: Vec<String> = cannot_tell()
+            .filter(|part| !part.code_spans_not_recognised.is_empty())
+            .map(|part| {
+                let spans = part.code_spans_not_recognised.iter();
+                let spans: Vec<String> =
+                    spans.map(|span| format!("`{}`", one_line(span))).collect();
+                format!("{}:{}: {}", part.path, part.line, spans.join(", "))
+            })
+            .collect();
+        if !not_recognised.is_empty() {
+            sections.push(format!(
+                "Code spans of those parts that were not recognised. If one is a command, this report does not count who ran it:\n{}",
+                not_recognised.join("\n")
             ));
         }
         if !self.not_counted.is_empty() {

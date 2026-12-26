@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use crate::report::shell::ENDS_THE_FLAGS;
 
 const FLAGS_WITH_A_VALUE: [&str; 6] = [
@@ -19,6 +21,40 @@ const SEARCHES_HISTORY: [&str; 7] = [
     "whatchanged",
 ];
 const GREP: &str = "grep";
+const TAKES_ONLY_FILES: [&str; 8] = [
+    "add", "am", "apply", "clean", "mv", "restore", "rm", "stage",
+];
+const TAKES_REVISIONS_AND_FILES: [&str; 13] = [
+    "annotate",
+    "blame",
+    "checkout",
+    "commit",
+    "diff",
+    "difftool",
+    "log",
+    "reset",
+    "show",
+    "stash",
+    "update-index",
+    "whatchanged",
+    GREP,
+];
+const ONLY_SAYS_WHAT_IT_WOULD_DO: [&str; 2] = ["-n", "--dry-run"];
+const LISTS_CHANGED_FILES: [&str; 7] = [
+    "--name-only",
+    "--name-status",
+    "--stat",
+    "--shortstat",
+    "--numstat",
+    "--dirstat",
+    "--summary",
+];
+const SHOWS_THE_CHANGES_TOO: [&str; 3] = ["-p", "-u", "--patch"];
+const FLAGS_BEFORE_NO_FILE: [(&str, &[&str]); 3] = [
+    ("checkout", &["-b", "-B", "--orphan"]),
+    ("clean", &["-e", "--exclude"]),
+    ("restore", &["-s", "--source"]),
+];
 const GREP_FLAGS_WITH_A_VALUE: [&str; 7] = [
     "-A",
     "-B",
@@ -56,6 +92,69 @@ impl GitWords<'_> {
 
     pub fn searches_files(&self) -> bool {
         self.name == GREP
+    }
+
+    pub(crate) fn folder_from(&self, folder: Option<&Path>) -> Option<PathBuf> {
+        let mut folder = folder.map(Path::to_path_buf);
+        let mut before = self.before.iter();
+        while let Some(word) = before.next() {
+            if word == "-C"
+                && let Some(below) = before.next().map(Path::new)
+            {
+                folder = match folder {
+                    Some(folder) => Some(folder.join(below)),
+                    None => below.is_absolute().then(|| below.to_path_buf()),
+                };
+            }
+        }
+        folder
+    }
+
+    pub(crate) fn files_opened_or_changed(&self, is_there: impl Fn(&str) -> bool) -> Vec<String> {
+        let takes_only_files = TAKES_ONLY_FILES.contains(&self.name);
+        if !takes_only_files && !TAKES_REVISIONS_AND_FILES.contains(&self.name) {
+            return Vec::new();
+        }
+        let Kept {
+            may_be_flags,
+            mut only_operands,
+        } = self.kept_without_text();
+        let mut words = &may_be_flags[self.before.len()..];
+        if let Some(end) = words.iter().position(|word| word == ENDS_THE_FLAGS) {
+            only_operands.extend_from_slice(&words[end + 1..]);
+            words = &words[..end];
+        }
+        let has_any = |flags: &[&str]| {
+            words
+                .iter()
+                .any(|word| flags.contains(&word.split('=').next().unwrap_or(word)))
+        };
+        let only_names_them = if takes_only_files {
+            has_any(&ONLY_SAYS_WHAT_IT_WOULD_DO)
+        } else {
+            has_any(&LISTS_CHANGED_FILES) && !has_any(&SHOWS_THE_CHANGES_TOO)
+        };
+        if only_names_them {
+            return Vec::new();
+        }
+        let before_no_file = FLAGS_BEFORE_NO_FILE
+            .iter()
+            .find(|(name, _)| *name == self.name)
+            .map_or(&[][..], |(_, flags)| flags);
+        let mut previous = "";
+        let mut files = Vec::new();
+        for word in words {
+            let follows = std::mem::replace(&mut previous, word);
+            if !word.starts_with('-')
+                && !before_no_file.contains(&follows)
+                && (takes_only_files || is_there(word))
+            {
+                files.push(word.clone());
+            }
+        }
+        files.extend(only_operands);
+        files.retain(|file| !file.starts_with(':'));
+        files
     }
 
     pub fn paths_named(&self) -> Vec<String> {

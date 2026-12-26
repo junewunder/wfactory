@@ -247,7 +247,7 @@ NEEDED       WORDS  WHERE        ALREADY HELD  PART
 9 of 10      6      AGENTS.md:1  -             # The API
 cannot tell  22     AGENTS.md:7  -             # How we write
 
-cannot tell: the part names no path or command in a code span, so past sessions do not show whether it was needed.
+cannot tell: no code span of the part was recognised as a path or a command, so past sessions do not show whether it was needed.
 "
     );
     assert!(text.contains("costliest first"), "{text}");
@@ -276,15 +276,99 @@ fn a_name_that_only_stood_in_a_search_or_its_result_does_not_count() {
         ("tool", ("Grep", json!({"pattern": "infra/"}))),
         ("glob", ("Glob", json!({"pattern": "infra/**"}))),
         ("said", bash("git commit -m 'infra/ is next'")),
+        ("said-short", bash("git commit -am infra/")),
+        ("git-list", bash("git ls-files infra/")),
+        ("git-tree", bash("git ls-tree -r HEAD infra/")),
+        ("git-status", bash("git status --short infra/")),
+        ("git-names", bash("git diff --name-only main -- infra/")),
+        ("rg-list", bash("rg --files infra/ | head")),
+        ("branch", bash("git checkout -b infra/new-vpc")),
+        ("switch", bash("git switch -c infra/new-vpc")),
+        ("back", bash("git checkout infra/new-vpc")),
+        ("push", bash("git push -u origin infra/new-vpc")),
+        ("compare", bash("git diff infra/new-vpc")),
+        ("from", bash("git restore -s infra/new-vpc a.rs")),
+        ("request", bash("gh pr create --head infra/new-vpc")),
     ] {
         past.session(name, &past.repo, &[call]);
     }
     let report = past.report();
-    assert_eq!(report["sessions"], 5);
+    assert_eq!(report["sessions"], 18);
     assert_eq!(
         needs(&report),
         [(String::from("Ask about `infra/`."), Some(0))]
     );
+}
+
+#[test]
+fn a_git_or_search_command_that_opens_or_changes_a_named_file_counts() {
+    let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
+    let commands = [
+        "rg vpc infra/",
+        "git grep vpc -- infra/",
+        "git add infra/main.tf",
+        "git rm infra/gone.tf",
+        "git checkout infra/main.tf",
+        "git checkout main -- infra/gone.tf",
+        "git restore -s main infra/main.tf",
+        "git diff infra/",
+        "git diff --stat -p infra/",
+        "git -C infra add main.tf",
+        "git commit -m next infra/main.tf",
+    ];
+    for (n, command) in commands.iter().enumerate() {
+        past.session(&format!("s{n}"), &past.repo, &[bash(command)]);
+    }
+    assert_eq!(
+        need(&past.report(), "Ask about `infra/`."),
+        Some(commands.len() as u64)
+    );
+}
+
+#[test]
+fn a_command_that_no_session_ran_and_nobody_knows_is_named_as_not_recognised() {
+    let past = Past::of(&[(
+        "AGENTS.md",
+        "- Deploy with `wrangler deploy`.\n- Be kind.\n",
+    )]);
+    past.session("one", &past.repo, &[bash("git status")]);
+    let report = past.report();
+    let part = &report["parts"][0];
+    assert_eq!(part["need"], json!({"told_by": "cannot_tell"}));
+    assert_eq!(
+        part["code_spans_not_recognised"],
+        json!(["wrangler deploy"])
+    );
+    let text = past.needed(&[]);
+    let (_, below) = text.split_once("Code spans of those parts").unwrap();
+    assert!(
+        below.ends_with(":\nAGENTS.md:1: `wrangler deploy`\n"),
+        "{text}"
+    );
+
+    past.session("two", &past.repo, &[bash("wrangler deploy")]);
+    let report = past.report();
+    assert_eq!(need(&report, "- Deploy with `wrangler deploy`."), Some(1));
+    assert_eq!(report["parts"][0]["code_spans_not_recognised"], json!([]));
+}
+
+#[test]
+fn both_forms_of_a_package_script_are_one_command() {
+    let past = Past::of(&[
+        ("AGENTS.md", "- Run `npm test`.\n- Run `npm run test`.\n"),
+        ("package.json", r#"{"scripts": {"test": "vitest"}}"#),
+    ]);
+    past.session("short", &past.repo, &[bash("npm test")]);
+    past.session("long", &past.repo, &[bash("npm run test")]);
+    past.session("other", &past.repo, &[bash("npm install")]);
+    let report = past.report();
+    for part in report["parts"].as_array().unwrap() {
+        assert_eq!(part["need"]["sessions"], 2, "{part}");
+        assert_eq!(
+            part["already_held"],
+            json!([{"name": "npm run test", "file": "package.json"}])
+        );
+    }
 }
 
 #[test]

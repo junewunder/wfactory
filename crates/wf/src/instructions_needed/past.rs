@@ -6,16 +6,20 @@ use std::thread;
 use serde_json::Value;
 
 use super::named::inside;
+use super::package_scripts::with_the_script_run_in_full;
+use crate::report::shell::git::{GitWords, with_home};
 use crate::report::shell::{self, RanIn};
 use crate::report::{BASH_TOOL, EDIT_TOOLS, GREP_TOOL, KeptFile, READ_TOOL};
 
 const SKILL_TOOL: &str = "Skill";
 const SUBAGENTS_FOLDER: &str = "subagents";
 const MOST_READERS: usize = 4;
-const ONLY_NAMES_FILES: [&str; 17] = [
-    "[", "[[", "basename", "cd", "dirname", "du", "echo", "fd", "file", "find", "ls", "printf",
-    "readlink", "realpath", "stat", "test", "tree",
+const ONLY_NAMES_FILES: [&str; 20] = [
+    "[", "[[", "basename", "cd", "dirname", "du", "echo", "exa", "eza", "fd", "fdfind", "file",
+    "find", "ls", "printf", "readlink", "realpath", "stat", "test", "tree",
 ];
+const SEARCHES_THAT_ONLY_LIST_FILES: [(&str, &str); 2] = [("rg", "--files"), ("ag", "-g")];
+const NAMES_BRANCHES_TOO: [&str; 2] = ["gh", "glab"];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Touched {
@@ -27,6 +31,15 @@ pub enum Touched {
 pub struct Ran {
     pub program: String,
     pub args: Vec<String>,
+}
+
+impl Ran {
+    pub fn of(program: String, args: Vec<String>) -> Ran {
+        Ran {
+            args: with_the_script_run_in_full(&program, args),
+            program,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -86,6 +99,13 @@ fn session_of(file: &KeptFile) -> PathBuf {
         (None, Some(session)) if file.kept.by_subagent => file.path.with_file_name(session),
         _ => file.path.with_extension(""),
     }
+}
+
+fn only_names_files(program: &str, args: &[String]) -> bool {
+    ONLY_NAMES_FILES.contains(&program)
+        || SEARCHES_THAT_ONLY_LIST_FILES
+            .iter()
+            .any(|(search, flag)| *search == program && args.iter().any(|arg| arg == flag))
 }
 
 struct Seen<'a> {
@@ -166,14 +186,30 @@ impl Seen<'_> {
     }
 
     fn command_ran(&mut self, found: RanIn, programs_typed: &[&str]) {
-        let RanIn { ran, folder, .. } = found;
+        let RanIn {
+            ran, mut folder, ..
+        } = found;
         let program = ran.program.as_str();
-        let mut paths = ran.reads();
-        paths.extend(ran.searches_in());
-        let only_names_files = ONLY_NAMES_FILES.contains(&program);
-        if paths.is_empty() && !only_names_files {
-            let named = ran.paths_named.iter().chain(&ran.read_from);
-            paths.extend(named.filter(|path| path.contains(['/', '.'])).cloned());
+        let only_names_files = only_names_files(program, &ran.args);
+        let mut paths = Vec::new();
+        if program == "git" {
+            let args = with_home(&ran.args, self.places.home.as_deref());
+            let words = GitWords::of(&args);
+            folder = words.folder_from(folder.as_deref());
+            let is_there = |path: &str| self.is_there(folder.as_deref(), path);
+            paths.extend(words.files_opened_or_changed(is_there));
+            paths.extend(ran.read_from.iter().cloned());
+        } else if !only_names_files {
+            paths.extend(ran.reads());
+            paths.extend(ran.searches_in());
+            if paths.is_empty() {
+                let named = ran.paths_named.iter().filter(|path| {
+                    path.contains(['/', '.'])
+                        && (!NAMES_BRANCHES_TOO.contains(&program)
+                            || self.is_there(folder.as_deref(), path))
+                });
+                paths.extend(named.chain(&ran.read_from).cloned());
+            }
         }
         let is_it = |typed: &&&str| shell::program_named(typed) == program;
         paths.extend(
@@ -199,10 +235,17 @@ impl Seen<'_> {
         {
             self.touch(folder, ".");
         }
-        self.session.ran.insert(Ran {
-            program: ran.program,
-            args: ran.args,
-        });
+        self.session.ran.insert(Ran::of(ran.program, ran.args));
+    }
+
+    fn is_there(&self, folder: Option<&Path>, path: &str) -> bool {
+        let path = folder.unwrap_or(Path::new("/")).join(path);
+        let within = || self.checkouts.iter().find_map(|top| inside(top, &path));
+        path.exists()
+            || within().is_some_and(|path| {
+                let mut tops = self.places.checkouts.iter();
+                tops.any(|top| top.join(&path).exists())
+            })
     }
 
     fn touch(&mut self, folder: &Path, path: &str) {

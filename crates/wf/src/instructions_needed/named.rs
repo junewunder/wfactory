@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher};
 
+use super::package_scripts::with_the_script_run_in_full;
 use super::past::{Ran, Session, Touched};
 use crate::report::shell::{self, Variables};
 
@@ -101,6 +102,7 @@ pub struct NamedCommand {
 pub struct Named {
     pub paths: Vec<NamedPath>,
     pub commands: Vec<NamedCommand>,
+    pub not_recognised: BTreeSet<String>,
 }
 
 impl Named {
@@ -146,6 +148,7 @@ impl NamedCommand {
             .filter(|arg| !is_filled_in(arg))
             .cloned()
             .collect();
+        let args = with_the_script_run_in_full(&ran.program, args);
         let flags_begin = args
             .iter()
             .position(|arg| arg.starts_with('-'))
@@ -178,10 +181,7 @@ impl NamedCommand {
 
     pub fn runs(&self, check: &NamedCommand) -> bool {
         let args = self.begins.iter().chain(&self.also_given).cloned();
-        check.is_run_by(&Ran {
-            program: self.program.clone(),
-            args: args.collect(),
-        })
+        check.is_run_by(&Ran::of(self.program.clone(), args.collect()))
     }
 }
 
@@ -234,8 +234,13 @@ impl Repository<'_> {
     pub fn named_in(&self, code_spans: &[String], beside: &str) -> Named {
         let mut named = Named::default();
         for span in code_spans {
-            named.paths.extend(self.path(span, beside));
-            named.commands.extend(self.commands(span));
+            let path = self.path(span, beside);
+            let commands = self.commands(span);
+            if path.is_none() && commands.is_empty() && !span.is_empty() {
+                named.not_recognised.insert(span.clone());
+            }
+            named.paths.extend(path);
+            named.commands.extend(commands);
         }
         named
     }
@@ -298,7 +303,13 @@ impl Repository<'_> {
             && (span.ends_with('/') || span.starts_with("./") || is_a_file(span));
         let with_capitals_open: Vec<String> = spelled
             .iter()
-            .map(|part| with_capitals_open(part))
+            .map(|part| {
+                if self.has_one_called(part) {
+                    (*part).to_owned()
+                } else {
+                    with_capitals_open(part)
+                }
+            })
             .collect();
         let pattern = with_capitals_open.join("/");
         if pattern.contains(['*', '?', '{']) {
@@ -317,6 +328,12 @@ impl Repository<'_> {
         } else {
             looks_like_a_path.then_some(NamedPath::AtOrBelow(plain))
         }
+    }
+
+    fn has_one_called(&self, name: &str) -> bool {
+        self.files
+            .iter()
+            .any(|file| file.split('/').any(|part| part == name))
     }
 
     fn absolute(&self, span: &str) -> Option<NamedPath> {
@@ -444,13 +461,17 @@ mod tests {
     fn named(span: &str) -> Named {
         let top = tempfile::tempdir().unwrap();
         let top = top.path().canonicalize().unwrap();
-        for file in ["infra/main.tf", "api/src/rules.rs", "scripts/ship"] {
+        let files = [
+            "infra/main.tf",
+            "api/src/rules.rs",
+            "scripts/ship",
+            ".claude/skills/x/SKILL.md",
+        ];
+        for file in files {
             std::fs::create_dir_all(top.join(file).parent().unwrap()).unwrap();
             std::fs::write(top.join(file), "x").unwrap();
         }
-        let files: BTreeSet<String> = ["infra/main.tf", "api/src/rules.rs", "scripts/ship"]
-            .map(String::from)
-            .into();
+        let files: BTreeSet<String> = files.map(String::from).into();
         Repository {
             top: &top,
             files: &files,
@@ -476,7 +497,7 @@ mod tests {
         let program = words.next().unwrap();
         let args = words.collect();
         Session {
-            ran: BTreeSet::from([Ran { program, args }]),
+            ran: BTreeSet::from([Ran::of(program, args)]),
             ..Session::default()
         }
     }
@@ -518,6 +539,12 @@ mod tests {
             ("*.tf", "deep/down/a.tf", "deep/down/a.rs"),
             ("guides/NAME.md", "guides/one.md", "docs/one.md"),
             ("api/<name>/", "api/any/a.rs", "infra/any/a.rs"),
+            ("SKILL.md", ".claude/skills/x/SKILL.md", "docs/one.md"),
+            (
+                "skills/NAME/SKILL.md",
+                "skills/y/SKILL.md",
+                "skills/y/one.md",
+            ),
             (
                 "~/.tool/settings.toml",
                 "/home/someone/.tool/settings.toml",
@@ -556,6 +583,12 @@ mod tests {
             ("ourtool sync", "ourtool sync now", "ourtool"),
             ("scripts/ship now", "ship now", "ship later"),
             ("cd infra && terraform plan", "terraform plan", "cd infra"),
+            ("npm test", "npm run test -- --watch", "npm run lint"),
+            ("npm run test", "npm --prefix web test", "npm install"),
+            ("pnpm lint", "pnpm --filter web run lint", "pnpm add lint"),
+            ("yarn run lint", "yarn lint --fix", "yarn add lint"),
+            ("npm run ci", "npm run-script ci", "npm ci"),
+            ("bun run test", "bun run test", "bun test"),
         ] {
             let named = named(span);
             assert!(named.is_used_in(&ran(runs)), "{span} by {runs}: {named:?}");
