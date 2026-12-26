@@ -13,7 +13,8 @@ use wf::guard::{
 };
 
 use self::places::{
-    MOST_ENTRIES_READ, Protected, Search, place_removed, what_is_in, work_found_nowhere_else,
+    MOST_ENTRIES_READ, Protected, Search, may_have_removed_what_is_held, place_removed, what_is_in,
+    work_found_nowhere_else,
 };
 use self::words::{Target, targets};
 
@@ -105,19 +106,29 @@ pub fn guard() -> Guard {
         },
         looks_again: Some(names_what_it_would_remove),
         follows_commands: None,
-        after_the_call: Some(AfterTheCall::Tells(WhatRan {
-            happened: String::from(
-                "This may have removed the home folder, a checkout or work that is found nowhere else.",
-            ),
-            undo: String::from(
-                "git restore brings back files that were committed, and git worktree add a work tree that was removed. Tell the person at once what else was in there, since git has no copy of it.",
-            ),
-            next_time: String::from(
-                "Commit and push what a checkout holds before you remove it, and name the files or folders you mean, each by its own path.",
-            ),
-        })),
+        after_the_call: Some(AfterTheCall::Looks(says_what_it_may_have_removed)),
         at_git: None,
     }
+}
+
+fn says_what_it_may_have_removed(
+    asked: &Asked<'_>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Option<WhatRan>> {
+    if !may_have_removed_what_is_held(removed(asked), &asked.event().folder, hand.root().ok()) {
+        return Ok(None);
+    }
+    Ok(Some(WhatRan {
+        happened: String::from(
+            "This may have removed the home folder, a checkout or work that is found nowhere else.",
+        ),
+        undo: String::from(
+            "git restore brings back files that were committed, and git worktree add a work tree that was removed. Tell the person at once what else was in there, since git has no copy of it.",
+        ),
+        next_time: String::from(
+            "Commit and push what a checkout holds before you remove it, and name the files or folders you mean, each by its own path.",
+        ),
+    }))
 }
 
 fn removed(asked: &Asked<'_>) -> Vec<Target> {
@@ -131,10 +142,10 @@ fn removed(asked: &Asked<'_>) -> Vec<Target> {
 }
 
 fn may_remove_what_is_held(asked: &Asked<'_>) -> bool {
-    let is_about_to_run = asked.time_left().is_some();
+    let looks_at_the_files = asked.time_left().is_some();
     removed(asked)
         .iter()
-        .any(|target| is_about_to_run || target.may_be_held(&asked.event().folder))
+        .any(|target| looks_at_the_files || target.may_be_held(&asked.event().folder))
 }
 
 struct Lost {
