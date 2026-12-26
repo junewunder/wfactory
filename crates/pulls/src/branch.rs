@@ -7,10 +7,25 @@ use wf::Checkout;
 
 use crate::reading::{List, MOST_PAGES, Page, asked};
 
-const DEFAULT_REMOTE: &str = "origin";
-const OF_BRANCH: &str = "query=query PullRequestsOfBranch($owner:String!,$name:String!,$headOwner:String!,$headName:String!,$branch:String!,$found:String){\
+pub const DEFAULT_REMOTE: &str = "origin";
+const OF_BRANCH: &str = "query=query PullRequestsOfBranch($owner:String!,$name:String!,$headOwner:String!,$headName:String!,$branch:String!,$state:PullRequestState!,$found:String){\
     head:repository(owner:$headOwner,name:$headName){nameWithOwner} \
-    repository(owner:$owner,name:$name){pullRequests(headRefName:$branch,states:OPEN,first:100,after:$found){totalCount pageInfo{hasNextPage endCursor} nodes{number headRepository{nameWithOwner}}}}}";
+    repository(owner:$owner,name:$name){pullRequests(headRefName:$branch,states:[$state],first:100,after:$found){totalCount pageInfo{hasNextPage endCursor} nodes{number headRepository{nameWithOwner}}}}}";
+
+#[derive(Clone, Copy)]
+pub enum Which {
+    Open,
+    Merged,
+}
+
+impl Which {
+    fn word(self) -> &'static str {
+        match self {
+            Which::Open => "open",
+            Which::Merged => "merged",
+        }
+    }
+}
 
 #[derive(PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,7 +52,7 @@ struct Answer {
     repository: Listed,
 }
 
-fn git(root: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
+pub fn git(root: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
     let ran = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -65,6 +80,18 @@ fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
         &["for-each-ref", "--format=%(push:remotename)", &of_branch],
     )?;
     let remote = configured.as_deref().unwrap_or(DEFAULT_REMOTE);
+    for key in ["pushurl", "url"] {
+        let written = git(
+            root,
+            &["config", "--get", &format!("remote.{remote}.{key}")],
+        )?;
+        if let Some(written) = written {
+            if repository_at(&written).is_some() {
+                return Ok(Some(written));
+            }
+            break;
+        }
+    }
     let named = git(root, &["remote", "get-url", "--push", remote])?;
     match (named, configured) {
         (None, Some(url)) => git(root, &["ls-remote", "--get-url", &url]),
@@ -86,7 +113,7 @@ fn checked_out_by_number(root: &Path, branch: &str) -> anyhow::Result<Option<u64
     }))
 }
 
-pub fn pull_request_of_the_branch(checkout: &Checkout<'_>) -> anyhow::Result<u64> {
+pub fn pull_request_of_the_branch(checkout: &Checkout<'_>, which: Which) -> anyhow::Result<u64> {
     let root = checkout.root;
     let branch = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?
         .context("HEAD is on no branch here, so give the pull request's number")?;
@@ -117,7 +144,9 @@ pub fn pull_request_of_the_branch(checkout: &Checkout<'_>) -> anyhow::Result<u64
         ),
     };
     let of_branch = format!("branch={branch}");
-    let variables = [flag, &owner, flag, &name, "-f", &of_branch];
+    let word = which.word();
+    let state = format!("state={}", word.to_uppercase());
+    let variables = [flag, &owner, flag, &name, "-f", &of_branch, "-f", &state];
     let mut found: List<Found> = List::unread();
     let mut of_head = Vec::new();
     let mut pushed = String::new();
@@ -139,16 +168,23 @@ pub fn pull_request_of_the_branch(checkout: &Checkout<'_>) -> anyhow::Result<u64
             break;
         }
     }
-    match (of_head.as_slice(), found.cut("open pull requests")) {
+    match (
+        of_head.as_slice(),
+        found.cut(&format!("{word} pull requests")),
+    ) {
         ([number], None) => Ok(*number),
         ([], None) => bail!(
-            "no open pull request comes from the branch {branch} of {pushed}: open one, or give the number of another"
+            "no {word} pull request comes from the branch {branch} of {pushed}: {}give the number of another",
+            match which {
+                Which::Open => "open one, or ",
+                Which::Merged => "",
+            }
         ),
         (_, Some(cut)) => bail!(
             "cannot tell which pull request comes from the branch {branch} of {pushed}, since {cut}: give its number"
         ),
         (several, None) => bail!(
-            "the branch {branch} of {pushed} has several open pull requests: give one of {}",
+            "the branch {branch} of {pushed} has several {word} pull requests: give one of {}",
             several
                 .iter()
                 .map(u64::to_string)

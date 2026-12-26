@@ -124,7 +124,7 @@ fn one_call_adds_one_command_and_one_tool_and_without_it_nothing_else_differs() 
     let pr = tools.remove(added);
     assert_eq!(
         pr["inputSchema"]["properties"]["verb"]["enum"],
-        json!(["show", "rules"])
+        json!(["show", "rules", "done"])
     );
     assert_eq!(tools, world.tools(false));
 }

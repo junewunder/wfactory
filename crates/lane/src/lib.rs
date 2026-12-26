@@ -553,7 +553,8 @@ pub use crate::tools::{
 };
 pub use crate::tree_asked::TreeAsked;
 pub use crate::trees::{
-    BUILDS_GO_AFTER, Cleaned, IgnoredPath, MadeAgain, SessionInTree, Tree, TreeFate, Trees,
+    BUILDS_GO_AFTER, BranchTree, BranchTrees, Cleaned, IgnoredPath, MadeAgain, SessionInTree, Tree,
+    TreeFate, TreeKept, Trees, TreesOnBranch,
 };
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};

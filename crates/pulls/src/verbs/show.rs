@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use wf::Checkout;
 
-use crate::branch::pull_request_of_the_branch;
+use crate::branch::{Which, pull_request_of_the_branch};
 use crate::judged::{Shown, judge};
 use crate::reading::{read, required_checks};
 use crate::verb::{Said, Verb};
@@ -39,7 +39,7 @@ impl Verb for Show {
 pub fn shown(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<Shown> {
     let number = match number {
         Some(number) => number,
-        None => pull_request_of_the_branch(checkout)?,
+        None => pull_request_of_the_branch(checkout, Which::Open)?,
     };
     let gh = checkout.gh.asking_about(crate::NAME, [number]);
     let read = read(&gh, checkout.root, number)?;
