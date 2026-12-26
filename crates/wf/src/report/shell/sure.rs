@@ -22,6 +22,7 @@ pub(super) type Spot = (usize, usize);
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Stand {
+    pub(super) piped_group: Option<Spot>,
     pub(super) folder_is_in_doubt: bool,
     pub(super) folder_is_in_doubt_around_it: bool,
     pub(super) is_only_sometimes: bool,
@@ -95,6 +96,10 @@ impl Sure {
         self.stands.redirected_groups.contains(&spot)
     }
 
+    pub(super) fn input_redirect_of_group(&self, spot: Spot) -> Option<&Simple> {
+        self.stands.input_redirects.get(&spot)
+    }
+
     pub(super) fn is_sure_of(&self, simple: &Simple) -> bool {
         let given = simple
             .redirects
@@ -124,6 +129,7 @@ enum InTheChain {
 #[derive(Debug, Clone)]
 struct Level {
     opened_at: Spot,
+    is_fed_by_a_pipe: bool,
     ends_with: Option<&'static str>,
     may_be_skipped: bool,
     goes_on_after_a_failure: bool,
@@ -140,6 +146,7 @@ impl Level {
     fn new(opened_at: Spot, is_in_doubt: bool) -> Level {
         Level {
             opened_at,
+            is_fed_by_a_pipe: false,
             ends_with: None,
             may_be_skipped: false,
             goes_on_after_a_failure: false,
@@ -191,6 +198,7 @@ struct Stands {
     of_redirects_alone: Vec<Stand>,
     of_commands: Vec<Vec<Stand>>,
     redirected_groups: BTreeSet<Spot>,
+    input_redirects: BTreeMap<Spot, Simple>,
 }
 
 impl Stands {
@@ -224,6 +232,7 @@ impl Follower {
                 of_redirects_alone: Vec::new(),
                 of_commands: Vec::new(),
                 redirected_groups: BTreeSet::new(),
+                input_redirects: BTreeMap::new(),
             },
         };
         for (nth, step) in steps.iter().enumerate() {
@@ -240,6 +249,12 @@ impl Follower {
         let mut around = std::iter::once(&self.outermost).chain(&self.levels);
         let is_in_doubt = self.levels.last().unwrap_or(&self.outermost).is_in_doubt;
         Stand {
+            piped_group: self
+                .levels
+                .iter()
+                .rev()
+                .find(|level| level.is_fed_by_a_pipe)
+                .map(|level| level.opened_at),
             folder_is_in_doubt: is_in_doubt,
             folder_is_in_doubt_around_it: is_in_doubt,
             is_only_sometimes: around
@@ -259,10 +274,18 @@ impl Follower {
         if let Some((_, levels_outside)) = self.subshells.drain(still_open..).next() {
             self.levels.truncate(levels_outside);
         }
-        for subshell in &step.subshells[still_open..] {
+        if let Some(redirect) = step.input_of_piped_subshell.filter(|s| s.redirects_input()) {
+            self.stands
+                .input_redirects
+                .insert((nth, 0), redirect.clone());
+        }
+        for (depth, subshell) in step.subshells[still_open..].iter().enumerate() {
             self.goes_on_after(&mut joint);
             self.subshells.push((*subshell, self.levels.len()));
-            let inside = Level::new((nth, 0), self.level().is_in_doubt);
+            let inside = Level {
+                is_fed_by_a_pipe: depth == 0 && step.input_of_piped_subshell.is_some(),
+                ..Level::new((nth, 0), self.level().is_in_doubt)
+            };
             self.levels.push(inside);
         }
         if step.commands.is_empty() {
@@ -313,6 +336,8 @@ impl Follower {
                 let began_in_doubt = is_in_doubt || self.known_to_move.contains(&spot);
                 self.levels.push(Level {
                     ends_with: Some(ends_with),
+                    is_fed_by_a_pipe: simple.is_fed_by_a_pipe
+                        && in_doubt_around_the_block.is_none(),
                     may_be_skipped: *opens != GROUP
                         || is_the_body_of_a_function
                         || simple.is_fed_by_a_pipe,
@@ -322,7 +347,7 @@ impl Follower {
                 in_doubt_around_the_block.get_or_insert(is_in_doubt);
             } else if self.level().ends_with == Some(word) {
                 *joint = None;
-                closed = self.closes(step).or(closed);
+                closed = self.closes(step, simple).or(closed);
             }
         }
         self.goes_on_after(joint);
@@ -349,8 +374,13 @@ impl Follower {
         stand
     }
 
-    fn closes(&mut self, step: &Step<'_>) -> Option<Spot> {
+    fn closes(&mut self, step: &Step<'_>, simple: &Simple) -> Option<Spot> {
         let level = self.levels.pop()?;
+        if level.is_fed_by_a_pipe && simple.redirects_input() {
+            self.stands
+                .input_redirects
+                .insert(level.opened_at, simple.clone());
+        }
         if level.has_moved {
             if level.ends_with == Some(ENDS_A_LOOP) {
                 self.loops_that_move.insert(level.opened_at);

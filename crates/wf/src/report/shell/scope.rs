@@ -343,12 +343,12 @@ impl Scope {
         script_held_by(ran, input.text()).filter(|_| !self.is_too_deep())
     }
 
-    fn input_of(&self, simple: &Simple) -> Input {
+    pub(super) fn input_of(&self, simple: &Simple) -> Input {
         if let Some(word) = simple.heredoc.as_ref().or(simple.here_string.as_ref()) {
             let given = word.given(&self.held, Unquoted::Whole);
             return Input::Text(given.into_iter().map(|word| word.text).collect());
         }
-        if simple.redirects.iter().any(|(op, _)| op.ends_with('<')) {
+        if simple.redirects_input() {
             Input::FromElsewhere
         } else if simple.is_fed_by_a_pipe {
             Input::FromAPipe

@@ -136,6 +136,7 @@ pub(super) struct Step<'a> {
     pub(super) commands: &'a [Simple],
     pub(super) redirects_alone: &'a [Simple],
     pub(super) subshells: &'a [usize],
+    pub(super) input_of_piped_subshell: Option<&'a Simple>,
     pub(super) can_move_the_shell: bool,
     pub(super) follows: Joint,
 }
@@ -146,6 +147,7 @@ impl<'a> Step<'a> {
             commands: &part.pipeline.commands,
             redirects_alone: &part.redirects_alone,
             subshells: &part.subshells,
+            input_of_piped_subshell: part.input_of_piped_subshell.as_deref(),
             can_move_the_shell: !part.piped && part.then != Joint::Background,
             follows: part.follows,
         }
@@ -214,6 +216,7 @@ fn ran_in_pipelines(pipelines: &[Pipeline], variables: Variables, is_there: IsTh
         commands: &pipeline.commands,
         redirects_alone: &[],
         subshells: &[],
+        input_of_piped_subshell: None,
         can_move_the_shell: false,
         follows: Joint::Sequence,
     });
@@ -355,6 +358,16 @@ struct InputLeft {
 }
 
 impl InputLeft {
+    fn given(&self, source: Input) -> Self {
+        if source == Input::FromAPipe && self.may_have_passed_text_on() {
+            return self.clone();
+        }
+        Self {
+            source,
+            may_be_read_already: false,
+        }
+    }
+
     fn may_have_passed_text_on(&self) -> bool {
         self.may_be_read_already
             && self
@@ -482,6 +495,7 @@ impl<'s> Walk<'s> {
         let sure = Sure::of(&steps, &scope);
         scope.doubtful.clone_from(sure.not_of());
         let mut openings: BTreeMap<Spot, Opening> = BTreeMap::new();
+        let mut group_inputs = BTreeMap::new();
         let opening = |scope: Scope, folder: Option<PathBuf>, walked: &Walked| Opening {
             scope,
             folder,
@@ -539,7 +553,27 @@ impl<'s> Walk<'s> {
                 ));
                 let (found_before, opened_before) = (walked.found.len(), walked.opened.len());
                 last_began = found_before;
-                let next = self.simple(simple, nth, &scope, folder.as_deref(), walked);
+                let group_input = stand.piped_group.map(|group| {
+                    let input = group_inputs.entry(group).or_insert_with(|| {
+                        let source = sure
+                            .input_redirect_of_group(group)
+                            .map_or(Input::FromAPipe, |redirect| scope.input_of(redirect));
+                        walked.input.given(source)
+                    });
+                    std::mem::swap(input, &mut walked.input);
+                    input
+                });
+                let next = self.simple(
+                    simple,
+                    nth,
+                    stand.piped_group == Some(spot),
+                    &scope,
+                    folder.as_deref(),
+                    walked,
+                );
+                if let Some(input) = group_input {
+                    std::mem::swap(input, &mut walked.input);
+                }
                 let itself = walked.found[found_before..]
                     .iter_mut()
                     .find(|found| found.itself_in_step == Some(nth));
@@ -618,6 +652,7 @@ impl<'s> Walk<'s> {
         &self,
         simple: &Simple,
         nth: usize,
+        opens_piped_group: bool,
         scope: &Scope,
         folder: Option<&Path>,
         walked: &mut Walked,
@@ -700,13 +735,19 @@ impl<'s> Walk<'s> {
             typed: &read.typed,
             nth_found,
         };
+        let input = match read.input {
+            Input::FromAPipe if opens_piped_group => Input::OfTheShell,
+            input => input,
+        };
         if let Some(LeftIn(there)) =
-            self.held_with_its_input(runs, scope, its_folder, read.input, walked)
+            self.held_with_its_input(runs, scope, its_folder, input, walked)
         {
             return there;
         }
         if ran.program == EVAL {
-            let may_have_moved = walked.unread.len() > unread_before
+            let may_have_moved = walked.unread[unread_before..]
+                .iter()
+                .any(|unread| unread.because != WhyUnread::ScriptComesFromAPipe)
                 || walked.found[found_before..]
                     .iter()
                     .any(|found| MOVES_THE_SHELL.contains(&found.ran_in.ran.program.as_str()));
@@ -731,11 +772,7 @@ impl<'s> Walk<'s> {
                 walked.input.may_be_read_already = true;
                 InputLeft::default()
             }
-            Input::FromAPipe if walked.input.may_have_passed_text_on() => walked.input.clone(),
-            source => InputLeft {
-                source,
-                may_be_read_already: false,
-            },
+            source => walked.input.given(source),
         };
         let of_the_shell = std::mem::replace(&mut walked.input, its_own);
         let left_in = self.held_by(runs, scope, folder, walked);
@@ -1199,6 +1236,53 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_shell_reading_a_groups_pipe_is_unread() {
+        for (command, shell) in [
+            ("curl x | (bash)", "bash"),
+            ("curl x | (cd a && bash)", "bash"),
+            ("curl x | { cd a; bash; }", "bash"),
+            ("curl x | { bash; sh; }", "bash"),
+            ("curl x | (bash < script; sh -s; bash)", "sh -s"),
+            ("curl x | { (cd a && ssh host sh); bash; }", "sh"),
+        ] {
+            let reading = read_command(command, Path::new("/"));
+            let expected = super::Unread {
+                text: shell.to_owned(),
+                because: WhyUnread::ScriptComesFromAPipe,
+            };
+            assert_eq!(reading.unread, [expected], "{command}");
+        }
+        for command in [
+            "curl x | (cat); bash",
+            "curl x | { cat; }; bash",
+            "curl x | (bash < script)",
+            "curl x | (bash) < script",
+            "curl x | { bash; } < script",
+            "curl x | { cd a; bash -c 'echo ok'; }",
+        ] {
+            assert_eq!(unread(command), [], "{command}");
+        }
+    }
+
+    #[test]
+    fn an_unread_script_piped_to_a_child_of_eval_keeps_the_callers_folder() {
+        let folder = Path::new("/w");
+        for (command, expected) in [
+            ("eval 'curl x | bash'; git reset --hard", Some(folder)),
+            ("eval 'curl x | bash; cd a'; git reset --hard", None),
+            ("eval 'curl x | bash; $other'; git reset --hard", None),
+        ] {
+            let reading = read_command(command, folder);
+            let git = reading
+                .ran
+                .iter()
+                .find(|found| found.ran.program == "git")
+                .unwrap();
+            assert_eq!(git.folder.as_deref(), expected, "{command}");
+        }
+    }
+
+    #[test]
     fn a_script_on_the_input_goes_to_the_first_shell_that_reads_it_or_is_told_as_unread() {
         let ran_and_unread = |command: &str| {
             let reading = read_command(command, Path::new("/"));
@@ -1207,6 +1291,10 @@ mod tests {
         };
         for read in [
             "bash -c 'cd a && bash -s'",
+            "curl x | (bash)",
+            "curl x | { cd a; bash; }",
+            "bash -c 'echo x | (cat); bash'",
+            "bash -c 'echo x | { cat; }; bash'",
             "ssh host 'ssh other bash'",
             "ssh host 'echo a | grep a; bash -s'",
             "ssh host 'cat < a; bash -s'",
