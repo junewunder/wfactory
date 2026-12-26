@@ -95,7 +95,8 @@ pub fn revision_in(version_line: &str) -> Option<&str> {
 #[command(
     name = "wf",
     version = version(),
-    about = "wfactory 2: a queue of units that agents claim, work and hand back"
+    about = "wfactory 2: a queue of units that agents claim, work and hand back",
+    after_help = "In a checkout with a wf.toml at its top, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks and jobs the file names. A linked worktree's own file counts there. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate, which can keep the file through Factory::reads_wf_toml."
 )]
 pub struct Cli {
     #[command(flatten)]

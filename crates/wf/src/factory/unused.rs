@@ -133,6 +133,7 @@ impl Factory {
             }),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
             "reads_replies_with" => self.reads_replies_with.is_some(),
+            "reads_wf_toml" => self.harness_file.is_some(),
             "refuses_commits_left_unchecked" => self.refuses_commits_left_unchecked,
             "refuses_up_when" => !self.refuses_up_when.is_empty(),
             "softens_guard" => self.guards.softens_any(),
@@ -291,6 +292,7 @@ mod tests {
         ("reads_replies_with", |f| {
             f.reads_replies_with(|_| Ok(tracker::Replies::default()))
         }),
+        ("reads_wf_toml", Factory::reads_wf_toml),
         ("refuses_up_when", |f| f.refuses_up_when(|| None)),
         ("softens_guard", |f| f.softens_guard("no-fold")),
         ("watches_guard", |f| f.watches_guard("no-fold")),

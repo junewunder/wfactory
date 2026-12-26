@@ -14,6 +14,7 @@ change-notes.workspace = true
 checked-out.workspace = true
 failures.workspace = true
 globset.workspace = true
+harness-file.workspace = true
 instructions.workspace = true
 machines.workspace = true
 clap = { workspace = true, features = ["string"] }

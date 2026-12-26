@@ -80,8 +80,7 @@ impl Factory {
             copy.path.display()
         );
         let (manifest, _) = self
-            .built_from
-            .as_ref()
+            .crate_built_from()
             .context("the factory does not say how it is built")?;
         let checkouts = schema_of_the_code_under(&checkout.join(manifest))?;
         anyhow::ensure!(

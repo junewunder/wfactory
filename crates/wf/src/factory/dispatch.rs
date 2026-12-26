@@ -9,7 +9,6 @@ use jiff::Timestamp;
 use super::Factory;
 use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
-use super::run_check::NO_VERDICT_EXIT;
 use super::status::shows_every_factory;
 use crate::branch_fetch::FETCH_BRANCH;
 use crate::cli::{FactoryCli, FactoryCommand, Global};
@@ -28,14 +27,11 @@ impl Factory {
                 return ExitCode::FAILURE;
             }
         };
-        crate::factories_here::name_this_factory(&self.name);
+        if !self.is_plain_wf() {
+            crate::factories_here::name_this_factory(&self.name);
+        }
         lane::share_github_file(lane::github_file());
-        let kinds: Vec<&str> = self.programs.kinds().collect();
-        let about = format!(
-            "{}: a factory on wfactory 2, working units of kind {}",
-            self.name,
-            kinds.join(", ")
-        );
+        let about = self.about();
         let named = || {
             FactoryCli::command()
                 .name(self.name.clone())
@@ -91,8 +87,17 @@ impl Factory {
         if let Err(refused) = self.hands_over_to_the_open_runs_build(&cli, &typed) {
             return crate::exit_code(Err(refused));
         }
+        if let Err(refused) = self.refuse_what_needs_a_crate(&cli.command) {
+            return crate::exit_code(Err(refused));
+        }
+        if let Err(refused) = self.refuse_what_needs_the_file(&cli) {
+            return crate::exit_code_or(Err(refused), cli.command.exit_without_an_answer());
+        }
         let no_state = cli.command.where_no_state_is();
         let ran = match &cli.command {
+            FactoryCommand::Wf(command) if self.is_plain_wf() => {
+                crate::run_as_plain_wf(&cli.global, command, &acting)
+            }
             FactoryCommand::Wf(command) => {
                 crate::run_command(&cli.global, command, |state_dir, clock, out| {
                     let tracked = format!("{}/{}", self.remote, self.branch);
@@ -339,7 +344,7 @@ impl Factory {
                 let ran = crate::run(&cli.global, "run-check", |state_dir, _, out| {
                     self.run_check(args, state_dir, out)
                 });
-                return crate::exit_code_or(ran, ExitCode::from(NO_VERDICT_EXIT));
+                return crate::exit_code_or(ran, cli.command.exit_without_an_answer());
             }
             FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
             FactoryCommand::GitHook(args) => return self.answer_git_hook(args, &cli.global),
@@ -386,6 +391,22 @@ impl Factory {
             }),
         };
         crate::exit_code(ran)
+    }
+
+    fn about(&self) -> String {
+        if self.is_plain_wf() {
+            return format!(
+                "{}: the harness that this repository's {} describes",
+                self.name,
+                harness_file::FILE
+            );
+        }
+        let kinds: Vec<&str> = self.programs.kinds().collect();
+        format!(
+            "{}: a factory on wfactory 2, working units of kind {}",
+            self.name,
+            kinds.join(", ")
+        )
     }
 
     pub(super) fn checked(mut self) -> Result<Factory, String> {

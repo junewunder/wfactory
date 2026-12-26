@@ -554,7 +554,7 @@ impl Factory {
         let runs = runs
             .as_deref()
             .and_then(|program| program.file_name()?.to_str());
-        let built = self.built_from.as_ref().map(|(_, binary)| binary.as_str());
+        let built = self.crate_built_from().map(|(_, binary)| binary);
         let programs: Vec<&str> = [Some(self.name.as_str()), built, runs]
             .into_iter()
             .flatten()

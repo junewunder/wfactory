@@ -296,6 +296,7 @@ impl Factory {
             return Err(not_planned());
         }
         let cli = FactoryCli::from_arg_matches(&matches)?;
+        self.refuse_what_needs_a_crate(&cli.command)?;
         let changes_nothing = match &cli.command {
             FactoryCommand::Up(up) => up.dry_run,
             FactoryCommand::Down(down) => down.dry_run,

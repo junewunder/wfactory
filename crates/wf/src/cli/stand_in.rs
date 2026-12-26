@@ -1,7 +1,10 @@
+use std::process::ExitCode;
+
 use super::{
     AtCommand, CacheCommand, Command, FactoryCommand, HostsCommand, JobCommand, MachineCommand,
     QuestionCommand, ScheduleCommand, SettingsCommand, TrackerCommand,
 };
+use crate::factory::NO_VERDICT_EXIT;
 
 pub const STAND_IN: &str = "stand-in-for-a-failed-build";
 pub const FOR_ITS_RUN: &str = "answer-for-its-open-run";
@@ -45,6 +48,29 @@ impl FactoryCommand {
                 Command::Tracker(_) | Command::Job(_) | Command::Cache(_) | Command::Submit { .. },
             ) => true,
             _ => self.only_reads_what_is_recorded(),
+        }
+    }
+
+    pub fn works_units_as(&self) -> Option<&'static str> {
+        Some(match self {
+            FactoryCommand::Lane(_) => "lane",
+            FactoryCommand::Lander(_) => "lander",
+            FactoryCommand::StackLander(_) => "stack-lander",
+            FactoryCommand::HandOver { .. } => "hand-over",
+            FactoryCommand::RepairNote { .. } => "repair-note",
+            FactoryCommand::Up(_) => "up",
+            FactoryCommand::Resize { .. } => "resize",
+            FactoryCommand::GoalLane(_) => "goal-lane",
+            FactoryCommand::Restart(_) => "restart",
+            FactoryCommand::MergeHere(_) => "merge-here",
+            _ => return None,
+        })
+    }
+
+    pub fn exit_without_an_answer(&self) -> ExitCode {
+        match self {
+            FactoryCommand::RunCheck(_) => ExitCode::from(NO_VERDICT_EXIT),
+            _ => ExitCode::FAILURE,
         }
     }
 
