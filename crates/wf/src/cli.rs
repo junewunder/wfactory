@@ -23,6 +23,7 @@ mod stand_in;
 mod submit_outcome;
 #[cfg(test)]
 mod tests;
+mod tracker_args;
 mod tracker_command;
 mod view_args;
 mod where_no_state_is;
@@ -59,6 +60,7 @@ pub use self::schedule_command::*;
 pub use self::settings_command::*;
 pub use self::stand_in::{FOR_ITS_RUN, STAND_IN, StandInArgs};
 pub use self::submit_outcome::*;
+pub use self::tracker_args::*;
 pub use self::tracker_command::*;
 pub use self::view_args::*;
 pub use self::worker_args::*;
