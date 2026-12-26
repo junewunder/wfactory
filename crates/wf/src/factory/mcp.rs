@@ -1044,6 +1044,7 @@ impl Factory {
             checks: &self.owner_checks,
             by_eye: &self.checks_by_eye,
             ground_rules: &self.ground_rules,
+            tools: &self.tools,
             takes: match (has_programs, knows_its_session) {
                 (false, _) => crate::mcp::Takes::NoPrograms,
                 (true, false) => crate::mcp::Takes::NoSessionId,

@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use super::{Served, Server};
+use super::tool_lines::{ToolLine, paragraph};
+use super::{Served, Server, SessionTool};
 use crate::report::cut;
 use crate::script_tools::LeftOut;
 
@@ -11,6 +12,7 @@ const TAKES_UNITS: &str = "To work one of the factory's units in this session, c
 const TAKES_UNITS_ONLY_IN_CODEX: &str = "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs. Only in Codex, whose calls name their thread, can it take one all the same: call take with the unit's id or key.";
 
 pub const MOST_CHARACTERS: usize = 4096;
+const BETWEEN_PARTS: &str = "\n\n";
 const MOST_TITLE_CHARACTERS: usize = 60;
 const MOST_NAMES_CHARACTERS: usize = 160;
 const LEFT_OUT_SCRIPTS_SAID_AT_MOST: usize = 3;
@@ -24,17 +26,44 @@ pub fn unheard(instructions: &str) -> String {
     )
 }
 
+pub(super) struct ToldAtStart {
+    pub(super) text: String,
+    pub(super) factory_tools_bytes: usize,
+}
+
 impl Server<'_> {
-    pub(super) fn instructions(&self) -> String {
+    pub(super) fn instructions(&self) -> ToldAtStart {
         match &self.session {
-            Served::Lane(scope) => format!(
-                "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.\n{MESSAGE_RULE}\n{GITHUB_READ_RULE}",
-                scope.unit.id,
-                scope.unit.title,
-                scope.attempt,
-                scope.submitter.kind()
-            ),
-            Served::Owner(owner) => owner.instructions.fitted().text,
+            Served::Lane(scope) => {
+                let mut text = format!(
+                    "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.\n{MESSAGE_RULE}\n{GITHUB_READ_RULE}",
+                    scope.unit.id,
+                    scope.unit.title,
+                    scope.attempt,
+                    scope.submitter.kind()
+                );
+                let tools: Vec<ToolLine> = self.factory_tools().map(ToolLine::of).collect();
+                let tools = paragraph(&tools.iter().collect::<Vec<_>>(), usize::MAX);
+                if let Some(tools) = &tools {
+                    text.push_str(BETWEEN_PARTS);
+                    text.push_str(tools);
+                }
+                ToldAtStart {
+                    text,
+                    factory_tools_bytes: tools.map_or(0, |tools| tools.len()),
+                }
+            }
+            Served::Owner(owner) => {
+                let Fitted {
+                    text,
+                    factory_tools_bytes,
+                    ..
+                } = owner.instructions.fitted();
+                ToldAtStart {
+                    text,
+                    factory_tools_bytes,
+                }
+            }
         }
     }
 }
@@ -47,6 +76,7 @@ pub struct OwnerRules<'a> {
     pub checks: &'a [lane::OwnerCheck],
     pub by_eye: &'a [lane::CheckByEye],
     pub ground_rules: &'a [String],
+    pub tools: &'a [SessionTool],
     pub takes: Takes,
     pub other_code: Option<String>,
     pub hands_over: bool,
@@ -68,6 +98,8 @@ pub struct OwnerText {
     left_out_scripts: Option<String>,
     takes: Option<String>,
     standing: Vec<String>,
+    tools: Vec<ToolLine>,
+    can_hold_a_unit: bool,
     ground_rules: Vec<String>,
     advice: Vec<String>,
 }
@@ -75,6 +107,7 @@ pub struct OwnerText {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fitted {
     pub text: String,
+    pub factory_tools_bytes: usize,
     pub advice_left_out: usize,
     pub still_over: usize,
 }
@@ -86,16 +119,19 @@ impl OwnerText {
 
     pub fn cannot_take(&mut self, why: &str) {
         self.takes = Some(format!("This session's server cannot take a unit: {why}."));
+        self.can_hold_a_unit = false;
     }
 
     pub fn can_take(&mut self) {
         self.takes = Some(String::from(TAKES_UNITS));
+        self.can_hold_a_unit = true;
     }
 
     pub fn started_by(&mut self, parent: &str) {
         self.takes = Some(format!(
             "Another session, {parent}, started this one: taking a unit belongs to that session, and jobs started here end with this one."
         ));
+        self.can_hold_a_unit = false;
     }
 
     pub fn without_script_tools(&mut self, left_out: &[LeftOut]) {
@@ -120,20 +156,21 @@ impl OwnerText {
     }
 
     pub fn over(&self) -> usize {
-        characters_over(&self.with_advice(self.advice.len()))
+        characters_over(&self.with_advice(self.advice.len()).text)
     }
 
     pub fn fitted(&self) -> Fitted {
         let mut kept = self.advice.len();
-        let mut text = self.with_advice(kept);
-        while kept > 0 && characters_over(&text) > 0 {
+        let mut told = self.with_advice(kept);
+        while kept > 0 && characters_over(&told.text) > 0 {
             kept -= 1;
-            text = self.with_advice(kept);
+            told = self.with_advice(kept);
         }
         Fitted {
             advice_left_out: self.advice.len() - kept,
-            still_over: characters_over(&text),
-            text,
+            still_over: characters_over(&told.text),
+            factory_tools_bytes: told.factory_tools_bytes,
+            text: told.text,
         }
     }
 
@@ -154,7 +191,27 @@ impl OwnerText {
         Ok(())
     }
 
-    fn with_advice(&self, kept: usize) -> String {
+    fn with_advice(&self, kept: usize) -> ToldAtStart {
+        let usable: Vec<&ToolLine> = self
+            .tools
+            .iter()
+            .filter(|tool| self.can_hold_a_unit || !tool.needs_a_unit)
+            .collect();
+        let without = self.with_tools_and_advice("", kept);
+        let room = MOST_CHARACTERS.saturating_sub(without.chars().count() + BETWEEN_PARTS.len());
+        match paragraph(&usable, room) {
+            Some(tools) => ToldAtStart {
+                text: self.with_tools_and_advice(&tools, kept),
+                factory_tools_bytes: tools.len(),
+            },
+            None => ToldAtStart {
+                text: without,
+                factory_tools_bytes: 0,
+            },
+        }
+    }
+
+    fn with_tools_and_advice(&self, tools: &str, kept: usize) -> String {
         let of_wf: Vec<&str> = std::iter::once(&self.opening)
             .chain(&self.holds)
             .chain(&self.used_first)
@@ -166,13 +223,14 @@ impl OwnerText {
             .collect();
         [
             of_wf.join("\n"),
+            tools.to_owned(),
             self.ground_rules.join("\n"),
             self.advice[..kept].join("\n"),
         ]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
-        .join("\n\n")
+        .join(BETWEEN_PARTS)
     }
 }
 
@@ -273,6 +331,8 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
             Takes::Units => Some(String::from(TAKES_UNITS)),
         },
         standing,
+        tools: rules.tools.iter().map(ToolLine::of).collect(),
+        can_hold_a_unit: rules.takes != Takes::NoPrograms,
         ground_rules: rules.ground_rules.to_vec(),
         advice: vec![
             format!(
@@ -332,6 +392,7 @@ mod tests {
             checks: &[],
             by_eye: &[],
             ground_rules: &[],
+            tools: &[],
             takes: Takes::NoPrograms,
             other_code: None,
             hands_over: false,
