@@ -27,8 +27,8 @@ struct Answered<T> {
 }
 
 #[derive(Deserialize)]
-struct OfRepository<T> {
-    repository: T,
+pub struct OfRepository<T> {
+    pub repository: T,
 }
 
 #[derive(Deserialize)]
