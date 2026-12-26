@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use test_services::{command_in_world, write_install_of_a_mac};
+use test_services::{command_in_world, write_cp_of_a_mac};
 
 const PATH: &str = "/usr/bin:/bin";
 
@@ -126,13 +126,13 @@ fn status_names_mcp_install_until_it_has_written_the_wf_entry() {
 }
 
 #[test]
-fn mcp_install_writes_launchers_that_start_with_the_install_of_a_mac() {
+fn mcp_install_writes_launchers_that_start_with_the_cp_of_a_mac() {
     let home = tempfile::tempdir().unwrap();
     let repo = home.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     checkout(&repo);
     let bin = home.path().join("bin");
-    write_install_of_a_mac(&bin).unwrap();
+    write_cp_of_a_mac(&bin).unwrap();
     os::write_program(
         repo.join("target/release/toy"),
         "#!/bin/sh\necho \"the build got $*\"\n",

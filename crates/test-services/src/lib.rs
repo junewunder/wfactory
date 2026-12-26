@@ -54,16 +54,16 @@ const REAPER: &str = r#"
 while kill -0 "$WF_TEST_OWNER" 2>/dev/null; do sleep 1; done
 "#;
 
-const INSTALL_OF_A_MAC: &str = r#"#!/bin/sh
-if [ $# -ne 5 ] || [ "$1" != -m ] || [ "$3" != -- ]; then
-  echo "usage: install -m mode -- file path, and not: $*" >&2
+const CP_OF_A_MAC: &str = r#"#!/bin/sh
+if [ $# -ne 3 ] || [ "$1" != -- ]; then
+  echo "usage: cp -- file path, and not: $*" >&2
   exit 64
 fi
-cp -- "$4" "$5" && chmod "$2" "$5"
+exec /bin/cp "$2" "$3"
 "#;
 
-pub fn write_install_of_a_mac(folder: &Path) -> std::io::Result<()> {
-    os::write_program(folder.join("install"), INSTALL_OF_A_MAC)
+pub fn write_cp_of_a_mac(folder: &Path) -> std::io::Result<()> {
+    os::write_program(folder.join("cp"), CP_OF_A_MAC)
 }
 
 pub fn command_in_world(program: impl AsRef<OsStr>, world: &Path) -> Command {

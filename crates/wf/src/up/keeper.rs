@@ -350,6 +350,7 @@ mod tests {
         keeper_exit, keeper_name, start_keeper,
     };
 
+    const BETWEEN_LOOKS: SignedDuration = SignedDuration::from_secs(30);
     const LONG_ENOUGH_TO_ASK_THREE_TIMES: SignedDuration = SignedDuration::from_mins(31);
 
     fn one_lane() -> Up {
@@ -369,9 +370,13 @@ mod tests {
             |path: &Path| crate::commands::open_a_store_of_a_test(path, uuid::Uuid::from_u128(1));
         let (mut store, mut down_store) = (open(&path), open(&path));
         let began = Timestamp::from_second(1_800_000_000).unwrap();
-        let clock = VirtualClock::new(began);
+        let clock = Arc::new(VirtualClock::new(began));
         Runs::new(&mut store).up(&one_lane(), began).unwrap();
+        let passes = Arc::downgrade(&clock);
         clock.on_sleep(move |now| {
+            if let Some(clock) = passes.upgrade() {
+                clock.advance(BETWEEN_LOOKS.saturating_sub(super::KEEP_EVERY));
+            }
             if now.duration_since(began) >= LONG_ENOUGH_TO_ASK_THREE_TIMES {
                 let mut store =
                     crate::commands::open_a_store_of_a_test(&path, uuid::Uuid::from_u128(1));

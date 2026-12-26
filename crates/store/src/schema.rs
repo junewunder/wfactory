@@ -894,6 +894,11 @@ fn up_to(last: &str) -> Result<&'static [Migration], Error> {
 }
 
 #[cfg(any(test, feature = "older-stores"))]
+pub fn newest_migration_but_one() -> &'static str {
+    MIGRATIONS[MIGRATIONS.len() - 2].name
+}
+
+#[cfg(any(test, feature = "older-stores"))]
 pub fn create_as_of(path: &Path, id: Uuid, last: &str) -> Result<(), Error> {
     let mut conn = Connection::open(path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1130,7 +1135,7 @@ fn set_up(
     open_run: OpenRun,
     before: BeforeTheMove<'_>,
 ) -> Result<(Uuid, bool), Error> {
-    crate::keep_statements_prepared(conn);
+    crate::keep_statements_prepared(conn)?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
     let (id, migrated) = migrate_after(conn, id_if_new, MIGRATIONS, open_run, before)?;
