@@ -6,6 +6,7 @@ mod brought_in;
 mod change;
 mod discussion;
 mod done;
+mod failed;
 mod headings;
 mod issue;
 mod judged;
@@ -29,6 +30,12 @@ pub use crate::change::{
 };
 pub use crate::discussion::How;
 pub use crate::done::{Done, DoneLine, Every, Fate, Part};
+pub use crate::failed::elsewhere::{
+    OnBase, OnPullRequest, OtherPullRequests, Ran, Which as WhichCommit,
+};
+pub use crate::failed::here::{Outcome, RunHere};
+pub use crate::failed::rerun::{EarlierRerun, NotStarted, Rerun};
+pub use crate::failed::{FailedCheck, FailedChecks, Verdict, failed};
 pub use crate::issue::link::Asked;
 pub use crate::issue::shown::{IssueShown, Linked, Links, Words};
 pub use crate::issue::tried::Tries;

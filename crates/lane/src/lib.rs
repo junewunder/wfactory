@@ -376,6 +376,7 @@ pub use crate::issues::{
     Listing, issue_in_output, issue_key, issue_of_key, parse_issue,
 };
 pub use crate::its_pull_request::{ItsPullRequest, PullRequestStands, its_pull_request};
+pub use crate::job_log::failures_in_job;
 pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS};
 pub use crate::keeper::{
     CONFLICT_TAG, DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper,

@@ -191,6 +191,16 @@ pub fn read_actions_log<'a>(messages: impl IntoIterator<Item = &'a str>) -> Opti
     reader.into_whole().map(|read| read.what_failed)
 }
 
+pub fn results_of_an_actions_log<'a>(
+    messages: impl IntoIterator<Item = &'a str>,
+) -> Option<Results> {
+    let mut reader = Reader::of_an_actions_log();
+    for message in messages {
+        reader.message(message);
+    }
+    reader.into_whole().map(|read| read.results)
+}
+
 pub fn results(output: impl BufRead) -> std::io::Result<Option<Results>> {
     Ok(read_whole(output)?.map(|read| read.results))
 }
