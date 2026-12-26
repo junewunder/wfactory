@@ -2,6 +2,7 @@ use std::ops::Range;
 use std::str::FromStr;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use machines::unit::State;
 use serde::Deserialize;
 use store::Store;
@@ -16,6 +17,7 @@ const ENDS: &str = "<!-- wf claim: end -->";
 const HELD_BY: &str = "- Held by: ";
 const FACTORY: &str = "- Factory: ";
 const STANDS: &str = "- Where it stands: ";
+const CONFIRMED: &str = "- Confirmed: ";
 const WHAT_IT_MEANS: &str = "wf took this issue: while this draft is open, no other machine's lane or session takes it. Closing it lets the issue go.";
 const LONGEST_TELLING: Duration = Duration::from_secs(15);
 
@@ -37,13 +39,21 @@ pub enum ClaimStands {
 pub(crate) struct Told {
     pub(crate) login: Option<String>,
     pub(crate) stands: Option<ClaimStands>,
+    pub(crate) confirmed: Option<Timestamp>,
 }
 
-pub(crate) fn part(login: Option<&str>, factory: Option<&str>, stands: ClaimStands) -> String {
+pub(crate) fn part(
+    login: Option<&str>,
+    factory: Option<&str>,
+    stands: ClaimStands,
+    confirmed: Timestamp,
+) -> String {
     let mut lines = vec![BEGINS.to_owned(), WHAT_IT_MEANS.to_owned(), String::new()];
     lines.extend(login.map(|login| format!("{HELD_BY}{login}")));
     lines.extend(factory.map(|name| format!("{FACTORY}{}", in_one_line(name))));
     lines.push(format!("{STANDS}{stands}"));
+    let to_the_second = Timestamp::from_second(confirmed.as_second()).unwrap_or(confirmed);
+    lines.push(format!("{CONFIRMED}{to_the_second}"));
     lines.push(ENDS.to_owned());
     lines.join("\n")
 }
@@ -72,7 +82,23 @@ pub(crate) fn told_in(body: &str) -> Option<Told> {
     Some(Told {
         login: said_after(part, HELD_BY).and_then(shown_login),
         stands: said_after(part, STANDS).and_then(|said| ClaimStands::from_str(said).ok()),
+        confirmed: said_after(part, CONFIRMED).and_then(|said| said.parse().ok()),
     })
+}
+
+pub(crate) fn with_part(body: &str, part: &str) -> Option<String> {
+    let place = match place_of_part(body) {
+        Some(place) => place,
+        None => {
+            let line = place_of_line(body, WHAT_IT_MEANS)?;
+            line.start..line.start + body[line.clone()].trim_end().len()
+        }
+    };
+    Some(format!(
+        "{}{part}{}",
+        &body[..place.start],
+        &body[place.end..]
+    ))
 }
 
 pub(crate) fn shown_login(login: &str) -> Option<String> {
@@ -143,7 +169,7 @@ fn only_a_claim_says(line: &str) -> bool {
 
 fn written_in_a_claim(line: &str) -> bool {
     only_a_claim_says(line)
-        || [HELD_BY, FACTORY, STANDS]
+        || [HELD_BY, FACTORY, STANDS, CONFIRMED]
             .iter()
             .any(|words| line.trim().starts_with(words))
 }
@@ -286,12 +312,21 @@ fn waits_for(setup: &Setup<'_>, unit: UnitId) -> Option<ClaimStands> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClaimStands, WHAT_IT_MEANS, finished, part, shown_login, telling, told_in};
+    use jiff::Timestamp;
+
+    use super::{
+        ClaimStands, WHAT_IT_MEANS, finished, part, shown_login, telling, told_in, with_part,
+    };
 
     const CLOSES: &str = "Closes o/r#5";
 
     fn claimed() -> String {
-        let part = part(Some("keeper"), Some("toy"), ClaimStands::BeingWorked);
+        let part = part(
+            Some("keeper"),
+            Some("toy"),
+            ClaimStands::BeingWorked,
+            Timestamp::UNIX_EPOCH,
+        );
         format!("{CLOSES}\n\n{part}")
     }
 
@@ -309,6 +344,26 @@ mod tests {
             telling(&told, ClaimStands::BeingWorked).as_deref(),
             Some(body.as_str())
         );
+    }
+
+    #[test]
+    fn a_new_part_takes_the_place_of_the_old_one_or_of_an_earlier_builds_sentence() {
+        let new = part(
+            Some("other"),
+            None,
+            ClaimStands::WaitsToLand,
+            Timestamp::from_second(86_400).unwrap(),
+        );
+        let told = told_in(&new).unwrap();
+        assert_eq!(told.confirmed, Timestamp::from_second(86_400).ok());
+        for claim in [claimed(), format!("{CLOSES}\n\n{WHAT_IT_MEANS}")] {
+            let body = format!("above\r\n\r\n{claim}\r\n\r\nbelow\n");
+            assert_eq!(
+                with_part(&body, &new).unwrap(),
+                format!("above\r\n\r\n{CLOSES}\n\n{new}\r\n\r\nbelow\n")
+            );
+        }
+        assert_eq!(with_part("What changed.\n\nCloses o/r#5", &new), None);
     }
 
     #[test]

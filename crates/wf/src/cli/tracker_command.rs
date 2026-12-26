@@ -30,6 +30,11 @@ pub enum TrackerCommand {
     #[command(about = "Take back an exemption, so that the factory holds the issue back again")]
     Unexempt(UnexemptArgs),
     #[command(
+        about = "Ask the holder of a silent claim on a GitHub issue for it, with a comment on their draft; after a day without a sign from them, taking the issue takes it over",
+        after_help = "A factory that runs writes the date into its part of each draft it holds an issue with, once a day. The command refuses unless there was no such date, no push to the draft's branch and no comment by its holder for three days. A draft from before these dates is measured by its last push or comment. Otherwise it comments on the draft, naming the holder, and keeps the request in this factory's state.\n\nAny sign of life ends the request. Run the command again to see how it stands. A day after the comment, `take` with the issue in an owner's session takes it over if there was no sign: the unit starts from the commits already pushed, on the same branch and draft. No lane takes over by itself, and of two factories that asked only the first to take gets the issue. The earlier holder's factory, once it is back, drops its unit, pushes nothing and says who took over.\n\nOnly a draft that wf opened can be asked for, not a pull request that is ready for review, from a fork or made by hand."
+    )]
+    AskHolder(AskHolderArgs),
+    #[command(
         about = "Hold a unit back until another unit is done, a question is resolved, a probe says met or a time passes",
         after_help = "A queued unit is claimed only once every unit it needs is done, every question it needs is answered or withdrawn, every probe it needs has said met and every time it needs has passed. A need that would close a loop is refused, and so is a probe the factory registers under no such name. The factory's built-in scheduled function probes asks each probe an unmet need names, no more often than the probe's interval; a probe that met stays met, and one that could not tell shows its error in tracker show. A need on a dropped unit is never met: remove it with unneed."
     )]
@@ -192,6 +197,7 @@ impl TrackerCommand {
             TrackerCommand::Prioritize(_) => "tracker prioritize",
             TrackerCommand::Exempt(_) => "tracker exempt",
             TrackerCommand::Unexempt(_) => "tracker unexempt",
+            TrackerCommand::AskHolder(_) => "tracker ask-holder",
             TrackerCommand::Unneed(_) => "tracker unneed",
             TrackerCommand::Question(question) => question.name(),
             TrackerCommand::Answer(_) => "tracker answer",

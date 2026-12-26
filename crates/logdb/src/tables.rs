@@ -259,6 +259,16 @@ const STATE: &[Line] = &[
         columns: "parent unit key attempt filed_at:ms effect",
     },
     Line {
+        name: "claim_confirmation",
+        row: "when a unit that holds a GitHub issue next writes the date into its draft",
+        columns: "unit due_at:ms",
+    },
+    Line {
+        name: "claim_request",
+        row: "one time this factory asked the holder of a silent claim for the issue, and how that ended",
+        columns: "id key pull_request holder tip last_sign_at:ms token state began_at:ms asked_at:ms ended_at:ms",
+    },
+    Line {
         name: "draft_close",
         row: "one unit whose draft pull request is still to be closed",
         columns: "unit claim pull_request url note retry_after:ms",

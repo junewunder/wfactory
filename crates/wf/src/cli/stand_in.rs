@@ -190,6 +190,7 @@ impl TrackerCommand {
             | TrackerCommand::Prioritize(_)
             | TrackerCommand::Exempt(_)
             | TrackerCommand::Unexempt(_)
+            | TrackerCommand::AskHolder(_)
             | TrackerCommand::Need(_)
             | TrackerCommand::Unneed(_)
             | TrackerCommand::Answer(_)

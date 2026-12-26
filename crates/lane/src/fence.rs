@@ -15,6 +15,7 @@ pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
 pub const FENCE_ROUNDS: u32 = 3;
 pub const CLAIM_TRAILER: &str = "Wf-Claim";
 pub const CLAIM_BY_TRAILER: &str = "Wf-Claimed-By";
+const TAKEN_OVER_BY_TRAILER: &str = "Wf-Taken-Over-By";
 const ANOTHER_REPOSITORY: &str = "another repository";
 
 pub(crate) fn start_of(
@@ -316,6 +317,13 @@ fn same_claim(git: &Git, dir: &Path, seen: &str, claim: &str) -> Result<bool, Er
     Ok(by.is_some() && by == taken_by(claim)?)
 }
 
+fn taken_over_by(git: &Git, dir: &Path, key: &str, tip: &str) -> Option<String> {
+    let claim = newest_claim(git, dir, key, tip).ok()??.commit;
+    let format = format!("--format=%(trailers:key={TAKEN_OVER_BY_TRAILER},valueonly)");
+    let by = git.run(dir, &["log", "-1", &format, &claim]).ok()?;
+    shown_login(&by)
+}
+
 pub(crate) fn fence_key(fence: &Fence) -> String {
     fence
         .key
@@ -323,11 +331,21 @@ pub(crate) fn fence_key(fence: &Fence) -> String {
         .unwrap_or_else(|| crate::issue_key(&fence.repo, fence.issue))
 }
 
-pub(crate) fn not_held(key: &str, branch: &str, tip: Option<&str>) -> String {
+pub(crate) fn not_held(
+    git: &Git,
+    dir: &Path,
+    key: &str,
+    branch: &str,
+    tip: Option<&str>,
+) -> String {
     match tip {
-        Some(tip) => format!(
-            "{branch} no longer holds this unit's claim on {key} as its newest: another holder took it over at {tip}, so the unit is dropped with nothing pushed"
-        ),
+        Some(tip) => {
+            let by = taken_over_by(git, dir, key, tip);
+            format!(
+                "{branch} no longer holds this unit's claim on {key} as its newest: {} took it over at {tip}, so the unit is dropped with nothing pushed",
+                by.as_deref().unwrap_or("another holder")
+            )
+        }
         None => format!(
             "{branch} is gone from the remote, so this unit no longer holds {key}: the unit is dropped with nothing pushed"
         ),
@@ -588,12 +606,12 @@ struct ClosingViewed {
 }
 
 #[derive(Deserialize)]
-struct Author {
+pub(crate) struct Author {
     #[serde(default)]
-    login: String,
+    pub(crate) login: String,
 }
 
-fn gh_answer(asked: &str, answer: &str, why: impl ToString) -> Error {
+pub(crate) fn gh_answer(asked: &str, answer: &str, why: impl ToString) -> Error {
     Error::GhAnswer {
         asked: asked.to_owned(),
         answer: answer.to_owned(),
@@ -688,12 +706,16 @@ impl Site<'_> {
         key: &str,
         holder: &str,
         base: &str,
+        taken_over_by: Option<&str>,
     ) -> Result<String, Error> {
-        let message = format!(
+        let mut message = format!(
             "Take {}\n\nThis empty commit is wf's claim on the issue: the branch whose history holds it holds the issue, and the draft pull request from that branch says so.\n\n{CLAIM_TRAILER}: {key}\n{CLAIM_BY_TRAILER}: {holder} {}",
             key.trim_start_matches(crate::GITHUB_KEY_PREFIX),
             uuid::Uuid::now_v7().simple()
         );
+        if let Some(login) = taken_over_by {
+            message.push_str(&format!("\n{TAKEN_OVER_BY_TRAILER}: {login}"));
+        }
         let date = format!("@{} +0000", self.now.as_second());
         let tree = format!("{base}^{{tree}}");
         let mut args: Vec<&str> = AUTHOR.to_vec();
@@ -756,11 +778,17 @@ impl Site<'_> {
         Ok(Some(self.fetch_tip(branch)?))
     }
 
-    fn holds(&self, key: &str, fence: &Fence) -> Result<Result<String, String>, Error> {
+    pub(crate) fn holds(&self, key: &str, fence: &Fence) -> Result<Result<String, String>, Error> {
         let tip = self.remote_tip_fetched(&fence.branch)?;
         Ok(match tip {
             Some(tip) if holds_at(&self.git, self.dir(), key, &fence.claim, &tip)? => Ok(tip),
-            tip => Err(not_held(key, &fence.branch, tip.as_deref())),
+            tip => Err(not_held(
+                &self.git,
+                self.dir(),
+                key,
+                &fence.branch,
+                tip.as_deref(),
+            )),
         })
     }
 
@@ -1027,7 +1055,8 @@ impl Site<'_> {
             part(
                 login.ok().as_deref(),
                 self.gh.factory.as_deref(),
-                ClaimStands::BeingWorked
+                ClaimStands::BeingWorked,
+                self.now,
             )
         );
         self.gh.run(
@@ -1124,6 +1153,14 @@ impl Site<'_> {
                 why: held_elsewhere(&key, closing, self.now),
             });
         }
+        if let Some(why) =
+            crate::claim_request::keeps_from_taking_over(store, self, &key, &fence, &looked)?
+        {
+            return Ok(Hold::Lost {
+                by: EndedBy::ClaimedElsewhere,
+                why,
+            });
+        }
         let mut fence = fence;
         match self.push_fence(store, claim.attempt, &key, &mut fence)? {
             Hold::Held => {}
@@ -1139,6 +1176,11 @@ impl Site<'_> {
             }
         };
         Tracker::new(store).fence_opened(unit.id, claim.attempt, &opened)?;
+        if crate::claim_request::took_over(store, &key, opened.number, self.now)? {
+            crate::claim_confirm::confirm_a_takeover(store, self, unit.id);
+        } else {
+            crate::claim_confirm::opened(store, unit.id, self.now)?;
+        }
         Ok(Hold::Held)
     }
 
