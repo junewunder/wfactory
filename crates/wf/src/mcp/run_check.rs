@@ -132,7 +132,7 @@ impl Server<'_> {
                 let mut failed = None;
                 let mut said = answer.in_words();
                 if let Some(earlier) = &answer.on_earlier_files
-                    && earlier.became != Became::GoesOn
+                    && matches!(earlier.became, Became::Stopped | Became::LeftToOthers)
                 {
                     self.session_heard_the_end_of(earlier.job);
                 }
@@ -281,10 +281,29 @@ fn owner_checks_words(scope: &OwnerScope) -> String {
         Some(words) => format!(" {words}"),
         None => String::new(),
     };
+    let on_a_copy = match copies_words(scope) {
+        Some(words) => format!(" {words}"),
+        None => String::new(),
+    };
     format!(
-        "Checks: {}.{each_package} Each runs as a job of its own under its time limit, is stopped when this session ends unless another waits for it, and answers passed, failed or no verdict. While another session runs the check on the same files, this one waits for that run in place of a second. If still running, call run_check again with the same check to keep waiting. If the files changed since that run started, the call stops it, or leaves it to the other sessions that wait for it, and runs the check on the files as they stand; with restart false it keeps waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. In place of a name, {ALL_NEEDED} runs every check the change calls for, as needed_checks lists them: one at a time, the quickest first by its earlier passes, leaving out those with a verdict on these files, and stopping at the first that does not pass. Call it again to go on, also after an edit: it reads the files anew, and stops a run that started on others. Never poll with sleep in Bash.",
+        "Checks: {}.{each_package}{on_a_copy} Each runs as a job of its own under its time limit, is stopped when this session ends unless another waits for it, and answers passed, failed or no verdict. While another session runs the check on the same files, this one waits for that run in place of a second. If still running, call run_check again with the same check to keep waiting. If the files changed since that run started, the call stops it, or leaves it to the other sessions that wait for it, and runs the check on the files as they stand; with restart false it keeps waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. In place of a name, {ALL_NEEDED} runs every check the change calls for, as needed_checks lists them: one at a time, the quickest first by its earlier passes, leaving out those with a verdict on these files, and stopping at the first that does not pass. Call it again to go on, also after an edit: it reads the files anew, and stops a run that started on others. Never poll with sleep in Bash.",
         listed_runs(&runs)
     )
+}
+
+fn copies_words(scope: &OwnerScope) -> Option<String> {
+    let names: Vec<String> = scope
+        .may_run
+        .iter()
+        .filter(|check| check.runs_on_a_copy())
+        .map(OwnerCheck::name_to_ask_for)
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "{} runs on a copy of the files as they are when you ask, so go on editing while it runs: no edit stops it or changes its verdict, which is about the files you asked for, and the answer names those that changed since. Only restart true stops it to check the files as they stand.",
+            names.join(" or ")
+        )
+    })
 }
 
 fn packages_words(scope: &OwnerScope) -> Option<String> {
@@ -443,7 +462,7 @@ fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
     }
     tool["inputSchema"]["properties"]["restart"] = json!({
         "type": "boolean",
-        "description": "true: stop an in-flight check, or leave it to the other sessions that wait for it, and start over, or run a check again that already passed on these files. false: keep waiting for a run in flight though files changed since it started; its pass then does not count for them. Left out with no unit, a run in flight is waited for if the files are as it started on, and otherwise the check runs on them as they stand. Left out for a unit, it is false"
+        "description": "true: stop an in-flight check, or leave it to the other sessions that wait for it, and start over, or run a check again that already passed on these files. false: keep waiting for a run in flight though files changed since it started; its pass then does not count for them. Left out with no unit, a run in flight is waited for if the files are as it started on or it runs on a copy of them, and otherwise the check runs on them as they stand. Left out for a unit, it is false"
     });
     tool["inputSchema"]["properties"]["go_on"] = json!({
         "type": "boolean",
@@ -591,6 +610,25 @@ mod tests {
             let says = tool["description"].as_str().unwrap();
             assert_eq!(
                 says.contains("also answers after an edit in other packages"),
+                is_said,
+                "{says}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_is_told_to_go_on_editing_only_for_a_check_that_runs_on_a_copy() {
+        let os = every_job_runs();
+        for (check, is_said) in [
+            (OwnerCheck::from(gate()), false),
+            (OwnerCheck::from(gate()).on_a_copy(), true),
+        ] {
+            let state = tempfile::tempdir().unwrap();
+            let server = serving(with_checks(false, vec![check]), state.path(), &os);
+            let tool = (super::TOOL.offer)(&server).unwrap();
+            let says = tool["description"].as_str().unwrap();
+            assert_eq!(
+                says.contains("go on editing while it runs"),
                 is_said,
                 "{says}"
             );

@@ -21,6 +21,7 @@ const OTHER_TREES: &[&str] = &[
     lane::KEYED_DIR,
     lane::OWNER_COPIES_DIR,
     lane::UNIT_COPIES_DIR,
+    lane::CHECK_COPIES_DIR,
     lane::TRIALS_DIR,
 ];
 
@@ -502,6 +503,21 @@ mod tests {
         let tree = after.stack_lander_tree.unwrap().used.bytes;
         assert!(tree >= 1 << 12);
         assert_eq!(after.total.bytes, before.total.bytes + tree);
+    }
+
+    #[test]
+    fn the_copies_checks_run_on_are_counted_with_the_other_trees() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(dir.path());
+        let copy = dir.path().join(lane::CHECK_COPIES_DIR).join("suite-1");
+        std::fs::create_dir_all(copy.join("tree")).unwrap();
+        std::fs::write(copy.join("tree/built"), vec![1; 1 << 16]).unwrap();
+        let shown = DiskUsage::measured_now(&mut store, Timestamp::UNIX_EPOCH).unwrap();
+        let DiskUsage::Measured { kept, .. } = shown else {
+            panic!("it was just measured");
+        };
+        assert!(kept.other_trees.used.bytes >= 1 << 16);
+        assert_eq!(kept.other_trees.largest[0].path, "check-copies/suite-1");
     }
 
     #[test]

@@ -275,9 +275,9 @@ impl Answered {
                     "the check {check} gave no verdict and did not run: no room within {PATIENCE:#}: {no_room}"
                 ),
             ),
-            OwnerCheckRun::Running { .. } | OwnerCheckRun::NotReady { .. } => {
-                (NO_VERDICT_EXIT, run.in_words())
-            }
+            OwnerCheckRun::Running { .. }
+            | OwnerCheckRun::NotReady { .. }
+            | OwnerCheckRun::NotCopied { .. } => (NO_VERDICT_EXIT, run.in_words()),
         };
         Answered {
             check: check.to_owned(),

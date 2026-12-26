@@ -35,6 +35,7 @@ pub struct OwnerCheck {
     pass_holds_for: Option<OnePackage>,
     fix: Option<CheckFix>,
     readiness: Option<Readiness>,
+    on_a_copy: bool,
 }
 
 impl From<RunCheck> for OwnerCheck {
@@ -47,6 +48,7 @@ impl From<RunCheck> for OwnerCheck {
             pass_holds_for: None,
             fix: None,
             readiness: None,
+            on_a_copy: false,
         }
     }
 }
@@ -91,6 +93,17 @@ impl OwnerCheck {
             readiness: Some(readiness.that_can_be_asked(&self.run.name)?),
             ..self
         })
+    }
+
+    pub fn on_a_copy(self) -> OwnerCheck {
+        OwnerCheck {
+            on_a_copy: true,
+            ..self
+        }
+    }
+
+    pub fn runs_on_a_copy(&self) -> bool {
+        self.on_a_copy
     }
 
     pub fn readiness(&self) -> Option<&Readiness> {

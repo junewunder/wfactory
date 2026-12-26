@@ -150,6 +150,8 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "conflict.illegal",
     "conflict.solution_not_forgotten",
     "conflict.solution_not_kept",
+    "copy.files_unread",
+    "copy.made_anew",
     "copy.not_removed",
     "copy.tree_kept",
     "dev_server.gone_checkouts_not_told",
