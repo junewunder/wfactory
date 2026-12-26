@@ -391,7 +391,7 @@ impl Reading<'_> {
             Awaited::Other
         } else if served(lane::RUN_CHECK_TOOL) {
             Awaited::Check {
-                name: named("check").to_owned(),
+                name: lane::check_asked_for(&call.input),
                 directory: call.input["directory"].as_str().map(PathBuf::from),
                 starts_over: call.input["restart"] == true,
             }

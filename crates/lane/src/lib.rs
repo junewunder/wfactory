@@ -218,7 +218,7 @@ pub use crate::check_again::{
     CHECK_PAUSE_STEP, DEFAULT_CHECKS_RUN_AGAIN, FIRST_CHECK_PAUSE, LONGEST_CHECK_PAUSE,
     check_pause_after, no_verdict_in,
 };
-pub use crate::check_answer::CheckAnswer;
+pub use crate::check_answer::{CheckAnswer, check_asked_for};
 pub use crate::checks_ran::{CheckRan, RanAs, checks_ran};
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
@@ -335,8 +335,8 @@ pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
 pub use crate::owner::{OwnerJobTag, OwnerScope};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
-    ALL_NEEDED, AllNeededAsk, AllNeededRun, EarlierRun, NeededWait, OwnerCheckRun, OwnerChecks,
-    RunNotCounted,
+    ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, NeededWait, OwnerCheckRun,
+    OwnerChecks, RunNotCounted,
 };
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,

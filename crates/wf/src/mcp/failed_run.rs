@@ -36,7 +36,10 @@ pub struct Explainers {
 impl FailedRun {
     pub(crate) fn of_check(finished: &FinishedCheck) -> Option<FailedRun> {
         matches!(finished.judged, Judged::Fail { .. }).then(|| FailedRun {
-            name: finished.check.clone(),
+            name: match &finished.target {
+                Some(target) => format!("{} {target}", finished.check),
+                None => finished.check.clone(),
+            },
             job: finished.job,
             output: finished.output.clone(),
         })

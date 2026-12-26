@@ -106,7 +106,13 @@ pub(crate) enum Ready {
 
 enum Got {
     There,
-    Answer(CheckRun),
+    Answer(Box<CheckRun>),
+}
+
+impl Got {
+    fn answer(run: CheckRun) -> Got {
+        Got::Answer(Box::new(run))
+    }
 }
 
 struct Building<'a, 'b> {
@@ -149,7 +155,7 @@ impl SessionScope {
         };
         for build in keyed.used() {
             if let Got::Answer(answer) = self.got(runner, &building, build)? {
-                return Ok(Ready::Answer(answer));
+                return Ok(Ready::Answer(*answer));
             }
         }
         Ok(Ready::Placed(
@@ -325,7 +331,7 @@ impl SessionScope {
                         BuilderIs::Writing { pid } => {
                             let left = building.budget.left(runner.clock);
                             if left.is_zero() {
-                                return Ok(Got::Answer(CheckRun::WaitingForBuild {
+                                return Ok(Got::answer(CheckRun::WaitingForBuild {
                                     check: building.check.name.clone(),
                                     build: build.name.clone(),
                                     by: WrittenBy::Process(pid),
@@ -347,7 +353,7 @@ impl SessionScope {
                             }
                             let left = building.budget.left(runner.clock);
                             if left.is_zero() {
-                                return Ok(Got::Answer(CheckRun::WaitingForBuild {
+                                return Ok(Got::answer(CheckRun::WaitingForBuild {
                                     check: building.check.name.clone(),
                                     build: build.name.clone(),
                                     by: WrittenBy::of_step(job.as_ref()),
@@ -427,7 +433,7 @@ impl SessionScope {
         let kept = resolve(place.kept().to_path_buf())?;
         let prefix = SessionBuildTag::of_key(self.unit.id, self.attempt, self.effect, key);
         if let Some(still) = runs_not_ended(runner, &prefix, (&tree, &kept), building.budget)? {
-            return Ok(Got::Answer(CheckRun::WaitingForKept {
+            return Ok(Got::answer(CheckRun::WaitingForKept {
                 check: building.check.name.clone(),
                 job: still.id,
                 kept,
@@ -482,7 +488,7 @@ impl SessionScope {
             Err(why) => {
                 place.remove_tree()?;
                 self.fail_own(runner, key, &why)?;
-                return Ok(Got::Answer(CheckRun::NotRun {
+                return Ok(Got::answer(CheckRun::NotRun {
                     check: building.check.name.clone(),
                     why: format!("the build {} it uses gave no verdict: {why}", build.name),
                 }));
@@ -498,7 +504,7 @@ impl SessionScope {
         )? {
             Ok(job) => job,
             Err(no_room) => {
-                return Ok(Got::Answer(CheckRun::WaitingForRoom {
+                return Ok(Got::answer(CheckRun::WaitingForRoom {
                     check: building.check.name.clone(),
                     no_room,
                 }));
@@ -582,7 +588,7 @@ impl SessionScope {
                 );
                 return Ok(match judged {
                     Judged::Pass => Got::There,
-                    judged => Got::Answer(build_ended(building.check, build, &job, judged)?),
+                    judged => Got::answer(build_ended(building.check, build, &job, judged)?),
                 });
             }
             runner.jobs().refuse_one_under_another_runner(&job)?;
@@ -598,7 +604,7 @@ impl SessionScope {
             }
             let left = building.budget.left(runner.clock);
             if left.is_zero() {
-                return Ok(Got::Answer(CheckRun::Building {
+                return Ok(Got::answer(CheckRun::Building {
                     check: building.check.name.clone(),
                     build: build.name.clone(),
                     job: job.id,
@@ -632,6 +638,7 @@ fn build_ended(
     };
     Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
+        target: None,
         job: job.id,
         what_failed: what_failed(&judged, &job.spec.output)?,
         judged,

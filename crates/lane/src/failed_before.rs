@@ -360,6 +360,9 @@ impl OwnerScope {
         finished: &FinishedCheck,
     ) -> Option<FailedBefore> {
         let check = self.check_named(&finished.check)?;
+        if finished.target.is_some() {
+            return None;
+        }
         if !matches!(finished.judged, Judged::Fail { .. }) {
             return None;
         }

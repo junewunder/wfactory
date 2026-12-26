@@ -272,6 +272,8 @@ field Cause::MissingCheckProgram::program: String
 field Cause::Named::0: String
 field Check::MayChange::0: MayChange
 field Check::Run::0: RunCheck
+field CheckTarget::args: fn(&std::path::Path, &str) -> Result<Vec<String>, String>
+field CheckTarget::description: String
 field Checkout::gh: &'a Gh
 field Checkout::root: &'a std::path::Path
 field Checkout::state_dir: &'a std::path::Path
@@ -1130,6 +1132,11 @@ field lane::error::Error::BuildUnread::0: os::build::BuildUnread
 field lane::error::Error::BuildUsesItself::cycle: String
 field lane::error::Error::Cache::0: CacheError
 field lane::error::Error::CannotFence::why: String
+field lane::error::Error::CheckTakesNoTarget::name: String
+field lane::error::Error::CheckTargetIsTheWhole::name: String
+field lane::error::Error::CheckTargetIsTheWhole::target: String
+field lane::error::Error::CheckTargetRefused::name: String
+field lane::error::Error::CheckTargetRefused::why: String
 field lane::error::Error::ClaimHoldIllegal::0: machines::Illegal
 field lane::error::Error::Corrupt::column: &'static str
 field lane::error::Error::Corrupt::effect: i64
@@ -2671,6 +2678,8 @@ fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
 fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
 fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
@@ -3345,6 +3354,7 @@ impl Clone for Candidate
 impl Clone for CandidateId
 impl Clone for Cause
 impl Clone for Check
+impl Clone for CheckTarget
 impl Clone for CheckVerdict
 impl Clone for Checked
 impl Clone for Checkout
@@ -3951,6 +3961,7 @@ impl Eq for Candidate
 impl Eq for CandidateId
 impl Eq for Cause
 impl Eq for Check
+impl Eq for CheckTarget
 impl Eq for CheckVerdict
 impl Eq for Checked
 impl Eq for ChecksAt
@@ -4431,6 +4442,7 @@ impl PartialEq for Candidate
 impl PartialEq for CandidateId
 impl PartialEq for Cause
 impl PartialEq for Check
+impl PartialEq for CheckTarget
 impl PartialEq for CheckVerdict
 impl PartialEq for Checked
 impl PartialEq for ChecksAt
@@ -5212,6 +5224,7 @@ impl std::fmt::Debug for Candidate
 impl std::fmt::Debug for CandidateId
 impl std::fmt::Debug for Cause
 impl std::fmt::Debug for Check
+impl std::fmt::Debug for CheckTarget
 impl std::fmt::Debug for CheckVerdict
 impl std::fmt::Debug for Checked
 impl std::fmt::Debug for Checkout
@@ -5850,6 +5863,7 @@ struct BuiltEntry, open
 struct Cache
 struct Candidate
 struct CandidateId, open
+struct CheckTarget, open
 struct Checked
 struct Checkout<'a>, open
 struct ChecksAt, open
@@ -6644,6 +6658,9 @@ variant lane::error::Error::BuildUnread()
 variant lane::error::Error::BuildUsesItself {}
 variant lane::error::Error::Cache()
 variant lane::error::Error::CannotFence {}
+variant lane::error::Error::CheckTakesNoTarget {}
+variant lane::error::Error::CheckTargetIsTheWhole {}
+variant lane::error::Error::CheckTargetRefused {}
 variant lane::error::Error::ClaimHoldIllegal()
 variant lane::error::Error::ClaimsAlreadyHeld
 variant lane::error::Error::Corrupt {}

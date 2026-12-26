@@ -7,17 +7,20 @@ use jiff::SignedDuration;
 use jobs::JobId;
 
 use crate::check::Judged;
+use crate::check_answer::check_and_target;
+use crate::owner_check::target;
 use crate::what_failed::failures_then_tail;
 
 pub use reuse::{GATE_TAKES_THIS_PASS, Reuse};
 
 type Note = fn(&FinishedCheck) -> Option<String>;
 
-const NOTES: &[Note] = &[reuse::note];
+const NOTES: &[Note] = &[target::note, reuse::note];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishedCheck {
     pub check: String,
+    pub target: Option<String>,
     pub job: JobId,
     pub judged: Judged,
     pub ran: SignedDuration,
@@ -49,7 +52,7 @@ impl FinishedCheck {
             .collect();
         format!(
             "the check {} {verdict}. It ran {:#}.{notes} Full output for job {} is in {}.",
-            self.check,
+            check_and_target(&self.check, self.target.as_deref()),
             SignedDuration::from_secs(self.ran.as_secs()),
             self.job,
             self.output.display()
