@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -36,11 +36,41 @@ pub struct Noted<'a> {
     changed: HashMap<&'a Path, ByOneSession<'a, Changed>>,
     stashes: HashMap<&'a str, ByOneSession<'a, Made>>,
     commits: HashMap<&'a str, ByOneSession<'a, Made>>,
+    commits_as_written: HashMap<&'a str, ByOneSession<'a, Made>>,
+}
+
+struct Held {
+    since: i64,
+    blob: Option<String>,
 }
 
 struct AtHead {
-    since: Option<i64>,
+    newest_first: Vec<Held>,
     content: Option<Content>,
+}
+
+impl AtHead {
+    fn since(&self) -> Option<i64> {
+        self.newest_first.first().map(|held| held.since)
+    }
+
+    fn same_as_now_by(&self, second: i64) -> Option<i64> {
+        let now = self.newest_first.first()?;
+        self.newest_first
+            .iter()
+            .find(|held| held.since <= second && held.blob == now.blob)
+            .map(|held| held.since)
+    }
+
+    fn uncommitted_since(&self, second: i64) -> i64 {
+        let then = || {
+            self.newest_first
+                .iter()
+                .find(|held| held.since <= second)
+                .map(|held| held.since)
+        };
+        self.same_as_now_by(second).or_else(then).unwrap_or(second)
+    }
 }
 
 impl<'a> Noted<'a> {
@@ -49,6 +79,7 @@ impl<'a> Noted<'a> {
             changed: HashMap::new(),
             stashes: HashMap::new(),
             commits: HashMap::new(),
+            commits_as_written: HashMap::new(),
         };
         for note in notes {
             for changed in &note.changed {
@@ -64,12 +95,25 @@ impl<'a> Noted<'a> {
                     of_id.push((&note.session, made));
                 }
             }
+            for made in &note.commits {
+                if let Some(written) = &made.written {
+                    let as_written = noted.commits_as_written.entry(written).or_default();
+                    as_written.push((&note.session, made));
+                }
+            }
         }
         noted
     }
 
     pub fn makers_of_stash(&self, id: &str) -> Vec<Its<'a>> {
         makers(self.stashes.get(id))
+    }
+
+    fn made(&self, commit: &Commit) -> Vec<Its<'a>> {
+        match self.commits.get(commit.id.as_str()) {
+            Some(made) => makers(Some(made)),
+            None => makers_before_a_rewrite(self.commits_as_written.get(commit.written.as_str())),
+        }
     }
 
     pub fn makers_of_commits(
@@ -89,7 +133,7 @@ impl<'a> Noted<'a> {
         };
         let by_nobodys_call: Vec<_> = commits
             .iter()
-            .filter(|commit| !self.commits.contains_key(commit.id.as_str()))
+            .filter(|commit| self.made(commit).is_empty())
             .flat_map(noted_files)
             .collect();
         let blobs = by_nobodys_call.iter().map(|(id, _)| id.as_str()).collect();
@@ -97,9 +141,9 @@ impl<'a> Noted<'a> {
         Ok(commits
             .iter()
             .map(|commit| {
-                let made = self.commits.get(commit.id.as_str());
-                if made.is_some() {
-                    return makers(made);
+                let made = self.made(commit);
+                if !made.is_empty() {
+                    return made;
                 }
                 let mut wrote: Vec<Its<'a>> = Vec::new();
                 for (id, changed) in noted_files(commit) {
@@ -175,6 +219,18 @@ fn makers<'a>(made: Option<&ByOneSession<'a, Made>>) -> Vec<Its<'a>> {
         .collect()
 }
 
+fn makers_before_a_rewrite<'a>(made: Option<&ByOneSession<'a, Made>>) -> Vec<Its<'a>> {
+    let newest_of_each: BTreeMap<&Session, &Made> = made.into_iter().flatten().copied().collect();
+    let all: Vec<Session> = newest_of_each.keys().copied().cloned().collect();
+    newest_of_each
+        .into_iter()
+        .map(|(session, made)| match all.len() {
+            1 => Its::made(session, &made.whose),
+            _ => Its::made(session, &Whose::OneOf(all.clone())),
+        })
+        .collect()
+}
+
 fn at_head(tree: &WorkTree, paths: &[&Path]) -> anyhow::Result<HashMap<PathBuf, AtHead>> {
     let mut moves = together::moves_of_head(tree)?;
     moves.dedup_by(|later, earlier| later.to == earlier.to);
@@ -200,12 +256,19 @@ fn at_head(tree: &WorkTree, paths: &[&Path]) -> anyhow::Result<HashMap<PathBuf, 
         .zip(of_each)
         .map(|(path, blobs)| {
             let now = blobs.first().cloned().flatten();
-            let as_long = blobs.iter().take_while(|blob| **blob == now).count();
+            let mut newest_first: Vec<Held> = Vec::new();
+            for (blob, moved) in blobs.iter().zip(&moves) {
+                let since = moved.at.as_second();
+                match newest_first.last_mut() {
+                    Some(held) if held.blob == *blob => held.since = since,
+                    _ => newest_first.push(Held {
+                        since,
+                        blob: blob.clone(),
+                    }),
+                }
+            }
             let at_head = AtHead {
-                since: as_long
-                    .checked_sub(1)
-                    .and_then(|nth| moves.get(nth))
-                    .map(|moved| moved.at.as_second()),
+                newest_first,
                 content: match now {
                     Some(id) => contents.get(&id).cloned().map(Content::Sha256),
                     None => Some(Content::Deleted),
@@ -216,7 +279,7 @@ fn at_head(tree: &WorkTree, paths: &[&Path]) -> anyhow::Result<HashMap<PathBuf, 
         .collect();
     for path in paths {
         found.entry(path.to_path_buf()).or_insert(AtHead {
-            since: None,
+            newest_first: Vec::new(),
             content: None,
         });
     }
@@ -228,18 +291,41 @@ fn still_there<'a>(
     at_head: &AtHead,
     noted: ByOneSession<'a, Changed>,
 ) -> anyhow::Result<Vec<Its<'a>>> {
+    if noted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let now = content_of(file)?;
     let is_as_at_head = |changed: &Changed| at_head.content.as_ref() == Some(&changed.content);
     let back_at = noted
         .iter()
         .filter(|(_, changed)| is_as_at_head(changed))
         .map(|(_, changed)| changed.at)
         .max();
+    let still_holds = |changed: &Changed| {
+        changed.content == now
+            && match now {
+                Content::Sha256(_) => true,
+                Content::Deleted => at_head.same_as_now_by(changed.at.as_second()).is_some(),
+                Content::NotRead => false,
+            }
+    };
+    let held_since = noted
+        .iter()
+        .filter(|(_, changed)| still_holds(changed))
+        .map(|(_, changed)| changed.at)
+        .max();
+    let was_committed = |changed: &Changed| {
+        let second = changed.at.as_second();
+        match held_since {
+            Some(held) if changed.at <= held => {
+                second < at_head.uncommitted_since(held.as_second())
+            }
+            _ => at_head.since().is_some_and(|since| second < since),
+        }
+    };
     let mut last: Vec<(&Session, &Changed)> = Vec::new();
     for (session, changed) in noted {
-        let was_settled = back_at.is_some_and(|back| changed.at <= back)
-            || at_head
-                .since
-                .is_some_and(|since| changed.at.as_second() < since);
+        let was_settled = back_at.is_some_and(|back| changed.at <= back) || was_committed(changed);
         if was_settled {
             continue;
         }
@@ -249,7 +335,6 @@ fn still_there<'a>(
     let Some(newest) = last.iter().map(|(_, changed)| changed.at).max() else {
         return Ok(Vec::new());
     };
-    let now = content_of(file)?;
     let is_as_left = last.iter().any(|(_, changed)| {
         changed.at == newest && (changed.content == now || changed.content == Content::NotRead)
     }) || now == Content::NotRead;

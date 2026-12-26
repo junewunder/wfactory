@@ -27,6 +27,14 @@ fn sh(folder: &Path, script: &str) {
     assert!(ran.status.success(), "{script}: {ran:?}");
 }
 
+fn shell(command: &str) -> Value {
+    json!({"tool_name": "Bash", "tool_use_id": command, "tool_input": {"command": command}, "tool_response": {}})
+}
+
+fn a_second_later() {
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+}
+
 impl World {
     fn new() -> World {
         let world = World {
@@ -66,16 +74,26 @@ impl World {
     }
 
     fn hook(&self, session: &str, folder: &str, event: &str, fields: &Value) {
+        self.hook_with(|_| {}, session, folder, event, fields);
+    }
+
+    fn hook_with(
+        &self,
+        set: impl Fn(&mut Command),
+        session: &str,
+        folder: &str,
+        event: &str,
+        fields: &Value,
+    ) {
         let mut input =
             json!({"session_id": session, "cwd": self.at(folder), "hook_event_name": event});
         input
             .as_object_mut()
             .unwrap()
             .extend(fields.as_object().unwrap().clone());
-        let mut child = self
-            .command("repo", &["hook", "claude-code"])
-            .spawn()
-            .unwrap();
+        let mut command = self.command("repo", &["hook", "claude-code"]);
+        set(&mut command);
+        let mut child = command.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(input.to_string().as_bytes()).unwrap();
         drop(stdin);
@@ -103,8 +121,7 @@ impl World {
     }
 
     fn asks(&self, session: &str, folder: &str, event: &str, command: &str) {
-        let call = json!({"tool_name": "Bash", "tool_use_id": command, "tool_input": {"command": command}, "tool_response": {}});
-        self.hook(session, folder, event, &call);
+        self.hook(session, folder, event, &shell(command));
     }
 
     fn runs(&self, session: &str, folder: &str, script: &str) {
@@ -257,7 +274,7 @@ fn a_file_changed_again_is_under_both_sessions_until_it_is_committed() {
         "{told}"
     );
 
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    a_second_later();
     sh(
         &world.at("repo"),
         "git commit -qam all; git push -q origin main; echo hand >> one",
@@ -309,7 +326,7 @@ fn a_popped_stash_and_what_is_now_in_the_default_branch_are_not_listed() {
     world.runs(
         ONE,
         "linked",
-        "echo landed >> one; echo new > new; git add .; git commit -qm 'on side'; echo landed >> two",
+        "echo landed >> one; echo new > new; git add .; git commit -qm 'on side'; for v in v1 v2; do echo $v > three; git commit -qm $v three; done; echo landed >> two",
     );
     world.ends(ONE);
     let left = world.left();
@@ -317,7 +334,7 @@ fn a_popped_stash_and_what_is_now_in_the_default_branch_are_not_listed() {
 
     sh(
         &world.at("repo"),
-        "for f in one two; do echo landed >> $f; done; echo new > new; git add .; git commit -qm squashed; echo later >> two; git commit -qam later; git push -q origin main",
+        "for f in one two; do echo landed >> $f; done; echo new > new; echo v2 > three; git add .; git commit -qm squashed; echo later >> two; git commit -qam later; git push -q origin main",
     );
     let left = world.left();
     assert!(holds_nothing(&left["session_not_known"]), "{left:#}");
@@ -326,7 +343,7 @@ fn a_popped_stash_and_what_is_now_in_the_default_branch_are_not_listed() {
 }
 
 #[test]
-fn a_stash_is_the_sessions_whose_call_made_it_while_another_ones_call_runs() {
+fn what_is_made_while_a_call_runs_is_surely_a_sessions_only_when_its_call_asks_for_it() {
     let world = World::new();
     world.starts(ONE, "build");
     world.starts(TWO, "stash");
@@ -343,10 +360,29 @@ fn a_stash_is_the_sessions_whose_call_made_it_while_another_ones_call_runs() {
         &world.at("repo"),
         "id=$(git rev-parse stash@{0}); git stash drop -q; echo $id > ../id",
     );
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    a_second_later();
     world.runs(ONE, "repo", "git stash store -m again $(cat ../id)");
     world.ends(ONE);
     assert_eq!(sessions(&world.left()), [TWO]);
+
+    world.starts(ONE, "build");
+    world.asks(ONE, "repo", "PreToolUse", "make");
+    sh(
+        &world.at("repo"),
+        "echo x >> two; git stash push -q; echo x >> one; git commit -qam 'By hand'",
+    );
+    world.asks(ONE, "repo", "PostToolUse", "make");
+    world.ends(ONE);
+    let left = world.left();
+    let entry = of(&left, ONE);
+    assert_eq!(entry["stashes"][0]["perhaps_its"], true);
+    assert_eq!(entry["commits"][0]["perhaps_its"], true);
+    let told = world.told("repo", &[]);
+    assert_eq!(
+        told.matches(", perhaps by this session").count(),
+        2,
+        "{told}"
+    );
 }
 
 #[test]
@@ -364,4 +400,194 @@ fn a_commit_no_call_made_is_under_the_session_that_wrote_what_it_holds() {
     let unknown = &left["session_not_known"]["commits"];
     assert_eq!(unknown[0]["subject"], "all by hand");
     assert_eq!(unknown.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_file_replaced_later_on_its_branch_is_left_only_where_the_later_one_did_not_land() {
+    let world = World::new();
+    sh(
+        &world.at("linked"),
+        "echo v1 > one; echo kept > two; git commit -qam v1; echo v2 > one; git commit -qam v2; echo v3 > one; git commit -qam v3",
+    );
+    sh(
+        &world.at("repo"),
+        "echo v2 > one; git commit -qam squashed; git push -q origin main",
+    );
+    let left = world.left();
+    let commits = left["session_not_known"]["commits"].as_array().unwrap();
+    let left: Vec<_> = commits
+        .iter()
+        .map(|commit| (commit["subject"].as_str().unwrap(), paths(commit)))
+        .collect();
+    assert_eq!(left, [("v3", vec!["one"]), ("v1", vec!["two"])]);
+}
+
+#[test]
+fn a_branch_that_merged_the_default_branch_before_its_squash_is_not_listed() {
+    let world = World::new();
+    sh(
+        &world.at("repo"),
+        "seq 9 > one; git commit -qam lines; git push -q origin main",
+    );
+    sh(
+        &world.at("linked"),
+        "git merge -q main; sed -i s/1/side/ one; git commit -qam mine",
+    );
+    sh(
+        &world.at("repo"),
+        "sed -i s/9/main/ one; git commit -qam theirs; git push -q origin main",
+    );
+    sh(&world.at("linked"), "git merge -q --no-edit main");
+    assert_eq!(
+        world.left()["session_not_known"]["commits"][0]["subject"],
+        "mine"
+    );
+    sh(
+        &world.at("repo"),
+        "git merge -q --squash side; git commit -qm squashed; git push -q origin main",
+    );
+    assert_eq!(world.told("repo", &[]), "No unfinished work was found.\n");
+}
+
+#[test]
+fn a_rebased_commit_keeps_the_session_that_made_it_whoever_rebased_it() {
+    let world = World::new();
+    sh(
+        &world.at(""),
+        "git clone -q origin.git upstream; cd upstream; seq 9 > one; git commit -qam lines; git push -q origin main; cd ../repo; git pull -q origin main",
+    );
+    world.starts(ONE, "write");
+    world.starts(TWO, "write too");
+    world.runs(
+        TWO,
+        "repo",
+        "echo two > two; git commit -qam 'By two'; echo 2 >> two; git commit -qam 'By two again'",
+    );
+    a_second_later();
+    world.runs(
+        ONE,
+        "repo",
+        "echo v1 >> one; git commit -qam 'By one'; echo v2 >> one; git commit -qam 'By one again'",
+    );
+    sh(
+        &world.at("repo"),
+        "echo hand > three; git commit -qam 'By hand'",
+    );
+    sh(
+        &world.at("upstream"),
+        "sed -i s/1/upstream/ one; git commit -qam upstream; git push -q origin main",
+    );
+    world.runs(ONE, "repo", "git fetch -q; git rebase -q origin/main");
+    world.ends(ONE);
+    world.ends(TWO);
+
+    let subjects = |part: &Value| -> Vec<String> {
+        let commits = part["commits"].as_array().unwrap();
+        let mut subjects: Vec<String> = commits
+            .iter()
+            .map(|commit| {
+                assert_eq!(commit["perhaps_its"], false, "{commit:#}");
+                commit["subject"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        subjects.sort_unstable();
+        subjects
+    };
+    let is_right = || {
+        let left = world.left();
+        assert_eq!(subjects(of(&left, ONE)), ["By one", "By one again"]);
+        assert_eq!(subjects(of(&left, TWO)), ["By two", "By two again"]);
+        assert_eq!(subjects(&left["session_not_known"]), ["By hand"]);
+    };
+    is_right();
+
+    sh(
+        &world.at("upstream"),
+        "echo more > more; git add more; git commit -qm more; git push -q origin main",
+    );
+    sh(
+        &world.at("repo"),
+        "git fetch -q origin; git rebase -q origin/main",
+    );
+    is_right();
+}
+
+#[test]
+fn work_taken_back_out_of_a_commit_is_still_the_sessions_that_wrote_it() {
+    let world = World::new();
+    world.starts(TWO, "begin");
+    world.runs(TWO, "repo", "echo two >> one");
+    world.ends(TWO);
+    world.starts(ONE, "write");
+    world.runs(
+        ONE,
+        "repo",
+        "echo written >> one; rm three; git commit -qam 'In one'",
+    );
+    world.runs(
+        ONE,
+        "linked",
+        "echo written >> two; git commit -qam 'In linked'",
+    );
+    a_second_later();
+    world.runs(ONE, "repo", "git reset -q --soft HEAD~1");
+    world.runs(ONE, "linked", "git reset -q HEAD~1");
+    world.ends(ONE);
+
+    let left = world.left();
+    assert!(holds_nothing(&left["session_not_known"]), "{left:#}");
+    let trees = of(&left, ONE)["uncommitted"].as_array().unwrap();
+    assert_eq!(trees.len(), 2, "{left:#}");
+    assert_eq!(paths(&trees[0]), ["one", "three"]);
+    assert_eq!(paths(&trees[1]), ["two"]);
+    let before = &trees[0]["files"][0]["also_changed_by"][0];
+    assert_eq!(
+        (&before["session"]["id"], &before["changed_it"]),
+        (&json!(TWO), &json!("before"))
+    );
+    assert_eq!(paths(&of(&left, TWO)["uncommitted"][0]), ["one"]);
+
+    sh(
+        &world.at("repo"),
+        "git commit -qam 'By hand'; git push -q origin main; echo hand > one",
+    );
+    let left = world.left();
+    assert_eq!(
+        paths(&left["session_not_known"]["uncommitted"][0]),
+        ["one"],
+        "{left:#}"
+    );
+}
+
+#[test]
+fn a_commit_that_lands_during_the_look_after_another_call_is_listed_once() {
+    const COMMITS_BEFORE_A_STATUS: &str = "#!/bin/sh\ncase \" $* \" in *' status '*) if mkdir \"$COMMITTED\" 2>/dev/null; then \"$REAL_GIT\" -c user.name=a -c user.email=a@example.com commit -qam 'By two' || exit 1; fi;; esac\nexec \"$REAL_GIT\" \"$@\"\n";
+    let world = World::new();
+    std::fs::create_dir(world.at("bin")).unwrap();
+    os::write_program(world.at("bin/git"), COMMITS_BEFORE_A_STATUS).unwrap();
+    world.starts(ONE, "look around");
+    world.starts(TWO, "commit");
+    sh(&world.at("repo"), "echo x >> one");
+    world.asks(ONE, "repo", "PreToolUse", "make");
+    let commits = "git commit -qam 'By two'";
+    world.asks(TWO, "repo", "PreToolUse", commits);
+    let path = std::env::var("PATH").unwrap();
+    let real_git = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    let with_that_git = |command: &mut Command| {
+        command
+            .env("PATH", format!("{}:{path}", world.at("bin").display()))
+            .env("REAL_GIT", &real_git)
+            .env("COMMITTED", world.at("committed"));
+    };
+    world.hook_with(with_that_git, ONE, "repo", "PostToolUse", &shell("make"));
+    assert!(world.at("committed").is_dir());
+    world.asks(TWO, "repo", "PostToolUse", commits);
+    world.ends(ONE);
+    world.ends(TWO);
+    let left = world.left();
+    assert_eq!(sessions(&left), [TWO], "{left:#}");
+    assert_eq!(of(&left, TWO)["commits"].as_array().unwrap().len(), 1);
 }

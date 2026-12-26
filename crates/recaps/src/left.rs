@@ -155,8 +155,10 @@ fn left(hand: &Hand<'_, ()>) -> anyhow::Result<Left> {
     let oldest = commits.iter().map(|commit| commit.at).min();
     let landed = Landed::in_branches(&here, &as_strs(&default.where_commits_land), oldest)?;
     let mut unlanded_commits: Vec<(Commit, Vec<ShownFile>)> = Vec::new();
-    for commit in commits {
-        if let Some(files) = unlanded(&commit.files, &landed, commit.at) {
+    let left_of_each = landed.left_of_each(&here, &commits)?;
+    for (commit, files) in commits.into_iter().zip(left_of_each) {
+        if !files.is_empty() {
+            let files = files.iter().map(|file| ShownFile::of(file, None)).collect();
             unlanded_commits.push((commit, files));
         }
     }

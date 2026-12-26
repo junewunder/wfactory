@@ -10,8 +10,8 @@ use wf::first_look::WorkTree;
 
 use crate::calls::NotedCall;
 use crate::kept::Locked;
-use crate::note::{Made, Session, Whose};
-use crate::whose::among;
+use crate::note::{Made, Session};
+use crate::whose::makers;
 
 const LOG_OF_THE_STASH: &str = "logs/refs/stash";
 
@@ -110,22 +110,18 @@ pub fn made_since_the_last_look(
                 .filter(|call| call.may_have_made(&tree.repository, &id))
                 .filter(|call| call.ran_in_the_second_of(at))
                 .collect();
-            for (session, whose) in makers(&could) {
+            for (session, whose) in makers(&could, |call| call.puts_a_stash) {
                 let id = id.clone();
-                found.push((session, Made { id, at, whose }));
+                let made = Made {
+                    id,
+                    at,
+                    whose,
+                    written: None,
+                };
+                found.push((session, made));
             }
         }
     }
     locked.write(&file, &now)?;
     Ok(found)
-}
-
-fn makers(could: &[&NotedCall]) -> Vec<(Session, Whose)> {
-    let some_ask_for_one = could.iter().any(|call| call.puts_a_stash);
-    among(
-        could
-            .iter()
-            .filter(|call| call.puts_a_stash || !some_ask_for_one)
-            .map(|call| (&call.session, call.state.surely_ran())),
-    )
 }

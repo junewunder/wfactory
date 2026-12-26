@@ -53,7 +53,17 @@ pub fn whose(calls: &[&NotedCall], path: &Path, when: When) -> Vec<(Session, Who
     )
 }
 
-pub fn among<'a>(each: impl Iterator<Item = (&'a Session, bool)>) -> Vec<(Session, Whose)> {
+pub fn makers(could: &[&NotedCall], asks_for_it: fn(&NotedCall) -> bool) -> Vec<(Session, Whose)> {
+    let some_ask_for_it = could.iter().any(|call| asks_for_it(call));
+    among(
+        could
+            .iter()
+            .filter(|call| asks_for_it(call) || !some_ask_for_it)
+            .map(|call| (&call.session, some_ask_for_it && call.state.surely_ran())),
+    )
+}
+
+fn among<'a>(each: impl Iterator<Item = (&'a Session, bool)>) -> Vec<(Session, Whose)> {
     let mut could: BTreeMap<&Session, bool> = BTreeMap::new();
     for (session, surely) in each {
         *could.entry(session).or_default() |= surely;

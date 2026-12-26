@@ -24,7 +24,10 @@ use crate::kept::Folder;
 use crate::look::Looker;
 
 pub use crate::asked::{first_asked, transcript_of};
-pub use crate::git::{Commit, Moved, commits_made, moves_of_head, uncommitted};
+pub use crate::git::{
+    AUTHOR_AND_SUBJECT, Commit, Moved, commits_made, kept_when_rewritten, moves_of_head,
+    uncommitted,
+};
 pub use crate::kept::as_file_name;
 pub use crate::note::{Changed, Content, LookedAfter, Made, Note, Notes, Read, Session, Whose};
 pub use crate::on_disk::content_of;

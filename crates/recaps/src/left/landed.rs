@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use wf::first_look::WorkTree;
 
-use super::reading::{Blob, FileLeft, fields, path_of, raw_blob};
+use super::reading::{Blob, Commit, FileLeft, blobs_at, fields, fits_a_line, path_of, raw_blob};
 
 const BEGINS_A_COMMIT: u8 = 1;
 
@@ -69,13 +70,78 @@ impl Landed {
     }
 
     pub fn holds(&self, file: &FileLeft, at: Timestamp) -> bool {
-        file.blob != Blob::NotRead
-            && (self.is_at_a_tip(&file.path, &file.blob)
-                || self.since.get(&file.path).is_some_and(|landed| {
+        self.has(&file.path, &file.blob, at)
+    }
+
+    fn has(&self, path: &Path, blob: &Blob, at: Timestamp) -> bool {
+        *blob != Blob::NotRead
+            && (self.is_at_a_tip(path, blob)
+                || self.since.get(path).is_some_and(|landed| {
                     landed
                         .iter()
-                        .any(|(second, blob)| *second >= at.as_second() && *blob == file.blob)
+                        .any(|(second, there)| *second >= at.as_second() && there == blob)
                 }))
+    }
+
+    pub fn left_of_each(
+        &self,
+        here: &WorkTree,
+        children_first: &[Commit],
+    ) -> anyhow::Result<Vec<Vec<FileLeft>>> {
+        let not_held: BTreeSet<&Path> = children_first
+            .iter()
+            .flat_map(|commit| commit.files.iter().map(move |file| (commit, file)))
+            .filter(|(commit, file)| !self.holds(file, commit.at))
+            .map(|(_, file)| file.path.as_path())
+            .collect();
+        let merged = self.held_in_merges(here, children_first, &not_held)?;
+        let mut landed_later: HashMap<&str, HashSet<&Path>> = HashMap::new();
+        let mut left = Vec::new();
+        for commit in children_first {
+            let mut later = landed_later.remove(commit.id.as_str()).unwrap_or_default();
+            let (held, own): (Vec<&FileLeft>, Vec<&FileLeft>) = commit
+                .files
+                .iter()
+                .partition(|file| self.holds(file, commit.at));
+            left.push(
+                own.into_iter()
+                    .filter(|file| !later.contains(file.path.as_path()))
+                    .cloned()
+                    .collect(),
+            );
+            let held = held.iter().map(|file| file.path.as_path());
+            later.extend(held.filter(|path| not_held.contains(path)));
+            later.extend(merged.get(commit.id.as_str()).into_iter().flatten());
+            for parent in &commit.parents {
+                landed_later.entry(parent).or_default().extend(&later);
+            }
+        }
+        Ok(left)
+    }
+
+    fn held_in_merges<'a>(
+        &self,
+        here: &WorkTree,
+        commits: &'a [Commit],
+        paths: &BTreeSet<&'a Path>,
+    ) -> anyhow::Result<HashMap<&'a str, Vec<&'a Path>>> {
+        let asked: Vec<(&Commit, &Path)> = commits
+            .iter()
+            .filter(|commit| commit.parents.len() > 1)
+            .flat_map(|merge| paths.iter().map(move |path| (merge, *path)))
+            .filter(|(_, path)| fits_a_line(path.as_os_str().as_bytes()))
+            .collect();
+        let places: Vec<(&str, &Path)> = asked
+            .iter()
+            .map(|(merge, path)| (merge.id.as_str(), *path))
+            .collect();
+        let mut held: HashMap<&str, Vec<&Path>> = HashMap::new();
+        for ((merge, path), id) in asked.iter().zip(blobs_at(here, &places)?) {
+            if self.has(path, &id.map_or(Blob::Gone, Blob::Is), merge.at) {
+                held.entry(&merge.id).or_default().push(path);
+            }
+        }
+        Ok(held)
     }
 
     fn is_at_a_tip(&self, path: &Path, blob: &Blob) -> bool {

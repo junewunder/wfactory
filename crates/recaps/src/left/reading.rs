@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
+use together::{AUTHOR_AND_SUBJECT, kept_when_rewritten};
 use wf::first_look::WorkTree;
 
 const STASH: &str = "refs/stash";
@@ -62,6 +63,8 @@ pub struct Commit {
     pub at: Timestamp,
     pub subject: String,
     pub branch: Option<String>,
+    pub parents: Vec<String>,
+    pub written: String,
     pub files: Vec<FileLeft>,
 }
 
@@ -416,11 +419,13 @@ pub fn commits_on_no_remote(
     {
         input.push_str(&format!("^{known}\n"));
     }
+    let format = format!("--format=%x01%H%x1f%ct%x1f%S%x1f%P%x1f{AUTHOR_AND_SUBJECT}");
     let mut asked = vec![
         "log",
+        "--date-order",
         "--source",
         "--root",
-        "--format=%x01%H%x1f%ct%x1f%S%x1f%s",
+        &format,
         "--no-ext-diff",
         "--no-textconv",
     ];
@@ -447,13 +452,17 @@ pub fn commits_on_no_remote(
 
 fn commit(head: &str) -> anyhow::Result<Commit> {
     let unread = || format!("cannot read git's line about a commit {head:?}");
-    let mut parts = head.splitn(4, BETWEEN_PARTS);
+    let mut parts = head.splitn(5, BETWEEN_PARTS);
     let mut part = || parts.next().with_context(unread);
+    let (id, second, source, parents, written) = (part()?, part()?, part()?, part()?, part()?);
+    let subject = written.splitn(4, BETWEEN_PARTS).nth(3);
     Ok(Commit {
-        id: part()?.to_owned(),
-        at: as_time(part()?)?,
-        branch: part()?.strip_prefix(BRANCHES).map(str::to_owned),
-        subject: part()?.to_owned(),
+        id: id.to_owned(),
+        at: as_time(second)?,
+        branch: source.strip_prefix(BRANCHES).map(str::to_owned),
+        subject: subject.with_context(unread)?.to_owned(),
+        parents: parents.split_whitespace().map(str::to_owned).collect(),
+        written: kept_when_rewritten(written),
         files: Vec::new(),
     })
 }

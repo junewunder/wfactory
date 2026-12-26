@@ -5,6 +5,7 @@ use wf::hook::{Call, Ended, Event};
 use wf::report::shell::{Pipeline, Scope, Variables, everything_ran, pipelines};
 
 const HOME: &str = "~/";
+const MAKE_COMMITS: [&str; 6] = ["am", "cherry-pick", "commit", "merge", "pull", "revert"];
 
 pub struct Edits {
     pub files: Vec<PathBuf>,
@@ -46,30 +47,46 @@ pub fn place_of(event: &Event, call: &Call) -> Option<Place> {
 }
 
 pub fn puts_a_stash(event: &Event, call: &Call) -> bool {
+    runs_git_that(makes_a_stash, event, call)
+}
+
+pub fn asks_for_a_commit(event: &Event, call: &Call) -> bool {
+    runs_git_that(makes_a_commit, event, call)
+}
+
+fn runs_git_that(does: fn(&[String]) -> bool, event: &Event, call: &Call) -> bool {
     event.app.shell_command(call).is_some_and(|command| {
         everything_ran(&pipelines(command), Variables::default())
             .iter()
-            .any(|ran| ran.program == "git" && makes_a_stash(&ran.args))
+            .any(|ran| ran.program == "git" && does(&ran.args))
     })
 }
 
-fn makes_a_stash(args: &[String]) -> bool {
+fn verb_and_the_word_after(args: &[String]) -> Option<(&str, Option<&str>)> {
     let mut words = args.iter().map(String::as_str);
     while let Some(word) = words.next() {
         match word {
             "-C" | "-c" => {
                 words.next();
             }
-            "stash" => {
-                return words
-                    .next()
-                    .is_none_or(|verb| matches!(verb, "push" | "save") || verb.starts_with('-'));
-            }
             option if option.starts_with('-') => {}
-            _ => return false,
+            verb => return Some((verb, words.next())),
         }
     }
-    false
+    None
+}
+
+fn makes_a_stash(args: &[String]) -> bool {
+    match verb_and_the_word_after(args) {
+        Some(("stash", next)) => {
+            next.is_none_or(|verb| matches!(verb, "push" | "save") || verb.starts_with('-'))
+        }
+        _ => false,
+    }
+}
+
+fn makes_a_commit(args: &[String]) -> bool {
+    verb_and_the_word_after(args).is_some_and(|(verb, _)| MAKE_COMMITS.contains(&verb))
 }
 
 fn begins_in(command: &str, folder: &Path) -> PathBuf {
@@ -153,7 +170,7 @@ mod tests {
 
     use shell_cases::SHELL_CASES;
 
-    use super::{files_named, makes_a_stash};
+    use super::{files_named, makes_a_commit, makes_a_stash};
 
     #[test]
     fn only_a_git_stash_that_puts_work_away_makes_one() {
@@ -175,6 +192,20 @@ mod tests {
             "commit -m stash",
             "-C stash status",
         ] {
+            assert!(!makes(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn only_a_git_command_that_can_commit_asks_for_a_commit() {
+        let makes = |command: &str| {
+            let args: Vec<String> = command.split(' ').map(str::to_owned).collect();
+            makes_a_commit(&args)
+        };
+        for command in ["commit -m a", "-C ../b commit", "-c a=b merge side", "pull"] {
+            assert!(makes(command), "{command}");
+        }
+        for command in ["status", "log commit", "-C commit status", "stash"] {
             assert!(!makes(command), "{command}");
         }
     }

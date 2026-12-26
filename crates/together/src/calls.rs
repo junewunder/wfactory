@@ -7,7 +7,7 @@ use os::Process;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wf::hook::{App, Call, Ended, Event};
 
-use crate::command::{Edits, place_of, puts_a_stash};
+use crate::command::{Edits, asks_for_a_commit, place_of, puts_a_stash};
 use crate::git::{Heads, baseline_of};
 use crate::index;
 use crate::kept::{Folder, Locked};
@@ -38,6 +38,8 @@ pub struct NotedCall {
     pub stashes_before: Option<StashesBefore>,
     #[serde(default)]
     pub puts_a_stash: bool,
+    #[serde(default)]
+    pub asks_for_a_commit: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -178,6 +180,7 @@ impl Calls {
             gone_before,
             stashes_before,
             puts_a_stash: puts_a_stash(event, call),
+            asks_for_a_commit: asks_for_a_commit(event, call),
         });
         calls.write(&locked)
     }
@@ -226,6 +229,7 @@ impl Calls {
             heads_before,
             stashes_before,
             puts_a_stash: puts_a_stash(event, call),
+            asks_for_a_commit: asks_for_a_commit(event, call),
         };
         let in_doubt = if event.app.leaves_its_command_running(call, ended) {
             Change::LeaveRunning

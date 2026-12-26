@@ -66,6 +66,8 @@ pub struct Made {
     pub id: String,
     pub at: Timestamp,
     pub whose: Whose,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +212,14 @@ pub fn read_or_empty(locked: &Locked<'_>, session: &Session) -> anyhow::Result<N
         .unwrap_or_else(|| Note::empty(session)))
 }
 
+fn add_those_not_known(known: &mut Vec<Made>, found: Vec<Made>) {
+    for made in found {
+        if !known.iter().any(|known| known.id == made.id) {
+            known.push(made);
+        }
+    }
+}
+
 pub fn add_what_a_look_found(
     locked: &Locked<'_>,
     session: &Session,
@@ -221,8 +231,8 @@ pub fn add_what_a_look_found(
     let mut note = read_or_empty(locked, session)?;
     note.add_changes(found.changed);
     note.add_looks(found.looked_after);
-    note.stashes.extend(found.stashes);
-    note.commits.extend(found.commits);
+    add_those_not_known(&mut note.stashes, found.stashes);
+    add_those_not_known(&mut note.commits, found.commits);
     locked.write(&session.file(), &note)
 }
 
