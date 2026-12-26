@@ -7,6 +7,7 @@ mod command;
 mod correction;
 mod cues;
 mod document;
+mod examples;
 mod given;
 mod guide;
 mod limits;

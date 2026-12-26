@@ -10,6 +10,7 @@ use wf::{ANSWER_LIMIT_BYTES, Checkout, SessionTool, ToolFn};
 
 use crate::checkout::{self, in_checkout};
 use crate::cues::paths;
+use crate::examples::without_marks;
 use crate::guide::Guide;
 use crate::passages::{Passage, sections};
 use crate::ranking::Question;
@@ -111,7 +112,7 @@ impl Searched {
             }
             let text = std::fs::read(tree.folder().join(&file))
                 .with_context(|| format!("cannot read {}", file.display()))?;
-            let text = String::from_utf8_lossy(&text);
+            let text = without_marks(&String::from_utf8_lossy(&text));
             searched.passages.extend(sections(&file, &text));
             searched.files.push(file);
         }

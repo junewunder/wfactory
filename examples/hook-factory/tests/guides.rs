@@ -1237,6 +1237,11 @@ fn of_forty_sections_the_one_that_shares_only_the_rarest_word_is_among_the_three
         passages[0],
         "handbook/parts/all.md, line 109: Part 27\n\nTrim the lantern at dusk."
     );
+    world.put("handbook/b.md", "# Ferns\n\n```sh runs\nmist\n```\n");
+    assert_eq!(
+        world.answers("When do ferns want water?"),
+        "handbook/b.md, line 1: Ferns\n\n```sh\nmist\n```"
+    );
 }
 
 #[test]

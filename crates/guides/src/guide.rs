@@ -8,6 +8,7 @@ use crate::cues::failed::{self, Failed};
 use crate::cues::finished::{self, Finished};
 use crate::cues::{KINDS, commands, paths, words};
 use crate::document::Named;
+use crate::examples::{Block, blocks_in, without_marks};
 use crate::quotes::{self, Quote};
 
 pub const BODY_MAX_WORDS: usize = 200;
@@ -66,6 +67,8 @@ pub struct Guide {
     keeper: Keeper,
     #[serde(skip)]
     area: usize,
+    #[serde(skip)]
+    blocks: Vec<Block>,
 }
 
 #[derive(Deserialize)]
@@ -139,17 +142,18 @@ impl Guide {
             },
         ) in written.into_iter().enumerate()
         {
-            let body = match &from {
-                None => Ok(common.body.clone()),
+            let text = match &from {
+                None => Ok((common.body.clone(), common.blocks.clone())),
                 Some(from) => Named::read(from, common.folder())
-                    .and_then(|named| named.given_from(&document(named.path())?)),
+                    .and_then(|named| given_and_blocks(&named, &document(named.path())?)),
             };
-            match body {
-                Ok(body) => read.guides.push(Guide {
+            match text {
+                Ok((body, blocks)) => read.guides.push(Guide {
                     called_for_by,
                     from,
                     body,
                     area,
+                    blocks,
                     ..common.clone()
                 }),
                 Err(fault) => read.faults.push(fault),
@@ -192,7 +196,8 @@ impl Guide {
                 "its reason is empty: say why no check can hold it, or leave it out".to_owned(),
             );
         }
-        let body = body.trim().to_owned();
+        let blocks = blocks_in(file, body.trim(), &(0..body.trim().len()));
+        let body = without_marks(body.trim());
         let count = body.split_whitespace().count();
         let names_a_document = front.from.is_some() || front.areas.is_some();
         if names_a_document && count > 0 {
@@ -269,6 +274,7 @@ impl Guide {
                 file: file.to_path_buf(),
                 keeper,
                 area: 0,
+                blocks,
             };
             Ok((common, written))
         } else {
@@ -292,6 +298,7 @@ impl Guide {
             file: PathBuf::from(path),
             keeper: Keeper::Repo,
             area: 0,
+            blocks: Vec::new(),
         }
     }
 
@@ -305,6 +312,10 @@ impl Guide {
 
     pub fn area(&self) -> usize {
         self.area
+    }
+
+    pub(crate) fn blocks(&self) -> &[Block] {
+        &self.blocks
     }
 
     pub fn introduction(&self) -> &'static str {
@@ -369,6 +380,12 @@ impl Area {
 )]
 fn is_given_after(before: &bool) -> bool {
     !before
+}
+
+fn given_and_blocks(named: &Named<'_>, text: &str) -> Result<(String, Vec<Block>), String> {
+    let given = without_marks(&named.given_from(text)?);
+    let part = named.part_of(text).unwrap_or(0..text.len());
+    Ok((given, blocks_in(named.path(), text, &part)))
 }
 
 fn split(text: &str) -> Option<(&str, &str)> {

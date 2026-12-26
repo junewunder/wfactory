@@ -276,7 +276,7 @@ fn this_repos_guides_are_listed_and_checked() {
         .find(|guide| guide["file"] == "guides/machine-first.md")
         .unwrap();
     assert_eq!(machine_first["guide"]["cue"], CUE);
-    let checked = asked(&["check", "--instructions"]);
+    let checked = asked(&["check", "--instructions", "--run"]);
     assert_eq!(checked["guides"], listed.len(), "{checked}");
 }
 
