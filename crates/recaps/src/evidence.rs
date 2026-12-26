@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
@@ -179,6 +179,7 @@ struct Reading<'a> {
     tasks: HashMap<String, Task>,
     jobs: HashMap<String, Served>,
     asked_checks: UnfinishedChecks<Served>,
+    ended_check_jobs: HashSet<String>,
 }
 
 impl Between {
@@ -252,6 +253,16 @@ impl Served {
         }
     }
 
+    fn job_answered(&mut self, at: Timestamp, times: RunTimes, verdict: Verdict) {
+        if self.ended.is_some() {
+            return;
+        }
+        match verdict {
+            Verdict::EndNotSeen => self.runs_still(at, times),
+            verdict => self.ended = Some((self.end_told(at, times), verdict)),
+        }
+    }
+
     fn end_told(&self, at: Timestamp, times: RunTimes) -> Between {
         let worked_out = self
             .began
@@ -310,6 +321,7 @@ impl Evidence {
             tasks: HashMap::new(),
             jobs: HashMap::new(),
             asked_checks: UnfinishedChecks::default(),
+            ended_check_jobs: HashSet::new(),
         };
         let unread_lines = facts::read(transcript, |event| {
             if is_wanted(&event) {
@@ -653,6 +665,12 @@ impl Reading<'_> {
             }
         };
         run.ended = Some((ended, verdict));
+        run.job = run.job.or_else(|| job.map(str::to_owned));
+        self.check_ended(of, run);
+    }
+
+    fn check_ended(&mut self, of: CheckInTree, mut run: Served) {
+        self.ended_check_jobs.extend(run.job.take());
         let run = run.into_run(of.check, RanIn::the_tree(of.tree));
         self.found.checks.push(run);
     }
@@ -676,17 +694,27 @@ impl Reading<'_> {
             return;
         };
         let times = RunTimes::in_words(said);
-        let run = self
-            .jobs
-            .entry(told.job)
-            .or_insert_with(|| Served::asked_for(told.name, at, None));
-        if run.ended.is_some() {
+        let check = self
+            .asked_checks
+            .runs
+            .extract_if(.., |_, run| run.job.as_ref() == Some(&told.job))
+            .next();
+        if let Some((of, mut run)) = check {
+            run.job_answered(at, times, told.verdict);
+            if run.ended.is_some() {
+                self.check_ended(of, run);
+            } else {
+                self.asked_checks.runs.insert(of, run);
+            }
             return;
         }
-        match told.verdict {
-            Verdict::EndNotSeen => run.runs_still(at, times),
-            verdict => run.ended = Some((run.end_told(at, times), verdict)),
+        if self.ended_check_jobs.contains(&told.job) {
+            return;
         }
+        self.jobs
+            .entry(told.job)
+            .or_insert_with(|| Served::asked_for(told.name, at, None))
+            .job_answered(at, times, told.verdict);
     }
 
     fn tasks_ended(&mut self, at: Timestamp, message: &str) {

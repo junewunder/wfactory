@@ -6,7 +6,8 @@ use facts::NamedChecks;
 use jiff::SignedDuration;
 use lane::{JobNow, JobStop};
 use recaps::{
-    Asked, Evidence, MOST_LINES, Made, Question, Recap, Reply, Unanswered, WithThePerson, recap_of,
+    Asked, Evidence, MOST_LINES, Made, Question, Recap, Reply, Unanswered, Verdict, WithThePerson,
+    recap_of,
 };
 use serde_json::{Value, json};
 use test_services::command_in_world;
@@ -687,6 +688,55 @@ fn gate_runs(job: u32, since: usize) -> String {
 }
 
 #[test]
+fn a_job_answer_ends_the_check_that_started_it_just_once() {
+    for (how, verdict) in [
+        ("succeeded (exit 0)", Verdict::Passed),
+        ("failed (exit 1)", Verdict::Failed),
+        ("was stopped: by the session", Verdict::NotKnown),
+    ] {
+        let said = format!("the job gate (job 7) {how}, after 10s. Its whole output is in /out.");
+        let ended = asks_in(Transcript::new(), SECOND, "gate", &gate_runs(7, 0))
+            .until(20)
+            .wf("job", json!({"id": 7}), &said);
+        let evidence = ended.evidence();
+        assert!(
+            evidence.left_running.is_empty(),
+            "{how}: {:?}",
+            evidence.left_running
+        );
+        assert_eq!(evidence.checks.len(), 1, "{how}: {:?}", evidence.checks);
+        let check = &evidence.checks[0];
+        assert_eq!(check.name, "gate");
+        assert_eq!(check.verdict, verdict);
+        assert_eq!(check.ended.unwrap().earliest.to_string(), at(10));
+        let again = ended.wf("job", json!({"id": 7}), &said).evidence();
+        assert_eq!(again.checks, evidence.checks);
+    }
+}
+
+#[test]
+fn asking_to_stop_a_check_leaves_only_that_check_running_until_it_ends() {
+    let asked = asks_in(Transcript::new(), SECOND, "gate", &gate_runs(7, 0)).wf(
+        "job",
+        json!({"id": 7, "stop": true}),
+        "the job gate (job 7) was told to stop and has not ended yet.",
+    );
+    let recap = asked.recap(Made::FromItsTranscript, None);
+    assert_eq!(recap.open.end_not_seen.shown, ["check gate (in /second)"]);
+    let ended = asked.wf(
+        "job",
+        json!({"id": 7}),
+        "the job gate (job 7) was stopped: by the session. Its output is in /out.",
+    );
+    let evidence = ended.evidence();
+    assert!(evidence.left_running.is_empty());
+    assert_eq!(
+        evidence.checks[0].ended.unwrap().earliest.to_string(),
+        at(3)
+    );
+}
+
+#[test]
 fn a_check_of_another_work_tree_is_told_with_that_tree() {
     let passed = "the check gate passed. It ran 1s. Full output for job 3 is in /out.";
     let needed = format!("Checks this change calls for: 1. All of them passed\n- {passed}");
@@ -721,6 +771,18 @@ fn runs_of_one_check_on_two_work_trees_at_once_are_followed_apart() {
     let recap = first_ended.recap(Made::FromItsTranscript, None);
     has(&recap.to_string(), "- gate: passed, then 1 file changed");
     assert_eq!(recap.open.end_not_seen.shown, ["check gate (in /second)"]);
+
+    let second_ended = both().until(20).wf(
+        "job",
+        json!({"id": 2}),
+        "the job gate (job 2) succeeded (exit 0), after 10s. Its whole output is in /out.",
+    );
+    let recap = second_ended.recap(Made::FromItsTranscript, None);
+    has(
+        &recap.to_string(),
+        "- gate (in /second): passed, and no change was seen since",
+    );
+    assert_eq!(recap.open.end_not_seen.shown, ["check gate"]);
 
     let unanswered = both().calls("mcp__wf__run_check", json!({"check": "gate"}));
     let recap = unanswered.recap(Made::FromItsTranscript, None);
