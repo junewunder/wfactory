@@ -9,7 +9,7 @@ use crate::cli::WriteLauncherAsked;
 use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::output::Render;
 
-pub(super) const PINNED_LAUNCHER: &str = "wf.sh";
+pub(crate) const PINNED_LAUNCHER: &str = "wf.sh";
 pub(super) const PINNED_LAUNCHER_MARK: &str =
     "# wf's launcher for this repository, written by wf write-launcher";
 const RELEASES: &str = "https://github.com/junewunder/wfactory/releases/download";

@@ -157,6 +157,7 @@ impl Factory {
                 "status.may_sleep_unknown"
             ),
         }
+        shown.private = part("private", || self.private_entries());
         shown.mcp_json = part("mcp_json", || self.mcp_json_drift(look.checkout()));
         shown.codex_config = part("codex_config", || self.codex_drift(look.checkout()));
         shown.opened_sessions = part("opened_sessions", || {

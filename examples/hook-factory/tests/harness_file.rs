@@ -220,3 +220,35 @@ fn a_units_session_has_its_tools_whatever_is_wrong_with_the_file_and_one_with_no
     let refused = world.factory(&["mcp"], &[], &asks);
     assert!(said(&refused).contains(ITS_LINE), "{refused:?}");
 }
+
+#[test]
+fn a_private_file_adds_to_a_factory_in_rust_whether_or_not_it_reads_the_repositorys() {
+    let world = World::new();
+    let ran = |args: &[&str]| {
+        let mut command = world.command(FACTORY, args);
+        command
+            .env_remove("HOOK_READS_WF_TOML")
+            .env("HOOK_LEFT_UNCHECKED", "1");
+        command.env("HOME", world.dir.path()).output().unwrap()
+    };
+    let set_up = ran(&["setup", "--private"]);
+    assert!(set_up.status.success(), "{set_up:?}");
+    let said = String::from_utf8(set_up.stdout).unwrap();
+    assert!(said.contains("own factory hook-factory adds"), "{said}");
+    assert!(!world.repo().join(".wf/private/wf.sh").exists());
+    world.put(".wf/private/wf.toml", ONE_CHECK);
+    let checked = ran(&["run-check", "lint"]);
+    assert!(checked.status.success(), "{checked:?}");
+    let shared = ran(&["setup", "--share"]);
+    let why = String::from_utf8(shared.stderr).unwrap();
+    assert!(why.contains("Factory::reads_wf_toml"), "{why}");
+    assert!(!world.repo().join("wf.toml").exists());
+
+    world.put(".wf/private/wf.toml", TAKES_A_NAME_OF_THE_FACTORY);
+    let refused = ran(&["status"]);
+    let why = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        why.contains("the code of the factory hook-factory and in") && why.contains("check.types"),
+        "{why}"
+    );
+}

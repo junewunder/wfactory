@@ -1,0 +1,388 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+use test_services::command_in_world;
+
+const MINE: &str = "format = 1\n\n[check.mine]\ncommand = \"true\"\ntime = \"1m\"\n\n[job.sweep]\ncommand = \"true\"\ntime = \"1m\"\n";
+const THEIRS: &str = "format = 1 # ours\n\n[check.theirs]\ncommand = \"true\"\ntime = \"1m\"\n";
+const CLAUDE_HELD: &str = "{\n  \"userID\": \"x\",\n  \"projects\": {\n    \"/elsewhere\": {\n      \"allowedTools\": []\n    }\n  }\n}\n";
+const CODEX_HELD: &str = "model = 'x' # why\n\n[mcp_servers.zed]\ncommand = 'z'\n";
+
+struct World {
+    dir: tempfile::TempDir,
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let ran = Command::new("git")
+        .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "git {args:?}: {ran:?}");
+    String::from_utf8(ran.stdout).unwrap()
+}
+
+fn said(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+impl World {
+    fn new() -> World {
+        let world = World {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        for folder in ["home/.codex", "home/.claude", "it's a repo", "other"] {
+            std::fs::create_dir_all(world.at(folder)).unwrap();
+        }
+        world.write("home/.claude.json", CLAUDE_HELD);
+        let only_mine = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(world.at("home/.claude.json"), only_mine).unwrap();
+        world.write("home/.codex/config.toml", CODEX_HELD);
+        for repository in [world.repo(), world.at("other")] {
+            git(&repository, &["init", "-q", "-b", "main"]);
+            std::fs::write(repository.join(".gitignore"), "ignored\n").unwrap();
+            std::fs::write(repository.join("ignored"), "").unwrap();
+            git(&repository, &["add", ".gitignore"]);
+            git(&repository, &["commit", "-qm", "first"]);
+        }
+        world
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join(path)
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.at("it's a repo")
+    }
+
+    fn private(&self, file: &str) -> PathBuf {
+        self.repo().join(".wf/private").join(file)
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        std::fs::write(self.at(path), text).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.at(path)).unwrap()
+    }
+
+    fn command(&self, program: &str, folder: &Path) -> Command {
+        let mut command = command_in_world(program, self.dir.path());
+        command
+            .current_dir(folder)
+            .env("HOME", self.at("home"))
+            .stdin(Stdio::null());
+        for name in [
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "WF_STATE_DIR",
+            "WF_UNIT",
+            "WF_ATTEMPT",
+            "WF_EFFECT",
+            "T3CODE_THREAD_ID",
+            "CLAUDE_CODE_SESSION_ID",
+        ] {
+            command.env_remove(name);
+        }
+        command
+    }
+
+    fn wf_in(&self, folder: &Path, args: &[&str]) -> Output {
+        let mut command = self.command(env!("CARGO_BIN_EXE_wf"), folder);
+        command.args(args).output().unwrap()
+    }
+
+    fn answers_in(&self, folder: &Path, args: &[&str]) -> Value {
+        let ran = self.wf_in(folder, &[&["--json"], args].concat());
+        assert!(ran.status.success(), "{args:?}: {ran:?}");
+        serde_json::from_slice(&ran.stdout).unwrap()
+    }
+
+    fn answers(&self, args: &[&str]) -> Value {
+        self.answers_in(&self.repo(), args)
+    }
+
+    fn refuses(&self, args: &[&str]) -> String {
+        let ran = self.wf_in(&self.repo(), args);
+        assert!(!ran.status.success(), "{args:?}: {ran:?}");
+        said(&ran)
+    }
+
+    fn set_up_with(&self, file: &str) {
+        self.answers(&["setup", "--private"]);
+        std::fs::write(self.private("wf.toml"), file).unwrap();
+    }
+
+    fn entry_of_claude_code(&self, folder: &Path) -> Option<Value> {
+        let common = git(
+            folder,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
+        let main = Path::new(common.trim()).parent().unwrap().to_owned();
+        let settings: Value = serde_json::from_str(&self.read("home/.claude.json")).unwrap();
+        settings["projects"]
+            .get(main.to_str().unwrap())
+            .and_then(|project| project["mcpServers"].get("wf"))
+            .cloned()
+    }
+
+    fn entry_of_codex(&self) -> Option<Value> {
+        let settings: Value = toml::from_str(&self.read("home/.codex/config.toml")).unwrap();
+        settings["mcp_servers"].get("wf").cloned()
+    }
+
+    fn offered_by(&self, entry: Option<Value>, folder: &Path) -> Vec<Value> {
+        let Some(entry) = entry else {
+            return Vec::new();
+        };
+        let args = entry["args"].as_array().unwrap().iter();
+        let mut server = self
+            .command(entry["command"].as_str().unwrap(), folder)
+            .args(args.map(|arg| arg.as_str().unwrap()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = server.stdin.take().unwrap();
+        for (id, method, params) in [
+            (
+                0,
+                "initialize",
+                json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+            ),
+            (1, "tools/list", json!({})),
+        ] {
+            let asked = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            writeln!(stdin, "{asked}").unwrap();
+        }
+        drop(stdin);
+        let answered = server.wait_with_output().unwrap();
+        let answers: Vec<Value> = String::from_utf8(answered.stdout.clone())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let result = |id: i64| {
+            let found = answers.iter().find(|answer| answer["id"] == id);
+            found.unwrap_or_else(|| panic!("{answered:?}"))["result"].clone()
+        };
+        assert_eq!(result(0)["protocolVersion"], "2025-06-18");
+        let tools = result(1)["tools"].as_array().unwrap().clone();
+        if tools.is_empty() {
+            assert_eq!(result(0)["instructions"], "");
+        }
+        tools
+    }
+
+    fn offered_in_each_app(&self, folder: &Path) -> [Vec<Value>; 2] {
+        [
+            self.offered_by(self.entry_of_claude_code(folder), folder),
+            self.offered_by(self.entry_of_codex(), folder),
+        ]
+    }
+
+    fn assert_each_app_offers(&self, folder: &Path, checks: &[&str]) {
+        for tools in self.offered_in_each_app(folder) {
+            let run_check = tools.iter().find(|tool| tool["name"] == "run_check");
+            let offered = &run_check.unwrap()["inputSchema"]["properties"]["check"]["enum"];
+            for check in checks {
+                let offers = offered.as_array().unwrap().contains(&json!(check));
+                assert!(offers, "{check} in {offered}");
+            }
+        }
+    }
+
+    fn git_status(&self) -> BTreeSet<String> {
+        let shown = git(&self.repo(), &["status", "--porcelain", "--ignored"]);
+        shown.lines().map(str::to_owned).collect()
+    }
+}
+
+#[test]
+fn a_private_setup_changes_nothing_git_sees_and_serves_every_worktree_and_no_other_repository() {
+    let world = World::new();
+    let before = world.git_status();
+    world.set_up_with(MINE);
+    let new: Vec<String> = world.git_status().difference(&before).cloned().collect();
+    assert_eq!(new, ["!! .wf/"]);
+    assert!(before.is_subset(&world.git_status()));
+
+    let below = world.repo().join("below");
+    std::fs::create_dir(&below).unwrap();
+    let tree = world.at("tree");
+    git(
+        &world.repo(),
+        &["worktree", "add", "-q", tree.to_str().unwrap()],
+    );
+    for folder in [&world.repo(), &below, &tree] {
+        world.assert_each_app_offers(folder, &["mine"]);
+    }
+    for folder in [world.at("other"), world.at("home")] {
+        let of_codex = world.offered_by(world.entry_of_codex(), &folder);
+        assert!(of_codex.is_empty(), "{of_codex:?}");
+    }
+    assert_eq!(world.entry_of_claude_code(&world.at("other")), None);
+
+    let kept = world.answers(&["setup", "--private"]);
+    assert_eq!(kept["file_is_new"], false);
+    let settings = kept["settings"].as_array().unwrap();
+    assert!(settings.iter().all(|written| written["changed"] == false));
+    assert_eq!(
+        std::fs::read_to_string(world.private("wf.toml")).unwrap(),
+        MINE
+    );
+    let mode = world.at("home/.claude.json").metadata().unwrap();
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn remove_takes_out_one_repositorys_entries_and_with_the_last_everything() {
+    let world = World::new();
+    world.set_up_with(MINE);
+    world.answers_in(&world.at("other"), &["setup", "--private"]);
+    let listed = world.answers(&["remove"]);
+    let items = listed["items"].to_string();
+    for named in [".claude.json", "wf-private.sh", ".wf/private/wf.toml"] {
+        assert!(items.contains(named), "{named}: {items}");
+    }
+    world.answers(&["remove", "--yes"]);
+    assert!(!world.repo().join(".wf").exists());
+    assert_eq!(world.entry_of_claude_code(&world.repo()), None);
+    let of_codex = world.offered_by(world.entry_of_codex(), &world.repo());
+    assert!(of_codex.is_empty(), "{of_codex:?}");
+    let still_there = world.offered_in_each_app(&world.at("other"));
+    assert!(still_there.iter().all(|tools| !tools.is_empty()));
+
+    world.answers_in(&world.at("other"), &["remove", "--yes"]);
+    assert_eq!(world.read("home/.claude.json"), CLAUDE_HELD);
+    assert_eq!(world.read("home/.codex/config.toml"), CODEX_HELD);
+    assert!(!world.at("home/.codex/wf-private.sh").exists());
+}
+
+#[test]
+fn a_private_check_runs_beside_the_repositorys_and_a_name_in_both_is_reported_with_both_files() {
+    let world = World::new();
+    let shared = world.repo().join("wf.toml");
+    std::fs::write(&shared, THEIRS).unwrap();
+    world.set_up_with(MINE);
+    world.assert_each_app_offers(&world.repo(), &["mine", "theirs"]);
+    for check in ["mine", "theirs"] {
+        let ran = world.wf_in(&world.repo(), &["run-check", check]);
+        assert!(ran.status.success(), "{ran:?}");
+    }
+    let private = &world.answers(&["status"])["private"];
+    assert_eq!(private["file"], json!(world.private("wf.toml")));
+    assert_eq!(private["checks"], json!(["mine"]));
+    assert_eq!(private["jobs"], json!(["sweep"]));
+    let shown = String::from_utf8(world.wf_in(&world.repo(), &["status"]).stdout).unwrap();
+    assert!(shown.contains("checks mine; jobs sweep"), "{shown}");
+
+    let twice = MINE.replace("check.mine", "check.Theirs");
+    std::fs::write(world.private("wf.toml"), twice).unwrap();
+    for args in [&["status"][..], &["mcp"], &["setup", "--share"]] {
+        let why = world.refuses(args);
+        for file in [&shared, &world.private("wf.toml")] {
+            assert!(why.contains(file.to_str().unwrap()), "{args:?}: {why}");
+        }
+        assert!(why.contains("check.Theirs"), "{why}");
+    }
+    assert!(world.private("wf.toml").exists());
+
+    std::fs::write(world.private("wf.toml"), "format = 1\nx = 1\n").unwrap();
+    let why = world.refuses(&["status"]);
+    let at = format!("{}:2: ", world.private("wf.toml").display());
+    assert!(why.contains(&at), "{why}");
+}
+
+#[test]
+fn a_share_moves_the_private_file_into_the_repository_and_offers_the_same_tools() {
+    for (theirs, starts) in [(None, "format = 1\n"), (Some(THEIRS), THEIRS)] {
+        let world = World::new();
+        let shared = world.repo().join("wf.toml");
+        if let Some(theirs) = theirs {
+            std::fs::write(&shared, theirs).unwrap();
+        }
+        world.set_up_with(MINE);
+        std::fs::write(world.private("guides/brief.md"), "text\n").unwrap();
+        let before = world.offered_in_each_app(&world.repo());
+        assert_eq!(
+            world.answers(&["status"])["private"]["guides"],
+            json!(["brief"])
+        );
+
+        world.answers(&["setup", "--share"]);
+        assert!(!world.private("wf.toml").exists());
+        assert!(!world.private("guides").exists());
+        assert!(world.repo().join("guides/brief.md").exists());
+        assert!(
+            std::fs::read_to_string(&shared)
+                .unwrap()
+                .starts_with(starts)
+        );
+        assert_eq!(world.offered_in_each_app(&world.repo()), before);
+        assert_eq!(world.answers(&["status"])["private"], Value::Null);
+        assert!(
+            world
+                .refuses(&["setup", "--share"])
+                .contains("no private harness")
+        );
+    }
+}
+
+#[test]
+fn what_setup_cannot_do_whole_changes_nothing() {
+    let world = World::new();
+    let taken = CODEX_HELD.replace("zed", "wf");
+    world.write("home/.codex/config.toml", &taken);
+    let why = world.refuses(&["setup", "--private"]);
+    assert!(why.contains("rename or remove that server"), "{why}");
+    assert_eq!(world.read("home/.codex/config.toml"), taken);
+    assert_eq!(world.read("home/.claude.json"), CLAUDE_HELD);
+    assert!(!world.repo().join(".wf").exists());
+    let elsewhere = world.at("state");
+    let why = world.refuses(&[
+        "--state-dir",
+        elsewhere.to_str().unwrap(),
+        "setup",
+        "--private",
+    ]);
+    assert!(why.contains("leave out --state-dir"), "{why}");
+
+    world.answers(&["setup", "--private", "--app", "claude-code"]);
+    assert!(world.entry_of_claude_code(&world.repo()).is_some());
+    assert_eq!(world.read("home/.codex/config.toml"), taken);
+}
+
+#[test]
+fn a_chosen_release_is_kept_privately_and_shared_as_the_repositorys_launcher() {
+    let world = World::new();
+    let archive = "wf-9.8.7-x86_64-unknown-linux-musl.tar.gz";
+    world.write("SHA256SUMS", &format!("{}  {archive}\n", "0a".repeat(32)));
+    let sums = world.at("SHA256SUMS");
+    let pin = ["setup", "--private", "--checksums", sums.to_str().unwrap()];
+    assert_eq!(world.answers(&pin)["fetch_first"], true);
+    let launcher = || std::fs::read_to_string(world.private("wf.sh")).unwrap();
+    let pinned = launcher();
+    assert!(pinned.contains("version=9.8.7"), "{pinned}");
+    assert!(pinned.contains("sh .wf/private/wf.sh get"), "{pinned}");
+    world.answers(&["setup", "--private"]);
+    assert_eq!(launcher(), pinned);
+    world.answers(&["setup", "--share"]);
+    let shared = std::fs::read_to_string(world.repo().join("wf.sh")).unwrap();
+    std::fs::remove_file(world.repo().join("wf.sh")).unwrap();
+    world.answers(&["write-launcher", sums.to_str().unwrap()]);
+    assert_eq!(
+        std::fs::read_to_string(world.repo().join("wf.sh")).unwrap(),
+        shared
+    );
+}

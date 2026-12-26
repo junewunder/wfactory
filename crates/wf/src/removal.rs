@@ -1,5 +1,6 @@
 mod harness;
 mod in_git;
+mod private;
 mod shown;
 mod state;
 
@@ -15,7 +16,7 @@ use os::DiskWalk;
 
 use crate::cli::RemoveAsked;
 use crate::factories_here::FactoriesHere;
-use crate::install::{BeforeInstall, Install, TakenOut, What, take_out_of_a_checkout};
+use crate::install::{BeforeInstall, Edit, Install, TakenOut, What, take_out_of_a_checkout};
 use crate::logging::{NoMainCheckout, find_state_dir, git_toplevel, main_checkout};
 use crate::output::Output;
 use harness::Harness;
@@ -66,6 +67,7 @@ struct Plan {
     install: Option<Install>,
     main: Option<PathBuf>,
     checkouts: Vec<Checkout>,
+    private: Vec<Edit>,
     in_git: InGit,
     state: State,
     harness: Vec<Harness>,
@@ -112,6 +114,10 @@ impl Plan {
                 &mut disk,
             )?);
         }
+        let private = match &main {
+            Some(main) => private::look(main, &mut shown, &mut disk)?,
+            None => Vec::new(),
+        };
         let git = Git::limited_to(GIT_LIMIT);
         let mut harness = Vec::new();
         for top in &tops {
@@ -147,6 +153,7 @@ impl Plan {
             install,
             main,
             checkouts,
+            private,
             in_git,
             state,
             harness,
@@ -158,6 +165,9 @@ impl Plan {
         self.state
             .refuse_what_began_since(self.main.as_deref(), crate::now())?;
         self.state.remove_services(&mut self.shown)?;
+        for edit in &self.private {
+            edit.make()?;
+        }
         for checkout in &self.checkouts {
             for change in &checkout.taken_out.changes {
                 change.make(&checkout.top)?;

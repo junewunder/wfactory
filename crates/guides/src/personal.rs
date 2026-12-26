@@ -26,9 +26,6 @@ pub fn for_this_repo(tree: &WorkTree) -> anyhow::Result<Option<PathBuf>> {
 
 pub fn kept_for(tree: &WorkTree) -> anyhow::Result<Read> {
     let every_repo = for_every_repo();
-    let Some(files) = guides_files_in(&every_repo) else {
-        return Ok(Read::default());
-    };
     let mut kept = Read::default();
     let mut add = |keeper, files: Vec<PathBuf>| {
         for file in files {
@@ -38,6 +35,13 @@ pub fn kept_for(tree: &WorkTree) -> anyhow::Result<Read> {
             kept.faults.extend(faults.into_iter().map(in_its_file));
         }
     };
+    if let Some(folder) = wf::private_guides(tree.folder()) {
+        let files = guides_files_in(&folder).unwrap_or_default();
+        add(Keeper::PersonForThisRepo, files);
+    }
+    let Some(files) = guides_files_in(&every_repo) else {
+        return Ok(kept);
+    };
     add(Keeper::PersonForEveryRepo, files);
     if holds_a_folder(&every_repo)
         && let Some(files) = for_this_repo(tree)?.and_then(|folder| guides_files_in(&folder))
@@ -45,6 +49,26 @@ pub fn kept_for(tree: &WorkTree) -> anyhow::Result<Read> {
         add(Keeper::PersonForThisRepo, files);
     }
     Ok(kept)
+}
+
+pub fn private_ones_named_as_the_repos(
+    tree: &WorkTree,
+    kept: &[Guide],
+    of_the_repo: &[Guide],
+) -> Vec<String> {
+    let Some(folder) = wf::private_guides(tree.folder()) else {
+        return Vec::new();
+    };
+    let is_private = |guide: &&Guide| guide.file().starts_with(&folder);
+    let twice = kept.iter().filter(is_private).filter_map(|private| {
+        let other = of_the_repo.iter().find(|it| it.name == private.name)?;
+        Some(format!(
+            "{}: {} has the same name: rename one",
+            private.file().display(),
+            tree.folder().join(other.file()).display()
+        ))
+    });
+    twice.collect()
 }
 
 fn guides_files_in(folder: &Path) -> Option<Vec<PathBuf>> {

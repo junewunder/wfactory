@@ -124,6 +124,9 @@ pub fn execute(
             let factory = crate::removal::OfTheFactory::default();
             return crate::removal::remove(asked, Some(state_dir), factory, now, out);
         }
+        Command::Setup(_) => {
+            anyhow::bail!("setup is answered before the state is opened")
+        }
         Command::WriteLauncher(asked) => out.show(&crate::install::write_pinned_launcher(asked)?),
         Command::Cache(command) => {
             let mut store = open_store(state_dir, now)?;

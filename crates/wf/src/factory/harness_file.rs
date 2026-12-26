@@ -1,13 +1,15 @@
 use std::io::ErrorKind;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use harness_file::{HarnessFile, Runs};
 
 pub(super) use harness_file::FILE;
 
 use super::{Built, Factory};
-use crate::cli::{FactoryCli, FactoryCommand, McpArgs};
+use crate::cli::{FactoryCli, FactoryCommand, Global, McpArgs, SetupAsked};
+use crate::own_harness::{PrivateEntries, ServedBy, in_the_file, is_the_same_name, named_in_both};
 
 const PLAIN_WF: &str = "wf";
 
@@ -17,6 +19,7 @@ pub(super) enum Loaded {
 }
 
 pub(super) struct OfTheFile {
+    file: PathBuf,
     checks: Range<usize>,
     jobs: Range<usize>,
 }
@@ -32,16 +35,124 @@ impl Factory {
     }
 
     pub(crate) fn of_this_checkouts_file() -> Option<Factory> {
-        Factory::of_the_file_in(&crate::logging::toplevel_by_files_or_git()?)
+        let top = crate::logging::toplevel_by_files_or_git()?;
+        Factory::of_the_file_in(&top)
+            .or_else(|| crate::own_harness::file_here().map(|_| Factory::plain_wf()))
+    }
+
+    fn plain_wf() -> Factory {
+        Factory {
+            built: Built::NotHere,
+            ..Factory::new(PLAIN_WF)
+        }
     }
 
     fn of_the_file_in(top: &Path) -> Option<Factory> {
         top.join(FILE).symlink_metadata().ok()?;
-        let plain = Factory {
-            built: Built::NotHere,
-            ..Factory::new(PLAIN_WF)
+        Some(Factory::plain_wf().with_the_file_of(top))
+    }
+
+    pub(super) fn with_this_persons_private_file(self) -> Factory {
+        match crate::own_harness::file_here() {
+            Some(file) => self
+                .without_a_file_that_does_not_fit()
+                .with_the_private_file(&file),
+            None => self,
+        }
+    }
+
+    fn with_the_private_file(self, file: &Path) -> Factory {
+        let read = std::fs::read_to_string(file)
+            .map_err(|error| format!("cannot read {}: {error}", file.display()))
+            .and_then(|text| {
+                HarnessFile::parse(&text).map_err(|mistakes| in_the_file(file, &mistakes))
+            })
+            .and_then(|read| takes_no_word_of_wfs(read, file))
+            .and_then(|read| self.names_nothing_twice(&read, file).map(|()| read));
+        let read = match read {
+            Ok(read) => read,
+            Err(why) => return self.refusing_the_private_file(why),
         };
-        Some(plain.with_the_file_of(top))
+        let fitted = self.fits_with_its_files().is_ok();
+        let (mut factory, of_the_file) = self.with_the_checks_and_jobs_of(read, file);
+        if fitted && let Err(why) = factory.fits_with_its_files() {
+            factory.owner_checks.drain(of_the_file.checks);
+            factory.owner_jobs.drain(of_the_file.jobs);
+            return factory.refusing_the_private_file(format!(
+                "the checks of {} do not fit those of this repository: {why}",
+                file.display()
+            ));
+        }
+        Factory {
+            private_file: Some(Loaded::Whole(of_the_file)),
+            ..factory
+        }
+    }
+
+    fn refusing_the_private_file(self, why: String) -> Factory {
+        Factory {
+            private_file: Some(Loaded::Refused(why)),
+            ..self
+        }
+    }
+
+    fn names_nothing_twice(&self, read: &HarnessFile, private: &Path) -> Result<(), String> {
+        let place_of = |at: usize, of: fn(&OfTheFile) -> &Range<usize>| match &self.harness_file {
+            Some(Loaded::Whole(shared)) if of(shared).contains(&at) => {
+                shared.file.display().to_string()
+            }
+            _ => format!("the code of the factory {}", self.name),
+        };
+        let checks = read.checks.iter().filter_map(|check| {
+            let mut known = self.owner_checks.iter();
+            let at = known.position(|known| is_the_same_name(&known.run.name, &check.name))?;
+            let place = place_of(at, |shared| &shared.checks);
+            Some(named_in_both("check", &check.name, &place, private))
+        });
+        let jobs = read.jobs.iter().filter_map(|job| {
+            let mut known = self.owner_jobs.iter();
+            let at = known.position(|known| is_the_same_name(&known.name, &job.name))?;
+            let place = place_of(at, |shared| &shared.jobs);
+            Some(named_in_both("job", &job.name, &place, private))
+        });
+        let twice: Vec<String> = checks.chain(jobs).collect();
+        if twice.is_empty() {
+            Ok(())
+        } else {
+            Err(twice.join("\n"))
+        }
+    }
+
+    pub(super) fn private_entries(&self) -> Option<PrivateEntries> {
+        let Some(Loaded::Whole(private)) = &self.private_file else {
+            return None;
+        };
+        let checks = self.owner_checks.get(private.checks.clone())?.iter();
+        let jobs = self.owner_jobs.get(private.jobs.clone())?.iter();
+        Some(PrivateEntries::of(
+            &private.file,
+            &checks
+                .map(|check| check.run.name.clone())
+                .collect::<Vec<_>>(),
+            &jobs.map(|job| job.name.clone()).collect::<Vec<_>>(),
+        ))
+    }
+
+    pub(super) fn setup(&self, asked: &SetupAsked, global: &Global) -> anyhow::Result<ExitCode> {
+        if asked.share
+            && let Some(Loaded::Refused(why)) = &self.private_file
+        {
+            anyhow::bail!("nothing was moved: {why}");
+        }
+        let served_by = if self.is_plain_wf() {
+            ServedBy::PlainWf
+        } else {
+            ServedBy::AFactory {
+                name: self.name.clone(),
+                reads_the_file: self.harness_file.is_some(),
+            }
+        };
+        crate::own_harness::setup(asked, global, &served_by)
     }
 
     pub(super) fn is_plain_wf(&self) -> bool {
@@ -59,8 +170,14 @@ impl Factory {
             )),
             Err(error) => Err(format!("cannot read {}: {error}", file.display())),
         };
-        match read {
-            Ok(read) => self.with_the_checks_and_jobs_of(read),
+        match read.and_then(|read| takes_no_word_of_wfs(read, &file)) {
+            Ok(read) => {
+                let (factory, of_the_file) = self.with_the_checks_and_jobs_of(read, &file);
+                Factory {
+                    harness_file: Some(Loaded::Whole(of_the_file)),
+                    ..factory
+                }
+            }
             Err(refused) => self.refusing_the_file(refused),
         }
     }
@@ -72,17 +189,7 @@ impl Factory {
         }
     }
 
-    fn with_the_checks_and_jobs_of(self, read: HarnessFile) -> Factory {
-        if let Some(taken) = read
-            .checks
-            .iter()
-            .find(|check| check.name == lane::ALL_NEEDED)
-        {
-            return self.refusing_the_file(format!(
-                "{FILE}: check.{0}: {0:?} is the word that has run_check run every check a change calls for; rename the check",
-                taken.name
-            ));
-        }
+    fn with_the_checks_and_jobs_of(self, read: HarnessFile, file: &Path) -> (Factory, OfTheFile) {
         let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
         let with_checks = read.checks.into_iter().fold(self, |factory, check| {
             let command = command_with_its_env(&check.runs);
@@ -109,19 +216,30 @@ impl Factory {
                 slots: job.runs.slots,
             })
         });
-        Factory {
-            harness_file: Some(Loaded::Whole(OfTheFile {
-                checks: first_check..with_both.owner_checks.len(),
-                jobs: first_job..with_both.owner_jobs.len(),
-            })),
-            ..with_both
-        }
+        let of_the_file = OfTheFile {
+            file: file.to_owned(),
+            checks: first_check..with_both.owner_checks.len(),
+            jobs: first_job..with_both.owner_jobs.len(),
+        };
+        (with_both, of_the_file)
+    }
+
+    fn fits_with_its_files(&self) -> Result<(), String> {
+        self.refused_owner_checks()
+            .and_then(|()| self.refused_checks_by_eye())
     }
 
     pub(super) fn refused_file(&self) -> Result<(), String> {
-        match &self.harness_file {
-            Some(Loaded::Refused(why)) => Err(why.clone()),
-            Some(Loaded::Whole(_)) | None => Ok(()),
+        let files = [&self.harness_file, &self.private_file];
+        let refused = files.into_iter().filter_map(|file| match file {
+            Some(Loaded::Refused(why)) => Some(why.as_str()),
+            Some(Loaded::Whole(_)) | None => None,
+        });
+        let refused: Vec<&str> = refused.collect();
+        if refused.is_empty() {
+            Ok(())
+        } else {
+            Err(refused.join("\n"))
         }
     }
 
@@ -129,10 +247,7 @@ impl Factory {
         let Some(Loaded::Whole(of_the_file)) = &self.harness_file else {
             return self;
         };
-        let fits = self
-            .refused_owner_checks()
-            .and_then(|()| self.refused_checks_by_eye());
-        let Err(why) = fits else {
+        let Err(why) = self.fits_with_its_files() else {
             return self;
         };
         let (checks, jobs) = (of_the_file.checks.clone(), of_the_file.jobs.clone());
@@ -145,8 +260,12 @@ impl Factory {
 
     pub(super) fn tells_a_session_of_the_file(&self) -> Option<String> {
         let why = self.refused_file().err()?;
+        let whose = match &self.harness_file {
+            Some(Loaded::Refused(_)) => "this repository's",
+            _ => "this person's private",
+        };
         Some(format!(
-            "The checks and jobs of this repository's {FILE} are left out of its harness, {}, because the file cannot be used. The rest of the harness, its guards included, works without the file. Mend it to have them back.\n{why}",
+            "The checks and jobs of {whose} {FILE} are left out of its harness, {}, because the file cannot be used. The rest of the harness, its guards included, works without the file. Mend it to have them back.\n{why}",
             self.name
         ))
     }
@@ -166,6 +285,18 @@ impl Factory {
             ),
             _ => Ok(()),
         }
+    }
+}
+
+fn takes_no_word_of_wfs(read: HarnessFile, file: &Path) -> Result<HarnessFile, String> {
+    let mut checks = read.checks.iter();
+    match checks.find(|check| check.name == lane::ALL_NEEDED) {
+        Some(taken) => Err(format!(
+            "{1}: check.{0}: {0:?} is the word that has run_check run every check a change calls for; rename the check",
+            taken.name,
+            file.display()
+        )),
+        None => Ok(read),
     }
 }
 
