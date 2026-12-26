@@ -17,6 +17,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     says: "Run a named check for the unit.",
     lanes_sessions: true,
     owners_sessions: |owners| owners.takes_units || owners.has_checks,
+    waits: true,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => (!scope.ask.may_run.is_empty()).then(|| lanes_run_check_tool(scope)),

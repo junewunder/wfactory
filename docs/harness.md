@@ -159,7 +159,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    Run `up` with one lane, and read `status` and `news --wait` until the first units land unattended.
    Add lanes once the queue outruns one and finished work does not already wait to land.
 7. **Mine again.**
-   Run `report tools --since 7d`, and with `crates/mining` `friction list`, `friction sent-back` and `spent unit`.
+   Run `report tools --since 7d`, `report served-tools --since 7d`, and with `crates/mining` `friction list`, `friction sent-back` and `spent unit`.
    Look for a repeated detour around a check or job, offer what several sessions run by hand as a job, and turn each correction into a check.
    Then see whether the detour is gone.
 

@@ -18,6 +18,7 @@ pub struct HarnessTool {
     pub says: &'static str,
     pub lanes_sessions: bool,
     pub owners_sessions: fn(&OwnersSession) -> bool,
+    pub(crate) waits: bool,
     pub place: fn(&Served) -> Place,
     pub offer: fn(&Server<'_>) -> Option<Value>,
     pub(crate) call: fn(&mut Server<'_>, Value) -> Answer,

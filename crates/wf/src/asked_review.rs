@@ -25,6 +25,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     says: "Have a fresh reviewer read this checkout's change as it stands, and get its verdict.",
     lanes_sessions: false,
     owners_sessions: |owners| owners.offers_reviews,
+    waits: true,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match (&server.session, &server.reviewing) {
         (Served::Owner(_), Some(_)) => Some(tool()),

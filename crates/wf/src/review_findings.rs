@@ -17,6 +17,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     says: "List what reviews of this branch found and nobody settled yet, and say which of it you fixed or dispute.",
     lanes_sessions: false,
     owners_sessions: |owners| owners.offers_reviews,
+    waits: false,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match (&server.session, &server.reviewing) {
         (Served::Owner(_), Some(_)) => Some(tool()),

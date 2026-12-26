@@ -11,6 +11,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     says: "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository.",
     lanes_sessions: true,
     owners_sessions: |_| true,
+    waits: false,
     place: |_| Place::AfterTheFactorys,
     offer: |_| Some(github_read_tool()),
     call: |server, arguments| server.github_read(arguments),

@@ -1,4 +1,5 @@
-use lane::Submitter;
+use jiff::{SignedDuration, Timestamp};
+use lane::{Submitter, VirtualClock};
 use serde_json::{Value, json};
 
 use super::for_tests::{lane_session, owner_session, serving};
@@ -11,6 +12,7 @@ const TOOL: HarnessTool = HarnessTool {
     says: "Say a word back.",
     lanes_sessions: true,
     owners_sessions: |_| false,
+    waits: false,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => Some(json!({
@@ -70,5 +72,67 @@ fn a_tool_is_listed_offered_and_answered_by_its_entry_in_the_one_list() {
                 json!(offered)
             )
         })
+    );
+}
+
+const REFUSING: HarnessTool = HarnessTool {
+    name: "refusing",
+    says: "Refuse.",
+    lanes_sessions: true,
+    owners_sessions: |_| true,
+    waits: false,
+    place: |_| Place::AfterTheFactorys,
+    offer: |_| Some(json!({ "name": "refusing", "inputSchema": { "type": "object" } })),
+    call: |server, _| {
+        server.clock.sleep(SignedDuration::from_millis(2_500));
+        Answer::refused(String::from("no job 7\nThis session started none."))
+    },
+};
+
+#[test]
+fn a_call_is_logged_with_its_time_and_the_first_line_of_a_refusal_in_every_kind_of_session() {
+    let clock = VirtualClock::new(Timestamp::UNIX_EPOCH);
+    let state = tempfile::tempdir().unwrap();
+    let os = test_services::Scripted::new();
+    let log = state.path().join("log.db");
+    let (layer, guard) =
+        logdb::open(&log, String::from("fixture"), |error| panic!("{error}")).unwrap();
+    test_log::captured_by(layer, || {
+        for (session, tool) in [
+            (lane_session(Submitter::Session, Vec::new()), REFUSING),
+            (owner_session(false), REFUSING),
+            (lane_session(Submitter::Session, Vec::new()), TOOL),
+        ] {
+            let mut server = serving(session, state.path(), &os);
+            let tools = [tool];
+            server.harness_tools = &tools;
+            server.clock = &clock;
+            let call = json!({ "name": tool.name, "arguments": { "word": "secretive" } });
+            asked(&mut server, "tools/call", call);
+        }
+    });
+    drop(guard);
+    let called = logdb::Reader::open(&log, None)
+        .unwrap()
+        .events(&logdb::Filter {
+            name: Some(String::from("tool.called")),
+            limit: 10,
+            ..logdb::Filter::default()
+        })
+        .unwrap();
+    let logged: Vec<[&Value; 3]> = called
+        .iter()
+        .map(|row| ["owner_session", "took_ms", "why"].map(|field| &row.fields[field]))
+        .collect();
+    let (why, took) = (json!("no job 7"), json!(2_500));
+    assert_eq!(logged[0], [&Value::Null, &took, &why]);
+    assert!(logged[1][0].is_string(), "{logged:?}");
+    assert_eq!(logged[1][1..], [&took, &why]);
+    assert_eq!(logged[2], [&Value::Null, &json!(0), &Value::Null]);
+    assert!(
+        called
+            .iter()
+            .all(|row| !row.fields.to_string().contains("secretive")),
+        "{called:?}"
     );
 }

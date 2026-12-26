@@ -4,7 +4,7 @@ use anyhow::Context;
 use jiff::Timestamp;
 
 use super::{DATABASE_FILE, open_store, since_micros};
-use crate::cli::{DecisionsAsked, InstructionsAsked, ToolsAsked};
+use crate::cli::{DecisionsAsked, InstructionsAsked, ServedToolsAsked, ToolsAsked};
 use crate::logging::log_path;
 use crate::output::Output;
 use crate::report::checkout::{CheckoutFolders, folders_of};
@@ -21,6 +21,23 @@ pub(super) fn show_decisions(
         .with_context(|| format!("cannot read the log at {}", log.display()))?;
     out.show(&crate::report::decisions::decisions(
         &mut store, &reader, asked,
+    )?)
+}
+
+pub(super) fn show_served_tools(
+    asked: &ServedToolsAsked,
+    state_dir: &Path,
+    now: Timestamp,
+    out: Output,
+) -> anyhow::Result<()> {
+    let log = log_path(state_dir);
+    let reader = logdb::Reader::open(&log, None)
+        .with_context(|| format!("cannot read the log at {}", log.display()))?;
+    let since_micros = since_micros(now, asked.since)?;
+    out.show(&crate::report::served_tools::served_tools(
+        &reader,
+        since_micros,
+        asked.top,
     )?)
 }
 

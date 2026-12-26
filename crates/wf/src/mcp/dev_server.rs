@@ -11,6 +11,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     says: "Start, show or stop a dev server of this checkout by its name.",
     lanes_sessions: true,
     owners_sessions: |owners| owners.has_dev_servers,
+    waits: false,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| {
         let may_start = match &server.session {

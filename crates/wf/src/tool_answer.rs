@@ -1,11 +1,13 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
+use crate::report::cut;
 use lane::{AnswerPart, ToolAnswer};
 
 use crate::mcp::FailedRun;
 
 pub const ANSWER_LIMIT_BYTES: usize = 32 * 1024;
+pub(crate) const WHY_REFUSED_CHARS: usize = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Keeps {
@@ -89,6 +91,19 @@ pub(crate) struct Sent {
     pub(crate) text: String,
     pub(crate) refused: bool,
     pub(crate) left_out_bytes: Option<usize>,
+}
+
+impl Sent {
+    pub(crate) fn why_refused(&self) -> Option<String> {
+        let first = self
+            .text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .filter(|_| self.refused)?;
+        let hidden = lane::to_hide_in_the_log().hide_in_a_reason(first);
+        Some(cut(&hidden, WHY_REFUSED_CHARS))
+    }
 }
 
 impl Answer {
@@ -282,6 +297,7 @@ impl Answer {
 mod tests {
     use std::path::PathBuf;
 
+    use super::WHY_REFUSED_CHARS;
     use lane::ToolAnswer;
 
     use super::{ANSWER_LIMIT_BYTES, Answer};
@@ -433,6 +449,22 @@ mod tests {
         )));
         let kept = text.len() - left_out;
         assert!(kept > ANSWER_LIMIT_BYTES - 400, "{kept}");
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_first_line_cut_to_the_limit_and_an_answer_keeps_nothing() {
+        let why = |answer: Answer| answer.within_limit().why_refused();
+        let refused = |text: &str| why(Answer::refused(text.to_owned()));
+        assert_eq!(
+            refused("\n  no job 7  \nsecond line\n"),
+            Some(String::from("no job 7"))
+        );
+        let long = "é".repeat(ANSWER_LIMIT_BYTES);
+        let kept = refused(&format!("{long}\nsecond line")).unwrap();
+        assert_eq!(kept.chars().count(), WHY_REFUSED_CHARS);
+        assert!(kept.ends_with("é…"), "{kept}");
+        assert_eq!(refused(" \n"), None);
+        assert_eq!(why(Answer::ok(String::from("what was asked for"))), None);
     }
 
     #[test]

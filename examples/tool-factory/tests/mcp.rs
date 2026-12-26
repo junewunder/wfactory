@@ -746,7 +746,11 @@ fn a_factory_tools_long_answer_keeps_its_beginning_and_the_log_says_how_much_was
         )
     );
     mcp.end_session();
-    let called = session.logged("tool.called");
+    let mut called = session.logged("tool.called");
+    for call in &mut called {
+        let took = call.as_object_mut().unwrap().remove("took_ms");
+        assert!(took.is_some_and(|took| took.is_u64()), "{call}");
+    }
     let fields = |bytes: usize| {
         json!({
             "unit": 1, "attempt": 1, "effect": 1,

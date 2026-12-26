@@ -1718,6 +1718,20 @@ field report::checkout::CheckoutFolders::worktrees_in_the_state_dir: Vec<String>
 field report::checkout::CheckoutFolders::worktrees_without_transcripts: Vec<String>
 field report::checkout::WorktreeFolder::folder: String
 field report::checkout::WorktreeFolder::worktree: String
+field report::served_tools::Refusals::calls: usize
+field report::served_tools::Refusals::why: Option<String>
+field report::served_tools::ServedTool::answers_cut: usize
+field report::served_tools::ServedTool::calls: usize
+field report::served_tools::ServedTool::longest_ms: Option<i64>
+field report::served_tools::ServedTool::median_ms: Option<i64>
+field report::served_tools::ServedTool::reasons_not_shown: usize
+field report::served_tools::ServedTool::refusals: Vec<report::served_tools::Refusals>
+field report::served_tools::ServedTool::refused: usize
+field report::served_tools::ServedTool::sessions: usize
+field report::served_tools::ServedTool::timed: usize
+field report::served_tools::ServedTool::tool: String
+field report::served_tools::ServedTool::waits_by_design: bool
+field report::served_tools::ServedTools::tools: Vec<report::served_tools::ServedTool>
 field report::shell::Asks::commands: Vec<report::shell::Called>
 field report::shell::Asks::follows: report::shell::Joint
 field report::shell::Asks::is_negated: bool
@@ -3382,6 +3396,7 @@ fn report::nearest_rank(&[f64], f64) -> f64
 fn report::one_line(&str) -> String
 fn report::read_path(&str) -> Option<String>
 fn report::relative(&str, Option<&std::path::Path>) -> String
+fn report::served_tools::served_tools(&logdb::read::Reader, Option<i64>, usize) -> Result<report::served_tools::ServedTools, logdb::error::Error>
 fn report::session_of(&serde_json::Value) -> Option<report::SessionKey>
 fn report::shell::Placed::runs_within(&self, &std::path::Path) -> bool, in impl report::shell::Placed
 fn report::shell::PublicCommand::as_a_command(&self) -> String, in impl report::shell::PublicCommand
@@ -3876,6 +3891,9 @@ impl Clone for report::ToolsReport
 impl Clone for report::checkout::CheckoutFolders
 impl Clone for report::checkout::WorktreeFolder
 impl Clone for report::decisions::Decisions
+impl Clone for report::served_tools::Refusals
+impl Clone for report::served_tools::ServedTool
+impl Clone for report::served_tools::ServedTools
 impl Clone for report::shell::Asks
 impl Clone for report::shell::Called
 impl Clone for report::shell::FilesWritten
@@ -4476,6 +4494,9 @@ impl Eq for report::Step
 impl Eq for report::TheirSubagents
 impl Eq for report::checkout::CheckoutFolders
 impl Eq for report::checkout::WorktreeFolder
+impl Eq for report::served_tools::Refusals
+impl Eq for report::served_tools::ServedTool
+impl Eq for report::served_tools::ServedTools
 impl Eq for report::shell::Asks
 impl Eq for report::shell::Called
 impl Eq for report::shell::FilesWritten
@@ -4996,6 +5017,9 @@ impl PartialEq for report::ToolsReport
 impl PartialEq for report::checkout::CheckoutFolders
 impl PartialEq for report::checkout::WorktreeFolder
 impl PartialEq for report::decisions::Decisions
+impl PartialEq for report::served_tools::Refusals
+impl PartialEq for report::served_tools::ServedTool
+impl PartialEq for report::served_tools::ServedTools
 impl PartialEq for report::shell::Asks
 impl PartialEq for report::shell::Called
 impl PartialEq for report::shell::FilesWritten
@@ -5398,6 +5422,9 @@ impl serde::Serialize for report::ToolsReport
 impl serde::Serialize for report::checkout::CheckoutFolders
 impl serde::Serialize for report::checkout::WorktreeFolder
 impl serde::Serialize for report::decisions::Decisions
+impl serde::Serialize for report::served_tools::Refusals
+impl serde::Serialize for report::served_tools::ServedTool
+impl serde::Serialize for report::served_tools::ServedTools
 impl serde::Serialize for store::Transition
 impl serde::Serialize for tracker::branch_turns::TurnId
 impl serde::Serialize for tracker::check_by_eye::AskedByEye
@@ -5846,6 +5873,9 @@ impl std::fmt::Debug for report::ToolsReport
 impl std::fmt::Debug for report::checkout::CheckoutFolders
 impl std::fmt::Debug for report::checkout::WorktreeFolder
 impl std::fmt::Debug for report::decisions::Decisions
+impl std::fmt::Debug for report::served_tools::Refusals
+impl std::fmt::Debug for report::served_tools::ServedTool
+impl std::fmt::Debug for report::served_tools::ServedTools
 impl std::fmt::Debug for report::shell::Asks
 impl std::fmt::Debug for report::shell::Called
 impl std::fmt::Debug for report::shell::FilesWritten
@@ -6430,6 +6460,9 @@ struct report::ToolsReport, open
 struct report::checkout::CheckoutFolders, open
 struct report::checkout::WorktreeFolder, open
 struct report::decisions::Decisions
+struct report::served_tools::Refusals, open
+struct report::served_tools::ServedTool, open
+struct report::served_tools::ServedTools, open
 struct report::shell::Asks
 struct report::shell::Called
 struct report::shell::FilesWritten
