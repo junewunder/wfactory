@@ -28,6 +28,7 @@ impl Verb for OfRepository {
         let rules = rules(checkout, self.base.as_deref())?;
         Ok(Said {
             human: rules.human(),
+            outside: None,
             json: serde_json::to_value(&rules)?,
         })
     }

@@ -3,9 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use lane::AnswerPart;
 use pulls::{LeftOut, Line, MOST_PAGES, Shown, Turn, Way, shown};
 use serde_json::{Value, json};
-use wf::{Checkout, Gh, Timestamp, ToolFn, WordsFrom};
+use wf::{Checkout, Gh, InParts, Timestamp, ToolFn, WordsFrom};
 
 const PULL_REQUEST: &str = "PullRequestShown";
 const REQUIRED: &str = "RequiredChecks";
@@ -139,7 +140,7 @@ impl World {
     }
 
     fn called(&self, arguments: Value) -> Result<String, String> {
-        let ToolFn::Anywhere(call) = pulls::tool().call else {
+        let ToolFn::InParts(InParts::Anywhere(call)) = pulls::tool().call else {
             panic!("the tool needs no unit");
         };
         let state_dir = self.root().join("state");
@@ -151,6 +152,10 @@ impl World {
             },
             &arguments,
         )
+        .map(|said| match said.parts() {
+            [AnswerPart::Own(words)] => words.clone(),
+            parts => panic!("{parts:?}"),
+        })
     }
 }
 

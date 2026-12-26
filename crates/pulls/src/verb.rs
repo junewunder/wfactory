@@ -5,18 +5,24 @@ use lane::KeptTexts;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use wf::Handler::WithoutStore;
-use wf::{Checkout, Factory, Hand, SessionTool, ToolFn};
+use wf::{Checkout, Factory, Hand, InParts, SessionTool, ToolAnswer, ToolFn};
 
 use crate::verbs::VERBS;
 
 pub const NAME: &str = "pr";
 const VERB: &str = "verb";
 const FAILED: u8 = 1;
-const ABOUT: &str = "Ask about a pull request of this repository";
+const ABOUT: &str = "Ask about a pull request of this repository, or settle the remarks on it";
 const NEVER_IN_A_TRIAL: &str = "this state directory is a trial's, which never reaches GitHub: work from the assignment and the texts github_read gives";
+
+pub struct Outside {
+    pub source: String,
+    pub text: String,
+}
 
 pub struct Said {
     pub human: String,
+    pub outside: Option<Outside>,
     pub json: Value,
 }
 
@@ -62,7 +68,11 @@ fn by_hand<V: Verb>(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result
         state_dir: hand.state_dir(),
     };
     let said = answered(&V::from_arg_matches(matches)?, &checkout)?;
-    hand.show(&said.human, &said.json)?;
+    let human = match &said.outside {
+        Some(outside) => format!("{}\n\n{}", said.human, outside.text),
+        None => said.human,
+    };
+    hand.show(&human, &said.json)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -100,7 +110,7 @@ pub fn tool() -> SessionTool {
     let mut properties = Map::new();
     properties.insert(
         VERB.to_owned(),
-        json!({"type": "string", "enum": names(), "description": "What to ask"}),
+        json!({"type": "string", "enum": names(), "description": "What to ask or do"}),
     );
     for verb in VERBS {
         if let Value::Object(own) = (verb.properties)() {
@@ -116,7 +126,7 @@ pub fn tool() -> SessionTool {
             "required": [VERB],
             "additionalProperties": false,
         }),
-        call: ToolFn::Anywhere(call),
+        call: ToolFn::InParts(InParts::Anywhere(call)),
     }
 }
 
@@ -124,7 +134,7 @@ fn names() -> Vec<&'static str> {
     VERBS.iter().map(|verb| verb.name).collect()
 }
 
-fn call(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
+fn call(checkout: &Checkout<'_>, arguments: &Value) -> Result<ToolAnswer, String> {
     let mut arguments = arguments.clone();
     let asked = arguments
         .as_object_mut()
@@ -134,6 +144,12 @@ fn call(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
         .find(|verb| asked.as_ref().and_then(Value::as_str) == Some(verb.name))
         .ok_or_else(|| format!("{NAME} takes {VERB}, one of: {}", names().join(", ")))?;
     (verb.by_tool)(checkout, arguments)
-        .map(|said| said.human)
+        .map(|said| {
+            let own = ToolAnswer::from(said.human);
+            match said.outside {
+                Some(Outside { source, text }) => own.outside(source, text),
+                None => own,
+            }
+        })
         .map_err(|error| format!("{error:#}"))
 }

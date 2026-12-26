@@ -5,7 +5,7 @@ use std::process::Command;
 
 use pulls::{Known, MergeMethod, Rules, Share, TitleForm, rules};
 use serde_json::{Value, json};
-use wf::{Checkout, Gh, Timestamp, ToolFn};
+use wf::{Checkout, Gh, InParts, Timestamp, ToolAnswer, ToolFn};
 
 const REPOSITORY: &str = "RepositoryAsks";
 const FOLDERS: &str = "FoldersOfTheBase";
@@ -820,7 +820,7 @@ fn changelogs_of_several_packages_are_one_line() {
 #[test]
 fn the_tool_gives_the_same_answer_and_refuses_an_argument_it_does_not_know() {
     let world = World::asking_nothing();
-    let ToolFn::Anywhere(call) = pulls::tool().call else {
+    let ToolFn::InParts(InParts::Anywhere(call)) = pulls::tool().call else {
         panic!("the tool needs no unit");
     };
     let state_dir = world.root().join("state");
@@ -830,7 +830,7 @@ fn the_tool_gives_the_same_answer_and_refuses_an_argument_it_does_not_know() {
         state_dir: &state_dir,
     };
     let said = call(&checkout, &json!({"verb": "rules"})).unwrap();
-    assert_eq!(said, world.rules().human());
+    assert_eq!(said, ToolAnswer::from(world.rules().human()));
     let refused = call(&checkout, &json!({"verb": "rules", "number": 7})).unwrap_err();
     assert!(refused.contains("number"), "{refused}");
 }

@@ -443,6 +443,14 @@ pub fn asked<T: DeserializeOwned>(
     Ok(answered.data)
 }
 
+pub fn changed(gh: &Gh, root: &Path, mutation: &str, fields: &[&str]) -> anyhow::Result<()> {
+    let mut args = vec!["api", "graphql", "-f", mutation];
+    args.extend(fields.iter().flat_map(|field| ["-f", field]));
+    gh.run(root, &args)
+        .map_err(|error| naming_the_query(error, mutation))?;
+    Ok(())
+}
+
 pub fn read(gh: &Gh, root: &Path, number: u64) -> anyhow::Result<Read> {
     let of = format!("number={number}");
     let mut read: Option<Read> = None;

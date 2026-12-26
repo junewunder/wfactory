@@ -627,6 +627,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("tests put into a tree of the base commit"),
     ),
     (
+        "crates/pulls/src/verbs/answer.rs",
+        Words::NotKept("an empty lock file, held while a remark is answered"),
+    ),
+    (
         "crates/soak/src/rig.rs",
         Words::NotKept("the soak test's own files"),
     ),

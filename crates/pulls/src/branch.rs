@@ -7,6 +7,8 @@ use wf::Checkout;
 
 use crate::reading::{List, MOST_PAGES, Page, asked};
 
+pub const NUMBER: &str =
+    "The pull request's number. Without it, the open one of the branch checked out here";
 const DEFAULT_REMOTE: &str = "origin";
 const OF_BRANCH: &str = "query=query PullRequestsOfBranch($owner:String!,$name:String!,$headOwner:String!,$headName:String!,$branch:String!,$found:String){\
     head:repository(owner:$headOwner,name:$headName){nameWithOwner} \
@@ -86,7 +88,11 @@ fn checked_out_by_number(root: &Path, branch: &str) -> anyhow::Result<Option<u64
     }))
 }
 
-pub fn pull_request_of_the_branch(checkout: &Checkout<'_>) -> anyhow::Result<u64> {
+pub fn pull_request_meant(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<u64> {
+    number.map_or_else(|| pull_request_of_the_branch(checkout), Ok)
+}
+
+fn pull_request_of_the_branch(checkout: &Checkout<'_>) -> anyhow::Result<u64> {
     let root = checkout.root;
     let branch = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?
         .context("HEAD is on no branch here, so give the pull request's number")?;
