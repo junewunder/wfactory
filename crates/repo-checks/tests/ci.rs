@@ -395,12 +395,25 @@ fn a_variable_an_earlier_step_wrote_is_an_earlier_output() {
       - run: ./package.sh ${{ env.VERSION }}
       - run: ./package.sh
       - {run: './package.sh "$VERSION"', env: {VERSION: own}}
+  windows-shells:
+    runs-on: ubuntu-latest
+    env: {A: declared, B: declared}
+    steps:
+      - {run: 'if ($x) { echo "A=1" >> $env:GITHUB_ENV }', shell: pwsh}
+      - {run: 'echo B=2>> %GITHUB_ENV%', shell: cmd}
+      - run: ./package.sh ${{ env.A }} ${{ env.B }}
   unread:
     runs-on: ubuntu-latest
     steps:
       - run: ./version.sh >> ${{ github.env }}
       - run: ./package.sh "$VERSION"
       - run: ./package.sh ${{ env.VERSION }}
+  partly-read:
+    runs-on: ubuntu-latest
+    steps:
+      - run: '{ echo A=1; ./versions.sh; } >> "$GITHUB_ENV"'
+      - run: ./package.sh "$VERSION"
+      - {run: './package.sh "$VERSION"', env: {A: own}}
   python:
     runs-on: ubuntu-latest
     steps:
@@ -444,6 +457,19 @@ fn a_variable_an_earlier_step_wrote_is_an_earlier_output() {
             may_read(&["$GITHUB_ENV"]),
             may_read(&["$GITHUB_ENV", "env.VERSION"])
         ]
+    );
+    assert_eq!(
+        after_the_write("partly-read", 1),
+        [may_read(&["$A", "$GITHUB_ENV"]), may_read(&["$GITHUB_ENV"])]
+    );
+    assert_eq!(
+        after_the_write("windows-shells", 2),
+        [(
+            RunsHere::No,
+            vec![Reason::NeedsAnEarlierOutput {
+                names: vec!["env.A".to_owned(), "env.B".to_owned()],
+            }],
+        )]
     );
     assert_eq!(after_the_write("python", 1), [may_read(&["$GITHUB_ENV"])]);
     assert_eq!(after_the_write("never-written", 0), [yes]);

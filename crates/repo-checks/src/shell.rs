@@ -285,6 +285,81 @@ fn until_closed(text: &str) -> &str {
     text
 }
 
+pub fn subshells_as_groups(text: &str) -> String {
+    let mut groups = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let before = groups.chars().next_back();
+        let is_read_whole = matches!(before, Some('$' | '='));
+        let stands_alone = before.is_none_or(|c| c.is_whitespace() || ";&|({".contains(c));
+        let within = (c == '(' && (is_read_whole || stands_alone))
+            .then(|| closed_at(&rest[1..]))
+            .flatten()
+            .map(|at| rest[1..].split_at(at));
+        if let Some((within, after)) = within {
+            let after = &after[1..];
+            let goes_on = after.trim_start_matches([' ', '\t']);
+            let is_redirected = goes_on
+                .trim_start_matches(|c: char| c.is_ascii_digit() || c == '&')
+                .starts_with(['>', '|']);
+            if is_read_whole {
+                rest = after;
+                continue;
+            } else if is_redirected && !within.trim().is_empty() {
+                groups.extend(["\n{\n", &subshells_as_groups(within), "\n}"]);
+                rest = after;
+                continue;
+            }
+        }
+        let (taken, after) = rest.split_at(piece(rest, before));
+        groups.push_str(taken);
+        rest = after;
+    }
+    groups
+}
+
+fn piece(text: &str, before: Option<char>) -> usize {
+    let mut chars = text.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return 0;
+    };
+    let last = match first {
+        '\\' => chars.next(),
+        '\'' => chars.find(|(_, c)| *c == '\''),
+        '"' => loop {
+            match chars.next() {
+                Some((_, '\\')) => {
+                    chars.next();
+                }
+                Some((_, c)) if c != '"' => {}
+                end => break end,
+            }
+        },
+        '#' if before.is_none_or(|c| c.is_whitespace() || ";&|()".contains(c)) => {
+            return text.find('\n').unwrap_or(text.len());
+        }
+        c => Some((0, c)),
+    };
+    last.map_or(text.len(), |(at, c)| at + c.len_utf8())
+}
+
+fn closed_at(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = 0;
+    let mut before = None;
+    while let Some(c) = text[at..].chars().next() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(at),
+            ')' => depth -= 1,
+            _ => {}
+        }
+        at += piece(&text[at..], before);
+        before = text[..at].chars().next_back();
+    }
+    None
+}
+
 pub fn quoted(word: &str) -> String {
     let is_plain = !word.is_empty()
         && word
