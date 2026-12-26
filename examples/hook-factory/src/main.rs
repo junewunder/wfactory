@@ -16,7 +16,8 @@ use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
 use wf::last_look;
 use wf::start::{LEFT, Says, Start, StartLine};
 use wf::{
-    Cx, Factory, Hand, On, Outcome, Run, RunCheck, Script, SignedDuration, Stop, Unit, Wait, json,
+    Cx, Factory, Hand, On, Outcome, OwnerCheck, Run, RunCheck, Script, SignedDuration, Stop, Unit,
+    Wait, json,
 };
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
@@ -73,6 +74,14 @@ fn main() -> ExitCode {
             .into_iter()
             .fold(factory, Factory::owner_check)
             .tells_the_person_what_was_checked()
+    } else {
+        factory
+    };
+    let factory = if std::env::var_os("HOOK_LEFT_UNCHECKED").is_some() {
+        factory
+            .owner_check(check_covering("types", "src/**"))
+            .owner_check(check_covering("pages", "docs/**"))
+            .tells_a_session_what_it_left_unchecked()
     } else {
         factory
     };
@@ -648,6 +657,11 @@ fn check_of_the_checkout(name: &str) -> RunCheck {
         keyed: None,
         red_at_base: None,
     }
+}
+
+fn check_covering(name: &str, files: &str) -> OwnerCheck {
+    let check = OwnerCheck::from(script_of_the_checkout(name));
+    check.clone().covers([files]).unwrap_or(check)
 }
 
 fn script_of_the_checkout(name: &str) -> RunCheck {

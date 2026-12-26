@@ -1,0 +1,3 @@
+What it gives: A session that stops after changing files hears once which checks its own changes call for that failed, still run or never ran, and the call that runs them.
+Worth it for: sessions that say done on work nobody checked. It needs owner_check, each better with covers.
+Shortest call: .tells_a_session_what_it_left_unchecked()

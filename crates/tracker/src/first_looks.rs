@@ -84,6 +84,17 @@ pub fn first_look(
     .transpose()
 }
 
+pub fn trees_looked_at(conn: &Connection, app: &str, session: &str) -> Result<Vec<String>, Error> {
+    let mut trees = conn.prepare_cached(
+        "SELECT first_look.work_tree
+         FROM first_look JOIN opened_session ON opened_session.id = first_look.opened_session
+         WHERE opened_session.app = ?1 AND opened_session.session = ?2
+         ORDER BY first_look.id",
+    )?;
+    let trees = trees.query_map(params![app, session], |row| row.get(0))?;
+    Ok(trees.collect::<Result<_, _>>()?)
+}
+
 pub fn found_changed(conn: &Connection, look: FirstLookId) -> Result<Vec<FoundChanged>, Error> {
     let mut found = conn.prepare_cached(
         "SELECT path, staged, untracked, deleted, blob FROM found_changed WHERE first_look = ?1",

@@ -9,6 +9,7 @@ pub(crate) mod hearing;
 mod in_claude_codes_words;
 pub(crate) mod issue_news;
 pub(crate) mod kept;
+pub(crate) mod left_unchecked;
 mod limits;
 pub(crate) mod missing_tools;
 pub(crate) mod reply;
@@ -28,6 +29,7 @@ use serde_json::{Map, Value};
 use tracker::UnitId;
 
 use crate::hand::Hand;
+use crate::report::shell::command_only_reads;
 
 pub use self::kept::KeptForSession;
 pub use self::limits::Limits;
@@ -333,6 +335,13 @@ impl App {
                 claude_code::read_file(call)
             }
             App::Codex => None,
+        }
+    }
+
+    pub fn may_change_files(self, call: &Call) -> bool {
+        match self.shell_command(call) {
+            Some(command) => !command_only_reads(command),
+            None => !self.has_a_tool_that_changes_no_file(call),
         }
     }
 
