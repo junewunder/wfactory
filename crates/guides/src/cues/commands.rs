@@ -76,16 +76,27 @@ fn by_a_command(by: By) -> Judged {
 }
 
 fn called_for(event: &Event) -> Vec<Called> {
+    called_for_by_all(event, &started_by(event))
+}
+
+pub fn called_for_before_it_runs(event: &Event) -> Vec<Called> {
+    called_for_by_all(event, &started(&ran::by_the_call_to_come(event)))
+}
+
+fn called_for_by_all(event: &Event, started: &[Started]) -> Vec<Called> {
     let own = ForSession::at(event.step);
-    started_by(event)
+    started
         .iter()
         .flat_map(|started| called_for_by(started, &own))
         .collect()
 }
 
 pub fn started_by(event: &Event) -> Vec<Started> {
-    ran::by_this_call(event)
-        .iter()
+    started(&ran::by_this_call(event))
+}
+
+fn started(ran: &[Ran]) -> Vec<Started> {
+    ran.iter()
         .map(|ran| Started::by(ran, &in_a_tree_of_ours))
         .collect()
 }

@@ -100,8 +100,20 @@ pub fn fault(glob: &str) -> Option<String> {
 }
 
 fn called_for(event: &Event) -> Vec<Called> {
+    called_for_by_edits_of(event, edited_in_our_trees(event))
+}
+
+pub fn called_for_before_it_is_made(event: &Event) -> Vec<Called> {
+    let Moment::BeforeTool(call) = &event.moment else {
+        return Vec::new();
+    };
+    let to_edit = event.app.edited_files(call);
+    called_for_by_edits_of(event, in_our_trees(&event.folder, to_edit))
+}
+
+fn called_for_by_edits_of(event: &Event, edited: Vec<(WorkTree, PathBuf)>) -> Vec<Called> {
     let own = ForSession::at(event.step);
-    edited_in_our_trees(event)
+    edited
         .into_iter()
         .flat_map(|(tree, path)| called_for_by_an_edit_of(&path, &tree, &own))
         .collect()

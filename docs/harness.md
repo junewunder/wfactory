@@ -179,7 +179,7 @@ Ask when the mistake can be seen, and what it costs by then.
   It judges the result whoever made it, where a guard sees only calls of sessions with hooks, and of scripts only uncommitted shell and Python.
   When both could hold a rule, take the check; one that is also costly at once can have both.
 - **A guide** is for what no command can judge: why a part is built as it is, or what to weigh.
-  It stops nothing, so never leave a rule that must hold to a guide alone.
+  It stops one call at most: leave no rule that must hold to it alone.
 
 ## Where an owner's session gets less
 

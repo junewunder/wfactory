@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::asked::{self, Asked};
 use crate::cues::failed::{self, Failed};
 use crate::cues::finished::{self, Finished};
-use crate::cues::{KINDS, paths, words};
+use crate::cues::{KINDS, commands, paths, words};
 use crate::document::Named;
 use crate::quotes::{self, Quote};
 
@@ -45,6 +45,8 @@ pub struct Guide {
     pub cue: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "is_given_after")]
+    pub before: bool,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -70,6 +72,8 @@ pub struct Guide {
 struct Front {
     cue: String,
     reason: Option<String>,
+    #[serde(default)]
+    before: bool,
     finished: Option<toml::Value>,
     failed: Option<toml::Value>,
     from: Option<String>,
@@ -217,6 +221,17 @@ impl Guide {
                 every_key()
             ));
         }
+        let may_stop_a_call = front.areas.is_some()
+            || [commands::KIND.key, paths::KIND.key]
+                .iter()
+                .any(|key| front.called_for_by.contains_key(*key));
+        if front.before && !may_stop_a_call {
+            faults.push(format!(
+                "its before stops nothing, since only {} and {} are known before a call runs: add one of them, or leave out before",
+                commands::KIND.key,
+                paths::KIND.key
+            ));
+        }
         let called_for_by = called_for_by(front.called_for_by, &mut faults);
         let finished = front
             .finished
@@ -243,6 +258,7 @@ impl Guide {
                 name,
                 cue,
                 reason,
+                before: front.before,
                 called_for_by: BTreeMap::new(),
                 finished,
                 failed,
@@ -265,6 +281,7 @@ impl Guide {
             name: path.to_owned(),
             cue: String::from(INSTRUCTIONS),
             reason: None,
+            before: false,
             called_for_by: BTreeMap::new(),
             finished: None,
             failed: None,
@@ -322,6 +339,15 @@ impl Guide {
             .map(|(key, written)| (key.as_str(), written.as_slice()))
     }
 
+    pub fn is_before_edits_alone(&self) -> bool {
+        self.before && self.called_for_by(commands::KIND.key).is_empty()
+    }
+
+    pub fn stops_a_call(&self, may_stop_edits: &[&str]) -> bool {
+        self.before
+            && (!self.is_before_edits_alone() || may_stop_edits.contains(&self.name.as_str()))
+    }
+
     pub fn has_its_words_in<'a>(&self, texts: impl IntoIterator<Item = &'a str>) -> bool {
         words::are_said_in(self, texts)
     }
@@ -335,6 +361,14 @@ impl Area {
             from: Some(self.from),
         }
     }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde hands a field over by reference"
+)]
+fn is_given_after(before: &bool) -> bool {
+    !before
 }
 
 fn split(text: &str) -> Option<(&str, &str)> {
@@ -366,7 +400,7 @@ fn called_for_by(
     for (key, value) in written {
         let Some(kind) = KINDS.iter().find(|kind| kind.key == key) else {
             faults.push(format!(
-                "its front matter has {key:?}, which means nothing: it takes cue, reason, from, areas, {}, {}, {}, {}",
+                "its front matter has {key:?}, which means nothing: it takes cue, reason, before, from, areas, {}, {}, {}, {}",
                 quotes::KEY,
                 asked::FOLLOWED,
                 asked::AVOIDED,
@@ -521,6 +555,18 @@ mod tests {
                 &format!("{FRONT}\nquotes = [{{ file = \"../a.rs\", words = \"b\" }}]"),
                 "a",
                 "in quotes, ",
+            ),
+            (
+                FILE,
+                "cue = \"a\"\nbefore = true\nwords = [\"b\"]",
+                "a",
+                "its before stops nothing",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nbefore = \"yes\""),
+                "a",
+                "cannot be read",
             ),
             (
                 FILE,

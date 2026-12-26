@@ -23,6 +23,8 @@ pub use self::past::{Act, FAILURES_ARE_NOT_KEPT, Past, may_come_to, show as over
 pub const SOMETHING_IS_WRONG: &str =
     "Something is wrong with the guides here: guides check says what";
 const GETS_NOTHING: &str = "A new session would get nothing.";
+const STOPPED_FIRST: &str = "The call would first be stopped, once, with:";
+const THEN_IT_RUNS: &str = "Sent again it would run, and a new session would get:";
 const SAME_NAME: &str = "a guide of the same name was given, and a session gets one of a name";
 
 pub enum Tried {
@@ -32,6 +34,7 @@ pub enum Tried {
 }
 
 struct Would {
+    stops: Vec<Called>,
     called: Vec<Called>,
     heard: Heard,
     top: PathBuf,
@@ -42,6 +45,7 @@ pub fn show<U: ForUnits>(tried: Tried, hand: &Hand<'_>) -> anyhow::Result<()> {
     let folder = std::env::current_dir()?;
     let root = hand.root()?;
     let Would {
+        stops,
         called,
         heard,
         top,
@@ -51,10 +55,12 @@ pub fn show<U: ForUnits>(tried: Tried, hand: &Hand<'_>) -> anyhow::Result<()> {
         Tried::Command(command) => runs::<U>(command, &folder, root),
         Tried::Request(prompt) => types::<U>(prompt, &folder, root),
     }?;
-    let chosen = Chosen::for_a_new_session::<U>(called);
+    let stopped = Chosen::that_stop_a_new_session(stops);
+    let stop = (!stopped.whole.is_empty()).then(|| given::stopped_with(&stopped.text()));
+    let chosen = Chosen::for_a_new_session::<U>(called, &stopped);
     let text = chosen.text();
     let Chosen { whole, only_named } = chosen;
-    let told = || whole.iter().chain(&only_named);
+    let told = || stopped.whole.iter().chain(&whole).chain(&only_named);
     let InCheckout { mut guides, faults } = in_checkout(&top)?;
     if let Some(tree) = WorkTree::around(&top) {
         guides.extend(ForSession::at(None).beside(&tree));
@@ -71,11 +77,17 @@ pub fn show<U: ForUnits>(tried: Tried, hand: &Hand<'_>) -> anyhow::Result<()> {
             )),
         })
         .collect();
-    let mut human = vec![if told().next().is_none() {
-        GETS_NOTHING.to_owned()
-    } else {
-        text.clone()
-    }];
+    let mut human: Vec<String> = Vec::new();
+    if let Some(stop) = &stop {
+        human.push(format!("{STOPPED_FIRST}\n\n{stop}"));
+    }
+    if !text.is_empty() {
+        human.extend(stop.is_some().then(|| format!("\n{THEN_IT_RUNS}\n")));
+        human.push(text.clone());
+    }
+    if human.is_empty() {
+        human.push(GETS_NOTHING.to_owned());
+    }
     if !not_given.is_empty() {
         human.push(String::from("\nNot given:"));
         human.extend(
@@ -99,6 +111,8 @@ pub fn show<U: ForUnits>(tried: Tried, hand: &Hand<'_>) -> anyhow::Result<()> {
     hand.show(
         &human.join("\n"),
         &json!({
+            "stopped_with": stop,
+            "stopped_by": with_what_called(&stopped.whole),
             "text": text,
             "given": with_what_called(&whole),
             "only_named": with_what_called(&only_named),
@@ -110,16 +124,20 @@ pub fn show<U: ForUnits>(tried: Tried, hand: &Hand<'_>) -> anyhow::Result<()> {
 
 fn edits<U: ForUnits>(file: &Path, folder: &Path, root: &Path) -> anyhow::Result<Would> {
     let call = call(EDIT_TOOLS[0], json!({ "file_path": file }));
+    let before = event(folder, Moment::BeforeTool(call.clone()));
+    let stops = cues::that_stop(&before, U::MAY_STOP_EDITS);
     let called = given::called_for_in_an_opened_session::<U>(&ended(call, folder))?;
     let mut here = in_our_trees(folder, vec![file]);
     Ok(match here.pop() {
         Some((tree, path)) => Would {
+            stops,
             called,
             heard: Heard::Edit(path),
             top: tree.folder().to_path_buf(),
             not_here: None,
         },
         None => Would {
+            stops,
             called,
             heard: Heard::Edit(file.to_path_buf()),
             top: root.to_path_buf(),
@@ -137,6 +155,7 @@ fn runs<U: ForUnits>(command: String, folder: &Path, root: &Path) -> anyhow::Res
     let after = ended(call, folder);
     let mut called = given::called_for_in_an_opened_session::<U>(&before)?;
     called.extend(given::called_for_in_an_opened_session::<U>(&after)?);
+    let stops = cues::that_stop(&before, U::MAY_STOP_EDITS);
     let written = files_written(&command, folder);
     let here: Vec<(WorkTree, Named)> = written
         .named
@@ -175,6 +194,7 @@ fn runs<U: ForUnits>(command: String, folder: &Path, root: &Path) -> anyhow::Res
         called.extend(given::called_for_by_changes::<U>(&after, &top, &changed)?);
     }
     Ok(Would {
+        stops,
         called,
         heard: Heard::Command {
             text: command,
@@ -192,6 +212,7 @@ fn types<U: ForUnits>(prompt: String, folder: &Path, root: &Path) -> anyhow::Res
     let heard = Heard::Request(Typed::read(&prompt));
     let sent = event(folder, Moment::PromptSent { prompt });
     Ok(Would {
+        stops: Vec::new(),
         called: given::called_for_in_an_opened_session::<U>(&sent)?,
         heard,
         top: root.to_path_buf(),
