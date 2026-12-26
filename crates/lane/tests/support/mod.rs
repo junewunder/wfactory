@@ -1053,6 +1053,7 @@ fn imports_commit(
     change: &str,
 ) -> String {
     let mut import = Command::new("git")
+        .args(["-c", "fastimport.unpackLimit=0"])
         .args(["fast-import", "--quiet", "--force"])
         .current_dir(repository)
         .stdin(Stdio::piped())

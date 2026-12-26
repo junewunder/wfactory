@@ -279,13 +279,18 @@ impl CheckedOut {
         if git_folder.join(REFTABLES).exists() {
             return None;
         }
-        let head = std::fs::read_to_string(git_folder.join(HEAD)).ok()?;
+        let head = git_folder.join(HEAD);
+        if head.is_symlink() {
+            return None;
+        }
+        let head = std::fs::read_to_string(head).ok()?;
         let head = head.trim();
         let Some(name) = head.strip_prefix(NAMES_A_REF).map(str::trim) else {
             return is_an_id(head).then_some(CheckedOut::ACommit);
         };
-        let names_another = std::fs::read_to_string(shared_git_folder(git_folder).join(name))
-            .is_ok_and(|there| there.starts_with(NAMES_A_REF));
+        let named = shared_git_folder(git_folder).join(name);
+        let names_another = named.is_symlink()
+            || std::fs::read_to_string(named).is_ok_and(|there| there.starts_with(NAMES_A_REF));
         (!names_another).then(|| CheckedOut::Ref(name.to_owned()))
     }
 }
@@ -395,6 +400,19 @@ mod tests {
         assert_eq!(read(&top), Some(as_git_says(&top)));
         made(&["symbolic-ref", "refs/heads/a/b", "refs/heads/main"]);
         assert_eq!(read(&linked), None);
+        let main = CheckedOut::Ref("refs/heads/main".into());
+        let becomes_a_link_to_main = |name: &str| {
+            let file = top.join(GIT).join(name);
+            std::fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink("refs/heads/main", &file).unwrap();
+        };
+        becomes_a_link_to_main("refs/heads/a/b");
+        assert_eq!(as_git_says(&linked), main);
+        assert_eq!(read(&linked), None);
+        becomes_a_link_to_main(HEAD);
+        assert_eq!(as_git_says(&top), main);
+        assert_eq!(read(&top), None);
+        assert_eq!(commit_written_at(&top, HEAD), None);
         made(&["checkout", "-q", "--detach"]);
         assert_eq!(read(&top), Some(CheckedOut::ACommit));
         assert_eq!(as_git_says(&top), CheckedOut::ACommit);

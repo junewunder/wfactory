@@ -537,11 +537,8 @@ fn a_large_untracked_file_staged_before_a_reset_is_refused_too() {
     large.set_len(1).unwrap();
     fixture.git(&["add", "large.bin"]);
     large.set_len(MOST_UNTRACKED_BYTES + 1).unwrap();
-    let once_staged = Call {
-        only_judges: true,
-        ..fixture.call("git reset --hard")
-    };
-    assert_eq!(once_staged.answer().unwrap(), None);
+    fixture.told("git reset --hard");
+    assert_eq!(fixture.copies("a")[0].files, [Path::new("large.bin")]);
 }
 
 #[test]
