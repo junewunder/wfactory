@@ -56,7 +56,7 @@ pub const HOOK_LAUNCHER: &str = "hook.sh";
 pub const HOOK_LAUNCHER_MARK: &str =
     "# a wf factory's hook launcher, written by its mcp --install:";
 const BUILD_LOCK: &str = "wf-build/lock";
-const BUILD_AGAIN_TOOL: &str = "build_harness";
+pub(crate) const BUILD_AGAIN_TOOL: &str = "build_harness";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {

@@ -12,7 +12,8 @@ use super::run_changes::{go_on, grant, hold, resize};
 use super::status::shows_every_factory;
 use crate::branch_fetch::FETCH_BRANCH;
 use crate::cli::{
-    Command, FactoryCli, FactoryCommand, Global, ReportCommand, UPDATE, of_a_pinned_release,
+    Command, FactoryCli, FactoryCommand, Global, JobCommand, ReportCommand, UPDATE,
+    of_a_pinned_release,
 };
 use crate::hand::Hand;
 use crate::output::{self, Output};
@@ -94,8 +95,9 @@ impl Factory {
             Ok(cli) => cli,
             Err(error) => error.exit(),
         };
+        let doctor = std::env::var_os(os::DOCTOR_STATE_DIR);
         if matches!(cli.command, FactoryCommand::Mcp(_))
-            && let Some(temporary) = std::env::var_os(os::DOCTOR_STATE_DIR)
+            && let Some(temporary) = &doctor
         {
             cli.global.state_dir = Some(temporary.into());
         }
@@ -111,6 +113,17 @@ impl Factory {
         }
         if let Err(refused) = self.refuse_what_needs_the_file(&cli) {
             return crate::exit_code_or(Err(refused), cli.command.exit_without_an_answer());
+        }
+        if let Some(temporary) = doctor
+            && let FactoryCommand::Wf(Command::Job(JobCommand::List { state, all })) = &cli.command
+            && std::env::var_os(super::ANSWERS_ITSELF_ENV).is_some()
+        {
+            return crate::exit_code(crate::job::list_for_doctors_launcher(
+                &cli.global,
+                *state,
+                *all,
+                Path::new(&temporary),
+            ));
         }
         let no_state = cli.command.where_no_state_is();
         let ran = match &cli.command {

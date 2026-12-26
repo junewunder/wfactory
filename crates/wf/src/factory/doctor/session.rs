@@ -10,9 +10,9 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::program::needed_by;
+use super::program::{is_variable_name, needed_by};
 use super::{Finding, Here, Stands};
-use crate::install::{MCP_JSON, MCP_SERVER, session_entry};
+use crate::install::{BUILD_AGAIN_TOOL, MCP_JSON, MCP_SERVER, session_entry};
 use crate::mcp::{PROTOCOL_VERSIONS, Served, Server, send};
 
 pub(super) const ABOUT: &str = "session";
@@ -32,6 +32,47 @@ struct Entry {
     args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+}
+
+impl Entry {
+    fn expand(&mut self, env: &BTreeMap<String, String>) -> Result<(), String> {
+        for text in std::iter::once(&mut self.command)
+            .chain(&mut self.args)
+            .chain(self.env.values_mut())
+        {
+            *text = expanded(text, env)?;
+        }
+        Ok(())
+    }
+}
+
+fn expanded(mut rest: &str, env: &BTreeMap<String, String>) -> Result<String, String> {
+    let mut expanded = String::new();
+    while let Some((before, after)) = rest.split_once("${")
+        && let Some((expression, following)) = after.split_once('}')
+    {
+        expanded.push_str(before);
+        let (name, default) = expression
+            .split_once(":-")
+            .map_or((expression, None), |(name, value)| (name, Some(value)));
+        if !is_variable_name(name) {
+            expanded.push_str("${");
+            rest = after;
+            continue;
+        }
+        let value = env
+            .get(name)
+            .map(String::as_str)
+            .filter(|value| default.is_none() || !value.is_empty())
+            .or(default)
+            .ok_or_else(|| {
+                format!("the app's value of {name} in {MCP_JSON} is unknown, so the wf server was not started")
+            })?;
+        expanded.push_str(value);
+        rest = following;
+    }
+    expanded.push_str(rest);
+    Ok(expanded)
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -174,7 +215,7 @@ impl Finding for Session {
     }
 }
 
-fn probe(here: &Here<'_>, top: &Path, entry: Entry) -> Stands {
+fn probe(here: &Here<'_>, top: &Path, mut entry: Entry) -> Stands {
     let limit = std::env::var("MCP_TIMEOUT")
         .ok()
         .and_then(|ms| ms.parse().ok())
@@ -186,6 +227,9 @@ fn probe(here: &Here<'_>, top: &Path, entry: Entry) -> Stands {
         .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
         .collect();
     env.insert(os::PATH.to_owned(), BARE_PATH.to_owned());
+    if let Err(why) = entry.expand(&env) {
+        return Stands::unknown(why);
+    }
     env.extend(entry.env);
     let mut command = Command::new(&entry.command);
     command
@@ -224,6 +268,24 @@ fn probe(here: &Here<'_>, top: &Path, entry: Entry) -> Stands {
         answer.names.join(", ")
     };
     let evidence = format!("tools/list in {time}, tools: {tools}");
+    if answer.names.is_empty()
+        && answer
+            .stand_in
+            .as_deref()
+            .is_some_and(|text| text.contains("is being built"))
+    {
+        let build = here
+            .factory
+            .install()
+            .map(|install| lane::shell_join(&install.build_words()))
+            .unwrap_or_else(|_| String::from("cargo build --release"));
+        return Stands::mended_by_hand(
+            format!(
+                "{evidence}. A session would have no tools until the harness finishes building. doctor ended any build it started"
+            ),
+            format!("run `{build}` in {} before starting the app", top.display()),
+        );
+    }
     if answer.names.is_empty() || answer.stand_in.is_some() {
         return Stands::mended_by_hand(
             evidence,
@@ -254,7 +316,6 @@ fn exchange(
     let state = tempfile::tempdir()?;
     let errors = tempfile::tempfile()?;
     let mut child = command
-        .env(lane::WF_STATE_DIR, state.path())
         .env(os::DOCTOR_STATE_DIR, state.path())
         .env(os::OTHER_FACTORIES_ENV, os::OTHER_FACTORIES_UNNAMED)
         .process_group(0)
@@ -299,12 +360,6 @@ fn ask(mut input: impl std::io::Write, mut output: impl BufRead) -> anyhow::Resu
         }),
     )?;
     let initialized = reply(&mut output, 1, "initialize")?;
-    let stand_in = (initialized["serverInfo"]["version"] == "stand-in").then(|| {
-        initialized["instructions"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
-    });
     send(
         &mut input,
         &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -319,6 +374,15 @@ fn ask(mut input: impl std::io::Write, mut output: impl BufRead) -> anyhow::Resu
     let tools = list["tools"]
         .as_array()
         .context("tools/list gave no list of tools")?;
+    let stand_in = if initialized["serverInfo"]["version"] == "stand-in" {
+        match tools.as_slice() {
+            [] => initialized["instructions"].as_str(),
+            [retry] if retry["name"] == BUILD_AGAIN_TOOL => retry["description"].as_str(),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let names = tools
         .iter()
         .map(|tool| {
@@ -334,7 +398,7 @@ fn ask(mut input: impl std::io::Write, mut output: impl BufRead) -> anyhow::Resu
         .transpose()?;
     Ok(Answer {
         names,
-        stand_in,
+        stand_in: stand_in.map(str::to_owned),
         checks,
     })
 }

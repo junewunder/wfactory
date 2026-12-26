@@ -52,9 +52,12 @@ struct Place {
 
 pub(super) fn set_variable(word: &str) -> Option<(&str, &str)> {
     let (name, value) = word.split_once('=')?;
-    let is_a_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    is_a_name.then_some((name, value))
+    is_variable_name(name).then_some((name, value))
+}
+
+pub(super) fn is_variable_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 pub(super) fn needed_by(command: &[String], path: Option<&str>) -> Programs {

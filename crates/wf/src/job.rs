@@ -109,6 +109,44 @@ fn jobs_dir_in(state_dir: &Path) -> anyhow::Result<PathBuf> {
     Ok(output_dir)
 }
 
+pub(crate) fn list_for_doctors_launcher(
+    global: &crate::cli::Global,
+    state: Option<machines::job::State>,
+    all: bool,
+    temporary: &Path,
+) -> anyhow::Result<ExitCode> {
+    let dir = crate::logging::state_dir(global.state_dir.as_deref())?;
+    let database = dir.join(crate::commands::DATABASE_FILE);
+    if !database.try_exists()? {
+        return Ok(ExitCode::from(crate::no_state::NO_STATE_EXIT));
+    }
+    let scratch = tempfile::tempdir_in(temporary)?;
+    let mut opened = store::Store::open_untouched(&database, scratch.path())?;
+    if opened.opened_by != store::OpenedBy::ThisBuild {
+        return Ok(ExitCode::FAILURE);
+    }
+    let runner = jobs::job_runner()?;
+    let jobs = Jobs::new(&mut opened.store, &*runner);
+    list(&jobs, state, all, crate::now(), Output::of(global.json))
+}
+
+fn list(
+    jobs: &Jobs<'_>,
+    state: Option<machines::job::State>,
+    all: bool,
+    now: Timestamp,
+    out: Output,
+) -> anyhow::Result<ExitCode> {
+    let ended_shown = if all {
+        EndedShown::All
+    } else {
+        EndedShown::Latest
+    };
+    let listed = jobs.list(state)?;
+    out.show(&JobsListed::read(jobs, listed, ended_shown, now)?)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn executed(
     command: &JobCommand,
     state_dir: &Path,
@@ -219,16 +257,7 @@ fn executed(
             };
             asked.run(&mut jobs, out)
         }
-        JobCommand::List { state, all } => {
-            let ended_shown = if *all {
-                EndedShown::All
-            } else {
-                EndedShown::Latest
-            };
-            let listed = jobs.list(*state)?;
-            out.show(&JobsListed::read(&jobs, listed, ended_shown, now)?)?;
-            Ok(ExitCode::SUCCESS)
-        }
+        JobCommand::List { state, all } => list(&jobs, *state, *all, now, out),
         JobCommand::Show { id } => {
             let (job, transitions) = jobs.show(JobId(*id))?;
             let running = RunningFor::of(&jobs, &job, now)?;

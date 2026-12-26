@@ -399,6 +399,118 @@ fn a_stand_in_that_lists_no_tools_does_not_pass_for_a_working_harness() {
 }
 
 #[test]
+fn a_build_that_finishes_before_tools_list_replaces_the_stand_ins_first_message() {
+    let world = World::accepted(RUNS_NOTHING_MISSING);
+    for (tool, expected) in [
+        (json!({"name":"run_check"}), "working"),
+        (
+            json!({"name":"build_harness","description":"build failed"}),
+            "broken",
+        ),
+    ] {
+        world.launcher(&format!(r#"
+read -r init
+echo '{{"jsonrpc":"2.0","id":1,"result":{{"serverInfo":{{"version":"stand-in"}},"instructions":"The harness is being built"}}}}'
+read -r ready
+read -r list
+echo '{{"jsonrpc":"2.0","id":2,"result":{{"tools":[{tool}]}}}}'
+"#));
+        let (_, told) = world.doctor();
+        let session = about(&told, "session");
+        assert_eq!(session["stands"], expected, "{session}");
+        assert!(!session.to_string().contains("is being built"), "{session}");
+        if expected == "broken" {
+            assert_eq!(session["fix"]["by_hand"], "build failed");
+        }
+    }
+}
+
+#[test]
+fn the_session_needs_the_missing_wf_that_moved_the_store_even_with_the_pin_cached() {
+    let world = World::accepted(RUNS_NOTHING_MISSING);
+    let program = world.pin_wf();
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_wf-without-guides"), program).unwrap();
+    let made = world.wf(&["tracker", "add", "before"]);
+    assert!(made.status.success(), "{made:?}");
+    let database = world.at("repo/.wf/state.db");
+    let changed = rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute(
+            "UPDATE meta SET value = json_set(value, '$.version', '9.9.9', '$.packed_as', NULL) WHERE key = ?1",
+            ["schema_wf"],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let before = std::fs::read(&database).unwrap();
+    let (code, told) = world.doctor();
+    let session = about(&told, "session");
+    assert_eq!(session["stands"], "broken", "{told}");
+    assert_eq!(code, Some(1), "{told}");
+    assert!(
+        session["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("tools: none"),
+        "{told}"
+    );
+    assert!(
+        session["fix"]["by_hand"]
+            .as_str()
+            .unwrap()
+            .contains("wf 9.9.9 is not on this machine"),
+        "{told}"
+    );
+    assert!(
+        std::fs::read(database).unwrap() == before,
+        "leave the moved store untouched"
+    );
+}
+
+#[test]
+fn the_app_expands_the_command_arguments_and_environment_before_starting_the_server() {
+    let world = World::accepted(RUNS_NOTHING_MISSING);
+    std::os::unix::fs::symlink("/bin/sh", world.at("home/shell")).unwrap();
+    std::fs::write(
+        world.at("repo/start"),
+        r#"
+[ "$GIVEN" = "$HOME/two words" ] || exit 1
+exec "$PROGRAM" "$@"
+"#,
+    )
+    .unwrap();
+    let entry = json!({"mcpServers":{"wf":{
+        "command":"${HOME}/shell",
+        "args":["${CLAUDE_PROJECT_DIR:-.}/start", "mcp"],
+        "env":{"PROGRAM":env!("CARGO_BIN_EXE_wf-without-guides"), "GIVEN":"${HOME}/${SHELL_ONLY:-two words}"}
+    }}});
+    std::fs::write(world.at("repo/.mcp.json"), entry.to_string()).unwrap();
+    let ran = world
+        .command(env!("CARGO_BIN_EXE_wf-without-guides"))
+        .env("SHELL_ONLY", "from this shell")
+        .args(["--json", "doctor"])
+        .output()
+        .unwrap();
+    let told: Value = serde_json::from_slice(&ran.stdout).unwrap();
+    assert_eq!(about(&told, "session")["stands"], "working", "{told}");
+    assert!(ran.status.success(), "{told}");
+}
+
+#[test]
+fn an_unknown_app_variable_is_named_before_the_launcher_can_run() {
+    let world = World::accepted(RUNS_NOTHING_MISSING);
+    world.launcher("touch started; echo ${APP_FOLDER}");
+    let (_, told) = world.doctor();
+    let session = about(&told, "session");
+    assert_eq!(session["stands"], "unknown", "{told}");
+    assert!(
+        session["evidence"].as_str().unwrap().contains("APP_FOLDER"),
+        "{told}"
+    );
+    assert!(!world.at("repo/started").exists());
+}
+
+#[test]
 fn a_held_back_harness_starts_nothing() {
     let world = World::with(RUNS_NOTHING_MISSING);
     world.launcher("touch started");
