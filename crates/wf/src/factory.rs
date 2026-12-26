@@ -1,4 +1,5 @@
 mod at;
+mod attach_picture;
 mod backup;
 mod base_on_remote;
 mod chosen;

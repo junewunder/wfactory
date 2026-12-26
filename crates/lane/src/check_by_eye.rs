@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use store::Store;
 use tracker::{AnsweredByEye, AskedByEye, Tracker};
 
+use crate::attached_pictures::{AttachedPicture, TakenWhen};
 use crate::check::Globs;
 use crate::files_here::git_tree_of;
 use crate::git::Git;
@@ -87,19 +88,23 @@ impl CheckByEye {
             check: self.name.clone(),
             do_this: self.look.do_this.clone(),
             should_see: self.look.should_see.clone(),
-            files_under: files.under(&self.covers),
+            files_under: self.files_under(files),
         }
+    }
+
+    pub(crate) fn files_under(&self, files: &FilesListed) -> String {
+        files.under(&self.covers)
     }
 }
 
-fn in_one_line(text: &str) -> String {
+pub(crate) fn in_one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-struct FilesListed(String);
+pub(crate) struct FilesListed(String);
 
 impl FilesListed {
-    fn of(scope: &OwnerScope, files: &str) -> Result<FilesListed, Error> {
+    pub(crate) fn of(scope: &OwnerScope, files: &str) -> Result<FilesListed, Error> {
         let listed = Git::limited_to(DEFAULT_GIT_LIMIT).run(
             &scope.checkout,
             &["ls-tree", "-r", "-z", "--full-tree", git_tree_of(files)],
@@ -168,6 +173,7 @@ pub struct NeededByEye {
     pub called_for_by: Vec<String>,
     #[serde(flatten)]
     pub on_these_files: SeenOnTheseFiles,
+    pub pictures: Vec<AttachedPicture>,
 }
 
 pub(crate) fn what_to_look_at(do_this: &str, should_see: &str) -> String {
@@ -194,11 +200,25 @@ impl NeededByEye {
                 "waits for a person, since no command can judge it. {look} Only a person answers it, in a terminal of their own in this checkout, with the factory's command {SAW_COMMAND}."
             ),
         };
+        let pictures: String = match &self.on_these_files {
+            SeenOnTheseFiles::AsItShouldBe(_) => String::new(),
+            _ => self
+                .pictures
+                .iter()
+                .map(|picture| format!("\n  - A picture from {}", picture.in_words()))
+                .collect(),
+        };
         format!(
-            "- {}, called for by {}: {stands}",
+            "- {}, called for by {}: {stands}{pictures}",
             self.check,
             called_for_in_words(&self.called_for_by)
         )
+    }
+
+    pub fn pictures_from(&self, taken: TakenWhen) -> impl Iterator<Item = &AttachedPicture> {
+        self.pictures
+            .iter()
+            .filter(move |picture| picture.taken == taken)
     }
 }
 
@@ -210,9 +230,23 @@ pub struct AnswerByEye {
 }
 
 impl OwnerScope {
+    pub(crate) fn check_by_eye_named(&self, name: &str) -> Result<&CheckByEye, Error> {
+        self.by_eye
+            .iter()
+            .find(|check| check.name == name)
+            .ok_or_else(|| {
+                let names: Vec<&str> = self.by_eye.iter().map(CheckByEye::name).collect();
+                Error::NoSuchCheckByEye {
+                    name: name.to_owned(),
+                    names: names.join(", "),
+                }
+            })
+    }
+
     pub(crate) fn needed_by_eye(
         &self,
         store: &mut Store,
+        repo: &Repo,
         change: &ChangeHere,
     ) -> Result<Vec<NeededByEye>, Error> {
         let mut listed = None;
@@ -222,9 +256,12 @@ impl OwnerScope {
             if called_for_by.is_empty() {
                 continue;
             }
-            let files = match &mut listed {
-                Some(files) => files,
-                unread => unread.insert(FilesListed::of(self, &change.files)?),
+            let (files, attached) = match &mut listed {
+                Some(read) => read,
+                unread => unread.insert((
+                    FilesListed::of(self, &change.files)?,
+                    self.attached_here(store, repo, change)?,
+                )),
             };
             let answered = Tracker::new(store).answered_by_eye(&check.asked_of(files))?;
             needed.push(NeededByEye {
@@ -234,6 +271,7 @@ impl OwnerScope {
                 covers: check.covered_patterns().to_vec(),
                 called_for_by,
                 on_these_files: answered.into(),
+                pictures: attached.to(check, files),
             });
         }
         Ok(needed)
@@ -246,13 +284,7 @@ impl OwnerScope {
         repo: &Repo,
         answer: &AnswerByEye,
     ) -> Result<NeededByEye, Error> {
-        let Some(check) = self.by_eye.iter().find(|check| check.name == answer.check) else {
-            let names: Vec<&str> = self.by_eye.iter().map(CheckByEye::name).collect();
-            return Err(Error::NoSuchCheckByEye {
-                name: answer.check.clone(),
-                names: names.join(", "),
-            });
-        };
+        let check = self.check_by_eye_named(&answer.check)?;
         let said = in_one_line(&answer.said);
         if said.is_empty() {
             return Err(Error::NothingSaidOfWhatWasSeen);
@@ -266,7 +298,9 @@ impl OwnerScope {
                 checkout: self.checkout.clone(),
             });
         }
-        let asked = check.asked_of(&FilesListed::of(self, &change.files)?);
+        let files = FilesListed::of(self, &change.files)?;
+        let pictures = self.attached_here(store, repo, &change)?.to(check, &files);
+        let asked = check.asked_of(&files);
         let answered = AnsweredByEye {
             as_it_should_be: answer.as_it_should_be,
             said,
@@ -280,6 +314,7 @@ impl OwnerScope {
             covers: check.covered_patterns().to_vec(),
             called_for_by,
             on_these_files: Some(answered).into(),
+            pictures,
         })
     }
 }

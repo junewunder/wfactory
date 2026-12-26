@@ -133,6 +133,73 @@ fn a_person_settles_a_look_with_saw_and_every_session_reads_what_they_said() {
 }
 
 #[test]
+fn a_session_attaches_a_before_and_an_after_and_the_page_shows_both_beside_what_to_see() {
+    let world = World::new();
+    let shot = |name: &str, bytes: &[u8]| {
+        let file = world.dir.path().join(name);
+        std::fs::write(&file, bytes).unwrap();
+        file.to_str().unwrap().to_owned()
+    };
+    let attach = |when: &str, file: &str, shows: &str| {
+        world
+            .command(&["attach-picture", LOOK, when, file, shows])
+            .env("CLAUDECODE", "1")
+            .output()
+            .unwrap()
+    };
+    let png = shot("left.png", b"\x89PNG\r\n\x1a\n");
+    let recording = shot("centred", b"\0\0\0\x18ftypmp42");
+    for (when, file, shows) in [
+        ("before", &png, "Sits <left> & low"),
+        ("after", &recording, "Is centred"),
+    ] {
+        let ran = attach(when, file, shows);
+        assert!(ran.status.success(), "{ran:?}");
+    }
+    let refused = attach("after", &shot("notes.png", b"notes"), "It");
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(text(&refused.stderr).contains("notes.png was not attached"));
+
+    let page = world.dir.path().join("look.html");
+    let writes_page = || {
+        let ran = world.runs(&["needed-checks", "--page", page.to_str().unwrap()]);
+        assert!(ran.status.success(), "{ran:?}");
+        assert!(text(&ran.stdout).contains(page.to_str().unwrap()));
+        std::fs::read_to_string(&page).unwrap()
+    };
+    let html = writes_page();
+    let mut rest = html.as_str();
+    for part in [
+        "To be seen: The title is centred.",
+        "Waits for a person.",
+        "<h3>Before</h3>",
+        "Sits &lt;left&gt; &amp; low",
+        "<img alt=\"\" src=\"data:image/png;base64,iVBORw0KGgo=\">",
+        "<h3>After</h3>",
+        "Is centred",
+        "<video controls src=\"data:video/mp4;base64,AAAAGGZ0eXBtcDQy\"></video>",
+    ] {
+        let at = rest
+            .find(part)
+            .unwrap_or_else(|| panic!("{part} in {html}"));
+        rest = &rest[at + part.len()..];
+    }
+    assert!(
+        !html.contains("http://") && !html.contains("https://"),
+        "{html}"
+    );
+    assert!(html.contains("default-src 'none'"), "{html}");
+    assert!(!html.contains("Older than the files"), "{html}");
+    let seen = world.by_eye();
+    assert_eq!(seen["seen"], "waits_for_a_person");
+    assert_eq!(seen["pictures"][1]["older_than_the_files"], false);
+
+    world.writes("pages/index.html", "two\n");
+    assert_eq!(world.by_eye()["pictures"][1]["older_than_the_files"], true);
+    assert_eq!(writes_page().matches("Older than the files").count(), 1);
+}
+
+#[test]
 fn saw_keeps_nothing_where_an_agent_app_started_it_and_names_the_variable() {
     let world = World::new();
     let to_another_machine = ["--machine", "elsewhere", "saw", LOOK, "right", "good"];
