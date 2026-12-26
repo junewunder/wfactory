@@ -346,6 +346,12 @@ fn ends_of(said: &str) -> String {
 
 impl Made {
     fn into_call(self, session: Session, n: i64, secrets: &Secrets, rules: &FailureRules) -> Call {
+        let fields_given = self
+            .input
+            .as_object()
+            .into_iter()
+            .flat_map(|fields| fields.keys().map(|field| secrets.hide(field)))
+            .collect();
         let mut call = ToolCall::made(self.tool, &self.input);
         call.input = call.input_hiding(secrets);
         let whole = a_detector_reads(&call.name);
@@ -379,6 +385,7 @@ impl Made {
             input_was_cut: false,
             agent: self.agent,
             result,
+            fields_given,
             ..call
         }
     }

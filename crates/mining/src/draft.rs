@@ -77,6 +77,7 @@ impl Draft {
             .into_iter()
             .filter_map(|call| Some(public_call(calls, logged.get(&call.session)?, call)))
             .collect();
+        let absolute_path = Regex::new(ABSOLUTE_PATH)?;
         let mut times_shown: BTreeMap<&String, usize> = BTreeMap::new();
         for path in examples.iter().flat_map(|example| &example.paths) {
             *times_shown.entry(path).or_default() += 1;
@@ -87,7 +88,12 @@ impl Draft {
             sessions_do: friction.sessions_do(),
             failure: (found.kind == Kind::CallFailure).then(|| Failure {
                 says: shape.to_owned(),
-                worked_next: worked_next(calls, behind),
+                worked_next: worked_next(calls, behind).map(|next| WorkedNext {
+                    call: absolute_path
+                        .replace_all(&next.call, HIDDEN_PATH)
+                        .into_owned(),
+                    ..next
+                }),
             }),
             sessions: sessions.len(),
             calls: behind.len(),

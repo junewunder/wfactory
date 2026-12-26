@@ -165,7 +165,11 @@ fn only_sets_variables(pipeline: &Pipeline) -> bool {
     pipeline.commands.iter().all(Simple::only_sets_variables)
 }
 
-pub(crate) fn commands(_: &Calls, call: &Call) -> Vec<String> {
+fn commands(_: &Calls, call: &Call) -> Vec<String> {
+    commands_shaped(call, Simple::shape)
+}
+
+pub(crate) fn commands_shaped(call: &Call, shape: fn(&Simple) -> String) -> Vec<String> {
     call.pipelines_besides_submit
         .iter()
         .filter(|pipeline| !holds_a_script(pipeline) && !only_sets_variables(pipeline))
@@ -173,7 +177,7 @@ pub(crate) fn commands(_: &Calls, call: &Call) -> Vec<String> {
             pipeline
                 .commands
                 .iter()
-                .map(Simple::shape)
+                .map(shape)
                 .collect::<Vec<_>>()
                 .join(" | ")
         })

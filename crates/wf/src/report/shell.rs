@@ -21,7 +21,7 @@ mod written;
 
 pub use escapes::with_escapes_undone;
 pub(crate) use exit::{ToldByAPipe, told_by_pipes};
-pub use exit::{ToldByExit, told_by_exit};
+pub use exit::{ToldByExit, may_have_given_the_failure, told_by_exit};
 pub(crate) use files_run::{FilesRun, ScriptRun, Scripts, UpTo};
 pub use loops::{Asks, Called, GoesOn, Loop};
 pub use places::{Placed, is_complete, placed, words_that_run};
@@ -1034,6 +1034,17 @@ fn placeholder(word: &Word) -> String {
     }
 }
 
+fn placeholder_without_a_path(word: &Word) -> String {
+    let shown = placeholder(word);
+    if !shown.starts_with('-') || !shown.contains(['/', '~']) {
+        return shown;
+    }
+    let flag = shown
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .unwrap_or(shown.len());
+    format!("{}<path>", &shown[..flag])
+}
+
 impl Simple {
     fn substitutions_it_runs(&self) -> impl Iterator<Item = &String> {
         self.words
@@ -1060,6 +1071,14 @@ impl Simple {
     }
 
     pub fn shape(&self) -> String {
+        self.shape_with(placeholder)
+    }
+
+    pub fn shape_without_paths(&self) -> String {
+        self.shape_with(placeholder_without_a_path)
+    }
+
+    fn shape_with(&self, placeholder: fn(&Word) -> String) -> String {
         let words = self.command_words();
         let mut parts: Vec<String> = Vec::new();
         let mut rest = words.iter();

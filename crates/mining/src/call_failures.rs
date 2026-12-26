@@ -4,12 +4,14 @@ use facts::line::{INTERRUPTED, REFUSED};
 use failures::Verdict;
 use regex::Regex;
 use serde::Serialize;
-use serde_json::Value;
 use wf::report::BASH_TOOL;
-use wf::report::shell::{Pipeline, SEARCHES, Variables, everything_ran};
+use wf::report::shell::git::GitWords;
+use wf::report::shell::{
+    Pipeline, SEARCHES, Scope, Simple, Variables, everything_ran, may_have_given_the_failure,
+};
 
 use crate::calls::{Call, Calls, Session};
-use crate::detectors::{commands, inline_scripts};
+use crate::detectors::{commands_shaped, inline_scripts};
 use crate::everyday::is_everyday_command;
 use crate::opened::CallResult;
 use crate::telling::Rules;
@@ -17,8 +19,15 @@ use crate::telling::Rules;
 const MOST_CHARS: usize = 200;
 const SHORT_OUTPUT_LINES: usize = 5;
 const NOTHING_FOUND: i32 = 1;
-const ALSO_ANSWER_BY_EXIT: [&str; 8] = ["diff", "cmp", "comm", "test", "[", "[[", "pgrep", "which"];
-const GIT_ANSWERS_BY_EXIT: [&str; 2] = ["diff", "grep"];
+const COMPARES: [&str; 3] = ["diff", "cmp", "comm"];
+const ALSO_ANSWER_BY_EXIT: [&str; 5] = ["test", "[", "[[", "pgrep", "which"];
+const GIT: &str = "git";
+const GIT_COMPARES: &str = "diff";
+const GIT_SEARCHES: &str = "grep";
+const GIVE_NO_FAILURE_OF_THEIR_OWN: [&str; 9] = [
+    "echo", "printf", "true", ":", "exit", "return", "set", "done", "fi",
+];
+const MARKS_A_COMPARED_LINE: [char; 6] = ['<', '>', '+', '-', ' ', '\t'];
 const ENDED_WITH_ANOTHER_CALL: [&str; 2] =
     ["Cancelled: parallel tool call", "Sibling tool call errored"];
 const TAGS: [&str; 2] = ["<tool_use_error>", "</tool_use_error>"];
@@ -130,11 +139,25 @@ impl FailureRules {
             .flat_map(|line| failures::lines_in(line.as_bytes()))
             .filter(|line| !line.trim().is_empty())
             .collect();
-        if let Some(stated) = self.error_stated_last(&lines) {
-            return Some(stated);
+        let answered = if exit == NOTHING_FOUND {
+            answered_by_exit(&call.logged.input)
+        } else {
+            Answered::NoQuestion
+        };
+        if answered == Answered::ThatTwoDiffer {
+            return None;
         }
         let ran = &call.pipelines_besides_submit;
-        if exit == NOTHING_FOUND && ran.last().is_some_and(answers_by_its_exit) {
+        let compares = ran.iter().any(|ran| ran.commands.iter().any(compares));
+        let not_compared: Vec<String> = lines
+            .iter()
+            .filter(|line| !compares || !line.starts_with(MARKS_A_COMPARED_LINE))
+            .cloned()
+            .collect();
+        if let Some(stated) = self.error_stated_last(&not_compared) {
+            return Some(stated);
+        }
+        if answered == Answered::MaybeOne {
             return None;
         }
         let is_all_it_says = ran.len() == 1 && lines.len() <= SHORT_OUTPUT_LINES;
@@ -252,17 +275,75 @@ fn runs_a_check(call: &Call) -> bool {
         })
 }
 
-fn answers_by_its_exit(pipeline: &Pipeline) -> bool {
-    pipeline.commands.iter().any(|command| {
-        match command
-            .program_and_arguments_after_keywords_and_assignments()
-            .as_slice()
-        {
-            ["git", git, ..] => GIT_ANSWERS_BY_EXIT.contains(git),
-            [program, ..] => SEARCHES.contains(program) || ALSO_ANSWER_BY_EXIT.contains(program),
-            [] => false,
-        }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answered {
+    NoQuestion,
+    MaybeOne,
+    ThatTwoDiffer,
+}
+
+fn answered_by_exit(command: &str) -> Answered {
+    let gave_it = may_have_given_the_failure(command);
+    let last_ran = || gave_it.iter().flat_map(|pipeline| &pipeline.commands);
+    if !last_ran().any(answers_by_its_exit) {
+        return Answered::NoQuestion;
+    }
+    let only_compared = last_ran().any(compares)
+        && gave_it
+            .iter()
+            .all(|pipeline| pipeline.commands.iter().any(compares) || gives_no_failure(pipeline));
+    if only_compared {
+        Answered::ThatTwoDiffer
+    } else {
+        Answered::MaybeOne
+    }
+}
+
+fn program_run_by(command: &Simple) -> Option<(String, Vec<String>)> {
+    let written = command.program_and_arguments_after_keywords_and_assignments();
+    let (program, args) = written.split_first()?;
+    let as_written = || {
+        let args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        ((*program).to_owned(), args)
+    };
+    let ran = Scope::default().ran(command);
+    Some(ran.map_or_else(as_written, |ran| (ran.program, ran.args)))
+}
+
+fn gives_no_failure(pipeline: &Pipeline) -> bool {
+    pipeline.commands.iter().all(|command| {
+        program_run_by(command)
+            .is_none_or(|(program, _)| GIVE_NO_FAILURE_OF_THEIR_OWN.contains(&program.as_str()))
     })
+}
+
+fn compares(command: &Simple) -> bool {
+    program_run_by(command).is_some_and(|(program, args)| {
+        COMPARES.contains(&program.as_str()) || runs_git(&program, &args, GIT_COMPARES)
+    })
+}
+
+fn runs_git(program: &str, args: &[String], subcommand: &str) -> bool {
+    program == GIT && GitWords::of(args).name == subcommand
+}
+
+fn answers_by_its_exit(command: &Simple) -> bool {
+    let answers = |command: &Simple| {
+        compares(command)
+            || program_run_by(command).is_some_and(|(program, args)| {
+                SEARCHES.contains(&program.as_str())
+                    || ALSO_ANSWER_BY_EXIT.contains(&program.as_str())
+                    || runs_git(&program, &args, GIT_SEARCHES)
+            })
+    };
+    let only_keeps_the_answer = || {
+        command.only_sets_variables()
+            && command
+                .substitutions()
+                .last()
+                .is_some_and(|last| last.commands.iter().any(answers))
+    };
+    answers(command) || only_keeps_the_answer()
 }
 
 pub(crate) fn shapes(_: &Calls, call: &Call) -> Vec<String> {
@@ -325,24 +406,17 @@ fn called(calls: &Calls, call: &Call) -> Vec<String> {
                 .next()
                 .is_none_or(|program| DO_NO_WORK.contains(&program))
         };
-        return commands(calls, call)
+        return commands_shaped(call, Simple::shape_without_paths)
             .into_iter()
             .filter(|command| !does_no_work(command))
             .chain(inline_scripts(calls, call))
             .map(|command| format!("{tool}: {command}"))
             .collect();
     }
-    let given = serde_json::from_str::<Value>(&call.logged.input).ok();
-    let fields: BTreeSet<&str> = given
-        .as_ref()
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(|fields| fields.keys().map(String::as_str))
-        .collect();
+    let fields: Vec<&str> = call.fields_given.iter().map(String::as_str).collect();
     if fields.is_empty() {
         return vec![tool.clone()];
     }
-    let fields: Vec<&str> = fields.into_iter().collect();
     vec![format!("{tool} with {}", fields.join(", "))]
 }
 

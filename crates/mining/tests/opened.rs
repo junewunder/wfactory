@@ -812,8 +812,48 @@ fn what_is_no_failure_of_its_own_is_in_no_group() {
             "Exit code 1\nthe text of the first file",
         ),
         (
+            "cat a.txt; grep -q nothing b.txt && echo found",
+            "Exit code 1\nthe text of the first file",
+        ),
+        (
+            "git status; [ -f x ] && cat x",
+            "Exit code 1\nnothing to commit, working tree clean",
+        ),
+        (
+            "git status; [[ -f x ]] && cat x",
+            "Exit code 1\nnothing to commit, working tree clean",
+        ),
+        (
+            "for f in a b; do cat $f; grep nothing $f; done",
+            "Exit code 1\nthe text of the first file",
+        ),
+        (
+            "cat a.txt\nif true; then\n  timeout 5 grep nothing b.txt\nfi",
+            "Exit code 1\nthe text of the first file",
+        ),
+        (
+            "set -e; cat a.txt; found=$(grep nothing b.txt); echo found",
+            "Exit code 1\nthe text of the first file",
+        ),
+        (
+            "cat a.txt; grep nothing b.txt || exit 1",
+            "Exit code 1\nthe text of the first file",
+        ),
+        (
             "diff a b",
             "Exit code 1\n1c1\n< one line here\n---\n> another line here",
+        ),
+        (
+            "diff old.log new.log",
+            "Exit code 1\n1c1\n< error: one thing\n---\n> error: other thing",
+        ),
+        (
+            "cd /w && diff old.log new.log && cat new.log",
+            "Exit code 1\n1c1\n< error: one thing\n---\n> error: other thing",
+        ),
+        (
+            "git -C /w diff --exit-code",
+            "Exit code 1\n@@ -1 +1 @@\n     error: a thing around it\n-    error: one thing\n+    error: other thing",
         ),
         (
             "cargo test -p a",
@@ -842,6 +882,40 @@ fn what_is_no_failure_of_its_own_is_in_no_group() {
     ] {
         let titles = failure_titles(&[fails(1, command, said), fails(2, command, said)]);
         assert_eq!(titles, Vec::<String>::new(), "{command}: {said}");
+    }
+}
+
+#[test]
+fn a_failure_beside_a_search_or_a_comparison_is_still_a_failure() {
+    for (command, said, title) in [
+        (
+            "grep -q one a.txt; deploy up",
+            "Exit code 1\nthe queue is full",
+            "Bash: the queue is full",
+        ),
+        (
+            "if [ -f x ]; then deploy up; fi",
+            "Exit code 1\nthe queue is full",
+            "Bash: the queue is full",
+        ),
+        (
+            "grep -q one a.txt && deploy up",
+            "Exit code 1\nerror: the queue is full",
+            "Bash: error: the queue is full",
+        ),
+        (
+            "diff a b; deploy up",
+            "Exit code 1\n1c1\n< error: one thing\n---\n> error: other thing\nerror: the queue is full",
+            "Bash: error: the queue is full",
+        ),
+        (
+            "diff a b",
+            "Exit code 2\ndiff: b: No such file or directory",
+            "Bash: diff: <path>: No such file or directory",
+        ),
+    ] {
+        let titles = failure_titles(&[fails(1, command, said), fails(2, command, said)]);
+        assert_eq!(titles, [title], "{command}");
     }
 }
 
@@ -973,6 +1047,18 @@ fn a_failure_shows_what_worked_next_when_most_sessions_did_the_same() {
         ]),
         Some((String::from("mcp__wf__github_read with kind, number"), 2))
     );
+    let edits = |chars: usize| Made {
+        tool: "Edit",
+        input: json!({"file_path": "/w/a.rs", "old_string": "a", "new_string": "b".repeat(chars)}),
+        ..works(3, "")
+    };
+    assert_eq!(
+        after([edits(1), edits(lane::TOOL_INPUT_CHARS), works(3, "ls")]),
+        Some((
+            String::from("Edit with file_path, new_string, old_string"),
+            2
+        ))
+    );
     assert_eq!(
         after([works(3, "just a"), works(3, "deploy b"), works(3, "ls")]),
         None
@@ -1008,6 +1094,47 @@ fn a_failure_can_be_sampled_and_drafted() {
         assert!(text.contains(part), "{text}");
     }
     assert!(!text.contains("quillon"), "{text}");
+}
+
+#[test]
+fn a_draft_shows_no_home_directory_in_the_call_that_worked_next() {
+    for (next, shown) in [
+        (
+            "gcc -I/home/quillon/include a.c",
+            "Bash: gcc -I<path> <path>",
+        ),
+        (
+            "gcc -Wl,-rpath,/home/quillon/lib a.c",
+            "Bash: gcc -Wl<path> <path>",
+        ),
+        (
+            r"gcc -L/home/ada\ quillon/lib a.c",
+            "Bash: gcc -L<path> <path>",
+        ),
+        ("tar -C~/quillon -x", "Bash: tar -C<path> -x"),
+        (
+            "node -e 'show(/home/quillon/a)'",
+            "Bash: node: show([path])",
+        ),
+    ] {
+        let session = || {
+            [
+                fails(1, "deploy up", "Exit code 1\nerror: the door is shut"),
+                works(2, next),
+            ]
+        };
+        let calls = Fixture::new()
+            .opens("a", &session(), &[])
+            .opens("b", &session(), &[])
+            .calls(Picked::Both);
+        let name = failure_in(&friction(&calls)).name.parse().unwrap();
+        let text = Draft::of(&calls, &name, 2).unwrap().text();
+        assert!(
+            text.contains(&format!("in 2 of 2 sessions: {shown}\n")),
+            "{text}"
+        );
+        assert!(!text.contains("quillon"), "{text}");
+    }
 }
 
 #[test]
