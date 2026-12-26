@@ -65,7 +65,7 @@ pub(crate) use self::run_check::names_to_offer;
 pub(crate) use self::served::Followed;
 pub use self::served::{NEEDS_A_UNIT, OwnerSession, Served, StartedHere, StartedJobs};
 pub use self::tool_panics::ToolPanics;
-pub use self::unguarded::GuardsHere;
+pub use self::unguarded::{GuardsHere, HooksWrittenBy, how_a_person_adds_the_hook};
 pub(crate) use self::without_tools::ToolsOffered;
 
 pub const HARNESS_TOOLS: &[HarnessTool] = &[

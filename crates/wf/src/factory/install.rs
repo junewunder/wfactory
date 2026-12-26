@@ -6,6 +6,7 @@ use anyhow::Context;
 use super::{Built, Factory};
 use crate::commands::{DATABASE_FILE, open_store};
 use crate::install::{App, BeforeInstall};
+use crate::mcp::HooksWrittenBy;
 use crate::output::Output;
 use crate::removal::OfTheFactory;
 
@@ -32,13 +33,18 @@ impl Factory {
         Ok(install.beside_this_persons_own_settings())
     }
 
+    pub(super) fn hooks_written_by(&self) -> HooksWrittenBy {
+        match self.install() {
+            Ok(install) => HooksWrittenBy::Install(Box::new(install)),
+            Err(_) if self.is_plain_wf() => HooksWrittenBy::APerson,
+            Err(_) => HooksWrittenBy::NotSaid,
+        }
+    }
+
     pub(super) fn knows_for_its_removal(&self) -> OfTheFactory {
         OfTheFactory {
             install: self.install().ok(),
-            has_guides: self
-                .commands
-                .iter()
-                .any(|own| own.command.get_name() == "guides"),
+            has_guides: self.gives_guides_already(),
         }
     }
 

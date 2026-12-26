@@ -38,7 +38,7 @@ impl World {
     }
 
     fn wf(&self, session: &str, folder: &Path, args: &[&str]) -> Output {
-        command_in_world(env!("CARGO_BIN_EXE_wf"), self.dir.path())
+        command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), self.dir.path())
             .args(args)
             .current_dir(folder)
             .env_remove("WF_STATE_DIR")

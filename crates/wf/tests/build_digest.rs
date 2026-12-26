@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use tempfile::TempDir;
 use test_services::{command_in_world, until_the_digest_of_can_be_kept};
 
-const WF: &str = env!("CARGO_BIN_EXE_wf");
+const WF: &str = env!("CARGO_BIN_EXE_wf-without-guides");
 
 struct World {
     root: TempDir,

@@ -12,6 +12,7 @@ pub(crate) struct ReadFromFiles {
     pub(crate) reads_a_harness_file: bool,
     pub(crate) checks: BTreeSet<String>,
     pub(crate) jobs: BTreeSet<String>,
+    pub(crate) guards: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -19,6 +20,7 @@ pub struct DeclaredNames {
     pub checks: BTreeSet<String>,
     pub jobs: BTreeSet<String>,
     pub tools: BTreeSet<String>,
+    pub guards: BTreeSet<String>,
 }
 
 fn from_the_top(path: &Path) -> PathBuf {
@@ -62,6 +64,7 @@ impl<S> Hand<'_, S> {
         };
         let checks = self.owner_checks.iter().map(|check| &check.run.name);
         let jobs = self.owner_jobs.iter().map(|job| &job.name);
+        let guards = self.guards().iter().map(|guard| &guard.name);
         let compiled = self.offers.tools.iter().cloned();
         Ok(DeclaredNames {
             checks: checks
@@ -78,6 +81,11 @@ impl<S> Hand<'_, S> {
                 .chain(crate::harness_tools().map(str::to_owned))
                 .chain(from_files.script_tools_among(files, there.tool_folder.as_deref()))
                 .chain(there.tools.into_iter().map(|tool| tool.name))
+                .collect(),
+            guards: guards
+                .filter(|name| !from_files.guards.contains(*name))
+                .cloned()
+                .chain(there.guards.into_iter().map(|guard| guard.name))
                 .collect(),
         })
     }

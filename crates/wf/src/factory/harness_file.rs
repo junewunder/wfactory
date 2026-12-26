@@ -8,6 +8,7 @@ use lane::{ListedTargets, OwnerCheck, Readiness, Remedy, TargetsOf, shell_join};
 
 pub(super) use harness_file::FILE;
 
+use super::file_guards::{GivesGuides, GuardsOfAFile};
 use super::{Built, Factory};
 use crate::cli::{FactoryCli, FactoryCommand, Global, McpArgs, SetupAsked, TRUST, WriteCrateAsked};
 use crate::declared_names::ReadFromFiles;
@@ -21,10 +22,10 @@ use crate::script_tools::{LeftOut, Sources, ToolsOfAFile};
 use crate::status::GlobOfNoFile;
 
 const PLAIN_WF: &str = "wf";
-const HOW_IT_IS_ACCEPTED: &str = "A person has to look at its commands and accept them, by running this in a terminal of their own";
+const HOW_IT_IS_ACCEPTED: &str = "A person has to look at what the file holds and accept it, by running this in a terminal of their own";
 
 pub(super) enum Loaded {
-    Whole(OfTheFile),
+    Whole(Box<OfTheFile>),
     Refused(String),
     HeldBack(Box<HeldBack>),
 }
@@ -43,12 +44,13 @@ pub(super) struct OfTheFile {
     globs: Vec<Glob>,
     job_targets: Range<usize>,
     tools: ToolsOfAFile,
+    guards: GuardsOfAFile,
 }
 
 impl HeldBack {
     pub(super) fn what(&self) -> String {
         format!(
-            "The checks, jobs and tools of this repository's {FILE} are held back: {}",
+            "The checks, jobs, tools and guards of this repository's {FILE} are held back: {}",
             self.why
         )
     }
@@ -77,6 +79,13 @@ impl Factory {
         let top = crate::logging::toplevel_by_files_or_git()?;
         Factory::of_the_file_in(&top)
             .or_else(|| crate::own_harness::file_here().map(|_| Factory::plain_wf()))
+    }
+
+    pub(crate) fn giving_guides_with(self, gives_guides: Option<GivesGuides>) -> Factory {
+        Factory {
+            gives_guides,
+            ..self
+        }
     }
 
     fn plain_wf() -> Factory {
@@ -133,7 +142,7 @@ impl Factory {
         let (checks, jobs) = (of_the_file.checks.clone(), of_the_file.jobs.clone());
         let job_targets = of_the_file.job_targets.clone();
         let mut factory = Factory {
-            private_file: Some(Loaded::Whole(of_the_file)),
+            private_file: Some(Loaded::Whole(Box::new(of_the_file))),
             ..factory
         };
         if fitted && let Err(why) = factory.fits_with_its_files() {
@@ -222,6 +231,11 @@ impl Factory {
                 .collect::<Vec<_>>(),
             &jobs.map(|job| job.name.clone()).collect::<Vec<_>>(),
             &top.map(|top| tools.names(&top)).unwrap_or_default(),
+            &private
+                .guards
+                .names()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
         ))
     }
 
@@ -262,6 +276,9 @@ impl Factory {
             tool_folder: _,
             tools: _,
             tool_mistakes: _,
+            guards: _,
+            guard_mistakes: _,
+            guides_switched_on_line: _,
             declined: _,
         } = &held_back.file;
         let checks = checks.iter().map(|check| (&check.name, &check.runs));
@@ -292,7 +309,7 @@ impl Factory {
         let (factory, of_the_file) =
             self.with_the_checks_and_jobs_of(checks, read, &top.join(FILE), tools);
         Factory {
-            harness_file: Some(Loaded::Whole(of_the_file)),
+            harness_file: Some(Loaded::Whole(Box::new(of_the_file))),
             ..factory
         }
     }
@@ -311,6 +328,7 @@ impl Factory {
         file: &Path,
         tools: ToolsOfAFile,
     ) -> (Factory, OfTheFile) {
+        let guards = GuardsOfAFile::of(&tools.file, &read);
         let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
         let first_target = self.job_targets.len();
         let runs_ended = self.runs_ended_with_the_session.clone();
@@ -340,6 +358,7 @@ impl Factory {
             globs: read.globs,
             job_targets: first_target..with_both.job_targets.len(),
             tools,
+            guards,
         };
         (with_both, of_the_file)
     }
@@ -386,6 +405,11 @@ impl Factory {
             reads_a_harness_file: self.harness_file.is_some(),
             checks: checks.map(|check| check.run.name.clone()).collect(),
             jobs: jobs.map(|job| job.name.clone()).collect(),
+            guards: whole
+                .iter()
+                .flat_map(|file| file.guards.names())
+                .map(str::to_owned)
+                .collect(),
         }
     }
 
@@ -427,6 +451,10 @@ impl Factory {
         self.whole_files().map(|of_the_file| &of_the_file.tools)
     }
 
+    pub(super) fn guards_in_files(&self) -> impl Iterator<Item = &GuardsOfAFile> {
+        self.whole_files().map(|of_the_file| &of_the_file.guards)
+    }
+
     pub(super) fn refused_file(&self) -> Result<(), String> {
         let files = [&self.harness_file, &self.private_file];
         let refused = files.into_iter().filter_map(|file| match file {
@@ -465,7 +493,7 @@ impl Factory {
             _ => "this person's private",
         };
         Some(format!(
-            "The checks, jobs and tools of {whose} {FILE} are left out of its harness, {}, because the file cannot be used. The rest of the harness, its guards included, works without the file. Mend it to have them back.\n{why}",
+            "The checks, jobs, tools and guards of {whose} {FILE} are left out of its harness, {}, because the file cannot be used. The rest of the harness, the guards in its code included, works without the file. Mend it to have them back.\n{why}",
             self.name
         ))
     }
@@ -493,7 +521,7 @@ impl Factory {
     pub(super) fn refuse_what_needs_a_crate(&self, command: &FactoryCommand) -> anyhow::Result<()> {
         match command.works_units_as() {
             Some(name) if self.is_plain_wf() => anyhow::bail!(
-                "{name} needs a program that works units, and a {FILE} holds only checks, jobs and tools: a Rust crate is needed for it, and `wf write-crate NAME` writes one that keeps this file"
+                "{name} needs a program that works units, and a {FILE} holds only checks, jobs, tools and guards: a Rust crate is needed for it, and `wf write-crate NAME` writes one that keeps this file"
             ),
             _ => Ok(()),
         }

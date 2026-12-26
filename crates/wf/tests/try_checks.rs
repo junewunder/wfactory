@@ -99,7 +99,8 @@ impl World {
             Some(stand_in) => format!("{}:{path}", stand_in.dir().display()),
             None => path,
         };
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), self.dir.path());
+        let mut command =
+            command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), self.dir.path());
         command
             .args(args)
             .current_dir(&self.repo)

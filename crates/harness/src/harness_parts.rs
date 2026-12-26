@@ -17,6 +17,7 @@ pub const PARTS: &[Part] = &[
             "crates/harness/hook.sh",
             "crates/harness/src/{guarded,left_to_wf,offered}.rs",
             "crates/harness/src/{guarded,left_to_wf,offered}/**",
+            "crates/wf/src/factory/file_guards.rs",
             "crates/wf/src/guard.rs",
             "crates/wf/src/guard/**",
         ],

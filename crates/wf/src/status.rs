@@ -695,6 +695,8 @@ pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub private: Option<crate::own_harness::PrivateEntries>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wrong_in_wf_toml: Vec<crate::factory::WrongInAFile>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub globs_of_no_file: Vec<GlobOfNoFile>,
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1241,6 +1243,11 @@ impl Render for Status {
         if let Some(private) = &self.private {
             text.push_str(&private.line());
         }
+        text.extend(
+            self.wrong_in_wf_toml
+                .iter()
+                .map(crate::factory::WrongInAFile::line),
+        );
         text.extend(self.globs_of_no_file.iter().map(GlobOfNoFile::line));
         if let Some(drift) = &self.codex_config {
             text.push_str(&drift.human());
@@ -2113,6 +2120,7 @@ pub fn status(
         faults_not_over: Vec::new(),
         evidence,
         private: None,
+        wrong_in_wf_toml: Vec::new(),
         globs_of_no_file: Vec::new(),
         mcp_json: None,
         codex_config: None,

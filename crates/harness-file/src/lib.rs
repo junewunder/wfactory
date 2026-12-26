@@ -3,6 +3,7 @@
 mod check;
 mod format;
 mod glob;
+mod guard;
 mod job;
 mod mended;
 mod mistake;
@@ -22,6 +23,7 @@ use toml::de::DeTable;
 pub use crate::check::Check;
 pub use crate::format::{NEWEST_FORMAT, READS_FORMATS, format_of};
 pub use crate::glob::Glob;
+pub use crate::guard::{Guard, GuardAnswer, GuardedCommand, Instead};
 pub use crate::job::Job;
 pub use crate::mistake::{FILE, Mistake, Mistakes};
 pub use crate::ready::{Ready, Remedy, ToldBy};
@@ -43,6 +45,8 @@ const KEYS: &[&str] = &[
     ready::KEY,
     tool::FOLDER,
     tool::KEY,
+    guard::GUIDES,
+    guard::KEY,
     setup::KEY,
 ];
 
@@ -54,6 +58,9 @@ pub struct HarnessFile {
     pub tool_folder: Option<PathBuf>,
     pub tools: Vec<Tool>,
     pub tool_mistakes: Vec<ToolMistake>,
+    pub guards: Vec<Guard>,
+    pub guard_mistakes: Vec<Mistake>,
+    pub guides_switched_on_line: Option<usize>,
     pub declined: Vec<String>,
 }
 
@@ -76,9 +83,16 @@ impl HarnessFile {
             tool_folder: tool::read_folder(&root, &mut found),
             tools: tool::read(&root, &mended.text, &mut found),
             tool_mistakes: Vec::new(),
+            guards: guard::read(&root, &mut found),
+            guard_mistakes: Vec::new(),
+            guides_switched_on_line: guard::read_guides(&root, &mut found),
             declined: setup::declined(&root, &mut found),
         };
-        read.tool_mistakes = found.only_in_tools()?;
+        let apart = found.only_in_tools_and_guards()?;
+        read.tool_mistakes = apart.tools;
+        read.guard_mistakes = apart.guards;
+        read.guards
+            .retain(|guard| !apart.guards_on.contains(&guard.line));
         let is_mistaken = |name: &str| read.tool_mistakes.iter().any(|told| told.tool == name);
         read.tools.retain(|tool| !is_mistaken(&tool.name));
         Ok(read)

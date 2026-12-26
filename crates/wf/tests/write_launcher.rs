@@ -20,7 +20,7 @@ fn plain_wf_writes_the_launcher_at_the_top_from_a_releases_checksums_and_leaves_
     let sums = temp.path().join("SHA256SUMS");
     let listed = format!("{checksum}  wf-9.8.7-aarch64-unknown-linux-musl.tar.gz\n");
     std::fs::write(&sums, listed).unwrap();
-    let written = command_in_world(env!("CARGO_BIN_EXE_wf"), temp.path())
+    let written = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), temp.path())
         .args(["--json", "write-launcher"])
         .arg(&sums)
         .current_dir(repo.join("sub"))

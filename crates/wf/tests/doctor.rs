@@ -47,7 +47,7 @@ impl World {
 
     fn accepted(file: &str) -> World {
         let world = World::with(file);
-        let wf = lane::shell_join(&[String::from(env!("CARGO_BIN_EXE_wf"))]);
+        let wf = lane::shell_join(&[String::from(env!("CARGO_BIN_EXE_wf-without-guides"))]);
         world.a_person_types(&format!("{wf} trust"));
         std::fs::remove_dir_all(world.at("repo/.wf")).unwrap();
         world
@@ -61,7 +61,7 @@ impl World {
     }
 
     fn wf(&self, args: &[&str]) -> Output {
-        let mut command = self.command(env!("CARGO_BIN_EXE_wf"));
+        let mut command = self.command(env!("CARGO_BIN_EXE_wf-without-guides"));
         command.args(args).output().unwrap()
     }
 

@@ -9,7 +9,7 @@ use serde_json::Value;
 use test_services::command_in_world;
 
 fn wf(state_dir: &Path, args: &[&str]) -> Output {
-    command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
+    command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()
@@ -33,7 +33,7 @@ fn strings(conn: &Connection, sql: &str) -> Vec<String> {
 fn state_dir_prints_the_resolved_dir_and_logs_its_cmd_span() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path().join("state");
-    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), temp.path())
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), temp.path())
         .args(["state-dir", "--state-dir"])
         .arg(&state_dir)
         .output()
@@ -276,11 +276,14 @@ impl Repository {
     }
 
     fn wf(&self, args: &[&str]) -> Output {
-        let ran = command_in_world(env!("CARGO_BIN_EXE_wf"), &self.0.path().join(".git"))
-            .args(args)
-            .current_dir(self.0.path())
-            .output()
-            .unwrap();
+        let ran = command_in_world(
+            env!("CARGO_BIN_EXE_wf-without-guides"),
+            &self.0.path().join(".git"),
+        )
+        .args(args)
+        .current_dir(self.0.path())
+        .output()
+        .unwrap();
         assert!(ran.status.success(), "{args:?}: {ran:?}");
         ran
     }

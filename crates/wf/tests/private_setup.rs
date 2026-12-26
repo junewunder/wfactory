@@ -99,7 +99,7 @@ impl World {
     }
 
     fn wf_in(&self, folder: &Path, args: &[&str]) -> Output {
-        let mut command = self.command(env!("CARGO_BIN_EXE_wf"), folder);
+        let mut command = self.command(env!("CARGO_BIN_EXE_wf-without-guides"), folder);
         command.args(args).output().unwrap()
     }
 
@@ -131,7 +131,7 @@ impl World {
             options.open(name.to_str().unwrap()).unwrap()
         };
         let mut person = File::from(master);
-        let mut command = self.command(env!("CARGO_BIN_EXE_wf"), &self.repo());
+        let mut command = self.command(env!("CARGO_BIN_EXE_wf-without-guides"), &self.repo());
         command.arg("trust");
         command.stdin(screen()).stdout(screen()).stderr(screen());
         let mut child = command.spawn().unwrap();
@@ -300,7 +300,7 @@ fn remove_with_another_state_directory_refuses_and_leaves_the_private_harness_wh
     world.set_up_with(MINE);
     let elsewhere = world.at("state");
     let given = |args: &[&str]| {
-        let mut command = world.command(env!("CARGO_BIN_EXE_wf"), &world.repo());
+        let mut command = world.command(env!("CARGO_BIN_EXE_wf-without-guides"), &world.repo());
         command.env("WF_STATE_DIR", &elsewhere).args(args);
         command.output().unwrap()
     };

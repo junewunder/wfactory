@@ -24,7 +24,7 @@ impl Queue {
     }
 
     fn wf(&self, args: &[&str]) -> Output {
-        command_in_world(env!("CARGO_BIN_EXE_wf"), self.dir.path())
+        command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), self.dir.path())
             .args(args)
             .current_dir(self.dir.path())
             .env("GIT_CEILING_DIRECTORIES", self.dir.path().parent().unwrap())
