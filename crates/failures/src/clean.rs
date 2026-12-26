@@ -1,9 +1,11 @@
-const ESCAPE: char = '\u{1b}';
-const BELL: char = '\u{7}';
+use std::ops::RangeInclusive;
+
+const ESCAPE: u8 = 0x1b;
+const BELL: u8 = 0x07;
 
 pub fn lines_in(raw: &[u8]) -> Vec<String> {
-    let text = without_escapes(&String::from_utf8_lossy(raw));
-    let lines: Vec<String> = text
+    let shown = without_escapes(raw);
+    let lines: Vec<String> = String::from_utf8_lossy(&shown)
         .split('\r')
         .map(|line| {
             line.chars()
@@ -19,35 +21,57 @@ pub fn lines_in(raw: &[u8]) -> Vec<String> {
     }
 }
 
-fn without_escapes(text: &str) -> String {
-    let mut kept = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some((before, after)) = rest.split_once(ESCAPE) {
-        kept.push_str(before);
-        rest = after_the_sequence(after);
+pub fn without_escapes(raw: &[u8]) -> Vec<u8> {
+    let mut kept = Vec::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.iter().position(|byte| *byte == ESCAPE) {
+        kept.extend_from_slice(&rest[..at]);
+        let sequence = &rest[at + 1..];
+        if goes_to_the_start_of_the_line(sequence) {
+            kept.push(b'\r');
+        }
+        rest = after_the_sequence(sequence);
     }
-    kept.push_str(rest);
+    kept.extend_from_slice(rest);
     kept
 }
 
-fn after_the_sequence(text: &str) -> &str {
-    if let Some(control) = text.strip_prefix('[') {
-        return control
-            .split_once(|c| ('\u{40}'..='\u{7e}').contains(&c))
-            .map_or("", |(_, after)| after);
+fn goes_to_the_start_of_the_line(sequence: &[u8]) -> bool {
+    [&b"[G"[..], b"[0G", b"[1G"]
+        .iter()
+        .any(|to_the_start| sequence.starts_with(to_the_start))
+}
+
+fn after_the_sequence(text: &[u8]) -> &[u8] {
+    if let Some(control) = text.strip_prefix(b"[") {
+        return after_the_last_byte(control, 0x20..=0x3f, 0x40..=0x7e);
     }
-    if let Some(command) = text.strip_prefix(']') {
-        let ends = [command.split_once(BELL), command.split_once("\u{1b}\\")];
-        return ends
-            .into_iter()
-            .flatten()
-            .map(|(_, after)| after)
-            .max_by_key(|after| after.len())
-            .unwrap_or(command);
+    if let Some(command) = text.strip_prefix(b"]") {
+        let end = command
+            .iter()
+            .position(|byte| matches!(*byte, BELL | ESCAPE))
+            .map(|at| &command[at..]);
+        return match end {
+            Some([BELL, after @ ..] | [ESCAPE, b'\\', after @ ..]) => after,
+            _ => command,
+        };
     }
-    let last = text.trim_start_matches(|c| ('\u{20}'..='\u{2f}').contains(&c));
-    last.strip_prefix(|c| ('\u{30}'..='\u{7e}').contains(&c))
-        .unwrap_or(last)
+    after_the_last_byte(text, 0x20..=0x2f, 0x30..=0x7e)
+}
+
+fn after_the_last_byte(
+    text: &[u8],
+    between: RangeInclusive<u8>,
+    last: RangeInclusive<u8>,
+) -> &[u8] {
+    let many = text
+        .iter()
+        .take_while(|byte| between.contains(byte))
+        .count();
+    match &text[many..] {
+        [byte, after @ ..] if last.contains(byte) => after,
+        after => after,
+    }
 }
 
 #[cfg(test)]
@@ -56,7 +80,7 @@ mod tests {
 
     #[test]
     fn a_line_loses_its_colours_links_and_carriage_returns_and_keeps_its_words() {
-        let table: [(&[u8], &[&str]); 13] = [
+        let table: [(&[u8], &[&str]); 16] = [
             (b"plain\ttext", &["plain\ttext"]),
             (b"", &[""]),
             (b"\x1b[0m\r", &[""]),
@@ -72,6 +96,12 @@ mod tests {
                 &["link text"],
             ),
             (b"\x1b]never ended", &["never ended"]),
+            (b"\x1b]never ended \x1b[1mbold", &["never ended bold"]),
+            (b"cut off\x1b[1;3", &["cut off"]),
+            (
+                b"3/4\x1b[2K\x1b[1G4/4\x1b[0Gdone\x1b[G",
+                &["3/4", "4/4", "done"],
+            ),
             (b"a \xff b\x08", &["a \u{fffd} b"]),
         ];
         for (raw, lines) in table {

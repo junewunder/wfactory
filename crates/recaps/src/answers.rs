@@ -1,9 +1,12 @@
+use lane::{HAD_ENDED_BEFORE_ITS_STOP, LEFT_TO_OTHERS, TOLD_TO_STOP};
+
 use crate::evidence::Verdict;
 
 const NOTIFICATION: &str = "<task-notification>";
 const EXIT_CODE: &str = "exit code ";
 const WHAT_THE_TASK_PRINTED: &str = "<output>";
 const HAS_ENDED: [&str; 4] = ["completed", "failed", "killed", "stopped"];
+const A_JOB_RUNS: [&str; 3] = ["is still running", TOLD_TO_STOP, LEFT_TO_OTHERS];
 const RUNS: [&str; 2] = ["running", "pending"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +85,10 @@ pub fn job_started_in(said: &str) -> Option<String> {
     (!id.is_empty()).then(|| id.to_owned())
 }
 
+pub fn how_a_job_stands_in(said: &str) -> &str {
+    said.strip_prefix(HAD_ENDED_BEFORE_ITS_STOP).unwrap_or(said)
+}
+
 pub fn job_said_in(said: &str) -> Option<JobSaid> {
     let (name, rest) = said.strip_prefix("the job ")?.split_once(" (job ")?;
     let (job, how) = rest.split_once(") ")?;
@@ -89,7 +96,7 @@ pub fn job_said_in(said: &str) -> Option<JobSaid> {
         Verdict::Passed
     } else if how.starts_with("failed (exit ") {
         Verdict::Failed
-    } else if how.starts_with("is still running") {
+    } else if A_JOB_RUNS.iter().any(|runs| how.starts_with(runs)) {
         Verdict::EndNotSeen
     } else {
         Verdict::NotKnown

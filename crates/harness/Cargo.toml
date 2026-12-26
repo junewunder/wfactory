@@ -37,6 +37,7 @@ sha2.workspace = true
 store.workspace = true
 toml.workspace = true
 together.workspace = true
+test-targets.workspace = true
 tracing.workspace = true
 tracker.workspace = true
 uuid.workspace = true

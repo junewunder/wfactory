@@ -26,7 +26,6 @@ const SIGNALED_EXIT: u8 = 128;
 pub const OUT_OF_MEMORY_EXIT: u8 = SIGNALED_EXIT + 9;
 pub const STOPPED_EXIT: u8 = SIGNALED_EXIT + 15;
 
-const TAG: &str = "run:";
 const TAG_DIGEST_BYTES: usize = 8;
 
 #[derive(Debug, Clone, Copy, thiserror::Error)]
@@ -39,7 +38,7 @@ pub fn first_run_need(machine: &Memory) -> u64 {
     })
 }
 
-fn tag_of_every_run(command: &[String], dir: &Path) -> String {
+pub(crate) fn tag_of_every_run(command: &[String], dir: &Path) -> String {
     let mut hasher = Sha256::new();
     let words = command.iter().map(String::as_bytes);
     for part in std::iter::once(dir.as_os_str().as_bytes()).chain(words) {
@@ -52,7 +51,7 @@ fn tag_of_every_run(command: &[String], dir: &Path) -> String {
         .take(TAG_DIGEST_BYTES)
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    format!("{TAG}{digest}.")
+    format!("{}{digest}.", lane::JOB_RUN_TAG)
 }
 
 pub struct Asked<'a> {

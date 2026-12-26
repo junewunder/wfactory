@@ -228,6 +228,15 @@ impl RoomWaits {
             .collect()
     }
 
+    pub fn still_waiting(&self) -> Vec<JobStart> {
+        self.lock()
+            .asked
+            .iter()
+            .filter(|asked| asked.answer.is_none())
+            .filter_map(|asked| asked.stands().ok())
+            .collect()
+    }
+
     pub fn started_unremembered(&self) -> Vec<(String, jobs::JobId, JobName)> {
         self.lock()
             .asked

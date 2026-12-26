@@ -442,6 +442,12 @@ impl Unanswered {
         Unanswered::default()
     }
 
+    pub(crate) fn forget(&mut self, job: JobId) {
+        self.open.remove(&job);
+        self.ran.remove(&job);
+        self.looks.remove(&job);
+    }
+
     pub fn has_a_check_under_way(&self) -> bool {
         !self.open.is_empty()
     }

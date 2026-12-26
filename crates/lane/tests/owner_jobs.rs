@@ -489,7 +489,7 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
 
 #[test]
 fn a_failed_job_is_answered_with_its_panic_however_much_was_printed_after_it() {
-    let more = "and more\n".repeat(6_000);
+    let more = support::and_more(0..6_000);
     for (printed, says) in [
         (
             A_FAILED_TEST,
@@ -518,8 +518,8 @@ fn a_failed_job_is_answered_with_its_panic_however_much_was_printed_after_it() {
 
 #[test]
 fn a_job_that_ended_with_code_0_is_answered_in_a_few_lines_that_say_if_its_output_shows_failures() {
-    let more = "and more\n".repeat(12_000);
-    let last = format!(" Its output ends:\n{}", "and more\n".repeat(5));
+    let more = support::and_more(0..12_000);
+    let last = format!(" Its output ends:\n{}", support::and_more(11_995..12_000));
     let (quiet, output) = job_told_of(more.clone(), 0);
     assert!(quiet.contains(" succeeded (exit 0), after "), "{quiet}");
     assert!(quiet.contains(output.to_str().unwrap()), "{quiet}");

@@ -191,9 +191,11 @@ pub fn output_of_a_failure_with_each_line(
     let copy = tempfile::NamedTempFile::new().map_err(io)?;
     let mut lines = BufWriter::new(copy.as_file());
     for raw in BufReader::new(printed).split(b'\n') {
-        for line in failures::lines_in(&raw.map_err(io)?) {
-            writeln!(lines, "{}", rewritten(&line)).map_err(io)?;
-        }
+        let states: Vec<String> = failures::lines_in(&raw.map_err(io)?)
+            .iter()
+            .map(|state| rewritten(state))
+            .collect();
+        writeln!(lines, "{}", states.join("\r")).map_err(io)?;
     }
     lines.flush().map_err(io)?;
     output_of_a_failure(copy.path())
