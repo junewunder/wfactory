@@ -100,6 +100,205 @@ fn verifying_a_command_finds_only_the_names_in_the_source_it_calls() {
     assert_eq!(known.verify(&shell), verify("npm run lint"));
 }
 
+fn verify(known: &repo_checks::References, text: &str) -> Option<Vec<String>> {
+    known.verify(
+        &text
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn package_managers_can_run_programs_and_files_only_after_selecting_a_package() {
+    let repo = Repo::of(&[
+        ("package.json", &scripts(&[("lint:js", "exit 1")])),
+        (
+            "apps/ui/package.json",
+            r#"{"name":"frontend","scripts":{"lint":"exit 1"}}"#,
+        ),
+        (
+            "apps/web/package.json",
+            r#"{"name":"@acme/web","scripts":{"test":"exit 1"}}"#,
+        ),
+        ("apps/one/package.json", r#"{"name":"@one/shared"}"#),
+        ("apps/two/package.json", r#"{"name":"@two/shared"}"#),
+        ("apps/other/package.json", &scripts(&[("unit", "exit 1")])),
+        ("scripts/test.ts", "process.exit(1)"),
+        ("apps/ui/test.ts", "process.exit(1)"),
+    ]);
+    let known = repo_checks::References::of(repo.0.path()).unwrap();
+    for text in [
+        "pnpm tsc --noEmit",
+        "yarn eslint .",
+        "yarn run jest",
+        "pnpm --filter frontend vitest",
+        "bun run jest",
+        "pnpm --filter shared test",
+    ] {
+        assert_eq!(verify(&known, text), None, "{text}");
+    }
+    for text in [
+        "pnpm --filter web test",
+        "pnpm --filter ./apps/ui/ lint",
+        "npm -w apps/ui/ run lint",
+        "pnpm --filter ./apps/other/ run unit",
+        "npm -w apps/other run unit",
+        "bun run scripts/test.ts",
+        "bun --cwd apps/ui run test.ts",
+        "yarn run lint:js",
+    ] {
+        assert_eq!(verify(&known, text), Some(vec![]), "{text}");
+    }
+    for (text, wanted) in [
+        ("pnpm --filter gone vitest", "no package \"gone\""),
+        ("pnpm run lint", "lint:js"),
+        ("npm run lint", "lint:js"),
+        ("pnpm test", "no package script"),
+        ("yarn test", "no package script"),
+        ("bun run scripts/gone.ts", "no script file"),
+    ] {
+        let findings = verify(&known, text).unwrap();
+        assert!(findings[0].contains(wanted), "{text}: {findings:?}");
+    }
+}
+
+#[test]
+fn installed_built_and_ignored_programs_are_not_judged_before_or_after_installation() {
+    let repo = Repo::of(&[(".gitignore", "generated/\n*.local\n")]);
+    let paths = [
+        "./node_modules/.bin/eslint",
+        ".venv/bin/pytest",
+        "target/release/tool",
+        "generated/tool",
+        "tools/test.local",
+    ];
+    for installed in [false, true] {
+        if installed {
+            for path in paths {
+                repo.write(path, "exit 1");
+            }
+        }
+        let known = repo_checks::References::of(repo.0.path()).unwrap();
+        for path in paths {
+            assert_eq!(
+                verify(&known, &format!("{path} .")),
+                None,
+                "{path}, installed={installed}"
+            );
+        }
+        assert_eq!(verify(&known, "sh generated/tool"), None);
+    }
+}
+
+#[test]
+fn make_may_supply_a_target_from_a_pattern_an_expansion_or_an_include() {
+    let repo = Repo::of(&[
+        (
+            "Makefile",
+            "build/%.js: src/%.ts\n\tcp $< $@\n%.o: %.c\n\tcc $<\n",
+        ),
+        ("vars/Makefile", "$(TARGET):\n\texit 1\n"),
+        ("func/Makefile", "$(addprefix check-,a b):\n\texit 1\n"),
+        ("dynamic/Makefile", "include $(RULES)\n"),
+        ("absent/Makefile", "include generated.mk\n"),
+        ("optional/Makefile", "-include generated.mk\n"),
+    ]);
+    let known = repo_checks::References::of(repo.0.path()).unwrap();
+    for text in [
+        "make build/app.js",
+        "make build/app.o",
+        "make -C vars check",
+        "make -C func check-a",
+        "make -C dynamic check",
+        "make -C absent check",
+        "make -C optional check",
+    ] {
+        assert_eq!(verify(&known, text), None, "{text}");
+    }
+    assert_eq!(verify(&known, "make gone").unwrap().len(), 1);
+}
+
+#[test]
+fn script_arguments_can_be_directories_or_completed_names_and_some_are_not_files() {
+    let repo = Repo::of(&[
+        ("tools/pkg/__main__.py", "exit(1)"),
+        ("server.js", "process.exit(1)"),
+        ("app/index.js", "process.exit(1)"),
+    ]);
+    let known = repo_checks::References::of(repo.0.path()).unwrap();
+    for text in ["python3 tools/pkg", "node .", "node app", "node server"] {
+        assert_eq!(verify(&known, text), Some(vec![]), "{text}");
+    }
+    for text in [
+        "node --run lint",
+        "node --inspect-port 9229 server",
+        "tsx watch src/index.ts",
+        "ruby -S rspec",
+    ] {
+        assert_eq!(verify(&known, text), None, "{text}");
+    }
+}
+
+#[test]
+fn cargo_can_name_a_package_by_id_or_select_a_dependency() {
+    let repo = Repo::of(&[
+        (
+            "tools/Cargo.toml",
+            "[package]\nname = 'xtask'\nversion = '0.1.0'\n[dependencies]\nother = { package = 'renamed', version = '1' }\n",
+        ),
+        (
+            "Cargo.lock",
+            "version = 4\n[[package]]\nname = 'serde'\nversion = '1.0.0'\n",
+        ),
+    ]);
+    let known = repo_checks::References::of(repo.0.path()).unwrap();
+    for text in [
+        "cargo test -p xtask@0.1.0",
+        "cargo build -p serde",
+        "cargo tree -p serde",
+        "cargo tree -p renamed",
+        "cargo test --workspace --exclude xtask@0.1",
+        "cargo tree --package registry+https://example.org/index#serde@1.0.0",
+        &format!(
+            "cargo test -p path+file://{}/tools",
+            repo.0.path().display()
+        ),
+    ] {
+        assert_eq!(verify(&known, text), Some(vec![]), "{text}");
+    }
+    assert_eq!(verify(&known, "cargo test -p path+file:///unknown"), None);
+    assert_eq!(verify(&known, "cargo test -p gone@1").unwrap().len(), 1);
+}
+
+#[test]
+fn wrappers_change_the_directory_for_the_command_inside() {
+    let repo = Repo::of(&[
+        ("package.json", &scripts(&[("root", "exit 1")])),
+        ("web/package.json", &scripts(&[("lint", "exit 1")])),
+        ("tools/gen.py", "exit(1)"),
+        ("root.py", "exit(1)"),
+    ]);
+    let known = repo_checks::References::of(repo.0.path()).unwrap();
+    for text in [
+        "env -C web npm run lint",
+        "env --chdir=web npm run lint",
+        "sudo -D web npm run lint",
+        "uv run --directory tools python gen.py",
+        "uv --directory tools run python gen.py",
+        "poetry -C tools run python gen.py",
+        "env -C web env -C ../tools python gen.py",
+    ] {
+        assert_eq!(verify(&known, text), Some(vec![]), "{text}");
+    }
+    for text in [
+        "env -C web npm run root",
+        "uv run --directory tools python root.py",
+    ] {
+        assert_eq!(verify(&known, text).unwrap().len(), 1, "{text}");
+    }
+}
+
 #[test]
 fn dynamic_commands_and_scripts_in_unreadable_files_are_not_judged() {
     let repo = Repo::of(&[("package.json", "{")]);

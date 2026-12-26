@@ -1,6 +1,6 @@
 use std::io::{Seek, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, bail};
 
@@ -17,12 +17,21 @@ pub fn answer_about(folder: &Path, args: &[&str], paths: &[&[u8]]) -> anyhow::Re
     run(folder, args, asked.into())
 }
 
-fn run(folder: &Path, args: &[&str], asked: Stdio) -> anyhow::Result<Vec<u8>> {
+pub fn ignored(folder: &Path, path: &str) -> Option<bool> {
+    let output = git(folder, &["check-ignore", "-q", "--", path], Stdio::null()).ok()?;
+    match output.status.code()? {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
+}
+
+fn git(folder: &Path, args: &[&str], asked: Stdio) -> anyhow::Result<Output> {
     let mut command = Command::new("git");
     for variable in proof::POINTS_GIT_ELSEWHERE {
         command.env_remove(variable);
     }
-    let output = command
+    command
         .args([
             "--no-pager",
             "--no-optional-locks",
@@ -34,7 +43,11 @@ fn run(folder: &Path, args: &[&str], asked: Stdio) -> anyhow::Result<Vec<u8>> {
         .env("LC_ALL", "C")
         .stdin(asked)
         .output()
-        .with_context(|| format!("cannot run git in {}", folder.display()))?;
+        .with_context(|| format!("cannot run git in {}", folder.display()))
+}
+
+fn run(folder: &Path, args: &[&str], asked: Stdio) -> anyhow::Result<Vec<u8>> {
+    let output = git(folder, args, asked)?;
     if !output.status.success() {
         bail!(
             "git {} failed in {}: {}",

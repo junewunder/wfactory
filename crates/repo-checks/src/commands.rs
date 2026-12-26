@@ -101,6 +101,7 @@ pub struct Call {
     pub name: Option<String>,
     pub at: Where,
     pub is_a_dry_run: bool,
+    pub may_run_program: bool,
 }
 
 pub trait Known {
@@ -566,7 +567,15 @@ impl<'a> Reader<'a> {
     }
 
     fn command(&mut self, given: &[String], directory: Option<&str>, depth: usize) {
-        let words = match wrappers::unwrapped(given) {
+        let (wrapped, directories) = wrappers::unwrapped(given);
+        let mut directory = directory.map(std::borrow::Cow::Borrowed);
+        for to in directories {
+            directory = directory
+                .and_then(|from| paths::joined(&from, to))
+                .map(std::borrow::Cow::Owned);
+        }
+        let directory = directory.as_deref();
+        let words = match wrapped {
             Wrapped::Text(text) => {
                 let settings = self.around.len();
                 let given = given.iter().filter(|word| is_assignment(word)).cloned();
@@ -714,6 +723,7 @@ impl<'a> Reader<'a> {
             name: name.map(str::to_owned),
             at,
             is_a_dry_run: self.is_a_dry_run,
+            may_run_program: false,
         }
     }
 
@@ -818,11 +828,13 @@ impl<'a> Reader<'a> {
         let said = format!("{manager} {first}");
         match first.as_str() {
             name if runs => {
-                let is_a_script = at.clone().is_some_and(|at| {
-                    self.known
-                        .has(&self.call_to(Runner::Package, Some(name), at))
-                });
-                if manager != "npm" && !is_a_script && names::act(name).is_none() {
+                let call = at
+                    .clone()
+                    .map(|at| self.call_to(Runner::Package, Some(name), at));
+                if let Some(mut call) = call.filter(|call| self.known.has(call)) {
+                    call.may_run_program = matches!(manager, "yarn" | "bun");
+                    self.reading.calls.push(call);
+                } else if manager != "npm" && names::act(name).is_none() {
                     self.command(rest, directory, depth);
                 } else {
                     self.call(Runner::Package, Some(name), at);
@@ -849,7 +861,10 @@ impl<'a> Reader<'a> {
             name => {
                 let call = at.map(|at| self.call_to(Runner::Package, Some(name), at));
                 match call {
-                    Some(call) if self.known.has(&call) => self.reading.calls.push(call),
+                    Some(mut call) if self.known.has(&call) => {
+                        call.may_run_program = true;
+                        self.reading.calls.push(call);
+                    }
                     _ if name == "deploy" => self.act(Does::Deploys, &said),
                     _ if manager == "bun" => self.tool(manager, rest),
                     _ if depth <= DEEPEST => self.command(rest, directory, depth + 1),

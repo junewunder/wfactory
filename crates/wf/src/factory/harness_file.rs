@@ -56,6 +56,14 @@ pub(super) struct OfTheFile {
 }
 
 impl HeldBack {
+    pub(super) fn names_check(&self, name: &str) -> bool {
+        self.file.checks.iter().any(|check| check.name == name)
+    }
+
+    pub(super) fn names_job(&self, name: &str) -> bool {
+        self.file.jobs.iter().any(|job| job.name == name)
+    }
+
     pub(super) fn what(&self) -> String {
         format!(
             "The checks, jobs, tools and guards of this repository's {FILE} are held back: {}",
@@ -800,6 +808,28 @@ mod tests {
         assert!(twice_in_rust.checked().is_err());
         let no_crate = loaded().install().unwrap_err().to_string();
         assert!(no_crate.contains("add .built_from("), "{no_crate}");
+    }
+
+    #[test]
+    fn a_guard_from_a_file_keeps_its_advice_line_and_has_no_rust_declaration() {
+        let top = holding(
+            r#"format = 1
+[[guard]]
+name = "heavy"
+commands = ["make"]
+answer = "warn"
+reason = "It takes too much."
+instead = "Call run_check with check gone."
+"#,
+        );
+        let factory = Factory::new("x")
+            .with_the_file_of(top.path())
+            .checked()
+            .unwrap();
+        assert!(!factory.places.guards.contains_key("heavy"));
+        let file = factory.references_in_files().next().unwrap();
+        assert_eq!(file.path, std::path::Path::new(FILE));
+        assert_eq!(file.references.advice[0].line, 7);
     }
 
     #[test]

@@ -318,6 +318,36 @@ time = "1m"
 }
 
 #[test]
+fn verify_checks_free_text_at_the_instead_line_against_names_in_the_held_back_file() {
+    let file = r#"format = 1
+[check.style]
+command = "make tidy"
+time = "1m"
+[job.build]
+command = "make build"
+time = "1m"
+[[guard]]
+name = "heavy"
+commands = ["make"]
+answer = "warn"
+reason = "It takes too much."
+instead = "Call run_check with check gone. Use run_check with style or start_job with build."
+"#;
+    let checkout = Checkout::holding(file);
+    std::fs::write(
+        checkout.root.join("Makefile"),
+        "tidy:\n\ttrue\nbuild:\n\ttrue\n",
+    )
+    .unwrap();
+    let ran = checkout.wf(&["verify"]);
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert_eq!(
+        String::from_utf8(ran.stdout).unwrap(),
+        "wf.toml:13: guard heavy: no check named \"gone\". Name a check this factory offers.\n"
+    );
+}
+
+#[test]
 fn verify_counts_an_opaque_command_even_when_every_reference_it_can_read_exists() {
     let file = r#"format = 1
 [check.style]

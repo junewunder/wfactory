@@ -87,6 +87,7 @@ pub struct Contents {
     pub package: Option<String>,
     pub left_out: Vec<String>,
     pub missing: Option<String>,
+    pub other_targets: makefile::OtherTargets,
 }
 
 #[derive(Debug)]
@@ -100,7 +101,8 @@ pub struct Entry {
 
 pub struct Found {
     pub entries: Vec<Entry>,
-    pub packages: BTreeMap<String, String>,
+    pub packages: BTreeMap<String, Option<String>>,
+    pub other_targets: BTreeMap<String, makefile::OtherTargets>,
     pub not_read: Vec<NotRead>,
     pub no_command: Vec<NoCommand>,
 }
@@ -195,6 +197,7 @@ pub fn read_each<R>(
     let mut found = Found {
         entries: Vec::new(),
         packages: BTreeMap::new(),
+        other_targets: BTreeMap::new(),
         not_read: Vec::new(),
         no_command: Vec::new(),
     };
@@ -223,8 +226,15 @@ pub fn read_each<R>(
             match contents {
                 Ok(None) => {}
                 Ok(Some(contents)) => {
-                    if let Some(name) = &contents.package {
-                        found.packages.insert(directory.to_owned(), name.clone());
+                    if source.runner == Runner::Package {
+                        found
+                            .packages
+                            .insert(directory.to_owned(), contents.package.clone());
+                    }
+                    if source.runner == Runner::Make {
+                        found
+                            .other_targets
+                            .insert(file.to_owned(), contents.other_targets);
                     }
                     let named = |error| NotRead {
                         file: file.to_owned(),

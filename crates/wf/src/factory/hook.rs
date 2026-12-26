@@ -149,6 +149,10 @@ impl Factory {
         self.places
             .guards
             .insert(guard.name.clone(), std::panic::Location::caller());
+        self.add_guard(guard)
+    }
+
+    pub(super) fn add_guard(mut self, guard: Guard) -> Factory {
         self.guards.add(guard);
         self.guards.add_those_of_wf();
         self

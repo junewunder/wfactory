@@ -54,6 +54,14 @@ const KEYS: &[&str] = &[
 pub struct References {
     pub commands: Vec<CommandAt>,
     pub target_globs: Vec<Glob>,
+    pub advice: Vec<AdviceAt>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdviceAt {
+    pub guard: String,
+    pub line: usize,
+    pub text: String,
 }
 
 #[derive(Debug, Clone)]

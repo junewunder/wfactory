@@ -110,6 +110,10 @@ impl Report {
             for glob in &references.target_globs {
                 self.glob(checkout, &place(glob.line, &glob.key), &glob.pattern, true)?;
             }
+            for advice in &references.advice {
+                let here = place(advice.line, &format!("guard {}", advice.guard));
+                self.advice(factory, &here, &advice.text);
+            }
             for mistake in mistakes {
                 self.finding(
                     &place(mistake.line, &mistake.key),
@@ -132,6 +136,17 @@ impl Report {
                 .find(|check| check.run.name == *name)
             {
                 self.command(checkout, &here, &check.run.command);
+                if let Some(targets) = check.listed_targets() {
+                    let here = format!("{here} targets");
+                    match targets.rule() {
+                        lane::TargetRule::Matching(pattern) => {
+                            self.glob(checkout, &here, pattern, true)?;
+                        }
+                        lane::TargetRule::PrintedBy(command) => {
+                            self.command(checkout, &here, command);
+                        }
+                    }
+                }
                 if let Some(fix) = check.fix() {
                     self.command(checkout, &place(at, "fix", &fix.run.name), &fix.run.command);
                 }
@@ -188,44 +203,71 @@ impl Report {
     }
 
     fn advice(&mut self, factory: &Factory, place: &str, instead: &str) {
-        for (tool, kind, field) in [
-            ("run_check", "check", "check"),
-            ("start_job", "job", "name"),
-        ] {
-            let prefix = format!("{tool} with {field} ");
-            for rest in instead.split(&prefix).skip(1) {
-                let Some(word) = rest.split_whitespace().next() else {
-                    self.not_judged += 1;
-                    continue;
-                };
-                let name = word
-                    .trim_end_matches(['.', ',', ';'])
-                    .trim_matches(['"', '\'', '`']);
-                let exists = match kind {
-                    "check" => {
-                        name == lane::ALL_NEEDED
-                            || factory
-                                .owner_checks
-                                .iter()
-                                .any(|check| check.is_asked_for_by(name))
-                    }
-                    _ => {
-                        factory.owner_jobs.iter().any(|job| job.name == name)
-                            || factory
-                                .owner_checks
-                                .iter()
-                                .any(|check| check.fix().is_some_and(|fix| fix.run.name == name))
-                    }
-                };
-                if !exists {
-                    self.finding(
-                        place,
-                        &format!("no {kind} named {name:?}. Name a {kind} this factory offers."),
-                    );
+        let words: Vec<_> = instead
+            .split(|c: char| {
+                c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '/' | '[' | ']')
+            })
+            .map(|word| word.trim_matches(['.', ':', '!', '?', '"', '\'', '`']))
+            .filter(|word| !word.is_empty())
+            .collect();
+        let mut unclear = false;
+        for (at, word) in words.iter().enumerate() {
+            let (kind, field) = match *word {
+                "run_check" => ("check", "check"),
+                "start_job" => ("job", "name"),
+                _ => continue,
+            };
+            let Some(name) = advised_name(&words[..at], &words[at + 1..], kind, field) else {
+                unclear = true;
+                continue;
+            };
+            let held = factory.held_back();
+            let exists = match kind {
+                "check" => {
+                    name == lane::ALL_NEEDED
+                        || held.is_some_and(|file| file.names_check(name))
+                        || factory
+                            .owner_checks
+                            .iter()
+                            .any(|check| check.is_asked_for_by(name))
                 }
+                _ => {
+                    held.is_some_and(|file| file.names_job(name))
+                        || factory.owner_jobs.iter().any(|job| job.name == name)
+                        || factory
+                            .owner_checks
+                            .iter()
+                            .any(|check| check.fix().is_some_and(|fix| fix.run.name == name))
+                }
+            };
+            if !exists {
+                self.finding(
+                    place,
+                    &format!("no {kind} named {name:?}. Name a {kind} this factory offers."),
+                );
             }
         }
+        if unclear {
+            self.not_judged += 1;
+        }
     }
+}
+
+fn advised_name<'a>(
+    before: &[&'a str],
+    after: &[&'a str],
+    kind: &str,
+    field: &str,
+) -> Option<&'a str> {
+    let name = match (before, after) {
+        ([.., "the", what, name, "instead", "with", "the", "tool"], _) if *what == kind => *name,
+        (_, ["with", key, rest @ ..]) if *key == field => *rest.first()?,
+        (_, ["with", "the" | "a" | "an" | "its" | "your" | "no", ..]) => return None,
+        (_, ["with", name, ..]) => *name,
+        _ => return None,
+    };
+    let literal = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':');
+    (!name.is_empty() && name.chars().all(literal)).then_some(name)
 }
 
 impl Factory {
@@ -248,8 +290,7 @@ impl Factory {
 mod tests {
     use super::{Checkout, Factory, Report};
 
-    #[test]
-    fn rust_findings_start_at_the_declarations_of_checks_jobs_and_guards() {
+    fn checkout() -> (tempfile::TempDir, Checkout) {
         let top = tempfile::tempdir().unwrap();
         let git = std::process::Command::new("git")
             .args(["init", "-q"])
@@ -258,7 +299,11 @@ mod tests {
             .unwrap();
         assert!(git.status.success(), "{git:?}");
         let checkout = Checkout::of(top.path()).unwrap();
-        let run = lane::RunCheck {
+        (top, checkout)
+    }
+
+    fn style() -> lane::RunCheck {
+        lane::RunCheck {
             name: String::from("style"),
             command: ["just", "tidy"].map(String::from).into(),
             time_limit: jiff::SignedDuration::from_mins(1),
@@ -268,7 +313,13 @@ mod tests {
             keyed: None,
             red_at_base: None,
             must_run_tests: lane::MustRunTests::OnATarget,
-        };
+        }
+    }
+
+    #[test]
+    fn rust_findings_start_at_the_declarations_of_checks_jobs_and_guards() {
+        let (_top, checkout) = checkout();
+        let run = style();
         let job = lane::Run {
             name: String::from("build"),
             command: ["sh", "old.sh"].map(String::from).into(),
@@ -302,6 +353,76 @@ mod tests {
                     .any(|told| told.starts_with(&start) && told.contains(missing)),
                 "missing {start} {missing} in {findings:?}"
             );
+        }
+    }
+
+    #[test]
+    fn rust_checks_verify_the_glob_or_command_that_lists_their_targets() {
+        let (_top, checkout) = checkout();
+        let of = lane::TargetsOf::Check(String::from("style"));
+        let files = lane::ListedTargets::matching(of.clone(), "apps/*");
+        let list = lane::ListedTargets::printed_by(
+            of,
+            ["sh", "list.sh"].map(String::from).into(),
+            &os::RunsWithInput::default(),
+        );
+        for (targets, missing) in [(files, "apps/*"), (list, "list.sh")] {
+            let run = lane::RunCheck {
+                command: ["just", "{target}"].map(String::from).into(),
+                ..style()
+            };
+            let check = lane::OwnerCheck::from(run).on_a_listed_target(targets);
+            let line = line!() + 1;
+            let factory = Factory::new("x").owner_check(check);
+            let mut report = Report::default();
+            report.rust(&factory, &checkout).unwrap();
+            assert_eq!(report.not_judged, 1);
+            let here = format!("{}:{line}: check style targets", file!());
+            assert!(
+                matches!(report.findings.as_slice(), [one] if one.starts_with(&here) && one.contains(missing)),
+                "missing {here} {missing} in {:?}",
+                report.findings
+            );
+        }
+    }
+
+    #[test]
+    fn guard_advice_checks_short_and_generated_wording_and_counts_unclear_calls() {
+        let factory = Factory::new("x").owner_check(style());
+        for (text, kind) in [
+            ("Call run_check with gone.", "check"),
+            ("call start_job with gone", "job"),
+            (
+                "Run the check gone instead, with the tool run_check.",
+                "check",
+            ),
+            (
+                "Start the job gone instead, with the tool start_job.",
+                "job",
+            ),
+        ] {
+            let mut report = Report::default();
+            report.advice(&factory, "guard", text);
+            let missing = format!("no {kind} named \"gone\"");
+            assert!(
+                matches!(report.findings.as_slice(), [one] if one.contains(&missing)),
+                "{text}: {:?}",
+                report.findings
+            );
+            assert_eq!(report.not_judged, 0, "{text}");
+        }
+        for text in [
+            "Use run_check instead.",
+            "Use run_check/start_job.",
+            "Call start_job with name.",
+            "Call run_check with the same check.",
+            "Call `run_check` with style or use start_job.",
+            "Try start_job(name=...).",
+        ] {
+            let mut report = Report::default();
+            report.advice(&factory, "guard", text);
+            assert!(report.findings.is_empty(), "{text}: {:?}", report.findings);
+            assert_eq!(report.not_judged, 1, "{text}");
         }
     }
 }

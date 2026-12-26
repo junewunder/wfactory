@@ -245,7 +245,7 @@ impl Folders {
     }
 }
 
-fn installed_or_built<'a>(name: &'a str, below: &str) -> Option<&'a str> {
+pub fn installed_or_built<'a>(name: &'a str, below: &str) -> Option<&'a str> {
     paths::upward(name)
         .take_while(|at| *at != below)
         .filter(|at| INSTALLED_OR_BUILT.contains(&paths::file_name(at)))

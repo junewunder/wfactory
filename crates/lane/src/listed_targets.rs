@@ -26,7 +26,7 @@ pub enum TargetsOf {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Rule {
+pub enum Rule {
     Matching(String),
     PrintedBy(Vec<String>),
 }
@@ -74,6 +74,10 @@ impl ListedTargets {
             runs: ended_with_the_session.clone(),
             examples: Arc::default(),
         }
+    }
+
+    pub fn rule(&self) -> &Rule {
+        &self.rule
     }
 
     pub fn rule_in_words(&self) -> String {

@@ -54,6 +54,8 @@ fn a_guard_is_read_with_all_it_says() -> Result<(), Mistakes> {
     );
     assert_eq!(first.answer, GuardAnswer::Refuse);
     assert_eq!(first.instead, Instead::Text("Stop the job.".to_owned()));
+    assert_eq!(read.references.advice.len(), 1);
+    assert_eq!(read.references.advice[0].line, 8);
     assert_eq!(first.stops, ["cd x && pkill -f node"]);
     assert_eq!(first.lets_through, ["pkill node"]);
     assert_eq!(second.answer, GuardAnswer::Warn);

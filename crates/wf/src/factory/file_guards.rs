@@ -198,7 +198,7 @@ impl Factory {
             line: guard.line,
             guard: declared.clone(),
         });
-        self.guard(declared)
+        self.add_guard(declared)
     }
 
     fn with_guides_switched_on(mut self, of_a_file: &GuardsOfAFile, line: usize) -> Factory {

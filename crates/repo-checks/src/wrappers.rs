@@ -153,14 +153,27 @@ pub fn run_by_a_package_manager(words: &[String]) -> Wrapped<'_> {
     }
 }
 
-fn inside<'a>(words: &'a [String], (names, take_a_value): &Wrapper) -> Option<Wrapped<'a>> {
+fn inside<'a>(
+    words: &'a [String],
+    (names, take_a_value): &Wrapper,
+) -> Option<(Wrapped<'a>, Option<&'a str>)> {
     let (first, mut given) = words.split_first()?;
     let (program, below) = names.split_first()?;
     if paths::file_name(first) != *program {
         return None;
     }
+    let changes_directory: &[&str] = match *program {
+        "env" => &["-C", "--chdir"],
+        "sudo" => &["-D", "--chdir"],
+        "uv" | "uvx" => &["--directory"],
+        "poetry" => &["-C", "--directory"],
+        "go" => &["-C"],
+        _ => &[],
+    };
+    let mut directory = None;
     for name in below {
-        let (_, rest) = arguments::leading(given, Takes::a_value(take_a_value));
+        let (options, rest) = arguments::leading(given, Takes::a_value(take_a_value));
+        directory = options.value(changes_directory).or(directory);
         let (next, after) = rest.split_first()?;
         if next != name {
             return None;
@@ -168,7 +181,8 @@ fn inside<'a>(words: &'a [String], (names, take_a_value): &Wrapper) -> Option<Wr
         given = after;
     }
     let (options, rest) = arguments::leading(given, Takes::a_value(take_a_value));
-    Some(match *program {
+    let directory = options.value(changes_directory).or(directory);
+    let wrapped = match *program {
         "npx" => run_by_a_package_manager(given),
         "command" if options.has(&["-v", "-V"]) => Wrapped::Command(&[]),
         "cross-env-shell" => Wrapped::Text(rest.join(" ")),
@@ -182,7 +196,8 @@ fn inside<'a>(words: &'a [String], (names, take_a_value): &Wrapper) -> Option<Wr
             None => Wrapped::Command(rest),
         },
         _ => Wrapped::Command(rest),
-    })
+    };
+    Some((wrapped, directory))
 }
 
 fn python_module(words: &[String]) -> Option<&[String]> {
@@ -196,19 +211,24 @@ fn python_module(words: &[String]) -> Option<&[String]> {
     before.is_empty().then(|| &given[at + 1..])
 }
 
-pub fn unwrapped(mut words: &[String]) -> Wrapped<'_> {
+pub fn unwrapped(mut words: &[String]) -> (Wrapped<'_>, Vec<&str>) {
+    let mut directories = Vec::new();
     while let Some(first) = words.first() {
         if is_assignment(first) {
             words = &words[1..];
         } else if let Some(module) = python_module(words) {
             words = module;
-        } else {
-            match WRAPPERS.iter().find_map(|wrapper| inside(words, wrapper)) {
-                Some(Wrapped::Command(within)) => words = within,
-                Some(text) => return text,
-                None => break,
+        } else if let Some((wrapped, directory)) =
+            WRAPPERS.iter().find_map(|wrapper| inside(words, wrapper))
+        {
+            directories.extend(directory);
+            match wrapped {
+                Wrapped::Command(within) => words = within,
+                text => return (text, directories),
             }
+        } else {
+            break;
         }
     }
-    Wrapped::Command(words)
+    (Wrapped::Command(words), directories)
 }

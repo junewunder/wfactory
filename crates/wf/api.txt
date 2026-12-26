@@ -152,6 +152,7 @@ enum lane::closed_issues::ClosedBy, unnamed
 enum lane::error::Error, unnamed
 enum lane::forge::Forge, unnamed
 enum lane::listed_targets::NoTarget, unnamed
+enum lane::listed_targets::Rule, unnamed
 enum lane::session::ProviderLink, unnamed
 enum lane::sign_in::HeldSignIn, unnamed
 enum lane::submit::Submitted, unnamed
@@ -1500,6 +1501,8 @@ field lane::lander::Entry::scope: Option<String>
 field lane::lander::Entry::unit: Unit
 field lane::listed_targets::NoTarget::Refused::0: String
 field lane::listed_targets::NoTarget::Unread::0: String
+field lane::listed_targets::Rule::Matching::0: String
+field lane::listed_targets::Rule::PrintedBy::0: Vec<String>
 field lane::missing_check_program::MissingCheckProgram::check: String
 field lane::missing_check_program::MissingCheckProgram::program: String
 field lane::owner_calls::UnitsSpan::from: jiff::Timestamp
@@ -3556,6 +3559,7 @@ fn lane::lander::Desk::land<T>(&mut self, &lane::lander::Entry, impl FnOnce(&mut
 fn lane::lander::Entry::as_candidate(&self) -> Candidate, in impl lane::lander::Entry
 fn lane::listed_targets::ListedTargets::in_words(&self, &std::path::Path) -> String, in impl lane::listed_targets::ListedTargets
 fn lane::listed_targets::ListedTargets::pick(&self, &std::path::Path, &str) -> Result<String, lane::listed_targets::NoTarget>, in impl lane::listed_targets::ListedTargets
+fn lane::listed_targets::ListedTargets::rule(&self) -> &lane::listed_targets::Rule, in impl lane::listed_targets::ListedTargets
 fn lane::listed_targets::ListedTargets::rule_in_words(&self) -> String, in impl lane::listed_targets::ListedTargets
 fn lane::owner_calls::UnitsSpans::copied_until(&self, jiff::Timestamp), in impl lane::owner_calls::UnitsSpans
 fn lane::owner_calls::UnitsSpans::never_copied(&self), in impl lane::owner_calls::UnitsSpans
@@ -4123,6 +4127,7 @@ impl Clone for lane::issues::Listing
 impl Clone for lane::lander::Entry
 impl Clone for lane::listed_targets::ListedTargets
 impl Clone for lane::listed_targets::NoTarget
+impl Clone for lane::listed_targets::Rule
 impl Clone for lane::missing_check_program::MissingCheckProgram
 impl Clone for lane::owner_calls::UnitsSpan
 impl Clone for lane::pictures::Download
@@ -4791,6 +4796,7 @@ impl Eq for lane::issues::Listing
 impl Eq for lane::lander::Entry
 impl Eq for lane::listed_targets::ListedTargets
 impl Eq for lane::listed_targets::NoTarget
+impl Eq for lane::listed_targets::Rule
 impl Eq for lane::missing_check_program::MissingCheckProgram
 impl Eq for lane::owner_calls::UnitsSpan
 impl Eq for lane::pictures::Download
@@ -5336,6 +5342,7 @@ impl PartialEq for lane::issues::Listing
 impl PartialEq for lane::lander::Entry
 impl PartialEq for lane::listed_targets::ListedTargets
 impl PartialEq for lane::listed_targets::NoTarget
+impl PartialEq for lane::listed_targets::Rule
 impl PartialEq for lane::missing_check_program::MissingCheckProgram
 impl PartialEq for lane::owner_calls::UnitsSpan
 impl PartialEq for lane::pictures::Download
@@ -6236,6 +6243,7 @@ impl std::fmt::Debug for lane::issues::Listing
 impl std::fmt::Debug for lane::lander::Entry
 impl std::fmt::Debug for lane::listed_targets::ListedTargets
 impl std::fmt::Debug for lane::listed_targets::NoTarget
+impl std::fmt::Debug for lane::listed_targets::Rule
 impl std::fmt::Debug for lane::missing_check_program::MissingCheckProgram
 impl std::fmt::Debug for lane::owner_calls::UnitsSpan
 impl std::fmt::Debug for lane::owner_calls::UnitsSpans
@@ -7737,6 +7745,8 @@ variant lane::forge::Forge::NoHostNamed
 variant lane::forge::Forge::ServedByGh
 variant lane::listed_targets::NoTarget::Refused()
 variant lane::listed_targets::NoTarget::Unread()
+variant lane::listed_targets::Rule::Matching()
+variant lane::listed_targets::Rule::PrintedBy()
 variant lane::session::ProviderLink::Reconnecting()
 variant lane::session::ProviderLink::Working
 variant lane::sign_in::HeldSignIn::Missing
