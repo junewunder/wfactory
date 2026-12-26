@@ -16,9 +16,24 @@ pub type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>;
 pub type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<ExitCode>;
 pub type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>;
 
+type CallWithData =
+    dyn Fn(&clap::ArgMatches, &Hand<'_, ()>) -> anyhow::Result<ExitCode> + Send + Sync + 'static;
+
 pub enum Handler {
     WithStore(ExitCodeFn),
     WithoutStore(fn(&clap::ArgMatches, &Hand<'_, ()>) -> anyhow::Result<ExitCode>),
+    WithData(Box<CallWithData>),
+}
+
+impl Handler {
+    pub fn with_data(
+        run: impl Fn(&clap::ArgMatches, &Hand<'_, ()>) -> anyhow::Result<ExitCode>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Handler {
+        Handler::WithData(Box::new(run))
+    }
 }
 
 pub struct OwnCommand {
@@ -70,6 +85,7 @@ impl OwnRun {
                 };
                 match handler {
                     Handler::WithoutStore(run) => return run(asked, &hand),
+                    Handler::WithData(run) => return run(asked, &hand),
                     Handler::WithStore(run) => (run, asked),
                 }
             }

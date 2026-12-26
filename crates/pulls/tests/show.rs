@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use lane::{AnswerPart, ToolAnswer};
 use pulls::{LeftOut, Line, MOST_PAGES, Shown, Turn, Way, shown};
 use serde_json::{Value, json};
 use wf::{Checkout, Gh, Timestamp, ToolFn, WordsFrom};
@@ -139,11 +140,11 @@ impl World {
     }
 
     fn called(&self, arguments: Value) -> Result<String, String> {
-        let ToolFn::Anywhere(call) = pulls::tool().call else {
+        let ToolFn::WithData(tool) = pulls::tool().call else {
             panic!("the tool needs no unit");
         };
         let state_dir = self.root().join("state");
-        call(
+        tool.call(
             &Checkout {
                 root: self.root(),
                 gh: &self.gh,
@@ -151,7 +152,16 @@ impl World {
             },
             &arguments,
         )
+        .map(|answer| words(&answer))
     }
+}
+
+fn words(answer: &ToolAnswer) -> String {
+    let words = answer.parts().iter().map(|part| match part {
+        AnswerPart::Own(words) => words.as_str(),
+        AnswerPart::Outside { text, .. } => text.as_str(),
+    });
+    words.collect()
 }
 
 fn of_repository(repository: Value) -> Value {

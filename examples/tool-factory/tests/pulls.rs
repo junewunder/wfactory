@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
+const MERGES_ENV: &str = "TOOL_FACTORY_MERGES";
 const LISTED: &str = "  pr                Ask about a pull request of this repository";
 
 struct World {
@@ -15,6 +16,10 @@ struct World {
 
 impl World {
     fn new() -> World {
+        World::where_it(json!({}))
+    }
+
+    fn where_it(stands: Value) -> World {
         let dir = tempfile::tempdir().unwrap();
         let init = Command::new("git")
             .args(["init", "-q", "-b", "main"])
@@ -25,18 +30,22 @@ impl World {
         let programs = dir.path().join("programs");
         std::fs::create_dir(&programs).unwrap();
         let empty = json!({"totalCount": 0, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []});
-        let answer = json!({"data": {"repository": {"pullRequest": {
+        let mut answer = json!({"data": {"repository": {"pullRequest": {
             "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp",
             "state": "OPEN", "isDraft": true, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
             "reviewDecision": null, "headRefOid": "c1", "baseRefName": "main",
             "author": {"__typename": "User", "login": "ada"},
             "reviewRequests": empty, "latestOpinionatedReviews": empty, "reviewThreads": empty,
             "commits": {"nodes": []}, "baseRef": null,
+            "isInMergeQueue": false, "mergeCommit": null, "autoMergeRequest": null,
         }}}});
+        for (field, value) in stands.as_object().unwrap() {
+            answer["data"]["repository"]["pullRequest"][field] = value.clone();
+        }
         std::fs::write(dir.path().join("answer"), answer.to_string()).unwrap();
         os::write_program(
             programs.join("gh"),
-            format!("#!/bin/sh\nexec cat '{}/answer'\n", dir.path().display()),
+            format!("#!/bin/sh\ncase \"$*\" in *compare*) echo behind; exit 0;; esac\nexec cat '{}/answer'\n", dir.path().display()),
         )
         .unwrap();
         World { dir }
@@ -53,7 +62,8 @@ impl World {
                 format!("{}/programs:{path}", self.dir.path().display()),
             )
             .env(lane::GITHUB_FILE_ENV, self.dir.path().join("github.json"))
-            .env_remove(PULLS_ENV);
+            .env_remove(PULLS_ENV)
+            .env_remove(MERGES_ENV);
         for name in [
             "WF_UNIT",
             "WF_ATTEMPT",
@@ -124,7 +134,7 @@ fn one_call_adds_one_command_and_one_tool_and_without_it_nothing_else_differs() 
     let pr = tools.remove(added);
     assert_eq!(
         pr["inputSchema"]["properties"]["verb"]["enum"],
-        json!(["show", "rules"])
+        json!(["show", "rules", "merge"])
     );
     assert_eq!(tools, world.tools(false));
 }
@@ -152,4 +162,42 @@ fn the_command_and_the_tool_give_one_answer_from_the_factorys_own_gh() {
     .unwrap();
     let refused = world.asked("tools/call", call, true);
     assert_eq!(refused["isError"], true, "{refused}");
+}
+
+#[test]
+fn a_merge_exits_zero_only_once_it_is_merged_and_by_default_leaves_it_to_the_person() {
+    let merged = json!({"state": "MERGED", "mergeCommit": {"oid": "m1"}});
+    let queued = json!({"isInMergeQueue": true});
+    for (stands, code, says) in [
+        (merged, 0, "#7 is merged already: m1 is on main"),
+        (queued, 3, "#7 is queued, not merged"),
+        (json!({}), 1, "in this factory the person merges"),
+    ] {
+        let world = World::where_it(stands);
+        let ran = world.command(&["pr", "merge", "7"], true).output().unwrap();
+        let said = [ran.stdout.as_slice(), ran.stderr.as_slice()].concat();
+        let said = String::from_utf8(said).unwrap();
+        assert_eq!(ran.status.code(), Some(code), "{said}");
+        assert!(said.contains(says), "{said}");
+    }
+}
+
+#[test]
+fn one_call_lets_sessions_merge_and_never_one_that_works_a_unit() {
+    let world = World::new();
+    let asked = |unit: Option<&str>| {
+        let mut command = world.command(&["pr", "merge", "7"], true);
+        command.env(MERGES_ENV, "1");
+        command.envs(unit.map(|unit| (lane::WF_UNIT, unit)));
+        let ran = command.output().unwrap();
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        String::from_utf8(ran.stderr).unwrap()
+    };
+    let refused = asked(None);
+    assert!(
+        refused.contains("it is a draft: mark it ready"),
+        "{refused}"
+    );
+    let refused = asked(Some("4"));
+    assert!(refused.contains("leave the merge to wf"), "{refused}");
 }

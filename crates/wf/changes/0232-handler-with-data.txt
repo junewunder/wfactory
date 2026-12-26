@@ -1,0 +1,2 @@
+What changed: Handler::WithData is a new variant, made with Handler::with_data. It holds a closure, so a subcommand given to Factory::subcommands can carry settings of the factory. ToolFn's WithData::call is public.
+What to do: nothing, unless your code matches every variant of Handler. Then call what WithData holds with the matches and the hand, as for WithoutStore.

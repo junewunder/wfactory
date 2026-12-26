@@ -1,8 +1,11 @@
+use std::process::ExitCode;
+
 use clap::Args;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use wf::Checkout;
 
+use crate::merging::Merging;
 use crate::rules::{Rules, read};
 use crate::verb::{Said, Verb};
 
@@ -24,11 +27,12 @@ impl Verb for OfRepository {
         json!({"base": {"type": "string", "minLength": 1, "description": BASE}})
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Merging) -> anyhow::Result<Said> {
         let rules = rules(checkout, self.base.as_deref())?;
         Ok(Said {
             human: rules.human(),
             json: serde_json::to_value(&rules)?,
+            exit: ExitCode::SUCCESS,
         })
     }
 }

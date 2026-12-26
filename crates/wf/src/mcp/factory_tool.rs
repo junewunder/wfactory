@@ -29,11 +29,7 @@ type CallWithData =
 pub struct WithData(Arc<CallWithData>);
 
 impl WithData {
-    pub(crate) fn call(
-        &self,
-        checkout: &Checkout<'_>,
-        arguments: &Value,
-    ) -> Result<ToolAnswer, String> {
+    pub fn call(&self, checkout: &Checkout<'_>, arguments: &Value) -> Result<ToolAnswer, String> {
         (self.0)(checkout, arguments)
     }
 }

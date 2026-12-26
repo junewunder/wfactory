@@ -1,3 +1,5 @@
+use std::process::ExitCode;
+
 use clap::Args;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -5,10 +7,12 @@ use wf::Checkout;
 
 use crate::branch::pull_request_of_the_branch;
 use crate::judged::{Shown, judge};
-use crate::reading::{read, required_checks};
+use crate::last_shown::LastShown;
+use crate::merging::Merging;
+use crate::reading::{Read, read, required_checks};
 use crate::verb::{Said, Verb};
 
-const NUMBER: &str =
+pub const NUMBER: &str =
     "The pull request's number. Without it, the open one of the branch checked out here";
 
 #[derive(Debug, Args, Deserialize)]
@@ -27,11 +31,18 @@ impl Verb for Show {
         json!({"number": {"type": "integer", "minimum": 1, "description": NUMBER}})
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
-        let shown = shown(checkout, self.number)?;
+    fn answer(&self, checkout: &Checkout<'_>, _: &Merging) -> anyhow::Result<Said> {
+        let mut shown = shown(checkout, self.number)?;
+        let last_shown = LastShown::to_this_session(checkout.state_dir, shown.number);
+        if let Err(error) = last_shown.keep(&shown) {
+            shown.not_known.push(format!(
+                "whether a later merge sees commits pushed from now on, since this look could not be kept: {error:#}"
+            ));
+        }
         Ok(Said {
             human: shown.human(),
             json: serde_json::to_value(&shown)?,
+            exit: ExitCode::SUCCESS,
         })
     }
 }
@@ -41,6 +52,15 @@ pub fn shown(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<Sho
         Some(number) => number,
         None => pull_request_of_the_branch(checkout)?,
     };
+    Ok(look(checkout, number)?.shown)
+}
+
+pub struct Look {
+    pub read: Read,
+    pub shown: Shown,
+}
+
+pub fn look(checkout: &Checkout<'_>, number: u64) -> anyhow::Result<Look> {
     let gh = checkout.gh.asking_about(crate::NAME, [number]);
     let read = read(&gh, checkout.root, number)?;
     let required = if read.is_open() {
@@ -50,5 +70,6 @@ pub fn shown(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<Sho
     };
     let texts = read.texts();
     let trusted = gh.trusted(checkout.root, &texts)?;
-    Ok(judge(&read, &required, &trusted))
+    let shown = judge(&read, &required, &trusted);
+    Ok(Look { read, shown })
 }

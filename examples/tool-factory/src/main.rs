@@ -25,6 +25,7 @@ pub const HOLDS_TAKES_ENV: &str = "TOOL_FACTORY_HOLDS_TAKES";
 pub const WORKER_ENV: &str = "TOOL_FACTORY_WORKER";
 pub const PROVES_NEW_TESTS_ENV: &str = "TOOL_FACTORY_PROVES_NEW_TESTS";
 pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
+pub const MERGES_ENV: &str = "TOOL_FACTORY_MERGES";
 pub const WRAPPED_TOOL_ENV: &str = "TOOL_FACTORY_WRAPPED_TOOL";
 pub const CHECKS_RUN_AGAIN_ENV: &str = "TOOL_FACTORY_CHECKS_RUN_AGAIN";
 pub const BUILDS_ITSELF_ENV: &str = "TOOL_FACTORY_BUILDS_ITSELF";
@@ -148,9 +149,16 @@ fn main() -> ExitCode {
         None => factory,
     };
     let factory = needs_installing::register(factory);
-    let factory = match std::env::var_os(PULLS_ENV) {
-        Some(_) => pulls::register(factory),
-        None => factory,
+    let factory = match (std::env::var_os(PULLS_ENV), std::env::var_os(MERGES_ENV)) {
+        (Some(_), Some(_)) => pulls::register_merging(
+            factory,
+            pulls::Merging::BySessions {
+                which: pulls::Which::WithNothingInTheWay,
+                if_several_methods: pulls::MergeMethod::Squash,
+            },
+        ),
+        (Some(_), None) => pulls::register(factory),
+        (None, _) => factory,
     };
     if std::env::var_os("TOOL_NO_DESCRIPTION").is_some() {
         factory
