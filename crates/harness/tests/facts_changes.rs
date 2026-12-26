@@ -11,6 +11,9 @@ use wf::{Value, json};
 
 const GONE: &str = "0123456789012345678901234567890123456789";
 
+const REFUSED: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
+const WITH_A_REASON: &str = " To tell you how to proceed, the user said:\n";
+
 struct Checkout {
     dir: tempfile::TempDir,
     now: Timestamp,
@@ -74,6 +77,45 @@ impl Session {
     fn opens(self, at: Timestamp, number: u64) -> Session {
         let said = format!("https://github.com/o/r/pull/{number}");
         self.runs(at, "gh pr create --fill", &said).names(number)
+    }
+
+    fn replaces(self, at: Timestamp, file: &Path, old: &str, new: &str) -> Session {
+        let input = json!({"file_path": file, "old_string": old, "new_string": new});
+        self.calls(at, "Edit", &input, "edited")
+    }
+
+    fn writes(self, at: Timestamp, file: &Path, content: &str) -> Session {
+        let input = json!({"file_path": file, "content": content});
+        self.calls(at, "Write", &input, "written")
+    }
+
+    fn hears(mut self, at: Timestamp, text: &str) -> Session {
+        let message = json!({"content": [{"type": "text", "text": text}]});
+        self.lines
+            .push(json!({"type": "user", "timestamp": at, "message": message}));
+        self
+    }
+
+    fn answers(mut self, at: Timestamp, text: &str) -> Session {
+        let id = format!("answer-{}", self.lines.len());
+        self.lines
+            .push(json!({"type": "assistant", "timestamp": at, "message": {
+                "id": id, "model": "a-model", "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": text}],
+            }}));
+        self
+    }
+
+    fn meets_a_refusal(self, at: Timestamp, why: &str) -> Session {
+        let said = format!("{REFUSED}{why}");
+        self.gets(at, "Bash", &json!({"command": "ls"}), (&said, true))
+    }
+
+    fn forked(mut self, from: &str) -> Session {
+        for line in &mut self.lines {
+            line["forkedFrom"] = json!({"sessionId": from, "messageUuid": "line-0"});
+        }
+        self
     }
 
     fn names(mut self, number: u64) -> Session {
@@ -151,8 +193,13 @@ impl Checkout {
     }
 
     fn commits(&self, hours: i64, subject: &str, files: &[&str]) -> String {
-        for file in files {
-            std::fs::write(self.root().join(file), subject).unwrap();
+        let files: Vec<_> = files.iter().map(|file| (*file, subject)).collect();
+        self.commits_text(hours, subject, &files)
+    }
+
+    fn commits_text(&self, hours: i64, subject: &str, files: &[(&str, &str)]) -> String {
+        for (file, text) in files {
+            std::fs::write(self.root().join(file), text).unwrap();
         }
         self.git_at(hours, &["add", "--all"]);
         self.git_at(hours, &["commit", "-q", "-m", subject]);
@@ -243,10 +290,14 @@ impl Checkout {
     }
 
     fn asked(&self, args: &[&str]) -> Command {
+        self.facts(&[&["changes", "--since", "7d"], args].concat())
+    }
+
+    fn facts(&self, args: &[&str]) -> Command {
         let mut command = wfactory(self.dir.path());
         let path = std::env::var("PATH").unwrap();
         command
-            .args(["facts", "changes", "--since", "7d"])
+            .arg("facts")
             .args(args)
             .current_dir(self.root())
             .env("PATH", format!("{}:{path}", self.at("bin").display()))
@@ -257,6 +308,17 @@ impl Checkout {
 
     fn shown(&self) -> Value {
         answers(self.asked(&["--json"]))
+    }
+
+    fn listed(&self) -> Value {
+        answers(self.facts(&["list", "--since", "30d", "--json"]))
+    }
+
+    fn has_a_merged_change(&self) -> PathBuf {
+        let squash = self.commits(200, "Greet (#7)", &["greeting.txt"]);
+        self.fetches();
+        self.github_has(&[&[self.pull(7, 200, "greet", &squash, GONE)]]);
+        self.root().join("greeting.txt")
     }
 }
 
@@ -736,5 +798,400 @@ fn a_codex_session_is_on_the_branch_it_switched_to_and_no_longer_on_that_of_its_
             ("switched-silently", None),
             ("switched", Some("mine"))
         ]
+    );
+}
+
+fn ended_for_the_person(listed: &Value) -> Vec<(&str, &str, &str)> {
+    let mut ended: Vec<_> = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|facts| {
+            let of = |name: &str| facts["for_the_person"][name].as_str().unwrap();
+            (
+                facts["session"].as_str().unwrap(),
+                of("answer"),
+                of("reason"),
+            )
+        })
+        .collect();
+    ended.sort_unstable();
+    ended
+}
+
+#[test]
+fn a_later_message_or_an_interruption_leaves_a_merged_session_accepted() {
+    let checkout = Checkout::new();
+    let greeting = checkout.has_a_merged_change();
+    let merged = Session::default()
+        .writes(checkout.ago(210), &greeting, "hello Ada\n")
+        .hears(checkout.ago(209), "[Request interrupted by user]")
+        .hears(checkout.ago(208), "go on")
+        .opens(checkout.ago(207), 7)
+        .answers(checkout.ago(206), "Done.")
+        .hears(checkout.ago(190), "no, that is wrong: now greet Bob too")
+        .answers(checkout.ago(189), "Done.");
+    checkout.has_a_session("merged", "greet", merged);
+    assert_eq!(
+        ended_for_the_person(&checkout.listed()),
+        [("merged", "accepted", "landed")]
+    );
+    let shown = answers(checkout.facts(&["show", "merged", "--json"]));
+    assert_eq!(shown["for_the_person"]["interruptions"], 1);
+    assert_eq!(
+        shown["for_the_person"]["changes"][0]["pull_request"],
+        json!(7)
+    );
+    let words = String::from_utf8(succeeds(checkout.facts(&["show", "merged"])).stdout).unwrap();
+    let said = "for the person: accepted: pull request #7 landed; interrupted once";
+    assert!(words.contains(said), "{words}");
+}
+
+#[test]
+fn only_a_refusal_with_a_reason_is_a_correction() {
+    let checkout = Checkout::new();
+    let greeting = checkout.has_a_merged_change();
+    let from_the_app = format!("{WITH_A_REASON}[From the app, not the user: closed");
+    let with_a_reason = format!("{WITH_A_REASON}look in the other folder");
+    for (session, why) in [
+        ("refused", " STOP what you are doing and wait."),
+        ("refused-by-the-app", &from_the_app),
+        ("refused-with-a-reason", &with_a_reason),
+    ] {
+        let wrote = Session::default()
+            .edits(checkout.ago(210), &greeting)
+            .meets_a_refusal(checkout.ago(210), why)
+            .opens(checkout.ago(210), 7);
+        checkout.has_a_session(session, "greet", wrote);
+    }
+    assert_eq!(
+        ended_for_the_person(&checkout.listed()),
+        [
+            ("refused", "accepted", "landed"),
+            ("refused-by-the-app", "accepted", "landed"),
+            (
+                "refused-with-a-reason",
+                "corrected",
+                "refused_with_a_reason"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_session_is_corrected_by_another_that_changed_its_lines_before_the_merge_and_not_after() {
+    let first = |checkout: &Checkout, file: &Path| {
+        Session::default().writes(checkout.ago(220), file, "hello Ada\nhow are you\ngoodbye\n")
+    };
+    let corrected = ("first", "corrected", "lines_changed_by_another");
+    let went_on = ("first", "not_known", "edited_later_by_another");
+    let accepted = ("first", "accepted", "landed");
+    for (hours, old, new, ended) in [
+        (210, "how are you", "how do you do", corrected),
+        (210, "goodbye", "goodbye\nsee you", went_on),
+        (190, "how are you", "how do you do", accepted),
+    ] {
+        let checkout = Checkout::new();
+        let greeting = checkout.has_a_merged_change();
+        checkout.has_a_session("first", "greet", first(&checkout, &greeting));
+        let then = Session::default()
+            .runs(checkout.ago(215), "git switch greet", "Already on 'greet'")
+            .replaces(checkout.ago(hours), &greeting, old, new);
+        checkout.has_a_session("second", "greet", then);
+        let listed = checkout.listed();
+        assert_eq!(ended_for_the_person(&listed)[0], ended, "{hours} {new}");
+        let by = &listed["sessions"].as_array().unwrap();
+        let of_first = by.iter().find(|facts| facts["session"] == "first");
+        let by = &of_first.unwrap()["for_the_person"]["session"];
+        assert_eq!(by.as_str(), (ended != accepted).then_some("second"));
+    }
+}
+
+#[test]
+fn lines_changed_before_another_session_committed_them_are_corrected() {
+    let checkout = Checkout::new();
+    let commit = checkout.commits(200, "Say hello", &["hello.txt"]);
+    checkout.fetches();
+    checkout.github_has(&[&[]]);
+    let hello = checkout.root().join("hello.txt");
+    let first = Session::default().writes(checkout.ago(220), &hello, "hello Ada\ngoodbye\n");
+    checkout.has_a_session("first", "main", first);
+    let said = format!("[main {}] Say hello\n 1 file changed", &commit[..7]);
+    let second = Session::default()
+        .replaces(checkout.ago(210), &hello, "hello Ada", "hello Bob")
+        .runs(checkout.ago(200), "git commit -am 'Say hello'", &said);
+    checkout.has_a_session("second", "main", second);
+    assert_eq!(
+        ended_for_the_person(&checkout.listed()),
+        [
+            ("first", "corrected", "lines_changed_by_another"),
+            ("second", "accepted", "landed"),
+        ]
+    );
+}
+
+#[test]
+fn an_attempt_abandoned_on_another_branch_is_not_corrected_by_doing_it_anew_on_main() {
+    let checkout = Checkout::new();
+    let commit = checkout.commits_text(200, "Say hello", &[("hello.txt", "good day\n")]);
+    checkout.fetches();
+    checkout.github_has(&[&[]]);
+    let hello = checkout.root().join("hello.txt");
+    let first = Session::default().writes(checkout.ago(220), &hello, "hello Ada\ngoodbye\n");
+    checkout.has_a_session("first", "try", first);
+    let said = format!("[main {}] Say hello\n 1 file changed", &commit[..7]);
+    let second = Session::default()
+        .writes(checkout.ago(210), &hello, "good day\n")
+        .runs(checkout.ago(200), "git commit -am 'Say hello'", &said);
+    checkout.has_a_session("second", "main", second);
+    assert_eq!(
+        ended_for_the_person(&checkout.listed()),
+        [
+            ("first", "left_unfinished", "in_no_commit_a_week_later"),
+            ("second", "accepted", "landed"),
+        ]
+    );
+}
+
+#[test]
+fn a_later_edit_counts_whoever_committed_it_but_only_from_the_same_checkout_and_branch() {
+    let went_on = ("first", "not_known", "edited_later_by_another");
+    let accepted = ("first", "accepted", "landed");
+    for (what, branch, folder, commits_another_file, ended) in [
+        ("beside it", "main", "repo", false, went_on),
+        ("linked to another change", "main", "repo", true, went_on),
+        ("on another branch", "other", "repo", false, accepted),
+        ("in another worktree", "main", "wt", false, accepted),
+    ] {
+        let checkout = Checkout::new();
+        let root = checkout.root();
+        git(&root, &["worktree", "add", "-q", "--detach", "../wt"]);
+        let other = checkout.commits(205, "Say other", &["other.txt"]);
+        let text = "hello Ada\nand Bob\n";
+        let commit = checkout.commits_text(200, "Say hello", &[("hello.txt", text)]);
+        checkout.fetches();
+        checkout.github_has(&[&[]]);
+        let said = |commit: &str| format!("[main {}] Say\n 1 file changed", &commit[..7]);
+        let first = Session::default()
+            .writes(checkout.ago(220), &root.join("hello.txt"), "hello Ada\n")
+            .runs(checkout.ago(200), "git commit -am 'Say'", &said(&commit));
+        checkout.has_a_session("first", "main", first);
+        let hello = checkout.at(folder).join("hello.txt");
+        let mut second = Session::default().replaces(
+            checkout.ago(210),
+            &hello,
+            "hello Ada",
+            "hello Ada\nand Bob",
+        );
+        if commits_another_file {
+            second = second.runs(checkout.ago(205), "git commit -m 'Say'", &said(&other));
+        }
+        checkout.has_a_session("second", branch, second);
+        assert_eq!(ended_for_the_person(&checkout.listed())[0], ended, "{what}");
+    }
+}
+
+#[test]
+fn a_fork_is_accepted_only_for_a_part_of_its_own() {
+    let checkout = Checkout::new();
+    let greeting = checkout.has_a_merged_change();
+    let parent = || {
+        let wrote = Session::default().writes(checkout.ago(220), &greeting, "hello Ada\n");
+        let said = format!("[greet {}] Work\n 1 file changed", &GONE[..7]);
+        wrote
+            .runs(checkout.ago(219), "git commit -am Work", &said)
+            .opens(checkout.ago(218), 7)
+    };
+    checkout.has_a_session("parent", "greet", parent());
+    let asked = parent()
+        .forked("parent")
+        .hears(checkout.ago(210), "what is this?")
+        .answers(checkout.ago(210), "A greeting.");
+    checkout.has_a_session("fork-that-asked", "greet", asked);
+    let opened = parent().forked("parent").opens(checkout.ago(210), 7);
+    checkout.has_a_session("fork-that-opened-it", "greet", opened);
+    assert_eq!(
+        ended_for_the_person(&checkout.listed()),
+        [
+            ("fork-that-asked", "not_known", "edited_nothing"),
+            ("fork-that-opened-it", "accepted", "landed"),
+            ("parent", "accepted", "landed"),
+        ]
+    );
+}
+
+#[test]
+fn a_later_commit_to_a_file_written_in_the_shell_does_not_show_that_it_holds_the_work() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    let writes = "cat > gone.txt <<'EOF'\nwork\nEOF";
+    let in_the_shell = || Session::default().runs(checkout.ago(201), writes, "");
+    for branch in ["deleted", "kept"] {
+        git(&root, &["switch", "-q", "-c", branch]);
+        let commit = checkout.commits(200, branch, &["gone.txt"]);
+        git(&root, &["switch", "-q", "main"]);
+        let said = format!("[{branch} {}] {branch}", &commit[..7]);
+        let wrote = in_the_shell().runs(checkout.ago(200), "git commit -am work", &said);
+        checkout.has_a_session(branch, branch, wrote);
+    }
+    git(&root, &["branch", "-q", "-D", "deleted"]);
+    let writes_and_is_told_of = |session: &str, file: &str, commit: &str| {
+        let said = format!("[{session} {}] work", &commit[..7]);
+        let wrote = Session::default()
+            .runs(checkout.ago(201), &format!("echo work > {file}"), "")
+            .runs(checkout.ago(200), "git commit -am work", &said);
+        checkout.has_a_session(session, session, wrote);
+    };
+    for (session, file) in [("rebased", "rebased.txt"), ("squashed", "squashed.txt")] {
+        git(&root, &["switch", "-q", "-c", session]);
+        let commit = checkout.commits_text(200, "work", &[(file, "hello Ada\nand Bob\n")]);
+        git(&root, &["switch", "-q", "main"]);
+        writes_and_is_told_of(session, file, &commit);
+    }
+    writes_and_is_told_of("told-of-one-that-is-gone", "gone.txt", GONE);
+    checkout.git_at(160, &["merge", "-q", "--squash", "squashed"]);
+    checkout.git_at(160, &["commit", "-q", "-m", "Greet (#7)"]);
+    git(&root, &["branch", "-q", "-D", "squashed"]);
+    checkout.commits(150, "Another text", &["gone.txt"]);
+    checkout.git_at(140, &["rebase", "-q", "main", "rebased"]);
+    git(&root, &["switch", "-q", "main"]);
+    checkout.fetches();
+    checkout.has_a_session("told-of-no-commit", "main", in_the_shell());
+    let draft = root.join("draft.txt");
+    let beside = in_the_shell().writes(checkout.ago(201), &draft, "a draft\n");
+    checkout.has_a_session("beside-known-lines", "main", beside);
+    let untouched = Session::default().runs(checkout.ago(201), "echo x > never.txt", "");
+    checkout.has_a_session("in-no-commit-at-all", "main", untouched);
+    let unfinished = |session| (session, "left_unfinished", "in_no_commit_a_week_later");
+    let held = |session| {
+        let why = "in_a_commit_that_is_linked_to_no_change";
+        (session, "not_known", why)
+    };
+    assert_eq!(
+        ended_for_the_person(&checkout.listed()),
+        [
+            unfinished("beside-known-lines"),
+            unfinished("deleted"),
+            unfinished("in-no-commit-at-all"),
+            held("kept"),
+            held("rebased"),
+            held("squashed"),
+            ("told-of-no-commit", "not_known", "its_lines_are_not_known"),
+            (
+                "told-of-one-that-is-gone",
+                "not_known",
+                "its_lines_are_not_known"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_commit_that_only_a_ref_of_wf_or_a_stash_keeps_holds_no_work() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    checkout.github_has(&[&[]]);
+    git(&root, &["switch", "-q", "-c", "deleted"]);
+    let commit = checkout.commits(200, "work", &["gone.txt"]);
+    git(&root, &["switch", "-q", "main"]);
+    git(&root, &["update-ref", "refs/wf/candidate/1", &commit]);
+    git(&root, &["branch", "-q", "-D", "deleted"]);
+    std::fs::write(root.join("seed.txt"), "stashed").unwrap();
+    checkout.git_at(199, &["stash", "-q"]);
+    for (session, file, text) in [
+        ("deleted", "gone.txt", "work"),
+        ("stashed", "seed.txt", "stashed"),
+    ] {
+        let wrote = Session::default().writes(checkout.ago(201), &root.join(file), text);
+        checkout.has_a_session(session, "deleted", wrote);
+    }
+    assert_eq!(
+        ended_for_the_person(&checkout.listed()),
+        [
+            ("deleted", "left_unfinished", "in_no_commit_a_week_later"),
+            ("stashed", "left_unfinished", "in_no_commit_a_week_later"),
+        ]
+    );
+}
+
+#[test]
+fn edits_that_no_commit_still_holds_after_a_week_are_left_unfinished() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    checkout.github_has(&[&[]]);
+    for (branch, file) in [("deleted", "gone.txt"), ("kept", "kept.txt")] {
+        git(&root, &["switch", "-q", "-c", branch]);
+        let work = format!("work on {file}");
+        let commit = checkout.commits(200, &work, &[file]);
+        git(&root, &["switch", "-q", "main"]);
+        let said = format!("[{branch} {}] {work}", &commit[..7]);
+        let wrote = Session::default()
+            .writes(checkout.ago(201), &root.join(file), &work)
+            .runs(
+                checkout.ago(200),
+                &format!("git commit -am '{work}'"),
+                &said,
+            );
+        checkout.has_a_session(branch, branch, wrote);
+    }
+    git(&root, &["branch", "-q", "-D", "deleted"]);
+    checkout.commits(150, "Another text", &["gone.txt"]);
+    checkout.fetches();
+    let draft = root.join("draft.txt");
+    for (session, hours) in [("never-committed", 200), ("this-week", 100), ("today", 2)] {
+        let wrote = Session::default().writes(checkout.ago(hours), &draft, "a draft");
+        checkout.has_a_session(session, "main", wrote);
+    }
+    let asked = Session::default()
+        .hears(checkout.ago(200), "what is this?")
+        .answers(checkout.ago(200), "A greeting.");
+    checkout.has_a_session("only-answered", "main", asked);
+    let listed = checkout.listed();
+    assert_eq!(
+        ended_for_the_person(&listed),
+        [
+            ("deleted", "left_unfinished", "in_no_commit_a_week_later"),
+            (
+                "kept",
+                "not_known",
+                "in_a_commit_that_is_linked_to_no_change"
+            ),
+            (
+                "never-committed",
+                "left_unfinished",
+                "in_no_commit_a_week_later"
+            ),
+            ("only-answered", "not_known", "edited_nothing"),
+            ("this-week", "too_early_to_say", "edited_within_a_week"),
+            ("today", "too_early_to_say", "ran_within_a_day"),
+        ]
+    );
+    let weeks = listed["weeks"].as_array().unwrap();
+    let counts = |week: &Value| {
+        [
+            "sessions",
+            "accepted",
+            "corrected",
+            "left_unfinished",
+            "not_known",
+            "too_early_to_say",
+        ]
+        .map(|name| week[name].as_u64().unwrap())
+    };
+    let counted: Vec<_> = weeks.iter().map(counts).collect();
+    assert_eq!(counted, [[2, 0, 0, 0, 0, 2], [4, 0, 0, 2, 2, 0]]);
+}
+
+#[test]
+fn a_session_of_today_is_too_early_to_say_though_its_change_was_merged() {
+    let checkout = Checkout::new();
+    let squash = checkout.commits(2, "Greet (#7)", &["greeting.txt"]);
+    checkout.fetches();
+    checkout.github_has(&[&[checkout.pull(7, 2, "greet", &squash, GONE)]]);
+    let opens = Session::default().opens(checkout.ago(3), 7);
+    checkout.has_a_session("today", "greet", opens);
+    assert_eq!(
+        ended_for_the_person(&checkout.listed()),
+        [("today", "too_early_to_say", "ran_within_a_day")]
     );
 }

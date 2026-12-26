@@ -9,6 +9,7 @@ mod compactions;
 mod event;
 mod export;
 mod facts;
+mod for_the_person;
 mod formats;
 mod guards;
 pub mod harness;

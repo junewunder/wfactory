@@ -33,8 +33,8 @@ struct AddedBy {
 
 type LastAddedBy = Option<AddedBy>;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Text(u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Text(u64);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Owned {
@@ -107,7 +107,7 @@ fn part(path: &str) -> String {
 }
 
 impl Text {
-    fn of(line: &[u8]) -> Option<Text> {
+    pub fn of(line: &[u8]) -> Option<Text> {
         let has_a_letter_or_digit = line
             .iter()
             .any(|byte| byte.is_ascii_alphanumeric() || !byte.is_ascii());
