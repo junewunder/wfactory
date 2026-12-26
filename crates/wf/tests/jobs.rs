@@ -1324,6 +1324,7 @@ fn the_wf_program_supervises_a_job_on_a_machine_without_systemd() {
         stop_timeout: std::time::Duration::from_secs(5),
         time_limit: None,
         until_stopped: false,
+        keeps_awake: false,
         sandbox: None,
     };
     os.start(&spec).unwrap();

@@ -13,6 +13,7 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, setsid, 
 use serde::{Deserialize, Serialize};
 
 use crate::asleep::{Asleep, BothClocks};
+use crate::awake::AwakeWhileThisProcessRuns;
 use crate::job_memory::{JobMemory, MemoryRead};
 use crate::job_processes::{JobProcesses, Left, Orphan, ThisMachine};
 use crate::machine_folder::System;
@@ -31,6 +32,7 @@ const READS_ITS_MEMORY_EVERY: Duration = Duration::from_secs(1);
 const LOOKS_AT_THE_PROCESSES_EVERY: Duration = Duration::from_secs(1);
 const LOOKS_WHILE_ENDING_EVERY: Duration = Duration::from_millis(250);
 const KILLED_PROCESSES_END_WITHIN: Duration = Duration::from_secs(3);
+const CAFFEINATE_FAILS_AT_ONCE_WITHIN: Duration = Duration::from_millis(250);
 const ABOVE_THE_DESCRIPTORS_SCRIPTS_USE: i32 = 90;
 
 const _: () = assert!(
@@ -46,6 +48,7 @@ pub(crate) struct Order {
     pub(crate) output: PathBuf,
     pub(crate) time_limit: Option<Duration>,
     pub(crate) memory_max: Option<u64>,
+    pub(crate) stays_awake_by: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -115,15 +118,23 @@ fn supervise(folder: &JobFolder) -> Result<()> {
         let (file, held) = folder
             .file_for_the_job()
             .map_err(|error| format!("cannot make the file its processes hold: {error}"))?;
+        let awake = order
+            .stays_awake_by
+            .as_deref()
+            .map(AwakeWhileThisProcessRuns::by);
         let command = order.runs(held)?;
         let limits = Limits::of(&order, began);
         Ok((
             Running::recorded(command, file, around, folder, &mut record, began)?,
             limits,
+            awake,
         ))
     });
     match running {
-        Ok((running, limits)) => {
+        Ok((running, limits, awake)) => {
+            if let Some(awake) = awake {
+                stays_awake(awake, folder, CAFFEINATE_FAILS_AT_ONCE_WITHIN);
+            }
             answer(&Answer::Runs);
             running.until_it_ends(folder, &mut record, &limits)
         }
@@ -133,6 +144,24 @@ fn supervise(folder: &JobFolder) -> Result<()> {
             gone
         }
     }
+}
+
+fn stays_awake(
+    awake: std::result::Result<AwakeWhileThisProcessRuns, String>,
+    folder: &JobFolder,
+    fails_at_once_within: Duration,
+) {
+    let awake = match awake {
+        Ok(awake) => awake,
+        Err(why) => return folder.keep_why_the_machine_may_sleep(&why),
+    };
+    let (tells, told) = mpsc::channel();
+    let folder = folder.clone();
+    std::thread::spawn(move || {
+        folder.keep_why_the_machine_may_sleep(&awake.why_it_ended());
+        let _ = tells.send(());
+    });
+    let _ = told.recv_timeout(fails_at_once_within);
 }
 
 fn taken_over(folder: &JobFolder) -> Result<Option<Record>> {
@@ -469,9 +498,10 @@ mod tests {
 
     use machines::supervised_job::Event;
 
-    use super::{Limits, Order, supervises_a_job, why_end_it};
+    use super::{Limits, Order, stays_awake, supervises_a_job, why_end_it};
     use crate::asleep::BothClocks;
     use crate::asleep::tests::{HOUR, MINUTE};
+    use crate::awake::AwakeWhileThisProcessRuns;
     use crate::supervised_record::JobFolder;
 
     #[test]
@@ -485,6 +515,7 @@ mod tests {
             output: PathBuf::new(),
             time_limit: Some(10 * MINUTE),
             memory_max: None,
+            stays_awake_by: None,
         };
         let began = BothClocks::now();
         let limits = Limits::of(&order, began);
@@ -503,6 +534,19 @@ mod tests {
                 Some(Event::PassLimit)
             );
         }
+    }
+
+    #[test]
+    fn a_caffeinate_that_fails_at_once_is_known_before_the_supervisor_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = JobFolder::at(dir.path().to_owned());
+        let caffeinate = dir.path().join("caffeinate");
+        let fails = "#!/bin/sh\necho 'no assertion today' >&2\nexit 1\n";
+        crate::write_program(&caffeinate, fails).unwrap();
+        stays_awake(AwakeWhileThisProcessRuns::by(&caffeinate), &folder, MINUTE);
+        let why = folder.take_why_the_machine_may_sleep().unwrap();
+        assert!(why.contains("no assertion today"), "{why}");
+        assert_eq!(folder.take_why_the_machine_may_sleep(), None);
     }
 
     #[test]

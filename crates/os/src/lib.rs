@@ -69,7 +69,10 @@ pub use crate::admits::{
     ADMISSION_DIR_ENV, Admits, MEMINFO_IN_ITS_FOLDER, OTHER_FACTORIES_ENV, OTHER_FACTORIES_UNNAMED,
 };
 pub use crate::apart::Apart;
-pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, SLEEP_TARGET, sleep_is_masked, stay_awake};
+pub use crate::awake::{
+    AWAKE_NOT_HELD_EVENT, AWAKE_WHAT, AWAKE_WHO, Awake, SLEEP_TARGET, log_awake_not_held,
+    sleep_is_masked, stay_awake,
+};
 pub use crate::build::{
     BUILD_HEX_DIGITS, BUILD_SHOWN_DIGITS, Build, BuildUnread, RUNNING_IMAGE, ThisBuild,
 };
@@ -183,6 +186,7 @@ pub struct JobSpec {
     pub stop_timeout: Duration,
     pub time_limit: Option<Duration>,
     pub until_stopped: bool,
+    pub keeps_awake: bool,
     pub sandbox: Option<Sandbox>,
 }
 

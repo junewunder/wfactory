@@ -454,3 +454,20 @@ fn a_session_hears_which_runner_its_units_check_was_left_under_and_goes_on_once_
     assert_eq!(shown["unit"]["state"], "done", "{landed}");
     assert_eq!(shown["unit"]["attempt"], 1, "{shown}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn job_start_asked_to_keep_a_machine_awake_that_it_cannot_runs_the_job_and_says_so() {
+    let machine = Machine::whose_systemd_fails();
+    machine.machine_file_says(SUPERVISOR);
+    for (flag, says_so) in [(&["--stay-awake"][..], true), (&[], false)] {
+        let args = [&["--json", "job", "start"], flag, &["--", "true"]].concat();
+        let started = machine.told(&args);
+        assert!(started.status.success(), "{started:?}");
+        let warned = String::from_utf8_lossy(&started.stderr);
+        assert_eq!(warned.contains("only on a Mac"), says_so, "{warned}");
+        let id = json_of(&started)["id"].to_string();
+        let waited = machine.told(&["job", "wait", &id, "--timeout", "15s"]);
+        assert!(waited.status.success(), "{waited:?}");
+    }
+}

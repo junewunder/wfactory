@@ -10,6 +10,7 @@ const IN_ONE_LANGUAGE: &str = "LC_ALL=C";
 const VM_STAT: &str = "/usr/bin/vm_stat";
 const SYSCTL: &str = "/usr/sbin/sysctl";
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+const CAFFEINATE: &str = "/usr/bin/caffeinate";
 
 const PAGE_SIZE: &str = "page size of";
 const AVAILABLE_PAGES: [&str; 3] = ["Pages free:", "Pages inactive:", "Pages speculative:"];
@@ -22,6 +23,7 @@ pub struct MacPrograms {
     pub vm_stat: PathBuf,
     pub sysctl: PathBuf,
     pub sandbox_exec: PathBuf,
+    pub caffeinate: PathBuf,
 }
 
 impl Default for MacPrograms {
@@ -30,6 +32,7 @@ impl Default for MacPrograms {
             vm_stat: PathBuf::from(VM_STAT),
             sysctl: PathBuf::from(SYSCTL),
             sandbox_exec: PathBuf::from(SANDBOX_EXEC),
+            caffeinate: PathBuf::from(CAFFEINATE),
         }
     }
 }
