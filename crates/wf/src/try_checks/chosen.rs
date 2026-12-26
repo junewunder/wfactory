@@ -120,30 +120,30 @@ impl Wanted<'_> {
 }
 
 fn named_by<'l>(listed: &[Listed<'l>], name: &str) -> anyhow::Result<&'l Script> {
-    let that = |fits: &dyn Fn(&str) -> bool| -> Vec<Listed<'l>> {
-        let fitting = listed
+    let is_whole = |command: &str| command == name;
+    let is_its_ending = |command: &str| {
+        command
+            .strip_suffix(name)
+            .is_some_and(|before| before.ends_with(' '))
+    };
+    let that = |is_only_in_a_guide: bool, fits: &dyn Fn(&str) -> bool| -> Vec<Listed<'l>> {
+        listed
             .iter()
+            .filter(|listed| listed.script.is_only_in_a_guide() == is_only_in_a_guide)
             .filter(|listed| fits(&listed.script.command))
-            .copied();
-        let (only_in_a_guide, declared): (Vec<_>, Vec<_>) =
-            fitting.partition(|listed| listed.script.is_only_in_a_guide());
-        if declared.is_empty() {
-            only_in_a_guide
-        } else {
-            declared
-        }
+            .copied()
+            .collect()
     };
-    let outright = that(&|command| command == name);
-    let is_outright = !outright.is_empty();
-    let found = if is_outright {
-        outright
-    } else {
-        that(&|command| {
-            command
-                .strip_suffix(name)
-                .is_some_and(|before| before.ends_with(' '))
+    let found = [false, true]
+        .into_iter()
+        .flat_map(|is_only_in_a_guide| {
+            [
+                that(is_only_in_a_guide, &is_whole),
+                that(is_only_in_a_guide, &is_its_ending),
+            ]
         })
-    };
+        .find(|found| !found.is_empty())
+        .unwrap_or_default();
     let first = found
         .first()
         .with_context(|| format!("no command {name:?} is listed: {SEE_THE_LIST}"))?;
@@ -155,7 +155,7 @@ fn named_by<'l>(listed: &[Listed<'l>], name: &str) -> anyhow::Result<&'l Script>
         );
     }
     if let Some(does) = first.does
-        && !is_outright
+        && !is_whole(&first.script.command)
     {
         bail!(
             "{} is listed as not a check, since it {}: look at what it does, and to try it anyway give its whole command, {:?}",
@@ -332,6 +332,7 @@ mod tests {
     fn a_name_picks_a_declared_command_before_one_only_a_guide_names() {
         let mut listing = listing();
         for (command, directory) in [
+            ("tests", "."),
             ("cargo tests", "."),
             ("pnpm tests", "."),
             ("x only", "."),
@@ -372,9 +373,17 @@ mod tests {
             let picked = picked(&listing, name, directory);
             assert_eq!(picked.as_deref(), Ok(expected), "{name}");
         }
+        listing.checks.retain(|check| {
+            check.script.file == "README.md" && check.script.command != "make tests"
+        });
+        assert_eq!(
+            picked(&listing, "tests", None).as_deref(),
+            Ok("tests"),
+            "where no declared command fits"
+        );
         listing
             .checks
-            .retain(|check| check.script.file == "README.md");
+            .retain(|check| check.script.command != "tests");
         let refused = picked(&listing, "tests", Some(".")).unwrap_err();
         assert!(refused.contains("cargo tests, pnpm tests"), "{refused}");
     }
