@@ -708,6 +708,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ),
     ("crates/facts/src/search/tool.rs", None),
     ("crates/facts/src/sessions.rs", Some(&facts::SESSION_FACTS)),
+    ("crates/facts/src/start.rs", None),
     ("crates/facts/src/views.rs", None),
     ("crates/facts/src/views/find.rs", None),
     ("crates/facts/src/views/forget.rs", None),
@@ -716,6 +717,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/views/list.rs", None),
     ("crates/facts/src/views/picked_up.rs", None),
     ("crates/facts/src/views/show.rs", None),
+    ("crates/facts/src/views/start.rs", None),
     ("crates/facts/src/views/time.rs", None),
     (
         "crates/follow-ups/src/collect.rs",

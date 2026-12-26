@@ -20,6 +20,7 @@ const GITHUB_KEY_PREFIX: &str
 const KEPT_DIR: &str
 const KEPT_REFS: &str
 const LARGEST_END_VALUE_BYTES: usize
+const MCP_SERVER: &str
 const MOVED_BASE_ROUNDS: u32
 const NOT_THE_FACTORYS_WORDS: &str
 const NewsKind::ALL: [NewsKind; _], in impl NewsKind

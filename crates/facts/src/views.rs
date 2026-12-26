@@ -7,6 +7,7 @@ mod list;
 mod picked_up;
 mod rework;
 mod show;
+mod start;
 mod time;
 
 use std::path::PathBuf;
@@ -22,11 +23,12 @@ use crate::view::View;
 
 pub use self::forget::forget_the_old;
 
-pub const fn views<K: Keeping>() -> [View; 10] {
+pub const fn views<K: Keeping>() -> [View; 11] {
     [
         list::view::<K>(),
         show::view::<K>(),
         time::view(),
+        start::view(),
         find::view(),
         harness::view::<K>(),
         formats::view(),
@@ -64,6 +66,18 @@ fn refuse_the_forgotten(sessions: &Sessions, session: &str) -> anyhow::Result<()
         );
     }
     Ok(())
+}
+
+pub fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut shown = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            shown.push(',');
+        }
+        shown.push(digit);
+    }
+    shown
 }
 
 const LIMIT: &str = "limit";
