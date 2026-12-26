@@ -82,6 +82,7 @@ impl FactoryCommand {
             | FactoryCommand::Why(_)
             | FactoryCommand::Session(_)
             | FactoryCommand::Usage
+            | FactoryCommand::ReviewFindings
             | FactoryCommand::NeededChecks(_)
             | FactoryCommand::Verified { .. } => true,
             FactoryCommand::Schedule(command) => matches!(command, ScheduleCommand::List),
@@ -123,6 +124,7 @@ impl FactoryCommand {
             | FactoryCommand::CopyCalls { .. }
             | FactoryCommand::RunCheck(_)
             | FactoryCommand::Saw(_)
+            | FactoryCommand::SettleFinding(_)
             | FactoryCommand::AttachPicture(_)
             | FactoryCommand::NewTestsInACopy { .. }
             | FactoryCommand::SubmitReview(_)

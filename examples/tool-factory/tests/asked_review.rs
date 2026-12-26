@@ -13,8 +13,22 @@ use test_services::command_in_world;
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const SESSION: &str = "0193b3c4-asks-for-a-review";
 const PURPOSE: &str = "Greet the reader by name.";
-const ASKS_FOR_A_FIX: &str = r#"$WF_SUBMIT --outcome fix --finding "asked_for: greeting.txt greets nobody" --finding "new: it does not end with a mark""#;
+const ASKS_FOR_A_FIX: &str = r#"$WF_SUBMIT --outcome fix --finding "greeting.txt: it greets nobody" --finding "greeting.txt: it does not end with a mark""#;
 const PASSES: &str = r#"$WF_SUBMIT --outcome pass --report "read greeting.txt""#;
+const SETTLES_BOTH: &str = r#"$WF_SUBMIT --outcome pass --report "read it" --answer "1: settled: it greets the reader" --answer "2: settled: it ends with a mark""#;
+const SETTLES_THE_FIRST: &str = r#"$WF_SUBMIT --outcome fix --answer "1: settled: it greets the reader" --answer "2: still_open: the mark is missing""#;
+const SET_BY_AGENT_APPS: &[&str] = &[
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDECODE",
+    "CODEX_THREAD_ID",
+    "CODEX_CI",
+    "CODEX_SANDBOX",
+    "COPILOT_CLI",
+    "CURSOR_AGENT",
+    "GEMINI_CLI",
+    "OPENCODE",
+    "AI_AGENT",
+];
 const SAYS_NOTHING: &str = "true";
 
 struct Checkout {
@@ -309,8 +323,14 @@ fn a_reviewer_that_asks_for_a_fix_gives_its_findings_and_the_store_has_them_with
     let mut mcp = checkout.mcp();
     let said = mcp.asks(asked());
     assert!(said.starts_with("The review asks for a fix."), "{said}");
-    assert!(said.contains("1. greeting.txt greets nobody"), "{said}");
-    assert!(said.contains("2. it does not end with a mark"), "{said}");
+    assert!(
+        said.contains("- Finding 1, greeting.txt (open): it greets nobody"),
+        "{said}"
+    );
+    assert!(
+        said.contains("- Finding 2, greeting.txt (open): it does not end with a mark"),
+        "{said}"
+    );
     assert!(said.contains("about the files as they stand"), "{said}");
 
     let [(state, verdict, findings, files)] = &checkout.reviews()[..] else {
@@ -359,16 +379,17 @@ fn after_an_edit_the_verdict_is_about_earlier_files_until_the_new_ones_are_revie
 
     let said = mcp.asks(asked());
     assert!(said.contains("about earlier files"), "{said}");
-    assert!(said.contains("greeting.txt greets nobody"), "{said}");
+    assert!(said.contains("it greets nobody"), "{said}");
     assert_eq!(checkout.heard("read"), "hello\n");
     let last = mcp.asks(json!({}));
     assert!(last.contains("about earlier files"), "{last}");
     assert_eq!(checkout.reviewers(), 1);
 
-    checkout.reviewer_does(PASSES);
+    checkout.reviewer_does(SETTLES_BOTH);
     let said = mcp.asks(asked());
     assert!(said.starts_with("The review passed the change."), "{said}");
     assert!(said.contains("about the files as they stand"), "{said}");
+    assert!(said.contains("Settled by review 2:"), "{said}");
     assert_eq!(checkout.heard("read"), "hello, reader!\n");
     assert_eq!(checkout.reviewers(), 2);
 }
@@ -607,10 +628,10 @@ fn a_reviewer_that_speaks_mcp_has_one_tool_and_its_submit_counts_only_while_the_
     let mut reviewer = Mcp::of(&mut checkout.command(&["mcp", "--review", "1"]));
     assert_eq!(reviewer.tools(), ["submit"]);
     let (refused, said) = reviewer.call("submit", json!({"outcome": "fix"}));
-    assert!(refused && said.contains("one by one"), "{said}");
+    assert!(refused && said.contains("fix asks for something"), "{said}");
     let (refused, said) = reviewer.call("submit", json!({"outcome": "done", "report": "x"}));
     assert!(refused && said.contains("one of pass or fix"), "{said}");
-    let finding = json!({"kind": "new", "asked_before": false, "finding": "greets nobody"});
+    let finding = json!({"file": "greeting.txt", "finding": "greets nobody"});
     let fix = json!({"outcome": "fix", "findings": [finding]});
     let (refused, said) = reviewer.call("submit", fix.clone());
     assert!(!refused, "{said}");
@@ -619,4 +640,78 @@ fn a_reviewer_that_speaks_mcp_has_one_tool_and_its_submit_counts_only_while_the_
     assert!(said.contains("greets nobody"), "{said}");
     let (refused, said) = reviewer.call("submit", fix);
     assert!(refused && said.contains("is over"), "{said}");
+}
+
+#[test]
+fn findings_outlive_a_commit_a_killed_server_and_the_session_until_a_review_or_a_person_settles_them()
+ {
+    let checkout = Checkout::with_a_change(ASKS_FOR_A_FIX);
+    let mut killed = checkout.mcp();
+    killed.asks(asked());
+    checkout.writes("greeting.txt", "hello, reader\n");
+    let claims = json!({"claims": [
+        {"number": 1, "claim": "fixed", "reason": "it names the reader"},
+        {"number": 2, "claim": "disputed", "reason": "a greeting needs no mark"},
+    ]});
+    let (refused, said) = killed.call("review_findings", claims);
+    assert!(!refused, "{said}");
+    assert!(
+        said.contains("Finding 1, greeting.txt (claimed fixed"),
+        "{said}"
+    );
+    checkout.commits("greets the reader");
+    killed.kill_server();
+
+    let another = || {
+        Mcp::of(
+            checkout
+                .command(&["mcp"])
+                .env("CLAUDE_CODE_SESSION_ID", "0193b3c4-another"),
+        )
+    };
+    checkout.reviewer_does(SETTLES_THE_FIRST);
+    let mut next = another();
+    let (_, listed) = next.call("review_findings", json!({}));
+    assert_eq!(listed.matches("- Finding ").count(), 2, "{listed}");
+    let said = next.asks(asked());
+    let (left, settled) = said.split_once("Settled by review 2:").unwrap();
+    for (part, words) in [
+        (left, "- Finding 2, greeting.txt (open)"),
+        (left, "The session disputed it: a greeting needs no mark"),
+        (left, "Review 2 left it open: the mark is missing"),
+        (settled, "- Finding 1, greeting.txt (settled)"),
+        (settled, "The session said it is fixed: it names the reader"),
+        (settled, "Review 2 settled it: it greets the reader"),
+    ] {
+        assert!(part.contains(words), "no {words:?} in {said}");
+    }
+    let prompt = checkout.heard("prompt");
+    let first = prompt.find("- Finding 1, greeting.txt").unwrap();
+    let since = prompt.find("## What changed since that review").unwrap();
+    assert!(first < since, "{prompt}");
+    assert!(prompt.contains("-hello\n+hello, reader"), "{prompt}");
+
+    let settle = ["settle-finding", "2", "the", "mark", "can", "wait"];
+    let by_a_session = checkout.factory(&settle);
+    assert_eq!(by_a_session.status.code(), Some(1), "{by_a_session:?}");
+    let why = String::from_utf8_lossy(&by_a_session.stderr).into_owned();
+    assert!(why.contains("CLAUDE_CODE_SESSION_ID is set here"), "{why}");
+    let by_a_person = |args: &[&str]| {
+        let mut command = checkout.command(args);
+        for name in SET_BY_AGENT_APPS {
+            command.env_remove(name);
+        }
+        let ran = command.output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    let listed: Value = serde_json::from_str(&by_a_person(&["--json", "review-findings"])).unwrap();
+    assert_eq!(listed["findings"][0]["number"], 2, "{listed}");
+    assert_eq!(listed["findings"][0]["state"], "open", "{listed}");
+    let settled = by_a_person(&settle);
+    assert!(
+        settled.contains("A person settled it: the mark can wait"),
+        "{settled}"
+    );
+    assert!(by_a_person(&["review-findings"]).contains("No review left a finding"));
 }

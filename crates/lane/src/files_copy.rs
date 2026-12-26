@@ -393,7 +393,7 @@ impl CopiedFor {
     fn started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<Job>, Error> {
         match (self, self.session()) {
             (CopiedFor::Owner(owner), _) => Ok(owner
-                .started(&runner.jobs())?
+                .started(runner.store.sql()?)?
                 .into_iter()
                 .map(|(_, job)| job)
                 .collect()),
@@ -415,7 +415,7 @@ impl CopiedFor {
             CopiedFor::Owner(owner) => {
                 let offered = owner.offer_of_copies();
                 let last = owner
-                    .started(&runner.jobs())?
+                    .started(runner.store.sql()?)?
                     .iter()
                     .filter(|(tag, _)| tag.server == owner.server && tag.offered == offered)
                     .map(|(tag, _)| tag.run)

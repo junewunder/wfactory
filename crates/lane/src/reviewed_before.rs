@@ -18,6 +18,7 @@ const WHAT_HOLDS_IT_BACK: &str = "\n\n## What holds the change back now\n\nAn ea
 pub(crate) enum EarlierVerdict {
     Passed,
     AskedForAFix { findings: String },
+    AskedForAFixListedAbove,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +120,17 @@ impl Cx<'_> {
 }
 
 impl EarlierReview {
+    pub(crate) fn with_its_findings_listed_above(commit: String, passed: bool) -> EarlierReview {
+        EarlierReview {
+            commit,
+            verdict: match passed {
+                true => EarlierVerdict::Passed,
+                false => EarlierVerdict::AskedForAFixListedAbove,
+            },
+            set_aside: Vec::new(),
+        }
+    }
+
     pub(crate) fn section(
         &self,
         git: &Git<'_>,
@@ -196,6 +208,9 @@ impl EarlierReview {
             }
             EarlierVerdict::AskedForAFix { findings } => format!(
                 "A review of this work at commit {commit} asked for a fix. Its findings:\n\n{findings}"
+            ),
+            EarlierVerdict::AskedForAFixListedAbove => format!(
+                "A review of this work at commit {commit} asked for a fix. What it found and is not listed above by its number is settled."
             ),
         };
         format!("\n\n## The earlier review\n\n{said}")

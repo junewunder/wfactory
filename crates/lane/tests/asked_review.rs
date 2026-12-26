@@ -87,6 +87,7 @@ fn a_reviewer_that_keeps_running_after_its_verdict_is_stopped_and_the_verdict_co
     let report = String::from("read it");
     let passed = HandedIn::Pass {
         report: report.clone(),
+        answers: Vec::new(),
     };
     hand_in_review(&mut harness.store(), 1, passed, support::start()).unwrap();
     let now = asks.waits(GRACE.saturating_mul(3));
@@ -121,7 +122,11 @@ fn why_none(harness: &Harness, reviewer: Reviewer, exits: i32) -> String {
         let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
         if exits == 0 {
             let report = String::from("read it");
-            hand_in_review(&mut store, 1, HandedIn::Pass { report }, support::start()).unwrap();
+            let passed = HandedIn::Pass {
+                report,
+                answers: Vec::new(),
+            };
+            hand_in_review(&mut store, 1, passed, support::start()).unwrap();
         }
         vec![support::exited(exits)]
     });

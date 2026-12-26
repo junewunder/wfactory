@@ -211,7 +211,7 @@ const STATE: &[Line] = &[
     Line {
         name: "asked_review",
         row: "one review a session with no unit asked for, with its verdict and the files it was about",
-        columns: "id session change_is_for files commit_read diffed_from copy started_at:ms job state verdict said handed_in_at:ms why ended_at:ms told_at:ms",
+        columns: "id session change_is_for files commit_read diffed_from copy started_at:ms job state verdict said handed_in_at:ms why ended_at:ms told_at:ms work_tree branch given handed",
     },
     Line {
         name: "attempt_not_counted",
@@ -252,6 +252,11 @@ const STATE: &[Line] = &[
         name: "check_run",
         row: "one finished check of a unit's attempt, with its verdict",
         columns: "check_name commit_id tree_id verdict unit attempt ended_at:ms effect key reused_from reused_session_run",
+    },
+    Line {
+        name: "check_wait",
+        row: "one session's wait for a run of a check, which several sessions can share",
+        columns: "id job server holder checkout pid process_started began_at:ms state ended_at:ms",
     },
     Line {
         name: "child",
@@ -387,6 +392,11 @@ const STATE: &[Line] = &[
         name: "question",
         row: "one question for the owner, with its answer once there is one",
         columns: "id name title detail options default_option asked_by_unit asked_by_attempt created_at:ms resolved_at:ms resolution chosen note default_after_ms waited_ms",
+    },
+    Line {
+        name: "review_finding",
+        row: "one thing a review a session asked for found, with what the session said of it and the last answer to that; by_review is a review, or null for a person",
+        columns: "id review file finding state claimed claim claimed_at:ms by_review answer answered_at:ms",
     },
     Line {
         name: "run",

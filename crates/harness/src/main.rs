@@ -48,6 +48,7 @@ mod red_base;
 mod red_tip;
 mod request;
 mod retired;
+mod review_guides;
 mod rules;
 mod second_arm;
 mod settle_conflict;

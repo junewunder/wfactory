@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use jiff::Timestamp;
-use lane::{AnswerByEye, NeededByEye, SAW_COMMAND};
+use lane::{AnswerByEye, NeededByEye, SAW_COMMAND, SETTLE_FINDING};
 use serde::Serialize;
 
 use super::Factory;
@@ -24,29 +24,47 @@ impl Render for Kept {
     }
 }
 
-fn refuse_an_agent() -> anyhow::Result<()> {
+const FOR_A_PERSON: [(&str, &str); 2] = [
+    (
+        SAW_COMMAND,
+        "A session cannot answer this check. It can tell the person what to look at, and the person answers in a terminal of their own",
+    ),
+    (
+        SETTLE_FINDING,
+        "A session cannot settle a finding. It can say with its tool review_findings that it fixed or disputes one, and a later review settles it, or a person in a terminal of their own",
+    ),
+];
+
+fn refuse_an_agent(command: &str, instead: &str) -> anyhow::Result<()> {
     match set_by_an_agent_app(|name| std::env::var_os(name)) {
         None => Ok(()),
         Some(name) => anyhow::bail!(
-            "{SAW_COMMAND} is for a person, and {name} is set here, as it is in what an agent app starts: nothing was kept. A session cannot answer this check. It can tell the person what to look at, and the person answers in a terminal of their own"
+            "{command} is for a person, and {name} is set here, as it is in what an agent app starts: nothing was kept. {instead}"
         ),
     }
 }
 
 impl Factory {
-    pub(super) fn refuse_an_agent_that_saw(
+    pub(super) fn refuse_an_agent_a_persons_command(
         &self,
         named: impl Fn() -> clap::Command,
         words: &[OsString],
     ) -> anyhow::Result<()> {
-        if !words.iter().any(|word| word == SAW_COMMAND) {
+        if !FOR_A_PERSON
+            .iter()
+            .any(|(command, _)| words.iter().any(|word| word == command))
+        {
             return Ok(());
         }
-        let asked = self.asked(named(), &named, words.iter().cloned());
-        match asked.is_ok_and(|matches| matches.subcommand_name() == Some(SAW_COMMAND)) {
-            true => refuse_an_agent(),
-            false => Ok(()),
-        }
+        let Ok(matches) = self.asked(named(), &named, words.iter().cloned()) else {
+            return Ok(());
+        };
+        let asked = FOR_A_PERSON
+            .iter()
+            .find(|(command, _)| matches.subcommand_name() == Some(command));
+        asked.map_or(Ok(()), |(command, instead)| {
+            refuse_an_agent(command, instead)
+        })
     }
 
     pub(super) fn saw(

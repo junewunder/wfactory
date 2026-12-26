@@ -20,7 +20,7 @@ use crate::providers::{Attempt, CodexShare};
 use crate::splitting::finish_as_split;
 use crate::tell_owner;
 use crate::three_plans::{Asked, Planned, Plans};
-use crate::{PREVIOUS, acceptance, earlier_findings, gate_shown, test_proofs};
+use crate::{PREVIOUS, acceptance, earlier_findings, gate_shown, review_guides, test_proofs};
 
 const ROUNDS: u32 = 3;
 
@@ -381,6 +381,7 @@ fn one_try(
             &gate.checks,
             learned.chosen.is_some(),
         )?;
+        let guides = review_guides::told_to_the_reviewer(cx, workspace, &candidate)?;
         let mut reviewer = ReviewAsk {
             worker: attempt.next_reviewer(cx, workspace)?,
             ..test_proofs::shown_to_the_reviewer(review(at, given, &judge_changes), base_tests)
@@ -389,6 +390,9 @@ fn one_try(
         reviewer.read_first.extend(since_review);
         if let Some(shown) = shown {
             gate_shown::tell_the_reviewer(&mut reviewer, shown);
+        }
+        if let Some(guides) = guides {
+            reviewer.prompt = format!("{} {guides}", reviewer.prompt);
         }
         let mut asked = reviewer.clone();
         if let Some(chosen) = &learned.chosen {
