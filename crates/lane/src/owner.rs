@@ -206,6 +206,9 @@ impl OwnerScope {
     }
 
     pub(crate) fn offer_of(&self, tag: &OwnerJobTag, job: &Job) -> Option<(usize, Run)> {
+        if FilesCopy::of_an_owner_is_worked_by(job) {
+            return None;
+        }
         let command = &job.spec.command;
         let offers = self.offers();
         let at_its_offer = |fits: &dyn Fn(&Run) -> bool| {
@@ -288,9 +291,6 @@ impl OwnerScope {
                 earlier.last_run = earlier.last_run.max(tag.run);
             }
             if earlier.live.is_some() || job.spec.command != run.command {
-                continue;
-            }
-            if FilesCopy::of_an_owner_is_worked_by(&job) {
                 continue;
             }
             if self.offers_a_check_at(offered) && !self.is_of_this_tree(&tag, &job) {

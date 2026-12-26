@@ -7,9 +7,10 @@ use std::path::Path;
 use failures::Told;
 use jiff::SignedDuration;
 use lane::{
-    BeforeAsk, BeforeRun, BeforeTheChange, FailedBefore, FilesCopies, OnTheseFiles, OwnerCheckRun,
-    Repo,
+    BeforeAsk, BeforeRun, BeforeTheChange, Clock, FailedBefore, FilesCopies, JobsOfSession,
+    NotRead, OnTheseFiles, OwnerCheckRun, OwnerScope, Repo, Unread,
 };
+use machines::Machine;
 use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING};
 use support::{Harness, exited, git};
 
@@ -59,7 +60,11 @@ fn asks(session: &mut OwnerSession<'_>, wait: SignedDuration, restart: bool) -> 
 }
 
 fn compares(session: &mut OwnerSession<'_>) -> FailedBefore {
-    match asks(session, SignedDuration::from_mins(5), false) {
+    compares_again(session, false)
+}
+
+fn compares_again(session: &mut OwnerSession<'_>, restart: bool) -> FailedBefore {
+    match asks(session, SignedDuration::from_mins(5), restart) {
         BeforeRun::Told(told) => told,
         other => panic!("{other:?}"),
     }
@@ -77,7 +82,7 @@ fn fails(session: &mut OwnerSession<'_>) -> FailedBefore {
         .unwrap()
 }
 
-fn told(before: &FailedBefore) -> Result<Vec<(&str, Told)>, &str> {
+fn told(before: &FailedBefore) -> Result<Vec<(&str, Told)>, Unread> {
     let BeforeTheChange::Ran { told, .. } = &before.before else {
         panic!("{before:?}");
     };
@@ -86,8 +91,14 @@ fn told(before: &FailedBefore) -> Result<Vec<(&str, Told)>, &str> {
             .iter()
             .map(|(name, told)| (name.as_str(), *told))
             .collect()),
-        Err(why) => Err(why),
+        Err(unread) => Err(*unread),
     }
+}
+
+fn cut(output: &Path) {
+    let note = "wf took 9000 bytes out of the start of this output at 2027-01-15T08:00:00Z, and its last 4000 bytes follow\n";
+    assert!(jobs::is_cut_note(note.trim_end()));
+    std::fs::write(output, format!("{note}test young ... FAILED\n")).unwrap();
 }
 
 fn trees_beside(root: &Path) -> usize {
@@ -144,24 +155,93 @@ fn when_the_check_passed_before_every_failure_is_new_and_the_check_stays_failed(
 }
 
 #[test]
-fn names_that_cannot_be_read_on_one_side_are_could_not_tell_though_both_exits_are_the_same() {
-    for (before, with, whose) in [
-        ("it broke\n", OLD_AND_YOUNG, "the run before it"),
-        (OLD_AND_YOUNG, "it broke\n", "the run with the change"),
-        ("it broke\n", "it broke\n", "the run with the change"),
-        ("test old ... ok\n", OLD_AND_YOUNG, "the run before it"),
-    ] {
-        let harness = on_a_changed_branch(prints(before, 1), prints(with, 1));
+fn names_that_cannot_be_read_before_the_change_are_could_not_tell_though_both_exits_are_the_same() {
+    for before in ["it broke\n", "test old ... ok\n"] {
+        let harness = on_a_changed_branch(prints(before, 1), prints(OLD_AND_YOUNG, 1));
         let mut session = OwnerSession::of(&harness);
         fails(&mut session);
         let compared = compares(&mut session);
-        let why = told(&compared).unwrap_err();
-        assert!(why.ends_with(whose), "{why}");
+        assert_eq!(
+            told(&compared),
+            Err(Unread::BeforeTheChange(NotRead::NoNames))
+        );
         let said = compared.in_words(None);
         assert!(said.contains("\nCould not tell which failures"), "{said}");
+        assert!(
+            said.contains("call the tool failed_before with check gate and restart"),
+            "{said}"
+        );
         assert!(said.ends_with("whichever failures were there before."));
         assert!(matches!(session.needs(), OnTheseFiles::Failed(_)));
     }
+}
+
+#[test]
+fn names_that_cannot_be_read_with_the_change_start_nothing_and_no_rerun_there_is_advised() {
+    let harness = on_a_changed_branch(prints(OLD_AND_YOUNG, 1), prints("it broke\n", 1));
+    let mut session = OwnerSession::of(&harness);
+    let first = fails(&mut session);
+    for before in [
+        first,
+        compares(&mut session),
+        compares_again(&mut session, true),
+    ] {
+        assert_eq!(
+            before.before,
+            BeforeTheChange::NothingToCompare(NotRead::NoNames)
+        );
+        let said = before.in_words(None);
+        assert!(said.starts_with("Could not tell which failures"), "{said}");
+        assert!(!said.contains("failed_before"), "{said}");
+        assert!(!said.contains("restart"), "{said}");
+        assert!(said.ends_with("The check is still failed."), "{said}");
+    }
+    assert_eq!(session.started(), 1);
+    assert!(matches!(session.needs(), OnTheseFiles::Failed(_)));
+}
+
+#[test]
+fn an_output_with_the_change_that_was_cut_starts_nothing_and_asks_for_the_check_here_again() {
+    let harness = on_a_changed_branch(
+        prints("test old ... FAILED\ntest young ... ok\n", 1),
+        prints(OLD_AND_YOUNG, 1),
+    );
+    let mut session = OwnerSession::of(&harness);
+    let runs_and_is_cut = |session: &mut OwnerSession<'_>| {
+        let OwnerCheckRun::Ended(finished) = session.runs() else {
+            panic!("the check did not end");
+        };
+        cut(&finished.output);
+    };
+    runs_and_is_cut(&mut session);
+    let compared = compares(&mut session);
+    assert_eq!(
+        compared.before,
+        BeforeTheChange::NothingToCompare(NotRead::NotKeptWhole)
+    );
+    let said = compared.in_words(Some(Path::new("/a/tree")));
+    assert!(
+        said.contains("Call run_check with check gate and directory /a/tree to run it"),
+        "{said}"
+    );
+    assert!(!said.contains("restart"), "{said}");
+    assert_eq!(session.started(), 1);
+
+    fails(&mut session);
+    assert_eq!(
+        told(&compares(&mut session)),
+        Ok(vec![("old", Told::Earlier), ("young", Told::New)])
+    );
+
+    runs_and_is_cut(&mut session);
+    let started = session.started();
+    let compared = compares_again(&mut session, true);
+    assert_eq!(
+        told(&compared),
+        Err(Unread::WithTheChange(NotRead::NotKeptWhole))
+    );
+    assert!(!compared.in_words(None).contains("restart"));
+    assert_eq!(session.started(), started);
 }
 
 #[test]
@@ -208,11 +288,11 @@ fn a_kept_output_that_was_cut_is_not_read_and_the_check_is_run_there_again() {
     else {
         panic!("nothing ran");
     };
-    let note = "wf took 9000 bytes out of the start of this output at 2027-01-15T08:00:00Z, and its last 4000 bytes follow\n";
-    assert!(jobs::is_cut_note(note.trim_end()));
-    std::fs::write(output, format!("{note}test young ... FAILED\n")).unwrap();
-    let why = fails(&mut session);
-    assert!(told(&why).unwrap_err().contains("no longer kept whole"));
+    cut(&output);
+    assert_eq!(
+        told(&fails(&mut session)),
+        Err(Unread::BeforeTheChange(NotRead::NotKeptWhole))
+    );
     let started = session.started();
     assert_eq!(
         told(&compares(&mut session)),
@@ -279,4 +359,59 @@ fn a_run_before_the_change_is_joined_and_never_taken_for_the_checks_own_run() {
         Ok(vec![("old", Told::Earlier), ("young", Told::Earlier)])
     );
     assert_eq!(session.started(), started);
+}
+
+fn told_after_a_compaction(session: &OwnerSession<'_>) -> JobsOfSession {
+    let harness = session.harness;
+    let scope = OwnerScope {
+        server: String::from("another"),
+        ..session.scope.clone()
+    };
+    scope
+        .jobs_of_session(
+            &mut harness.store(),
+            &*harness.os,
+            None,
+            |_| false,
+            harness.clock.now(),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_compacted_session_is_not_told_of_a_run_before_the_change_as_the_checks_own() {
+    let harness = Harness::new();
+    git(&harness.root, &["checkout", "-q", "-b", "work"]);
+    std::fs::write(harness.root.join(NOTES), "changed\n").unwrap();
+    let root = harness.root.clone();
+    harness.check_does(GATE, move |spec| {
+        std::fs::write(&spec.output, OLD_AND_YOUNG).unwrap();
+        match spec.dir == root {
+            true => vec![exited(1)],
+            false => vec![RUNNING, RUNNING, RUNNING, RUNNING, exited(0)],
+        }
+    });
+    let mut session = OwnerSession::of(&harness);
+    let OwnerCheckRun::Ended(own) = session.runs() else {
+        panic!("the check did not end");
+    };
+    let only_its_own = |told: JobsOfSession| {
+        assert_eq!(told.running, []);
+        let ended: Vec<_> = told.ended.iter().map(|ended| ended.job).collect();
+        assert_eq!(ended, [own.job]);
+    };
+    let has_ended = |job| {
+        jobs::load_job(&harness.sql(), job)
+            .unwrap()
+            .state
+            .is_final()
+    };
+    let BeforeRun::Running { job, .. } = asks(&mut session, SignedDuration::ZERO, false) else {
+        panic!("it did not go on running");
+    };
+    only_its_own(told_after_a_compaction(&session));
+    assert!(!has_ended(job));
+    compares(&mut session);
+    assert!(has_ended(job));
+    only_its_own(told_after_a_compaction(&session));
 }

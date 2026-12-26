@@ -25,7 +25,9 @@ pub struct CargoTest {
     started_and_not_finished: Vec<String>,
     ran: u64,
     passed: Vec<Named>,
-    ran_to_their_end: Vec<String>,
+    ignored: Vec<Named>,
+    binaries_run: Vec<String>,
+    ran_every_test: Vec<String>,
 }
 
 #[derive(Default)]
@@ -34,6 +36,7 @@ struct Binary {
     title: Option<String>,
     lists_tests: bool,
     finished: u64,
+    ignored: u64,
     failed: Vec<String>,
     begun_on_an_open_line: Option<String>,
     running_long: Vec<String>,
@@ -326,19 +329,27 @@ fn lists_tests(line: &str) -> bool {
 
 struct Totals {
     ran: u64,
+    ignored: Option<u64>,
+    filtered_out: Option<u64>,
     failed: bool,
 }
 
 fn totals(line: &str) -> Option<Totals> {
     let (verdict, counts) = line.strip_prefix("test result: ")?.split_once(". ")?;
-    let ran = counts
-        .split("; ")
-        .filter_map(|count| count.split_once(' '))
-        .filter(|(_, what)| ["passed", "failed", "measured"].contains(what))
-        .filter_map(|(count, _)| count.parse::<u64>().ok())
-        .sum();
+    let count_of = |wanted: &str| {
+        counts
+            .split("; ")
+            .filter_map(|count| count.split_once(' '))
+            .find(|(_, what)| what.trim_end() == wanted)
+            .and_then(|(count, _)| count.parse::<u64>().ok())
+    };
     Some(Totals {
-        ran,
+        ran: ["passed", "failed", "measured"]
+            .into_iter()
+            .filter_map(count_of)
+            .sum(),
+        ignored: count_of("ignored"),
+        filtered_out: count_of("filtered out"),
         failed: verdict == "FAILED",
     })
 }
@@ -440,15 +451,18 @@ impl CargoTest {
                 failed.said = Some(said);
             }
         }
+        let title = binary
+            .title
+            .as_deref()
+            .map(without_what_differs_between_builds);
+        self.binaries_run.extend(title.clone());
         match totals {
             Some(totals) => {
                 self.ran += totals.ran;
-                self.ran_to_their_end.extend(
-                    binary
-                        .title
-                        .as_deref()
-                        .map(without_what_differs_between_builds),
-                );
+                let names_all_it_left_out =
+                    totals.filtered_out == Some(0) && totals.ignored == Some(binary.ignored);
+                self.ran_every_test
+                    .extend(title.filter(|_| names_all_it_left_out));
             }
             None => {
                 self.ran += binary.finished;
@@ -486,19 +500,25 @@ impl CargoTest {
 
     fn finished(&mut self, number: usize, name: &str, verdict: Verdict) {
         self.binary.running_long.retain(|long| long != name);
-        if verdict != Verdict::Ignored {
-            self.binary.finished += 1;
-        }
-        if verdict == Verdict::Passed {
-            self.passed.push(Named {
-                name: name.to_owned(),
-                found_in: self.binary.tests_in(),
-            });
-        }
-        if verdict == Verdict::Failed {
-            self.recognised = true;
-            self.binary.failed.push(name.to_owned());
-            self.failed(name, number..=number, None);
+        let named = Named {
+            name: name.to_owned(),
+            found_in: self.binary.tests_in(),
+        };
+        match verdict {
+            Verdict::Ignored => {
+                self.binary.ignored += 1;
+                self.ignored.push(named);
+            }
+            Verdict::Passed => {
+                self.binary.finished += 1;
+                self.passed.push(named);
+            }
+            Verdict::Failed => {
+                self.binary.finished += 1;
+                self.recognised = true;
+                self.binary.failed.push(name.to_owned());
+                self.failed(name, number..=number, None);
+            }
         }
     }
 
@@ -695,7 +715,9 @@ impl Format for CargoTest {
             started_and_not_finished: self.started_and_not_finished,
             tests_ran: Some(self.ran),
             passed: self.passed,
-            ran_to_their_end: self.ran_to_their_end,
+            ignored: self.ignored,
+            binaries_run: self.binaries_run,
+            ran_every_test: self.ran_every_test,
         })
     }
 }

@@ -57,7 +57,9 @@ struct Found {
     started_and_not_finished: Vec<String>,
     tests_ran: Option<u64>,
     passed: Vec<Named>,
-    ran_to_their_end: Vec<String>,
+    ignored: Vec<Named>,
+    binaries_run: Vec<String>,
+    ran_every_test: Vec<String>,
 }
 
 trait Format {
@@ -137,7 +139,9 @@ fn together(found: Vec<Found>) -> (WhatFailed, Results) {
         all.started_and_not_finished
             .extend(format.started_and_not_finished);
         results.passed.extend(format.passed);
-        results.ran_to_their_end.extend(format.ran_to_their_end);
+        results.ignored.extend(format.ignored);
+        results.binaries_run.extend(format.binaries_run);
+        results.ran_every_test.extend(format.ran_every_test);
         if let Some(ran) = format.tests_ran {
             *all.tests_ran.get_or_insert(0) += ran;
         }

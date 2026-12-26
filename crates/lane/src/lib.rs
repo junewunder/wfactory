@@ -248,7 +248,9 @@ pub use crate::entries::{
 pub use crate::env_files::secrets_near;
 pub use crate::error::Error;
 pub use crate::failed_at::{FailedAt, failed_at};
-pub use crate::failed_before::{BeforeAsk, BeforeRun, BeforeTheChange, FailedBefore};
+pub use crate::failed_before::{
+    BeforeAsk, BeforeRun, BeforeTheChange, FailedBefore, NotRead, Unread,
+};
 pub use crate::failed_check_steps::{FailedCheckStep, failed_check_steps};
 pub use crate::failing_keepers::{
     FailingKeeper, KEEPER_RESTARTS_THAT_SHOW_A_FAILURE, KEEPER_RUNS_WELL_AFTER, failing_keepers,

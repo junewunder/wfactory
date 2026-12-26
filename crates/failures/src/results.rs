@@ -14,7 +14,9 @@ pub struct Named {
 pub struct Results {
     pub failed: Vec<Named>,
     pub passed: Vec<Named>,
-    pub ran_to_their_end: Vec<String>,
+    pub ignored: Vec<Named>,
+    pub binaries_run: Vec<String>,
+    pub ran_every_test: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -83,31 +85,30 @@ impl Results {
                 false => Told::SeveralOfThatName,
             };
         }
-        match passed_before > 0 || before.would_show(&failure.found_in) {
+        if passed_before > 0 {
+            let results_now = failure.times_in(&self.failed) + failure.times_in(&self.passed);
+            return match passed_before >= results_now {
+                true => Told::New,
+                false => Told::SeveralOfThatName,
+            };
+        }
+        match self.was_absent_from(before, failure) {
             true => Told::New,
             false => Told::NoResultBefore,
         }
     }
 
-    fn would_show(&self, found_in: &FoundIn) -> bool {
-        match found_in {
-            FoundIn::Test { binary } => binary
-                .as_ref()
-                .is_some_and(|binary| self.ran_to_their_end.contains(binary)),
-            FoundIn::Build { file } => {
-                let mut of_the_build = self
-                    .failed
-                    .iter()
-                    .filter_map(|failure| match &failure.found_in {
-                        FoundIn::Build { file } => Some(file),
-                        FoundIn::Test { .. } => None,
-                    })
-                    .peekable();
-                match of_the_build.peek() {
-                    Some(_) => file.is_some() && of_the_build.any(|other| other == file),
-                    None => true,
-                }
-            }
-        }
+    fn was_absent_from(&self, before: &Results, failure: &Named) -> bool {
+        let FoundIn::Test {
+            binary: Some(binary),
+        } = &failure.found_in
+        else {
+            return false;
+        };
+        let times = |among: &[String]| among.iter().filter(|other| *other == binary).count();
+        let ran_whole = times(&before.ran_every_test);
+        ran_whole > 0
+            && ran_whole >= times(&self.binaries_run)
+            && failure.times_in(&before.ignored) == 0
     }
 }

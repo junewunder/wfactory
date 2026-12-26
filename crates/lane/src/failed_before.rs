@@ -43,13 +43,26 @@ pub struct FailedBefore {
 pub enum BeforeTheChange {
     NoVerdictKept,
     NothingChanged,
+    NothingToCompare(NotRead),
     Ran {
         passed: bool,
         job: Option<JobId>,
         output: Option<PathBuf>,
-        told: Result<Vec<(String, Told)>, String>,
+        told: Result<Vec<(String, Told)>, Unread>,
         files_changed_since: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotRead {
+    NotKeptWhole,
+    NoNames,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    WithTheChange(NotRead),
+    BeforeTheChange(NotRead),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,12 +91,6 @@ pub enum BeforeRun {
     },
 }
 
-enum Printed {
-    Results(Results),
-    NotKept,
-    NoNames,
-}
-
 struct Start {
     commit: String,
     tree: String,
@@ -101,7 +108,7 @@ struct RanBefore {
     output: Option<PathBuf>,
 }
 
-fn results_in(output: &Path) -> Result<Printed, Error> {
+fn results_in(output: &Path) -> Result<Result<Results, NotRead>, Error> {
     let io = |source| Error::Io {
         what: "read",
         path: output.to_path_buf(),
@@ -109,45 +116,40 @@ fn results_in(output: &Path) -> Result<Printed, Error> {
     };
     let mut file = match std::fs::File::open(output) {
         Ok(file) => BufReader::new(file),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Printed::NotKept),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Ok(Err(NotRead::NotKeptWhole));
+        }
         Err(error) => return Err(io(error)),
     };
     let beginning = String::from_utf8_lossy(file.fill_buf().map_err(io)?).into_owned();
     if beginning.lines().next().is_some_and(jobs::is_cut_note) {
-        return Ok(Printed::NotKept);
+        return Ok(Err(NotRead::NotKeptWhole));
     }
     Ok(match failures::results(file).map_err(io)? {
-        Some(results) if !results.failed.is_empty() => Printed::Results(results),
-        _ => Printed::NoNames,
+        Some(results) if !results.failed.is_empty() => Ok(results),
+        _ => Err(NotRead::NoNames),
     })
 }
 
-fn read_or_why(printed: Printed, whose: &str) -> Result<Results, String> {
-    match printed {
-        Printed::Results(results) => Ok(results),
-        Printed::NotKept => Err(format!("the output of {whose} is no longer kept whole")),
-        Printed::NoNames => Err(format!(
-            "no names of failures could be read from the output of {whose}"
-        )),
-    }
-}
-
-fn compared(now: &Path, before: &RanBefore) -> Result<Result<Vec<(String, Told)>, String>, Error> {
-    let now = match read_or_why(results_in(now)?, "the run with the change") {
+fn compared(
+    now: Result<Results, NotRead>,
+    before: &RanBefore,
+) -> Result<Result<Vec<(String, Told)>, Unread>, Error> {
+    let now = match now {
         Ok(now) => now,
-        Err(why) => return Ok(Err(why)),
+        Err(not_read) => return Ok(Err(Unread::WithTheChange(not_read))),
     };
     let then;
     let before = if before.passed {
         Before::Passed
     } else {
-        let printed = match &before.output {
+        let read = match &before.output {
             Some(output) => results_in(output)?,
-            None => Printed::NotKept,
+            None => Err(NotRead::NotKeptWhole),
         };
-        then = match read_or_why(printed, "the run before it") {
+        then = match read {
             Ok(then) => then,
-            Err(why) => return Ok(Err(why)),
+            Err(not_read) => return Ok(Err(Unread::BeforeTheChange(not_read))),
         };
         Before::Failed(&then)
     };
@@ -158,11 +160,54 @@ fn compared(now: &Path, before: &RanBefore) -> Result<Result<Vec<(String, Told)>
         .collect()))
 }
 
-fn call_with(check: &str, directory: Option<&Path>) -> String {
+impl NotRead {
+    fn of(self, whose: &str) -> String {
+        match self {
+            NotRead::NotKeptWhole => format!("the output of {whose} is no longer kept whole"),
+            NotRead::NoNames => {
+                format!("no names of failures could be read from the output of {whose}")
+            }
+        }
+    }
+}
+
+impl Unread {
+    fn in_words(self, check: &str, directory: Option<&Path>) -> String {
+        let (why, what_helps) = match self {
+            Unread::WithTheChange(not_read) => (
+                not_read.of("the run with the change"),
+                match not_read {
+                    NotRead::NotKeptWhole => format!(
+                        "Call {} to run it on this checkout again, and then the tool {}.",
+                        named_call("run_check", check, directory),
+                        call_with(check, directory)
+                    ),
+                    NotRead::NoNames => String::from(
+                        "Running it at that commit would not help: read in the output of the run with the change what failed.",
+                    ),
+                },
+            ),
+            Unread::BeforeTheChange(not_read) => (
+                not_read.of("the run before it"),
+                format!(
+                    "To run it at that commit again, call the tool {} and restart.",
+                    call_with(check, directory)
+                ),
+            ),
+        };
+        format!("Could not tell which failures were there before the change: {why}. {what_helps}")
+    }
+}
+
+fn named_call(tool: &str, check: &str, directory: Option<&Path>) -> String {
     let directory = directory.map_or_else(String::new, |tree| {
         format!(" and directory {}", tree.display())
     });
-    format!("{FAILED_BEFORE_TOOL} with check {check}{directory}")
+    format!("{tool} with check {check}{directory}")
+}
+
+fn call_with(check: &str, directory: Option<&Path>) -> String {
+    named_call(FAILED_BEFORE_TOOL, check, directory)
 }
 
 impl FailedBefore {
@@ -176,6 +221,10 @@ impl FailedBefore {
             ),
             BeforeTheChange::NothingChanged => format!(
                 "The files {check} failed on are exactly those of {at}, so no change git sees caused it. A file git ignores, or something outside this checkout, still may have."
+            ),
+            BeforeTheChange::NothingToCompare(not_read) => format!(
+                "{} Nothing was run at {at}. The check is still failed.",
+                Unread::WithTheChange(*not_read).in_words(check, directory)
             ),
             BeforeTheChange::Ran {
                 passed,
@@ -199,9 +248,7 @@ impl FailedBefore {
                     false => "",
                 };
                 let told = match told {
-                    Err(why) => format!(
-                        "Could not tell which failures were there before the change: {why}. To run it at that commit again, call the tool {ask} and restart."
-                    ),
+                    Err(unread) => unread.in_words(check, directory),
                     Ok(told) => in_groups(told),
                 };
                 format!(
@@ -401,21 +448,22 @@ impl OwnerScope {
                 if let Some(job) = under_way {
                     copied_for.give_up_copy(runner, copies, job, unanswered)?;
                 }
+                self.remove_copies_left(runner)?;
                 let Some(failed) = self.failed_run_here(runner, check, checks)? else {
                     return Ok(BeforeRun::NothingFailed {
                         check: check.name.clone(),
                     });
                 };
-                let known = match ask.restart {
+                let can_compare = results_in(&failed.output)?.is_ok();
+                let known = match ask.restart && can_compare {
                     true => None,
                     false => {
                         ran_before(runner.store, check, &start)?.filter(RanBefore::can_be_read)
                     }
                 };
-                if known.is_some() || failed.is_on(&start) {
+                if known.is_some() || failed.is_on(&start) || !can_compare {
                     return told(check, start, &failed, known).map(BeforeRun::Told);
                 }
-                self.remove_copies_left(runner)?;
                 let run = Run::from(check);
                 let copy = CopyAsk {
                     asked: &asked,
@@ -552,10 +600,9 @@ impl FailedRun {
 impl RanBefore {
     fn can_be_read(&self) -> bool {
         self.passed
-            || self
-                .output
-                .as_deref()
-                .is_some_and(|output| !matches!(results_in(output), Ok(Printed::NotKept) | Err(_)))
+            || self.output.as_deref().is_some_and(|output| {
+                !matches!(results_in(output), Ok(Err(NotRead::NotKeptWhole)) | Err(_))
+            })
     }
 }
 
@@ -588,10 +635,11 @@ fn told(
     let before = if failed.is_on(&start) {
         BeforeTheChange::NothingChanged
     } else {
-        match before {
-            None => BeforeTheChange::NoVerdictKept,
-            Some(ran) => BeforeTheChange::Ran {
-                told: compared(&failed.output, &ran)?,
+        match (before, results_in(&failed.output)?) {
+            (None, Ok(_)) => BeforeTheChange::NoVerdictKept,
+            (None, Err(not_read)) => BeforeTheChange::NothingToCompare(not_read),
+            (Some(ran), now) => BeforeTheChange::Ran {
+                told: compared(now, &ran)?,
                 passed: ran.passed,
                 job: ran.job,
                 output: ran.output,
