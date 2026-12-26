@@ -8,7 +8,8 @@ How each thing behaves stands at its source: `<factory> --help` and each command
 ## The model
 
 wf is a framework for a repo's own harness.
-The repo gets one Rust program, its **factory**, built on the `wf` crate, and that binary is the harness: it holds the work, starts sessions on it, serves every session's tools and shows what is going on.
+Start with a single `wf.toml` and the ready-made `wf` to serve checks, jobs and tools to sessions a person opens.
+When the repo needs to run work itself, its **factory** is a Rust program built on the `wf` crate that can keep reading that same file.
 The person the factory works for is its **owner**.
 
 - **Unit**: one piece of work, with a kind, a title and body, and a JSON payload the factory reads typed.
@@ -25,9 +26,10 @@ The person the factory works for is its **owner**.
   A unit can land through a GitHub pull request instead, and a **stack lander** lands many of those under one check.
 - **Job**: any detached process the harness starts and finds again by name: a session, a check, a build.
 
-A session reaches the harness through one server, `<factory> mcp`.
+A session reaches the harness through one server, `wf mcp` for the file alone or `<factory> mcp` for a Rust factory.
 A **lane's session** is a headless worker that a program started.
-An **owner's session** is one a person opened in the repo: it gets the factory's ground rules and tools, and can `take` a unit, which runs that unit's program inside the session's server.
+An **owner's session** is one a person opened in the repo.
+With a Rust factory it gets the factory's ground rules and tools, and can `take` a unit, which runs that unit's program inside the session's server.
 
 ## What wf promises
 
@@ -106,30 +108,51 @@ Suggest one when the repo shows these signs:
 - **Sessions say done on work that is not.**
 - **Sessions get in each other's way**: two work one issue, or their builds take the machine's memory together.
 
-What it costs: a Rust crate in the repo that the repo then owns, a Rust toolchain wherever it is built, and Linux with a systemd user session.
-Steps 1 and 2 below are the small part, one crate that serves tools to the owner's sessions with no lanes or units, and a repo can stop there.
-Programs, checks and lanes are code to maintain, and a check that fails good work holds the lanes up.
-Leave it out where no command can judge the work, or where there are too few sessions for anything to recur.
+Steps 1 to 3 need no Rust or service manager, and a repo can stop there.
+Move on to a Rust factory when the owner wants programs to work units and lanes to run them unattended.
+That costs a crate to maintain, a Rust toolchain wherever it is built and a Linux machine with a systemd user session for the lanes.
+A check that fails good work holds the lanes up.
+Leave the harness out where no command can judge the work, or where there are too few sessions for anything to recur.
 
 ## Starting a harness
 
-1. **Mine.**
-   `wf report tools --checkout DIR` ranks what past Claude Code sessions in the repo spent their calls on, and `wf report instructions --checkout DIR` lists the instructions every session carries.
-   `wf report heavy-commands --checkout DIR` writes the lines that make a job of each slow command that sessions keep typing.
-   Plain `wf` comes from `cargo install --path crates/plain-wf` in a checkout of wfactory.
-   Read a sample of the surrounding calls: what was the agent after, and could the factory do that before asking it?
-2. **Remove work from the session.**
+1. **Survey the repo with the owner.**
+   Look for an existing `wf.toml` and start with the [ready-made wf](../README.md#start-a-harness).
+   Use `~/.local/bin/wf` for `wf` below if that folder is outside your PATH.
+   Read the contributor guide, CI and scripts, then compare them with `wf repo-checks`.
+   Ask what catches mistakes and which slow commands sessions compete to run.
+   Where the owner has Claude Code history, `wf report tools --checkout DIR` ranks what sessions spent their calls on and `wf report instructions --checkout DIR` lists the instructions each carries.
+   `wf report heavy-commands --checkout DIR` finds repeated slow commands and shows how to make each a job in a Rust factory.
+   Read a sample of the surrounding calls to see what the agent was after.
    Leave exploration of the checkout to the agent.
-   Start with what is missing from the checkout and with decisions that depend on other sessions.
-   Create the crate with `cargo run -p starter --bin write-factory -- REPO NAME --git URL --rev REV` in a checkout of wfactory, run the `install` and `mcp --install` it prints, keep its everyday guards, and replace its other samples with the repo's own.
-   [crates/wf/by-hand.txt](../crates/wf/by-hand.txt), which `<factory> unused --help` prints too, says for each kind of work sessions do by hand what to use instead.
-   Then open a fresh session and try the jobs and tools.
-3. **Name the checks.**
-   `wf repo-checks` lists the repo's, and `wf try-checks` tries them.
-   `wf setup` proposes those worth having as tables of a `wf.toml`.
-   Decide with the owner which commands say a unit is done.
-   Done when each runs from a clean work tree and fails on work known wrong.
+2. **Propose a file and ask.**
+   Run `wf setup` and show the owner the proposals, what each script actually does and anything useful left out.
+   Suggest checks that judge changes and jobs for heavy work that should wait for room.
+   If nothing fits, adapt the example to a command the owner trusts.
+   Ask which numbers to keep, what time each needs, which app to use and whether to try privately or share.
+   Never accept proposals or grant trust on the person's behalf.
+   For a trial, follow the README and put only the chosen tables in `.wf/private/wf.toml`.
+   For a shared file the person runs `wf setup --accept 1,3` with their own numbers, knowing the other proposals shown will be recorded as declined.
+   To share a trial instead, `wf setup --share` moves the private file and guides into the checkout.
+   For a shared server, use `wf write-launcher SHA256SUMS` with the release's checksums and set the wf server in `.mcp.json` to run `sh wf.sh mcp`.
+   Have the person review the launcher and run `sh wf.sh get` once per machine.
+   They inspect the shared file and its scripts and run `wf trust` in their terminal if they agree.
+   Commit the file, launcher and server settings together once the owner is satisfied.
+3. **Try each check and capture repeated advice.**
+   With the owner's approval, `wf try-checks NAME` can try a command from `wf repo-checks` before you add it.
+   In a fresh session, try each chosen check by name with `run_check` on a clean checkout and again with a small, deliberately wrong change in a disposable worktree.
+   Expect a pass, then a failure that names the mistake.
+   Fix missing prerequisites, misleading verdicts and guessed time limits before relying on the check.
+   Try the jobs too.
+   When the owner gives the same correction twice, make it a check if a command can judge it.
+   Otherwise write a short guide for the next session, with the decision and an example, scoped to the files or command that prompted it.
+   Set `guides = true` above the tables and use `wf guides list --help` for the form of `guides/NAME.md` or `.wf/private/guides/NAME.md`.
+   For reminders on edits, ask before adding the app hooks that `wf guards list` names.
+   Check that a fresh session gets the guide where it applies.
 4. **Write one kind's program and work it by hand.**
+   If the owner needs a Rust factory, `wf write-crate NAME` starts one beside the shared file.
+   Follow the commands it prints.
+   [crates/wf/by-hand.txt](../crates/wf/by-hand.txt), which `<factory> unused --help` prints too, says what can take repeated work off the session's hands.
    Rehearse it in a test first, with `test_factory::rehearse` as `examples/two-trackers/tests/change.rs` does.
    Then add a few units and `take` each in an owner's session.
    Done when units have landed this way with no fix to the factory between them.

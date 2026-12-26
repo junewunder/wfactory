@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod start;
+
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -34,16 +36,6 @@ struct Entry {
 }
 
 const ENTRIES: &[Entry] = &[
-    Entry {
-        command: "cargo run --release --manifest-path harness/Cargo.toml -- install",
-        readme_says: "",
-        offline: a_factory_installs_its_shim,
-    },
-    Entry {
-        command: "myfactory mcp --install",
-        readme_says: "writes .mcp.json, .claude/settings.json, .codex/hooks.json and two launchers; commit all five",
-        offline: a_factory_writes_its_mcp_files,
-    },
     Entry {
         command: "cargo build",
         readme_says: "",
@@ -111,8 +103,12 @@ struct Line {
 fn command_lines(readme: &str) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut fence: Option<bool> = None;
+    let mut starting = false;
     for (at, text) in readme.lines().enumerate() {
         let text = text.trim();
+        if fence.is_none() && text.starts_with("## ") {
+            starting = text == start::HEADING;
+        }
         if let Some(language) = text.strip_prefix("```") {
             fence = match fence {
                 Some(_) => None,
@@ -120,7 +116,7 @@ fn command_lines(readme: &str) -> Vec<Line> {
             };
             continue;
         }
-        if fence != Some(true) || text.is_empty() || text.starts_with('#') {
+        if starting || fence != Some(true) || text.is_empty() || text.starts_with('#') {
             continue;
         }
         let (command, says) = text.split_once(" #").unwrap_or((text, ""));
@@ -175,7 +171,6 @@ struct Stranger {
     _dir: tempfile::TempDir,
     root: PathBuf,
     home: PathBuf,
-    factory_repo: PathBuf,
     here: PathBuf,
 }
 
@@ -184,16 +179,10 @@ impl Stranger {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let home = root.join("home");
-        let factory_repo = root.join("factory");
-        for made in [&home, &factory_repo.join("examples/toy")] {
-            std::fs::create_dir_all(made).unwrap();
-        }
-        std::fs::write(factory_repo.join("examples/toy/Cargo.toml"), "").unwrap();
-        git(&factory_repo, &["init", "-q"]).unwrap();
+        std::fs::create_dir(&home).unwrap();
         Stranger {
             _dir: dir,
             home,
-            factory_repo,
             here: root.clone(),
             root,
         }
@@ -252,15 +241,6 @@ impl Stranger {
             ));
         }
         self.run(&program, &[&words[1..], added].concat(), &self.here, &set)
-    }
-
-    fn run_as_the_factory(&self, args: &[&str]) -> Result<String, String> {
-        self.run(
-            Path::new(env!("CARGO_BIN_EXE_toy")),
-            args,
-            &self.factory_repo,
-            &[],
-        )
     }
 }
 
@@ -327,55 +307,6 @@ fn cargo_takes(_: &mut Stranger, words: &[&str]) -> Result<(), String> {
     {
         ensure(known.contains(flag), || {
             format!("cargo {} has no flag {flag}", words[1])
-        })?;
-    }
-    Ok(())
-}
-
-fn a_factory_installs_its_shim(stranger: &mut Stranger, words: &[&str]) -> Result<(), String> {
-    cargo_takes(stranger, words)?;
-    let manifest = value_of("--manifest-path", words)?;
-    ensure(
-        README.contains(&format!(".built_from(\"{manifest}\"")),
-        || format!("the README's factory is not built from {manifest}"),
-    )?;
-    let to_the_factory = words
-        .iter()
-        .position(|word| *word == "--")
-        .map(|at| &words[at + 1..])
-        .ok_or("nothing is passed to the factory after --")?;
-    stranger.run_as_the_factory(to_the_factory)?;
-    let shim = stranger.home.join(".local/bin/toy");
-    ensure(shim.is_file(), || {
-        format!("it left no shim at {}", shim.display())
-    })
-}
-
-fn a_factory_writes_its_mcp_files(stranger: &mut Stranger, words: &[&str]) -> Result<(), String> {
-    ensure(
-        README.contains(&format!("Factory::new(\"{}\")", words[0])),
-        || format!("the README's factory is not named {}", words[0]),
-    )?;
-    stranger.run_as_the_factory(&words[1..])?;
-    let written = std::fs::read_to_string(stranger.factory_repo.join(".mcp.json"))
-        .map_err(|error| format!(".mcp.json: {error}"))?;
-    let written: Value = serde_json::from_str(&written).unwrap();
-    let launcher = written["mcpServers"]["wf"]["args"][1]
-        .as_str()
-        .and_then(|start| start.split_once("exec sh \"$top/")?.1.strip_suffix('"'))
-        .ok_or_else(|| format!(".mcp.json starts no launcher: {written}"))?;
-    let hook_launcher = Path::new(launcher).with_file_name("hook.sh");
-    let hook_launcher = hook_launcher.display().to_string();
-    for hooks in [".claude/settings.json", ".codex/hooks.json"] {
-        let set = std::fs::read_to_string(stranger.factory_repo.join(hooks))
-            .map_err(|error| format!("{hooks}: {error}"))?;
-        ensure(set.contains(&hook_launcher), || {
-            format!("{hooks} starts no {hook_launcher}: {set}")
-        })?;
-    }
-    for launcher in [launcher, &hook_launcher] {
-        ensure(stranger.factory_repo.join(launcher).is_file(), || {
-            format!("it wrote no launcher at {launcher}")
         })?;
     }
     Ok(())
@@ -714,16 +645,6 @@ fn an_entry_edited_along_with_the_readme_still_fails_on_a_flag_or_binary_that_is
     let install = "cargo install --path examples/toy";
     (entry_of(install).offline)(&mut stranger, &split(install)).unwrap();
     for (command, edited, why) in [
-        (
-            "cargo run --release --manifest-path harness/Cargo.toml -- install",
-            "cargo run --release --manifest-path harness/Cargo.toml -- instal",
-            "instal",
-        ),
-        (
-            "myfactory mcp --install",
-            "myfactory mcp --instal",
-            "--instal",
-        ),
         ("cargo build", "cargo build --gone", "no flag --gone"),
         ("cargo xtask check", "cargo xtask gone", "no verb gone"),
         (

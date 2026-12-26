@@ -1,15 +1,65 @@
 # wfactory
 
-wfactory is a harness framework so you can let your agents improve
-themselves.
+Give your coding agent the checks you trust. Describe them in one file,
+`wf.toml`, and wf serves them to sessions in your repository over MCP.
+The command's exit status tells you whether the work passed.
 
-A repo's harness is one Rust program, built on the `wf` crate, that the
-coding-agent sessions in that repo work through. It holds the work to do,
-starts worker sessions on it, hands each session its tools, and lets
-work land only once a check you trust has passed, whatever the session said
-about it.
+## Start a harness
+
+Try one file, `wf.toml`, in any Git repository without committing anything.
+Start at the top of the main checkout on Linux (x86_64 or aarch64).
+Once a [release](https://github.com/junewunder/wfactory/releases) has your
+build, install `wf` without Rust and see what checks it proposes.
+
+```bash
+(
+  set -e
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  cd "$dir"
+  url=https://github.com/junewunder/wfactory/releases/latest/download
+  curl -fsSLO "$url/SHA256SUMS"
+  archive=$(awk -v cpu="$(uname -m)" '$2 ~ cpu "-unknown-linux-musl" {print $2}' SHA256SUMS)
+  curl -fsSLO "$url/$archive"
+  sha256sum --check --ignore-missing SHA256SUMS
+  tar -xzf "$archive"
+  install -D "${archive%.tar.gz}/wf" ~/.local/bin/wf
+)
+~/.local/bin/wf setup
+```
+
+Inspect the scripts behind the proposals. You decide which commands can
+judge a change. If wf finds none, adapt its example to your test command.
+Register the server in your personal Claude Code settings.
+
+```bash
+~/.local/bin/wf setup --private --app claude-code
+```
+
+Copy each check table you chose into `.wf/private/wf.toml` below
+`format = 1`. Open a fresh Claude Code session here and ask it to run one
+by name with `run_check`.
+
+To undo the trial, close the session and preview what wf will remove.
+
+```bash
+~/.local/bin/wf remove
+```
+
+Confirm only if you're ready to delete your private file too.
+
+```bash
+~/.local/bin/wf remove --yes
+```
+
+Follow the [harness guide](docs/harness.md#starting-a-harness) to share
+the file or add jobs and guides. A Rust factory earns its keep when you
+want lanes to claim work, start sessions and land checked changes unattended.
 
 ## The idea
+
+A Rust factory is a program built on the `wf` crate that runs the workflow
+you choose for your repository.
 
 **The harness takes work off the agent’s hands.** Let the agent explore
 the checkout with the shell. Give it the issue and discussion up front,
@@ -92,101 +142,6 @@ listed.
 **wf restricts only where it makes a promise.** It fixes what a promise
 needs, such as work running only inside a claim. The rest is the factory's
 own Rust.
-
-## Start a harness
-
-Point an agent at [`docs/harness.md`](docs/harness.md). It says what wf
-promises, and the order to build a harness in: read what sessions
-in the repo already spend their calls on, remove repeated setup and
-coordination, name the checks, work a few units by hand, then start lanes.
-It also says [when a harness is worth
-it](docs/harness.md#when-a-harness-is-worth-it): scripts piling up, merges
-getting slower, changes costing more tokens than they used to.
-
-A factory lives in the repo it works, and says how it is built: its
-Cargo manifest, relative to the repo's top, and its binary. Its name is
-its command's:
-
-```rust
-Factory::new("myfactory").built_from("harness/Cargo.toml", env!("CARGO_BIN_NAME"))
-```
-
-Then, once, from a checkout of the repo:
-
-```bash
-cargo run --release --manifest-path harness/Cargo.toml -- install
-myfactory mcp --install   # writes .mcp.json, .claude/settings.json, .codex/hooks.json and two launchers; commit all five
-```
-
-`install` puts a shim at `~/.local/bin/myfactory` that builds and runs
-the factory from whichever checkout you stand in, main or a worktree, so
-it is never stale. While that checkout does not compile, `down` and the
-commands that only read, such as `status`, run from the newest older
-build and say so on stderr. While a run is open whose state the
-checkout's build could not open, as after you pull a change with another
-store version, the commands that read the state or act on the run, such as
-`status`, `hold` and `down`, run from the run's own build in the same way,
-with no build first. On a stranger's branch, such as `gh pr checkout`
-leaves, it runs the main checkout's build and nothing of the branch, or
-stops and says how to run the branch on purpose. A branch that follows
-any remote but the factory's own, `origin` unless `Factory::remote` names
-another, counts as a stranger's, also when you added that remote yourself.
-
-To take wf out again, `myfactory remove` lists what it put into the repo
-and on your machine for it, and `myfactory remove --yes` removes that:
-settings files nobody changed since get their former bytes back. Work that
-is on no other branch, an open run or a held unit stops it first, and the
-crate you wrote stays unless you add `--with-harness`.
-
-`mcp --install` gives the sessions you start in the
-repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
-When the harness does not work, `myfactory doctor` says what is wrong on
-this machine, such as a missing program, and how to fix each fault.
-Where the repo has a `.codex` folder with more in it than wf's hooks, or
-with `--app codex`, it also writes `.codex/config.toml`, which gives Codex
-sessions the same tools once you trust the project there.
-Where the repo has files of Cursor, OpenCode or Gemini CLI, or with
-`--app cursor`, `--app opencode` or `--app gemini`, it adds the server to
-that app's project settings too. OpenCode's entry is in the form that
-OpenCode 1 and 2 both read, unless the file already keeps its servers under
-`mcp.servers`. Nobody has run these three in a real session yet.
-It also sets the hooks of Claude Code and Codex, and those of Cursor and
-Gemini CLI where the repo uses them. Copilot CLI runs Claude Code's by
-itself. For these last three the hooks are written from the apps'
-documentation and tried in no real session yet. The hooks call what the factory
-registers with `on_hook` and `guard`, tell each session the lines it adds
-with `start_line`, and with `tells_of_named_issues` say where an issue
-stands when a prompt names it. That news does not reach a session in Cursor
-or Copilot CLI, which take no text for the session at a prompt. Codex runs
-the hooks only after you trust the project and then each hook, with `/hooks`
-in a Codex session there.
-With `tells_a_session_what_it_still_holds` a session whose conversation was
-compacted or resumed is told its unit, its running jobs and the jobs that
-ended unheard.
-With `tells_a_session_when_its_job_ended` a session is told once, with its next
-tool call, that a job it started has ended and how.
-With `tells_a_session_what_it_left_unchecked` a session that is about to stop
-goes on once if a check its own changes call for failed, still runs or never
-ran, and is told which and how to run it.
-With `recaps::tells_a_session_what_it_leaves` a session that is about to stop
-goes on once if files it changed are uncommitted, a stash it made is still
-there, or commits it made are on no remote although their branch follows one.
-The factory picks which of the three it is told.
-With `recaps::register` a session, or you in a terminal, can leave word for
-another open session in any app with `sessions tell ID TEXT`. That session
-reads it once, at its next step, with who left it.
-With `tells_a_session_of_a_failure_a_pipe_hid` a session that pipes a check
-into a program such as `tail` is told when the output shows that the check
-failed, since the exit code is then `tail`'s.
-`guards install-git-hooks` writes git hooks that ask the guards at each commit
-and push, and name the checks with no pass that counts for the staged files.
-With `refuses_commits_left_unchecked` such a commit is refused.
-With `tells_the_person_when_tools_are_missing` the Claude Code hooks tell
-you when wf's tools do not reach your session, and why. With
-`fetches_the_branch_every` the hooks fetch the default branch
-in the background and tell your session when it moved.
-The toy below is the exception: it works a repo of its own seeding, so it
-is installed with `cargo install`.
 
 ## Status
 

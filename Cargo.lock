@@ -2097,6 +2097,7 @@ dependencies = [
  "clap",
  "cost",
  "guards",
+ "guides",
  "jiff",
  "mining",
  "os",
