@@ -751,6 +751,8 @@ pub struct Status {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<SessionLine>,
     pub may_sleep: Vec<MaySleep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_runner: Option<jobs::RunnerPicked>,
     pub branch: String,
     pub turns: Vec<TurnLine>,
     pub owner_sessions: Vec<OwnersLine>,
@@ -1303,6 +1305,9 @@ impl Render for Status {
         }
         if !owner.low_disk {
             self.disk_lines(&mut text, "");
+        }
+        if let Some(picked) = &self.job_runner {
+            text.push_str(&format!("{picked}\n"));
         }
         if !self.faults.is_empty() {
             text.push_str("faults:\n");
@@ -2097,6 +2102,7 @@ pub fn status(
         no_stack_lander: false,
         sessions: Vec::new(),
         may_sleep: Vec::new(),
+        job_runner: None,
         branch: landers.branch.to_owned(),
         turns,
         owner_sessions,

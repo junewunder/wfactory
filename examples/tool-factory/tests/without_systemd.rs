@@ -14,6 +14,7 @@ const SYSTEMDS_PROGRAMS: [&str; 2] = ["systemctl", "systemd-run"];
 struct Machine {
     dir: tempfile::TempDir,
     programs: PathBuf,
+    only_its_programs: bool,
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -35,7 +36,40 @@ fn said(output: &Output) -> String {
     String::from_utf8(words).unwrap()
 }
 
+const NO_BUS: &str = "Failed to connect to bus: No such file or directory";
+
 impl Machine {
+    fn with_no_manager_started() -> Machine {
+        let machine = Machine::new();
+        std::fs::create_dir(machine.at(os::RUNTIME_IN_ITS_FOLDER)).unwrap();
+        machine
+    }
+
+    fn systemctl_runs(&self, script: &str) {
+        let text = format!("#!/bin/sh\n{script}\n");
+        os::write_program(self.programs.join("systemctl"), text).unwrap();
+    }
+
+    fn has_only_programs_that_are_not_systemds(&mut self) {
+        let path = std::env::var_os("PATH").unwrap();
+        for dir in std::env::split_paths(&path) {
+            for program in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let name = program.file_name();
+                if !SYSTEMDS_PROGRAMS.iter().any(|systemds| name == *systemds) {
+                    let _ = std::os::unix::fs::symlink(program.path(), self.programs.join(name));
+                }
+            }
+        }
+        self.only_its_programs = true;
+    }
+
+    fn status_names(&self, runner: &str, why: &str) -> String {
+        let status = json_of(&self.told(&["--json", "status"]));
+        assert_eq!(status["job_runner"]["runner"], runner, "{status}");
+        assert_eq!(status["job_runner"]["why"], why, "{status}");
+        said(&self.told(&["status"]))
+    }
+
     fn new() -> Machine {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
@@ -58,7 +92,12 @@ impl Machine {
         );
         git(&root, &["push", "-q", "-u", "origin", "main"]);
         let programs = at("bin");
-        Machine { dir, programs }
+        std::fs::create_dir(&programs).unwrap();
+        Machine {
+            dir,
+            programs,
+            only_its_programs: false,
+        }
     }
 
     fn whose_systemd_fails() -> Machine {
@@ -85,13 +124,17 @@ impl Machine {
     }
 
     fn command(&self, dir: &Path, args: &[&str]) -> Command {
-        let path = std::env::var("PATH").unwrap();
+        let programs = self.programs.display();
+        let path = match self.only_its_programs {
+            true => programs.to_string(),
+            false => format!("{programs}:{}", std::env::var("PATH").unwrap()),
+        };
         let mut command = command_in_world(FACTORY, self.dir.path());
         command
             .args(args)
             .current_dir(dir)
             .env("XDG_CONFIG_HOME", self.at("config"))
-            .env("PATH", format!("{}:{path}", self.programs.display()))
+            .env("PATH", path)
             .env("CLAUDE_CONFIG_DIR", self.at("no-claude"))
             .env("CLAUDE_CODE_SESSION_ID", "a-session")
             .env_remove("WF_UNIT")
@@ -470,4 +513,124 @@ fn job_start_asked_to_keep_a_machine_awake_that_it_cannot_runs_the_job_and_says_
         let waited = machine.told(&["job", "wait", &id, "--timeout", "15s"]);
         assert!(waited.status.success(), "{waited:?}");
     }
+}
+
+#[test]
+fn with_no_systemctl_and_no_machine_file_a_check_passes_and_fails_and_status_says_why() {
+    let mut machine = Machine::with_no_manager_started();
+    machine.has_only_programs_that_are_not_systemds();
+    let mut session = machine.session();
+    let has_notes = json!({"check": "has_notes", "wait_seconds": 60});
+    let passed = session.answered("run_check", has_notes.clone());
+    assert!(passed.contains("passed"), "{passed}");
+    std::fs::write(machine.at("repo/notes.txt"), "none\n").unwrap();
+    let failed = session.answered("run_check", has_notes);
+    assert!(failed.contains("failed"), "{failed}");
+    for job in machine.jobs() {
+        assert_eq!(job["spec"]["runner"], "supervisor", "{job}");
+    }
+    let status = machine.status_names("supervisor", "no_user_manager");
+    let line = "jobs run under supervisor, wf's own runner, as this user has no service manager here (systemctl is not on the PATH)";
+    assert!(status.contains(line), "{status}");
+    let lane = said(&machine.told(&["lane", "--name", "a", "--once"]));
+    assert!(lane.contains("the lane claimed nothing"), "{lane}");
+    assert!(lane.contains("systemctl is not on the PATH"), "{lane}");
+    let up = said(&machine.told(&["up"]));
+    assert!(
+        up.contains("needs Linux with a systemd user session"),
+        "{up}"
+    );
+
+    machine.machine_file_says("job_runner = \"systemd\"\n");
+    let refused = machine.told(&["job", "start", "--", "true"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let status = machine.status_names("systemd", "machine_file");
+    assert!(
+        status.contains("jobs run under systemd, as job_runner in"),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_systemctl_that_finds_no_manager_where_none_was_started_leaves_jobs_to_the_supervisor() {
+    let machine = Machine::with_no_manager_started();
+    machine.systemctl_runs(&format!("echo '{NO_BUS}' >&2; exit 1"));
+    let id = machine.starts(&["true"]);
+    let waited = machine.told(&["--json", "job", "wait", &id, "--timeout", "60s"]);
+    assert_eq!(json_of(&waited)["job"]["ending"]["code"], 0, "{waited:?}");
+    let status = machine.status_names("supervisor", "no_user_manager");
+    assert!(status.contains(NO_BUS), "{status}");
+}
+
+fn no_job_starts_without_the_manager(machine: &Machine, why: &str) {
+    let made = machine.told(&["tracker", "add", "--kind", "notes", "Write done"]);
+    assert!(made.status.success(), "{made:?}");
+    let refused = machine.told(&["job", "start", "--", "true"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let refused = said(&refused);
+    for part in ["the user service manager", "did not answer", why] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    let listed = json_of(&machine.told(&["--json", "job", "list"]));
+    assert_eq!(listed, json!([]));
+    let status = machine.status_names("systemd", "usual_here");
+    assert!(
+        status.contains("jobs run under systemd, the usual"),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_manager_that_is_slow_is_an_error_and_no_job_runs_without_it() {
+    let machine = Machine::with_no_manager_started();
+    machine.systemctl_runs("exec sleep 60");
+    no_job_starts_without_the_manager(&machine, "gave no answer within");
+}
+
+#[test]
+fn a_manager_that_refuses_is_an_error_and_no_job_runs_without_it() {
+    let machine = Machine::with_no_manager_started();
+    machine.systemctl_runs("echo 'Failed to connect to bus: Permission denied' >&2; exit 1");
+    no_job_starts_without_the_manager(&machine, "Permission denied");
+}
+
+#[test]
+fn a_manager_whose_socket_is_there_and_out_of_reach_is_an_error_even_with_no_systemctl() {
+    let mut machine = Machine::with_no_manager_started();
+    let systemd = machine.at(os::RUNTIME_IN_ITS_FOLDER).join("systemd");
+    std::fs::create_dir(&systemd).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(systemd.join("private")).unwrap();
+    machine.systemctl_runs(&format!("echo '{NO_BUS}' >&2; exit 1"));
+    no_job_starts_without_the_manager(&machine, NO_BUS);
+
+    std::fs::remove_file(machine.programs.join("systemctl")).unwrap();
+    machine.has_only_programs_that_are_not_systemds();
+    let refused = machine.told(&["job", "start", "--", "true"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    machine.status_names("systemd", "usual_here");
+}
+
+#[test]
+fn a_job_that_needs_more_than_the_container_allows_is_refused_with_the_limit_named() {
+    const GIB: u64 = 1 << 30;
+    let machine = Machine::with_no_manager_started();
+    machine.systemctl_runs(&format!("echo '{NO_BUS}' >&2; exit 1"));
+    let kib = 64 * GIB / 1024;
+    let meminfo = format!("MemTotal: {kib} kB\nMemAvailable: {kib} kB\n");
+    std::fs::write(machine.at(os::MEMINFO_IN_ITS_FOLDER), meminfo).unwrap();
+    let needs_6 = ["job", "start", "--memory-needed", "6G", "--", "true"];
+    let admitted = machine.told(&needs_6);
+    assert!(admitted.status.success(), "{admitted:?}");
+
+    let cgroup = machine.at(os::CGROUPS_IN_ITS_FOLDER);
+    std::fs::create_dir(&cgroup).unwrap();
+    std::fs::write(cgroup.join("memory.max"), format!("{}\n", 4 * GIB)).unwrap();
+    std::fs::write(cgroup.join("memory.current"), format!("{GIB}\n")).unwrap();
+    let refused = machine.told(&needs_6);
+    assert!(!refused.status.success(), "{refused:?}");
+    let refused = said(&refused);
+    assert!(
+        refused.contains("3.0 GiB available of the 4.0 GiB that the control group"),
+        "{refused}"
+    );
 }

@@ -1137,6 +1137,7 @@ field jobs::types::Room::disk: jobs::disk::DiskSpace
 field jobs::types::Room::end_by_themselves: Vec<jobs::limit_for_a_while::EndsByItself>
 field jobs::types::Room::in_use_by_jobs: u64
 field jobs::types::Room::line: Vec<os::line::Ticket>
+field jobs::types::Room::memory_limit: Option<u64>
 field jobs::types::Room::promised: Vec<jobs::types::Promise>
 field jobs::types::Room::reserve: u64
 field jobs::types::Room::slots: Vec<jobs::types::Slot>
@@ -3569,6 +3570,7 @@ fn os::Os::lingering(&self) -> os::service::Lingering
 fn os::Os::manager_answers(&self) -> Result<(), os::NoManager>
 fn os::Os::memory_available(&self) -> os::memory::Memory
 fn os::Os::memory_held(&self, &os::name::JobName) -> os::memory::Memory
+fn os::Os::memory_limit(&self) -> Option<u64>
 fn os::Os::memory_total(&self) -> os::memory::Memory
 fn os::Os::names(&self, &str) -> Result<Vec<os::name::JobName>, os::Unreachable>
 fn os::Os::names_other_factories(&self) -> bool

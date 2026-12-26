@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
+use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use os::{RunnerKind, System};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::LimitsNow;
 
@@ -80,15 +81,51 @@ fn read_with<T>(
         })
 }
 
-fn picked(written: Option<&str>, system: System) -> Result<RunnerKind, String> {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum WhyThisRunner {
+    MachineFile { file: PathBuf },
+    NoUserManager { seen: String },
+    UsualHere,
+    PickedByThisProgram,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunnerPicked {
+    pub runner: &'static str,
+    #[serde(flatten)]
+    pub why: WhyThisRunner,
+}
+
+impl Display for RunnerPicked {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "jobs run under {}, ", self.runner)?;
+        match &self.why {
+            WhyThisRunner::MachineFile { file } => {
+                write!(f, "as job_runner in {} says", file.display())
+            }
+            WhyThisRunner::NoUserManager { seen } => write!(
+                f,
+                "wf's own runner, as this user has no service manager here ({seen}). A job_runner line in {} decides instead",
+                machine_file().display()
+            ),
+            WhyThisRunner::UsualHere => f.write_str("the usual job runner on this system"),
+            WhyThisRunner::PickedByThisProgram => f.write_str("which this program picks itself"),
+        }
+    }
+}
+
+pub(crate) type NoUserManager<'a> = &'a dyn Fn() -> Option<String>;
+
+fn picked(written: Option<&str>, system: System) -> Result<Option<RunnerKind>, String> {
     let Some(word) = written else {
-        return Ok(RunnerKind::usual_on(system));
+        return Ok(None);
     };
     let kind: RunnerKind = word
         .parse()
         .map_err(|why| format!("job_runner = {word:?}: {why}"))?;
     if kind.runs_on(system) {
-        Ok(kind)
+        Ok(Some(kind))
     } else {
         Err(format!(
             "job_runner = {word:?} cannot run jobs on macOS, which has no systemd: take the line out, and jobs run under {:?}",
@@ -97,11 +134,38 @@ fn picked(written: Option<&str>, system: System) -> Result<RunnerKind, String> {
     }
 }
 
-pub(crate) fn runner_for(path: &Path) -> Result<RunnerKind, BadMachineFile> {
-    read_with(path, |text| runner_in(text, System::HERE))
+pub(crate) fn runner_for(
+    path: &Path,
+    no_user_manager: NoUserManager<'_>,
+) -> Result<(RunnerKind, WhyThisRunner), BadMachineFile> {
+    let written = read_with(path, |text| runner_in(text, System::HERE))?;
+    Ok(match written {
+        Some(kind) => {
+            let file = path.to_path_buf();
+            (kind, WhyThisRunner::MachineFile { file })
+        }
+        None => runner_not_named(System::HERE, no_user_manager),
+    })
 }
 
-fn runner_in(text: &str, system: System) -> Result<RunnerKind, String> {
+fn runner_not_named(
+    system: System,
+    no_user_manager: NoUserManager<'_>,
+) -> (RunnerKind, WhyThisRunner) {
+    let usual = RunnerKind::usual_on(system);
+    let seen = (usual == RunnerKind::Systemd)
+        .then(no_user_manager)
+        .flatten();
+    match seen {
+        Some(seen) => (
+            RunnerKind::Supervisor,
+            WhyThisRunner::NoUserManager { seen },
+        ),
+        None => (usual, WhyThisRunner::UsualHere),
+    }
+}
+
+fn runner_in(text: &str, system: System) -> Result<Option<RunnerKind>, String> {
     let written: WrittenRunner =
         toml::from_str(text).map_err(|error| error.message().to_owned())?;
     picked(written.job_runner.as_deref(), system)
@@ -193,11 +257,14 @@ mod tests {
 
     use os::{RunnerKind, System};
 
-    use super::{MachineLimits, runner_for, runner_in};
+    use super::{MachineLimits, WhyThisRunner, runner_for, runner_in, runner_not_named};
 
     #[test]
     fn the_machine_file_picks_the_job_runner_and_without_that_line_the_system_does() {
-        let picks = |text: &str, system| runner_in(text, system);
+        let picks = |text: &str, system| {
+            runner_in(text, system)
+                .map(|written| written.unwrap_or_else(|| runner_not_named(system, &|| None).0))
+        };
         for (text, on_linux, on_a_mac) in [
             ("", RunnerKind::Systemd, RunnerKind::Supervisor),
             (
@@ -227,6 +294,30 @@ mod tests {
     }
 
     #[test]
+    fn a_user_with_no_service_manager_gets_the_supervisor_unless_the_machine_file_names_a_runner() {
+        let none = || Some(String::from("nothing there"));
+        let seen = String::from("nothing there");
+        assert_eq!(
+            runner_not_named(System::Linux, &none),
+            (
+                RunnerKind::Supervisor,
+                WhyThisRunner::NoUserManager { seen }
+            )
+        );
+        assert_eq!(
+            runner_not_named(System::MacOs, &none),
+            (RunnerKind::Supervisor, WhyThisRunner::UsualHere)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("machine.toml");
+        std::fs::write(&file, "job_runner = \"supervisor\"").unwrap();
+        assert_eq!(
+            runner_for(&file, &|| panic!("the file decides, so nobody looks")).unwrap(),
+            (RunnerKind::Supervisor, WhyThisRunner::MachineFile { file })
+        );
+    }
+
+    #[test]
     fn a_file_with_a_job_runner_still_gives_its_limits_and_one_with_an_unknown_runner_none() {
         let limits = MachineLimits::parse("job_runner = \"supervisor\"\nmemory_reserve = 5\n");
         assert_eq!(limits.unwrap().memory_reserve, Some(5));
@@ -234,11 +325,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("machine.toml");
         assert_eq!(
-            runner_for(&path).unwrap(),
-            RunnerKind::usual_on(System::HERE)
+            runner_for(&path, &|| None).unwrap(),
+            (RunnerKind::usual_on(System::HERE), WhyThisRunner::UsualHere)
         );
         std::fs::write(&path, "job_runner = \"launchd\"").unwrap();
-        let refused = runner_for(&path).unwrap_err().to_string();
+        let refused = runner_for(&path, &|| None).unwrap_err().to_string();
         assert!(
             refused.starts_with(&format!("{}: job_runner = ", path.display())),
             "{refused}"
