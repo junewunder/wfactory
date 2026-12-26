@@ -325,6 +325,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "pull_request.repair_notes_unread",
     "readiness.refused",
     "recap.chats_unread",
+    "recap.commit_unread",
     "recap.files_unread",
     "recap.kept_unread",
     "recap.link_unread",

@@ -19,9 +19,9 @@ use crate::work::{Changes, settled, trees};
 
 use self::checks::Checks;
 use self::outside::{Around, Outside, files_outside};
-use self::place::Place;
+use self::place::{Elsewhere, Place, commits_elsewhere};
 pub use self::words::{MOST_WORDS, MOST_WORDS_OF_A_NOTE};
-use self::words::{Room, count, few, items, within_the_limit};
+use self::words::{Piece, Room, count, few_of, items, within_the_limit};
 
 const FROM_WHOEVER_HANDS_OVER: &str =
     "Note from whoever hands over, in their words and checked by nobody";
@@ -36,8 +36,9 @@ pub struct HandOver<'a> {
     recap: &'a Recap,
     transcript_is_gone: bool,
     note: Option<String>,
-    typed: Vec<String>,
+    typed: Vec<Vec<Piece>>,
     typed_left_out: u64,
+    elsewhere: Vec<Elsewhere>,
     places: Vec<Place>,
     folders_without_one: Vec<String>,
     commits: Vec<String>,
@@ -90,7 +91,7 @@ fn in_order_of_work(
 fn commits_among(recap: &Recap, places: &[Place]) -> Vec<String> {
     let told = |commit: &Commit| match places.iter().any(|place| place.holds(&commit.id)) {
         true => commit.to_string(),
-        false => format!("{commit} (not in what is checked out above)"),
+        false => format!("{commit} (not in what the checkout has now)"),
     };
     recap.commits.shown.iter().map(told).collect()
 }
@@ -127,7 +128,7 @@ impl<'a> HandOver<'a> {
                 links::in_words(link, &recap.session, folder, &text, hand)
             })
         };
-        let typed: Vec<String> = match transcript_is_gone {
+        let typed: Vec<Vec<Piece>> = match transcript_is_gone {
             true => {
                 let kept = recap.typed.shown.iter();
                 kept.map(|typed| explained(&typed.text)).collect()
@@ -155,8 +156,8 @@ impl<'a> HandOver<'a> {
         };
         let outside = files_outside(evidence, &around);
         let checks = match transcript_is_gone {
-            true => Checks::from_the_recap(recap, hand),
-            false => Checks::now(evidence, &trees, first_folder, hand),
+            true => Checks::from_the_recap(recap, first_folder, hand),
+            false => Checks::now(evidence, &changes, &trees, first_folder, hand),
         };
         let places = trees
             .into_iter()
@@ -164,7 +165,11 @@ impl<'a> HandOver<'a> {
             .collect::<anyhow::Result<Vec<Place>>>()?;
         let factory = wf::executable()?.to_string_lossy().into_owned();
         Ok(HandOver {
-            note: note.map(explained),
+            note: note.map(|note| {
+                let pieces = explained(note);
+                let told: Vec<&str> = pieces.iter().map(|piece| piece.text.as_str()).collect();
+                told.join(" ")
+            }),
             typed_left_out: match transcript_is_gone {
                 true => recap.typed.left_out,
                 false => 0,
@@ -182,6 +187,7 @@ impl<'a> HandOver<'a> {
                 })
                 .collect(),
             commits: commits_among(recap, &places),
+            elsewhere: commits_elsewhere(&recap.commits.shown, &places),
             places,
             checks,
             outside,
@@ -237,7 +243,7 @@ impl<'a> HandOver<'a> {
         let left_out = cut as u64 + self.typed_left_out;
         for (nth, typed) in self.typed.iter().enumerate() {
             if nth == 0 || nth > cut {
-                lines.push(format!("- {}", few(typed, room.words_of_a_message)));
+                lines.push(format!("- {}", few_of(typed, room.words_of_a_message)));
             }
             if nth == 0 && left_out > 0 {
                 let left_out = counted(left_out, "message");
@@ -248,6 +254,16 @@ impl<'a> HandOver<'a> {
 
     fn say_where_it_is(&self, lines: &mut Vec<String>, room: Room) {
         lines.push(String::from("\nWhere the work is"));
+        for commit in self.elsewhere.iter().take(room.places) {
+            lines.push(commit.line(room));
+        }
+        if self.elsewhere.len() > room.places {
+            let more = (self.elsewhere.len() - room.places) as u64;
+            lines.push(format!(
+                "- and {} that the checkout does not have",
+                counted(more, "more commit")
+            ));
+        }
         for place in self.places.iter().take(room.places) {
             lines.extend(place.lines(room));
         }

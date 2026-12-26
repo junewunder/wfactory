@@ -16,6 +16,7 @@ use crate::recap::{
 use crate::work::{Changes, commits, settled, trees, uncommitted};
 
 const LONGEST_MESSAGE: usize = 240;
+const CUT_HERE: &str = "… (+";
 const LONGEST_NAME: usize = 160;
 const LETTERS_OF_A_COMMIT: usize = 10;
 const KNOWN_TO_CHECK: [&str; 16] = [
@@ -45,6 +46,10 @@ pub struct Asked<'a> {
 }
 
 pub struct Text(Secrets);
+
+pub fn is_cut(text: &str) -> bool {
+    text.contains(CUT_HERE)
+}
 
 pub fn checks_to_know<S>(hand: &Hand<'_, S>) -> NamedChecks {
     let known = KNOWN_TO_CHECK
@@ -81,7 +86,7 @@ impl Text {
         }
         let start: String = line.chars().take(longest).collect();
         let more = counted((letters - longest) as u64, "more letter");
-        format!("{start}… (+{more})")
+        format!("{start}{CUT_HERE}{more})")
     }
 
     fn name(&self, text: &str) -> String {

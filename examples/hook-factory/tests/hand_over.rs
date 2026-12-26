@@ -279,6 +279,111 @@ fn a_file_changed_after_a_check_passed_is_told_whoever_changed_it() {
 }
 
 #[test]
+fn a_file_in_no_commit_that_goes_away_after_a_check_passed_is_not_passed_over() {
+    let unseen = "echo x > src/new";
+    let listed = "the list of files in src changed";
+    let changes: [(&str, &str, &str); 7] = [
+        (unseen, "rm src/new", listed),
+        (unseen, "git stash -q -u", listed),
+        (
+            "mkdir -p fold/deep; echo x > fold/deep/new",
+            "rm fold/deep/new",
+            "the list of files in fold/deep changed",
+        ),
+        (
+            "mkdir fold; echo x > fold/new; echo x > fold/a.log",
+            "rm fold/new",
+            "the list of files in fold changed",
+        ),
+        (
+            "echo x > src/new; git add src/new",
+            "rm src/new",
+            "src/new is gone",
+        ),
+        (
+            "echo x > src/new; git add src/new",
+            "git stash -q -u",
+            listed,
+        ),
+        (
+            unseen,
+            "git add src/new; git commit -qm new; git rm -q src/new; git commit -qm old",
+            listed,
+        ),
+    ];
+    for (made, change, sign) in changes {
+        let world = World::new();
+        world.sh("repo", made);
+        world.says_it_ran("repo", "cargo test");
+        let stands = "passed on the files as they are now";
+        has(&world.handed_over(), stands);
+        world.now();
+        world.sh("repo", change);
+        let text = world.handed_over();
+        has(
+            &text,
+            &format!("cargo test: passed, but a file may have been removed since ({sign})"),
+        );
+        has(&text, "1 check above did not pass on the files");
+        assert!(!text.contains(stands), "{change}: {text}");
+    }
+    for change in ["rm src/new", "git stash -q -u"] {
+        let world = World::new();
+        world.edits("repo", "src/new", "x");
+        world.says_it_ran("repo", "cargo test");
+        world.now();
+        world.sh("repo", change);
+        has(&world.handed_over(), "removed since (src/new is gone)");
+    }
+}
+
+#[test]
+fn what_git_ignores_does_not_cast_doubt_on_a_check() {
+    let world = World::new();
+    world.sh("repo", "mkdir target; echo /target/ >> .gitignore");
+    world.says_it_ran("repo", "cargo test");
+    world.now();
+    world.sh("repo", "echo x > target/made; mkdir target/deep");
+    has(
+        &world.handed_over(),
+        "cargo test: passed on the files as they are now",
+    );
+}
+
+#[test]
+fn commits_left_behind_by_a_checkout_that_moved_on_are_reached_by_following_the_text() {
+    let fold = "echo second > one; echo x > src/new; git add .; git commit -qm 'Fold it again'";
+    let cases = [
+        (
+            "git switch -qc feature",
+            "on branch feature, and on no remote",
+            "",
+        ),
+        (
+            "git switch -qc feature",
+            "on branch feature, and on a remote",
+            "git push -q origin feature",
+        ),
+        ("git switch -q --detach", "on no branch here", ""),
+    ];
+    for (leaves, held, then) in cases {
+        let world = World::new();
+        world.types(ONE, "Fold the paper in three");
+        world.runs("repo", leaves);
+        world.runs("repo", fold);
+        world.sh("repo", then);
+        let made = world.sh("repo", "git rev-parse HEAD");
+        let files = world.files_below(&world.at("repo"));
+        world.sh("repo", "git switch -q main");
+        let text = world.handed_over();
+        has(&text, &format!("The session's newest commit {made}"));
+        has(&text, held);
+        has(&text, "(not in what the checkout has now)");
+        assert_eq!(world.reached_by_following(&text), files, "{text}");
+    }
+}
+
+#[test]
 fn a_file_written_by_the_command_that_checked_is_not_passed_over() {
     let world = World::new();
     world.calls(
@@ -397,11 +502,60 @@ fn a_link_of_an_app_is_followed_by_what_it_points_at() {
 }
 
 #[test]
+fn a_link_where_a_long_message_is_cut_is_whole_with_its_explanation_or_not_there() {
+    let link = format!("t3-thread://host/{ONE}");
+    let explained = format!("{link} [the chat of the session handed over here]");
+    let mut shown = 0;
+    for words_before in [0, 6, 12, 15, 22, 28, 35, 39, 50, 59, 75, 110, 119] {
+        let world = World::new();
+        let before = "fold ".repeat(words_before);
+        let message = format!("{before}{link} {}", "then ".repeat(150));
+        for _ in 0..5 {
+            world.types(ONE, &message);
+        }
+        let text = world.handed_over();
+        let links = text.matches(&link).count();
+        assert_eq!(links, text.matches(&explained).count(), "{text}");
+        has(&text, "more words)");
+        shown += links;
+    }
+    assert!(shown > 0);
+}
+
+#[test]
+fn a_long_command_of_a_check_is_whole_or_left_out_and_its_verdict_is_told() {
+    let long = |parts: usize| {
+        let parts: Vec<String> = (0..parts)
+            .map(|nth| format!("-p part-{nth} --test fold-{nth}"))
+            .collect();
+        format!("cargo test {}", parts.join(" "))
+    };
+    let world = World::new();
+    world.says_it_ran("repo", &long(20));
+    has(
+        &world.handed_over(),
+        &format!("- {}: passed on the files as they are now", long(20)),
+    );
+    world.says_it_ran("repo", &long(90));
+    let text = world.handed_over();
+    has(
+        &text,
+        "- A check whose command, of 362 words, is too long to show here: passed on the files as they are now",
+    );
+    assert!(!text.contains("part-89"), "{text}");
+}
+
+#[test]
 fn a_very_long_session_and_a_note_stay_within_the_limit_and_keep_what_matters() {
     let world = World::new();
     let lines: Vec<String> = (0..40)
         .map(|nth| format!("echo x > made-{nth}; echo x > ../scratch/part-{nth}"))
         .collect();
+    world.runs(
+        "repo",
+        "git switch -qc feature; echo second > one; git commit -qam 'Fold it again'",
+    );
+    world.sh("repo", "git switch -q main");
     world.runs("repo", &lines.join("; "));
     for nth in 0..12 {
         world.types(
@@ -410,10 +564,13 @@ fn a_very_long_session_and_a_note_stay_within_the_limit_and_keep_what_matters() 
         );
         world.says_it_ran("repo", &format!("cargo test -p part-{nth}"));
     }
+    let long_check = format!("cargo test {}", "-p part --test fold ".repeat(15));
+    world.says_it_ran("repo", &long_check);
     let note = "word ".repeat(recaps::MOST_WORDS_OF_A_NOTE);
     let text = world.said(&["hand-over", ONE, "--note", &note]);
     let words = text.split_whitespace().count();
     assert!(words <= recaps::MOST_WORDS, "{words} words: {text}");
+    assert!(!text.contains("(cut short"), "{text}");
     has(
         &text,
         &format!(
@@ -425,10 +582,12 @@ fn a_very_long_session_and_a_note_stay_within_the_limit_and_keep_what_matters() 
         "- 0 asks to fold",
         "- 11 asks to fold",
         "more words)",
+        "It is on branch feature, and on no remote",
         "To get a copy: git clone",
+        "More about the session: ",
         "- 40 uncommitted files: in no commit",
         "status --short -uall",
-        "cargo test -p part-11: passed on the files",
+        "- A check whose command, of 62 words, is too long to show here: passed on the files",
         "Warning: these files are outside",
         "  - and ",
     ] {

@@ -5,18 +5,26 @@ use together::Note;
 use wf::first_look::WorkTree;
 
 use crate::left::names_of_stashes;
-use crate::recap::{How, counted};
+use crate::recap::{Commit, How, counted};
 use crate::work::Changes;
 
 use super::words::{Room, items};
 
 const LETTERS_IN_A_FOLDER: usize = 10;
+const BRANCHES: &str = "refs/heads/";
 const REMOTE_BRANCHES: &str = "refs/remotes/";
 
 pub struct Head {
     pub id: String,
     pub subject: String,
     pub remote: Option<String>,
+}
+
+pub struct Elsewhere {
+    is_the_newest: bool,
+    branch: Option<String>,
+    commit: Head,
+    folder: String,
 }
 
 pub struct Uncommitted {
@@ -65,17 +73,13 @@ fn as_seen_from_anywhere(url: &str, tree: &WorkTree) -> String {
     }
 }
 
+fn names_that_hold(tree: &WorkTree, commit: &str, below: &str) -> anyhow::Result<String> {
+    let format = "--format=%(refname)";
+    said(tree, &["for-each-ref", "--contains", commit, format, below])
+}
+
 fn remote_that_has(tree: &WorkTree, commit: &str) -> anyhow::Result<Option<String>> {
-    let holding = said(
-        tree,
-        &[
-            "for-each-ref",
-            "--contains",
-            commit,
-            "--format=%(refname)",
-            REMOTE_BRANCHES,
-        ],
-    )?;
+    let holding = names_that_hold(tree, commit, REMOTE_BRANCHES)?;
     for remote in said(tree, &["remote"])?.lines() {
         let its = format!("{REMOTE_BRANCHES}{remote}/");
         if holding.lines().any(|name| name.starts_with(&its)) {
@@ -86,8 +90,9 @@ fn remote_that_has(tree: &WorkTree, commit: &str) -> anyhow::Result<Option<Strin
     Ok(None)
 }
 
-fn head_of(tree: &WorkTree) -> anyhow::Result<Option<Head>> {
-    let Ok(id) = said(tree, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) else {
+fn commit_in(tree: &WorkTree, named: &str) -> anyhow::Result<Option<Head>> {
+    let named = format!("{named}^{{commit}}");
+    let Ok(id) = said(tree, &["rev-parse", "--verify", "--quiet", &named]) else {
         return Ok(None);
     };
     Ok(Some(Head {
@@ -98,6 +103,106 @@ fn head_of(tree: &WorkTree) -> anyhow::Result<Option<Head>> {
         remote: remote_that_has(tree, &id)?,
         id,
     }))
+}
+
+impl Head {
+    fn copied(&self, folder: &str, is_on_a_branch: bool) -> String {
+        let short: String = self.id.chars().take(LETTERS_IN_A_FOLDER).collect();
+        let copy = format!("work-at-{short}");
+        let from = self.remote.as_deref().unwrap_or(folder);
+        let mut commands = vec![quoted(&["git", "clone", from, &copy])];
+        if self.remote.is_none() && !is_on_a_branch {
+            let any_commit = "protocol.version=2";
+            commands.push(quoted(&[
+                "git", "-C", &copy, "-c", any_commit, "fetch", "origin", &self.id,
+            ]));
+        }
+        commands.push(quoted(&[
+            "git", "-C", &copy, "checkout", "--detach", &self.id,
+        ]));
+        commands.join(" && ")
+    }
+
+    fn on_a_remote(&self) -> &'static str {
+        match self.remote {
+            Some(_) => "on a remote",
+            None => "on no remote, only on this machine",
+        }
+    }
+}
+
+fn elsewhere_in(tree: &WorkTree, commit: &str) -> anyhow::Result<Option<Elsewhere>> {
+    let Some(commit) = commit_in(tree, commit)? else {
+        return Ok(None);
+    };
+    let holding = names_that_hold(tree, &commit.id, BRANCHES)?;
+    let branch = holding.lines().next();
+    Ok(Some(Elsewhere {
+        is_the_newest: false,
+        branch: branch
+            .and_then(|name| name.strip_prefix(BRANCHES))
+            .map(str::to_owned),
+        commit,
+        folder: tree.top.clone(),
+    }))
+}
+
+pub fn commits_elsewhere(newest_first: &[Commit], places: &[Place]) -> Vec<Elsewhere> {
+    let mut found: Vec<Elsewhere> = Vec::new();
+    for (nth, commit) in newest_first.iter().enumerate() {
+        let is_reached = places.iter().any(|place| {
+            place.holds(&commit.id)
+                || found
+                    .iter()
+                    .any(|newer| has_below(&place.tree, &newer.commit.id, &commit.id))
+        });
+        if is_reached {
+            continue;
+        }
+        let known = places.iter().filter_map(|place| {
+            elsewhere_in(&place.tree, &commit.id)
+                .inspect_err(|error| {
+                    tracing::warn!(name: "recap.commit_unread", error = format!("{error:#}"), "recap.commit_unread");
+                })
+                .ok()?
+        });
+        let best = known.min_by_key(|it| (it.commit.remote.is_none(), it.branch.is_none()));
+        let is_the_newest = nth == 0;
+        found.extend(
+            best.filter(|it| is_the_newest || it.branch.is_some() || it.commit.remote.is_some())
+                .map(|it| Elsewhere {
+                    is_the_newest,
+                    ..it
+                }),
+        );
+    }
+    found
+}
+
+fn has_below(tree: &WorkTree, newer: &str, older: &str) -> bool {
+    said(tree, &["rev-list", "-1", older, "--not", newer]).is_ok_and(|missing| missing.is_empty())
+}
+
+impl Elsewhere {
+    pub fn line(&self, room: Room) -> String {
+        let which = match self.is_the_newest {
+            true => "newest commit",
+            false => "commit",
+        };
+        let branch = match &self.branch {
+            Some(branch) => format!("on branch {branch}"),
+            None => String::from(
+                "on no branch here (a later one may have replaced it, and git may delete it in time)",
+            ),
+        };
+        let Head { id, subject, .. } = &self.commit;
+        format!(
+            "- The session's {which} {id} ({}) is not in what the checkout has now. It is {branch}, and {}. To get a copy: {}",
+            super::words::few(subject, room.words_of_an_item),
+            self.commit.on_a_remote(),
+            self.commit.copied(&self.folder, self.branch.is_some()),
+        )
+    }
 }
 
 fn ignored_among(tree: &WorkTree, files: &[&Path]) -> anyhow::Result<Vec<String>> {
@@ -179,7 +284,7 @@ impl Place {
             .collect();
         Ok(Place {
             branch: together::branch(&tree)?,
-            head: head_of(&tree)?,
+            head: commit_in(&tree, "HEAD")?,
             uncommitted: uncommitted_in(&tree, &its)?,
             ignored: ignored_among(&tree, &surely)?,
             stashes,
@@ -188,9 +293,7 @@ impl Place {
     }
 
     pub fn holds(&self, commit: &str) -> bool {
-        self.head.is_some()
-            && said(&self.tree, &["rev-list", "-1", commit, "--not", "HEAD"])
-                .is_ok_and(|missing| missing.is_empty())
+        self.head.is_some() && has_below(&self.tree, "HEAD", commit)
     }
 
     pub fn lines(&self, room: Room) -> Vec<String> {
@@ -210,16 +313,10 @@ impl Place {
                     "- Checkout {folder}, {branch}, at commit {} ({subject})",
                     head.id
                 ));
-                let (from, on) = match &head.remote {
-                    Some(url) => (url.as_str(), "is on a remote"),
-                    None => (folder, "is on no remote, only on this machine"),
-                };
-                let short: String = head.id.chars().take(LETTERS_IN_A_FOLDER).collect();
-                let copy = format!("work-at-{short}");
                 lines.push(format!(
-                    "- That commit {on}. To get a copy: {} && {}",
-                    quoted(&["git", "clone", from, &copy]),
-                    quoted(&["git", "-C", &copy, "checkout", "--detach", &head.id])
+                    "- That commit is {}. To get a copy: {}",
+                    head.on_a_remote(),
+                    head.copied(folder, true)
                 ));
             }
         }

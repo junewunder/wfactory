@@ -11,7 +11,7 @@ use crate::recap::How;
 pub struct Change {
     pub file: PathBuf,
     pub at: Timestamp,
-    how: How,
+    pub how: How,
 }
 
 pub struct Changes {
@@ -118,6 +118,10 @@ impl Changes {
         last.into_iter()
             .map(|change| (change.file.as_path(), change.how))
             .collect()
+    }
+
+    pub fn last_of(&self, file: &Path) -> Option<&Change> {
+        self.every.iter().rfind(|change| change.file == file)
     }
 
     pub fn last_below(&self, folder: &Path) -> Option<Timestamp> {

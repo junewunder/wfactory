@@ -6,27 +6,39 @@ use wf::Hand;
 use wf::first_look::WorkTree;
 
 use crate::evidence::{CheckRun, Evidence, RanIn, Verdict};
-use crate::make::last_runs;
+use crate::make::{is_cut, last_runs};
 use crate::recap::{Recap, counted, minute};
+use crate::work::Changes;
 
-use super::since::FilesNow;
-use super::words::{Room, few};
+use super::since::{FilesNow, Since};
+use super::words::{Room, count, few, whole};
 
 const MOST_FILES_NAMED: usize = 3;
 const BEFORE_A_TARGET: &str = " on `";
 const AFTER_A_TARGET: &str = "` alone";
 const OF_A_JOB: &str = "job ";
+const RUN_IT_AGAIN: &str = "Run it again";
 
 enum OnTheseFiles {
     AsTheyAre,
     WrittenWhileItRan(Vec<PathBuf>),
     WrittenSince(Vec<PathBuf>),
+    PerhapsRemovedSince(Vec<String>),
+    PerhapsRemovedWhileItRan(Vec<String>),
     NotKnown,
+    NotKnownWithoutTheTranscript,
+}
+
+enum Command {
+    IsItsName,
+    Known(String),
+    NotKnown,
+    CutInTheRecap,
 }
 
 struct Line {
     name: String,
-    command: Option<String>,
+    command: Command,
     ran_in: String,
     verdict: Verdict,
     at: Option<Timestamp>,
@@ -36,22 +48,28 @@ struct Line {
 pub struct Checks {
     pub looked_at: Timestamp,
     pub to_run_again: u64,
-    lines: Vec<String>,
-    never_ran: Vec<String>,
+    lines: Vec<Line>,
+    never_ran: Vec<NeverRan>,
 }
 
-struct Trees {
+struct NeverRan {
+    name: String,
+    command: String,
+}
+
+struct Trees<'a> {
+    changes: &'a Changes,
     main: Option<PathBuf>,
     looked: BTreeMap<PathBuf, Option<FilesNow>>,
 }
 
-impl Trees {
+impl Trees<'_> {
     fn at(&mut self, folder: &Path) -> Option<&FilesNow> {
         let tree = folder.is_dir().then(|| WorkTree::around(folder))??;
         self.looked
             .entry(tree.folder().to_path_buf())
             .or_insert_with(|| {
-                FilesNow::of(tree)
+                FilesNow::of(tree, self.changes)
                     .inspect_err(|error| {
                         tracing::warn!(name: "recap.files_unread", error = format!("{error:#}"), "recap.files_unread");
                     })
@@ -68,14 +86,20 @@ impl Trees {
         let Some(files) = self.at(folder) else {
             return OnTheseFiles::NotKnown;
         };
-        match (
-            files.written_after(ended.earliest.max(began)),
-            files.written_after(began),
-        ) {
-            (Ok(since), _) if !since.is_empty() => OnTheseFiles::WrittenSince(since),
-            (Ok(_), Ok(during)) if !during.is_empty() => OnTheseFiles::WrittenWhileItRan(during),
-            (Ok(_), Ok(_)) => OnTheseFiles::AsTheyAre,
-            _ => OnTheseFiles::NotKnown,
+        let (Ok(since), Ok(during)) = (files.after(ended.earliest.max(began)), files.after(began))
+        else {
+            return OnTheseFiles::NotKnown;
+        };
+        if !since.written.is_empty() {
+            OnTheseFiles::WrittenSince(since.written)
+        } else if !during.written.is_empty() {
+            OnTheseFiles::WrittenWhileItRan(during.written)
+        } else if !since.signs_of_a_removal.is_empty() {
+            OnTheseFiles::PerhapsRemovedSince(since.signs_of_a_removal)
+        } else if during != Since::default() {
+            OnTheseFiles::PerhapsRemovedWhileItRan(during.signs_of_a_removal)
+        } else {
+            OnTheseFiles::AsTheyAre
         }
     }
 
@@ -99,20 +123,28 @@ impl Trees {
     }
 }
 
-fn command_of(run: &CheckRun, hand: &Hand<'_, ()>) -> Option<String> {
+fn command_of(run: &CheckRun, hand: &Hand<'_, ()>) -> Command {
     if run.call.is_some() {
-        return Some(run.name.clone());
+        return Command::IsItsName;
     }
-    if let Some(job) = run.name.strip_prefix(OF_A_JOB) {
+    let folder = match &run.ran_in {
+        RanIn::Folder(folder) => Some(folder.as_path()),
+        RanIn::TheSessionsFolder | RanIn::NotKnown { .. } => None,
+    };
+    command_named(&run.name, folder, hand).map_or(Command::NotKnown, Command::Known)
+}
+
+fn command_named(name: &str, folder: Option<&Path>, hand: &Hand<'_, ()>) -> Option<String> {
+    if let Some(job) = name.strip_prefix(OF_A_JOB) {
         return hand.owner_jobs().iter().find_map(|known| {
             let target = job.strip_prefix(known.name.as_str())?;
             let is_it = target.is_empty() || target.starts_with(' ');
             is_it.then(|| format!("{}{target}", lane::shell_join(&known.command)))
         });
     }
-    let (name, target) = match run.name.split_once(BEFORE_A_TARGET) {
+    let (name, target) = match name.split_once(BEFORE_A_TARGET) {
         Some((name, target)) => (name, Some(target.strip_suffix(AFTER_A_TARGET)?)),
-        None => (run.name.as_str(), None),
+        None => (name, None),
     };
     let check = hand
         .owner_checks()
@@ -120,25 +152,44 @@ fn command_of(run: &CheckRun, hand: &Hand<'_, ()>) -> Option<String> {
         .find(|check| check.is_asked_for_by(name))?;
     let mut command = check.run.command.clone();
     if let Some(target) = target {
-        let RanIn::Folder(folder) = &run.ran_in else {
-            return None;
-        };
-        command.extend((check.target()?.args)(folder, target).ok()?);
+        command.extend((check.target()?.args)(folder?, target).ok()?);
     }
     Some(lane::shell_join(&command))
 }
 
-fn named_files(files: &[PathBuf]) -> String {
-    let named: Vec<String> = files
+fn named_files(files: &[PathBuf], room: Room) -> String {
+    let files: Vec<String> = files
         .iter()
-        .take(MOST_FILES_NAMED)
         .map(|file| file.to_string_lossy().into_owned())
         .collect();
-    let more = match files.len().saturating_sub(MOST_FILES_NAMED) {
+    first_of(&files, room)
+}
+
+fn first_of(all: &[String], room: Room) -> String {
+    let named: Vec<String> = all
+        .iter()
+        .take(MOST_FILES_NAMED)
+        .map(|one| few(one, room.words_of_an_item))
+        .collect();
+    let more = match all.len().saturating_sub(MOST_FILES_NAMED) {
         0 => String::new(),
         more => format!(" and {more} more"),
     };
     format!("{}{more}", named.join(", "))
+}
+
+fn most_words_of_a_command(room: Room) -> usize {
+    room.words_of_a_message * 2
+}
+
+fn its_command(command: &str, room: Room) -> String {
+    match whole(command, most_words_of_a_command(room)) {
+        Some(command) => format!("Its command: {command}"),
+        None => format!(
+            "Its command, of {}, is too long to show here",
+            counted(count(command) as u64, "word")
+        ),
+    }
 }
 
 fn ended_with(verdict: Verdict) -> &'static str {
@@ -155,35 +206,82 @@ impl Line {
         self.verdict == Verdict::Passed && matches!(self.on, OnTheseFiles::AsTheyAre)
     }
 
-    fn in_words(&self) -> String {
-        let how = ended_with(self.verdict);
-        let has_a_verdict = matches!(self.verdict, Verdict::Passed | Verdict::Failed);
-        let stands = match &self.on {
-            _ if !has_a_verdict => how.to_owned(),
-            OnTheseFiles::AsTheyAre => format!("{how} on the files as they are now"),
-            OnTheseFiles::WrittenSince(files) => format!(
-                "{how}, but not on the files as they are now: {} written since ({}). Run it again",
-                counted_as_written(files),
-                named_files(files)
-            ),
-            OnTheseFiles::WrittenWhileItRan(files) => format!(
-                "{how}, but {} written while its command ran ({}), so it may not hold for the files as they are now. Run it again",
-                counted_as_written(files),
-                named_files(files)
-            ),
-            OnTheseFiles::NotKnown => {
-                format!("{how}, and whether files changed since is not known. Run it again")
+    fn told_name(&self, room: Room) -> String {
+        if matches!(self.command, Command::CutInTheRecap) {
+            return String::from("A check whose command is too long for the recap to hold");
+        }
+        if let Some(name) = whole(&self.name, most_words_of_a_command(room)) {
+            return name.to_owned();
+        }
+        if matches!(self.command, Command::IsItsName) {
+            let words = counted(count(&self.name) as u64, "word");
+            return format!("A check whose command, of {words}, is too long to show here");
+        }
+        let without_its_target = match self.name.strip_prefix(OF_A_JOB) {
+            Some(job) => {
+                let job = job.split(' ').next().unwrap_or_default();
+                format!("{OF_A_JOB}{job}")
+            }
+            None => {
+                let name = self.name.split(BEFORE_A_TARGET).next();
+                few(name.unwrap_or_default(), room.words_of_an_item)
             }
         };
-        let command = match &self.command {
-            Some(command) if *command == self.name => String::new(),
-            Some(command) => format!(". Its command: {command}"),
-            None => String::from(". Its command is not known here"),
-        };
-        let at = self
-            .at
-            .map_or_else(String::new, |at| format!(", {}", minute(at)));
-        format!("{}{}: {stands}{command}{at}", self.name, self.ran_in)
+        format!("{without_its_target}, on a target too long to show here")
+    }
+
+    fn stands(&self, room: Room) -> String {
+        let how = ended_with(self.verdict);
+        if !matches!(self.verdict, Verdict::Passed | Verdict::Failed) {
+            return how.to_owned();
+        }
+        match &self.on {
+            OnTheseFiles::AsTheyAre => format!("{how} on the files as they are now"),
+            OnTheseFiles::WrittenSince(files) => format!(
+                "{how}, but not on the files as they are now: {} written since ({}). {RUN_IT_AGAIN}",
+                counted_as_written(files),
+                named_files(files, room)
+            ),
+            OnTheseFiles::WrittenWhileItRan(files) => format!(
+                "{how}, but {} written while its command ran ({}), so it may not hold for the files as they are now. {RUN_IT_AGAIN}",
+                counted_as_written(files),
+                named_files(files, room)
+            ),
+            OnTheseFiles::PerhapsRemovedSince(signs) => format!(
+                "{how}, but a file may have been removed since ({}). {RUN_IT_AGAIN}",
+                first_of(signs, room)
+            ),
+            OnTheseFiles::PerhapsRemovedWhileItRan(signs) => format!(
+                "{how}, but a file may have been removed while its command ran ({}). {RUN_IT_AGAIN}",
+                first_of(signs, room)
+            ),
+            OnTheseFiles::NotKnown => {
+                format!("{how}, and whether files changed since is not known. {RUN_IT_AGAIN}")
+            }
+            OnTheseFiles::NotKnownWithoutTheTranscript => format!(
+                "{how} by then, and whether that holds for the files as they are now is not known. {RUN_IT_AGAIN}"
+            ),
+        }
+    }
+
+    fn in_words(&self, room: Room) -> String {
+        let mut told = format!(
+            "{}{}: {}",
+            self.told_name(room),
+            self.ran_in,
+            self.stands(room)
+        );
+        if let Some(at) = self.at {
+            told.push_str(&format!(". It ended {}", minute(at)));
+        }
+        match &self.command {
+            Command::Known(command) => {
+                told.push_str(&format!(". {}", its_command(command, room)));
+            }
+            Command::NotKnown => told.push_str(". Its command is not known here"),
+            Command::IsItsName | Command::CutInTheRecap => {}
+        }
+        told
     }
 }
 
@@ -193,30 +291,49 @@ fn counted_as_written(files: &[PathBuf]) -> String {
     format!("{} {were}", counted(count, "file"))
 }
 
-fn never_ran(ran: &[String], hand: &Hand<'_, ()>) -> Vec<String> {
+fn never_ran(lines: &[Line], hand: &Hand<'_, ()>) -> Vec<NeverRan> {
+    let ran = |name: &String, command: &String| {
+        lines.iter().any(|line| {
+            let its = match &line.command {
+                Command::Known(its) => Some(its),
+                _ => None,
+            };
+            [Some(&line.name), its]
+                .into_iter()
+                .flatten()
+                .any(|known| known == name || known == command)
+        })
+    };
     hand.owner_checks()
         .iter()
-        .map(|check| {
-            (
-                check.name_to_ask_for(),
-                lane::shell_join(&check.run.command),
-            )
+        .map(|check| NeverRan {
+            name: check.name_to_ask_for(),
+            command: lane::shell_join(&check.run.command),
         })
-        .filter(|(name, command)| !ran.contains(command) && !ran.contains(name))
-        .map(|(name, command)| {
-            format!("{name}: no run by the session was seen. Its command: {command}")
-        })
+        .filter(|check| !ran(&check.name, &check.command))
         .collect()
+}
+
+impl NeverRan {
+    fn in_words(&self, room: Room) -> String {
+        format!(
+            "{}: no run by the session was seen. {}",
+            self.name,
+            its_command(&self.command, room)
+        )
+    }
 }
 
 impl Checks {
     pub fn now(
         evidence: &Evidence,
+        changes: &Changes,
         trees: &[WorkTree],
         first_folder: Option<&Path>,
         hand: &Hand<'_, ()>,
     ) -> Checks {
         let mut looked = Trees {
+            changes,
             main: trees.first().map(|tree| tree.folder().to_path_buf()),
             looked: BTreeMap::new(),
         };
@@ -231,37 +348,35 @@ impl Checks {
                 name: run.name,
             })
             .collect();
-        let ran: Vec<String> = lines
-            .iter()
-            .flat_map(|line| [Some(line.name.clone()), line.command.clone()])
-            .flatten()
-            .collect();
-        Checks {
-            looked_at: hand.now(),
-            to_run_again: lines
-                .iter()
-                .filter(|it| !it.passed_on_these_files())
-                .count() as u64,
-            lines: lines.iter().map(Line::in_words).collect(),
-            never_ran: never_ran(&ran, hand),
-        }
+        Checks::told_in(lines, 0, hand)
     }
 
-    pub fn from_the_recap(recap: &Recap, hand: &Hand<'_, ()>) -> Checks {
-        let checks = &recap.checks.shown;
-        let ran: Vec<String> = checks.iter().map(|check| check.name.clone()).collect();
+    pub fn from_the_recap(recap: &Recap, folder: Option<&Path>, hand: &Hand<'_, ()>) -> Checks {
+        let checks = recap.checks.shown.iter();
+        let lines = checks
+            .map(|check| Line {
+                command: match is_cut(&check.name) {
+                    true => Command::CutInTheRecap,
+                    false => command_named(&check.name, folder, hand)
+                        .map_or(Command::IsItsName, Command::Known),
+                },
+                ran_in: String::new(),
+                on: OnTheseFiles::NotKnownWithoutTheTranscript,
+                verdict: check.verdict,
+                at: None,
+                name: check.name.clone(),
+            })
+            .collect();
+        Checks::told_in(lines, recap.checks.left_out, hand)
+    }
+
+    fn told_in(lines: Vec<Line>, left_out: u64, hand: &Hand<'_, ()>) -> Checks {
+        let to_run_again = lines.iter().filter(|it| !it.passed_on_these_files());
         Checks {
             looked_at: hand.now(),
-            to_run_again: checks.len() as u64 + recap.checks.left_out,
-            lines: checks
-                .iter()
-                .map(|check| {
-                    let how = ended_with(check.verdict);
-                    let name = &check.name;
-                    format!("{name}: {how} by then, and whether that holds for the files as they are now is not known. Run it again")
-                })
-                .collect(),
-            never_ran: never_ran(&ran, hand),
+            to_run_again: to_run_again.count() as u64 + left_out,
+            never_ran: never_ran(&lines, hand),
+            lines,
         }
     }
 
@@ -269,13 +384,15 @@ impl Checks {
         if self.lines.is_empty() && self.never_ran.is_empty() {
             return vec![String::from("- No run of a known check was seen")];
         }
-        let all: Vec<&String> = self.lines.iter().chain(&self.never_ran).collect();
-        let shown = all.iter().take(room.items);
-        let mut lines: Vec<String> = shown
-            .map(|line| format!("- {}", few(line, room.words_of_a_message * 2)))
+        let ran = self.lines.iter().map(|line| line.in_words(room));
+        let all = ran.chain(self.never_ran.iter().map(|check| check.in_words(room)));
+        let mut lines: Vec<String> = all
+            .take(room.items)
+            .map(|line| format!("- {line}"))
             .collect();
-        if all.len() > room.items {
-            lines.push(format!("- and {} more", all.len() - room.items));
+        let count = self.lines.len() + self.never_ran.len();
+        if count > room.items {
+            lines.push(format!("- and {} more", count - room.items));
         }
         lines
     }

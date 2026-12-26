@@ -5,7 +5,7 @@ use wf::Hand;
 use crate::make::Text;
 use crate::pointed::{PointsAt, what_a_link_points_at};
 
-use super::words::few;
+use super::words::{Piece, few};
 
 const SCHEMES_OF_APPS: [&str; 10] = [
     "t3", "claude", "codex", "cursor", "vscode", "windsurf", "opencode", "gemini", "zed", "copilot",
@@ -59,18 +59,33 @@ fn next_link(text: &str) -> Option<(usize, usize)> {
     None
 }
 
-pub fn with_links_explained(text: &str, points_at: impl Fn(&str) -> String) -> String {
-    let mut told = String::new();
+fn add_words(told: &mut Vec<Piece>, open: &mut Piece, text: &str) {
+    for letter in text.chars() {
+        if !letter.is_whitespace() {
+            open.text.push(letter);
+        } else if !open.text.is_empty() {
+            told.push(std::mem::replace(open, Piece::word("")));
+        }
+    }
+}
+
+pub fn with_links_explained(text: &str, points_at: impl Fn(&str) -> String) -> Vec<Piece> {
+    let mut told = Vec::new();
+    let mut open = Piece::word("");
     let mut rest = text;
     while let Some((starts, ends)) = next_link(rest) {
         let closed = rest[ends..]
             .find(|letter: char| !CLOSES_AROUND_A_LINK.contains(&letter))
             .map_or(rest.len(), |length| ends + length);
-        told.push_str(&rest[..closed]);
-        told.push_str(&format!(" [{}]", points_at(&rest[starts..ends])));
+        add_words(&mut told, &mut open, &rest[..closed]);
+        open.text
+            .push_str(&format!(" [{}]", points_at(&rest[starts..ends])));
+        open.explains_a_link = true;
         rest = &rest[closed..];
     }
-    told + rest
+    add_words(&mut told, &mut open, rest);
+    told.extend(Some(open).filter(|open| !open.text.is_empty()));
+    told
 }
 
 pub fn in_words(
@@ -126,7 +141,12 @@ mod tests {
             ("postgres://localhost/db", "postgres://localhost/db"),
             ("://", "://"),
         ] {
-            assert_eq!(with_links_explained(text, |_| String::from("X")), told);
+            let pieces = with_links_explained(text, |_| String::from("X"));
+            let said: Vec<&str> = pieces.iter().map(|piece| piece.text.as_str()).collect();
+            assert_eq!(said.join(" "), told);
+            for piece in &pieces {
+                assert_eq!(piece.explains_a_link, piece.text.contains(" [X]"), "{told}");
+            }
         }
     }
 }
