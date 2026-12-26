@@ -12,7 +12,7 @@ enum Took {
 
 pub struct Taken {
     by_commits: Vec<Took>,
-    on_disk: Content,
+    there_now: Content,
 }
 
 impl Taken {
@@ -21,8 +21,18 @@ impl Taken {
         file: &StillUncommitted,
         versions: &[Version],
     ) -> anyhow::Result<Taken> {
+        let on_disk = || content_of(&tree.folder().join(&file.path));
+        Taken::by(tree, &file.commits, versions, on_disk)
+    }
+
+    pub fn by(
+        tree: &WorkTree,
+        commits: &[FileOfACommit],
+        versions: &[Version],
+        there_now: impl FnOnce() -> anyhow::Result<Content>,
+    ) -> anyhow::Result<Taken> {
         let mut by_commits = Vec::new();
-        for commit in &file.commits {
+        for commit in commits {
             by_commits.push(what_it_took(commit, &commit.content(tree)?, versions));
         }
         let is_in_doubt = by_commits
@@ -30,8 +40,8 @@ impl Taken {
             .any(|took| matches!(took, Took::SomethingInNoNote { .. }));
         Ok(Taken {
             by_commits,
-            on_disk: if is_in_doubt {
-                content_of(&tree.folder().join(&file.path))?
+            there_now: if is_in_doubt {
+                there_now()?
             } else {
                 Content::NotRead
             },
@@ -39,7 +49,8 @@ impl Taken {
     }
 
     pub fn has(&self, version: &Version) -> bool {
-        let is_still_there = version.content != Content::NotRead && version.content == self.on_disk;
+        let is_still_there =
+            version.content != Content::NotRead && version.content == self.there_now;
         self.by_commits.iter().any(|took| match took {
             Took::WhatWasThereAt(at) => version.at <= *at,
             Took::SomethingInNoNote { authored_at } => {

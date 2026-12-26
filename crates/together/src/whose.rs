@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use machines::agent_call::State;
@@ -96,12 +96,30 @@ pub fn whose_commit(calls: &[&NotedCall], commit: &Commit) -> Vec<(Session, Whos
     could.whose()
 }
 
-pub fn makers(calls: &[&NotedCall], asks_for_it: fn(&NotedCall) -> bool) -> Vec<(Session, Whose)> {
+pub fn makers(
+    calls: &[&NotedCall],
+    asks_for_it: impl Fn(&NotedCall) -> bool,
+) -> Vec<(Session, Whose)> {
     let some_ask_for_it = calls.iter().any(|call| asks_for_it(call));
     let mut could = Could::default();
     for call in calls {
         if asks_for_it(call) || !some_ask_for_it {
             let surely = some_ask_for_it && call.state.surely_ran();
+            could.add(&call.session, How::by_a_call(surely));
+        }
+    }
+    could.whose()
+}
+
+pub fn makers_among(
+    calls: &[&NotedCall],
+    sessions: &BTreeSet<&Session>,
+    asks_for_it: impl Fn(&NotedCall) -> bool,
+) -> Vec<(Session, Whose)> {
+    let mut could = Could::default();
+    for call in calls {
+        if sessions.contains(&call.session) {
+            let surely = asks_for_it(call) && call.state.surely_ran();
             could.add(&call.session, How::by_a_call(surely));
         }
     }

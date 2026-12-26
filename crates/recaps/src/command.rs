@@ -20,6 +20,7 @@ use crate::kept::{keep, kept_of};
 use crate::left::print_left;
 use crate::listed;
 use crate::make::{Asked, WithItsReport, checks_to_know, recap_of, subagents_of};
+use crate::of_commit;
 use crate::recap::{Made, Recap, Report, counted};
 
 pub const SESSIONS: &str = "sessions";
@@ -80,6 +81,7 @@ pub fn register(factory: Factory) -> Factory {
         [
             (show, WithoutStore(print_recap)),
             (left, WithoutStore(print_left)),
+            (of_commit::declare(), WithoutStore(of_commit::print_of)),
             (hand_over, WithoutStore(print_hand_over)),
             (write, WithoutStore(write_recap)),
             together::move_out_command(),
