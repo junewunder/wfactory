@@ -48,18 +48,17 @@ impl<'a> Named<'a> {
     pub fn given_from(&self, text: &str) -> Result<String, String> {
         let document = Document::read(text);
         let path = self.path.display();
-        let (what, range) = match self.anchor {
-            None => (path.to_string(), 0..text.len()),
-            Some(anchor) => {
-                let Some(range) = document.section(anchor) else {
-                    return Err(format!(
-                        "{path} has no heading #{anchor}: {}",
-                        document.anchors()
-                    ));
-                };
-                (format!("the section #{anchor} of {path}"), range)
-            }
+        let what = match self.anchor {
+            None => path.to_string(),
+            Some(anchor) => format!("the section #{anchor} of {path}"),
         };
+        let range = self.range_in(&document).ok_or_else(|| {
+            format!(
+                "{path} has no heading #{}: {}",
+                self.anchor.unwrap_or_default(),
+                document.anchors()
+            )
+        })?;
         let whole = text[range.clone()].trim();
         let past_its_own_heading = range.start + usize::from(self.anchor.is_some());
         match words(whole) {
@@ -68,6 +67,17 @@ impl<'a> Named<'a> {
                 Ok(document.outline(&what, count, &(past_its_own_heading..range.end)))
             }
             _ => Ok(whole.to_owned()),
+        }
+    }
+
+    pub fn part_of(&self, text: &str) -> Option<Range<usize>> {
+        self.range_in(&Document::read(text))
+    }
+
+    fn range_in(&self, document: &Document<'_>) -> Option<Range<usize>> {
+        match self.anchor {
+            None => Some(0..document.text.len()),
+            Some(anchor) => document.section(anchor),
         }
     }
 }

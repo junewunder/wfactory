@@ -628,6 +628,7 @@ dependencies = [
  "jiff",
  "lane",
  "logdb",
+ "proof",
  "pulldown-cmark",
  "same-features",
  "secrets",

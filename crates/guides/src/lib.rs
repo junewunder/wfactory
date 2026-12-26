@@ -8,8 +8,10 @@ mod cues;
 mod document;
 mod given;
 mod guide;
+mod names;
 mod nested;
 mod passages;
+mod quotes;
 mod ranking;
 mod used;
 

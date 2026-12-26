@@ -17,10 +17,12 @@ instructions.workspace = true
 jiff.workspace = true
 lane.workspace = true
 logdb.workspace = true
+proof.workspace = true
 pulldown-cmark.workspace = true
 secrets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 together.workspace = true
 toml.workspace = true
 tracing.workspace = true
@@ -30,4 +32,3 @@ wf.workspace = true
 same-features.workspace = true
 shell-cases.workspace = true
 store = { workspace = true, features = ["older-stores"] }
-tempfile.workspace = true
