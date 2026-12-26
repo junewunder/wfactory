@@ -15,9 +15,20 @@ use crate::clock::{monotonic, wall_micros};
 use crate::writer::{self, Message};
 use crate::{Error, schema};
 
+const ARGS: &str = "args";
+const WHERE_ARGS_RAN: &str = "dir";
+const GIVE_A_REASON: [&str; 2] = ["error", "why"];
+
+#[derive(Debug, Clone, Copy)]
+pub struct Hides {
+    pub in_a_call: fn(&str) -> String,
+    pub in_a_reason: fn(&str) -> String,
+}
+
 pub struct Layer {
     sender: Sender<Message>,
     next_seq: AtomicU64,
+    hides: Option<Hides>,
 }
 
 #[must_use = "dropping the guard flushes the log and stops its writer"]
@@ -58,6 +69,7 @@ pub fn open(
         Layer {
             sender: sender.clone(),
             next_seq: AtomicU64::new(1),
+            hides: None,
         },
         Guard {
             sender,
@@ -119,6 +131,13 @@ impl Visit for Fields<'_> {
 }
 
 impl Layer {
+    pub fn hiding(self, hides: Hides) -> Layer {
+        Layer {
+            hides: Some(hides),
+            ..self
+        }
+    }
+
     fn send(&self, message: Message) {
         let _ = self.sender.send(message);
     }
@@ -220,6 +239,18 @@ where
         let metadata = event.metadata();
         let mut fields = Map::new();
         event.record(&mut Fields(&mut fields));
+        if let Some(hides) = self.hides {
+            let ran_in = fields.contains_key(ARGS).then_some(WHERE_ARGS_RAN);
+            let of_a_call = std::iter::once(ARGS).chain(ran_in);
+            let each = of_a_call
+                .map(|field| (field, hides.in_a_call))
+                .chain(GIVE_A_REASON.map(|field| (field, hides.in_a_reason)));
+            for (field, hide) in each {
+                if let Some(Value::String(text)) = fields.get_mut(field) {
+                    *text = hide(text);
+                }
+            }
+        }
         let name = match fields.shift_remove("message") {
             Some(Value::String(message)) => message,
             Some(other) => other.to_string(),

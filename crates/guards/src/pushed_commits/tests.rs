@@ -4,6 +4,7 @@ use std::process::Command;
 use wf::report::shell::everything_ran_from;
 
 use super::*;
+use crate::git::write_settings;
 
 struct Clone {
     folder: tempfile::TempDir,
@@ -16,14 +17,15 @@ impl Clone {
         };
         clone.git_in(".", &["init", "-q", "--bare", "-b", "main", "remote"]);
         clone.git_in(".", &["init", "-q", "-b", "main", "mine"]);
-        for (key, value) in [
-            ("user.name", "Ada"),
-            ("user.email", "test@localhost"),
-            ("commit.gpgSign", "false"),
-            ("pull.rebase", "false"),
-        ] {
-            clone.git(&["config", key, value]);
-        }
+        write_settings(
+            &clone.folder.path().join("mine"),
+            &[
+                ("user.name", "Ada"),
+                ("user.email", "test@localhost"),
+                ("commit.gpgSign", "false"),
+                ("pull.rebase", "false"),
+            ],
+        );
         clone.git(&["remote", "add", "origin", "../remote"]);
         clone.commit("Start");
         clone.git(&["push", "-q", "-u", "origin", "main"]);

@@ -100,7 +100,8 @@ impl Sure {
             .redirects
             .iter()
             .filter_map(|(_, word)| word.as_ref());
-        let mut words = simple.words.iter().chain(&simple.here_string).chain(given);
+        let on_its_input = simple.here_string.iter().chain(&simple.heredoc);
+        let mut words = simple.words.iter().chain(on_its_input).chain(given);
         self.not_of.is_empty() || !words.any(|word| self.is_used_in(word))
     }
 

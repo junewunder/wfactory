@@ -7,6 +7,7 @@ use secrets::Secrets;
 
 use crate::DEFAULT_GIT_LIMIT;
 use crate::git::{Git, ToolError, failed};
+use crate::kept_out::listed_words_but_for_addresses;
 
 const IN_NO_WORK_TREE: [&str; 2] = ["not a git repository", "must be run in a work tree"];
 const ENV_FILES: [&str; 2] = [":(glob)**/*.env", ":(glob)**/.env.*"];
@@ -32,7 +33,13 @@ pub fn secrets_near<'a>(places: impl IntoIterator<Item = &'a Path>) -> Secrets {
             Err(error) => log_not_read(tree, &error),
         }
     }
-    Secrets::of_env_files(texts.iter().map(String::as_str))
+    trees
+        .iter()
+        .map(|tree| listed_words_but_for_addresses(tree).hidden())
+        .fold(
+            Secrets::of_env_files(texts.iter().map(String::as_str)),
+            |all, listed| all.and(&listed),
+        )
 }
 
 fn log_not_read(path: &Path, error: &dyn std::fmt::Display) {

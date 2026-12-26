@@ -3,13 +3,14 @@ use std::path::Path;
 
 use wf::report::shell::git::{Act, Does, Push, RefChange};
 
-use super::Sending;
 use super::added_lines::{AS_THIS_READS_IT, AddedLines, MARKS_A_COMMIT};
 use super::before::{At, setting};
 use super::flags::Flags;
 use super::tree::{BRANCHES, Content, HEAD, Stand, Tree, is_head, parents_of};
+use super::{Place, Sending};
 use crate::git::{Git, HowFar};
 
+const TAGS: &str = "refs/tags/";
 const URLS_OF_REMOTES: &str = r"^remote\..*\.url$";
 const PUSHES: Flags = Flags {
     text: &["--repo"],
@@ -37,6 +38,7 @@ impl Sending<'_> {
                 .collect(),
             _ => Vec::new(),
         };
+        self.tells_the_names(at, &pushes, tree);
         if pushes.is_empty() {
             self.leaves_out("what it pushes is known only when it runs, so only HEAD was read");
             return self.commits(tree, std::slice::from_ref(&tree.now), &Lacks::EveryRemote);
@@ -75,6 +77,45 @@ impl Sending<'_> {
             self.commits(tree, &stands, &lacks)?;
         }
         Ok(())
+    }
+
+    pub(super) fn tells_the_branch(&mut self, tree: &Tree) {
+        if let Some(branch) = &tree.branch {
+            self.tells(&Place::BranchName, branch);
+        }
+    }
+
+    fn tells_the_names(&mut self, at: &At<'_>, pushes: &[Push], tree: &Tree) {
+        let read = PUSHES.read(at.args);
+        let refspecs = read.operands.get(1..).unwrap_or_default();
+        let mut names: BTreeSet<String> = pushes
+            .iter()
+            .flat_map(|push| &push.refs)
+            .filter(|pushed| matches!(pushed.change, RefChange::Updates { .. }))
+            .map(|pushed| pushed.on_the_remote.clone())
+            .collect();
+        if !read.has(&["-d", "--delete"]) {
+            names.extend(refspecs.iter().filter_map(|refspec| {
+                let refspec = refspec.trim_start_matches('+');
+                let (from, to) = refspec.split_once(':').unwrap_or((refspec, refspec));
+                let is_a_name = !from.is_empty() && !to.is_empty() && !to.contains('*');
+                (is_a_name && !is_head(to)).then(|| to.to_owned())
+            }));
+        }
+        let sends_the_one_checked_out = refspecs.iter().any(|named| is_head(named))
+            || (refspecs.is_empty() && !read.has(&["--tags"]));
+        if sends_the_one_checked_out && names.is_empty() {
+            self.tells_the_branch(tree);
+        }
+        for name in names {
+            match name.strip_prefix(TAGS) {
+                Some(tag) => self.tells(&Place::TagName, tag),
+                None => {
+                    let branch = name.strip_prefix(BRANCHES).unwrap_or(&name);
+                    self.tells(&Place::BranchName, branch);
+                }
+            }
+        }
     }
 
     fn commits(&mut self, tree: &Tree, stands: &[Stand], lacks: &Lacks) -> anyhow::Result<()> {

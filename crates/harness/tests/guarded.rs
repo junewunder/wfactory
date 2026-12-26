@@ -315,6 +315,14 @@ fn recorded() -> Vec<Recorded> {
                 Refuses("in settings, line 2"),
             )
         },
+        Recorded {
+            before: |world| world.git(&["switch", "-q", "-c", &os::machine_name()]),
+            ..same(
+                "private-words",
+                |_| runs("git push -u origin HEAD"),
+                Refuses("this machine's host name"),
+            )
+        },
         same(
             "persons-settings",
             |_| runs("echo '127.0.0.1 a.test' >> /etc/hosts"),

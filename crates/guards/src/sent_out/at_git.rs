@@ -24,10 +24,11 @@ pub fn each_text_git_sends(
         index,
         stops_by,
     };
+    let mut not_read = Vec::new();
     let mut sending = Sending {
         call: &call,
         take,
-        not_read: Vec::new(),
+        not_read: &mut not_read,
         has_told_the_call: true,
     };
     match &in_git.act {
@@ -38,7 +39,7 @@ pub fn each_text_git_sends(
         }
         GitAct::Push { remote, refs } => sending.refs_sent(in_git, remote, refs)?,
     }
-    Ok(sending.not_read)
+    Ok(not_read)
 }
 
 impl Sending<'_> {

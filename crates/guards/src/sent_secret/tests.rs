@@ -4,6 +4,7 @@ use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::{everything_ran_from, files_written};
 
 use super::*;
+use crate::git::write_settings;
 
 const LETTERS: &str = "Ab3dE5gH7jK9mN1pQ3sT5vW7xY9zB1cD3fG5";
 const MADE_UP: &str = concat!("gh", "p_Zz9yX8wV7uT6sR5qP4oN3mL2kJ1iH0gF9eD8");
@@ -35,14 +36,15 @@ impl World {
         let world = World { dir };
         world.git_in(".", &["init", "-q", "--bare", "-b", "main", "remote"]);
         world.git_in(".", &["init", "-q", "-b", "main", "a"]);
-        for (key, value) in [
-            ("user.name", "Ada"),
-            ("user.email", "a@example.com"),
-            ("commit.gpgSign", "false"),
-            ("core.excludesFile", "/dev/null"),
-        ] {
-            world.git(&["config", key, value]);
-        }
+        write_settings(
+            &world.dir.path().join("a"),
+            &[
+                ("user.name", "Ada"),
+                ("user.email", "a@example.com"),
+                ("commit.gpgSign", "false"),
+                ("core.excludesFile", "/dev/null"),
+            ],
+        );
         world.write("tracked", "one\ntwo\n");
         world.write(".gitignore", "ignored\n");
         world.commits("first");

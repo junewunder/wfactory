@@ -229,3 +229,18 @@ pub fn top_of(folder: &Path) -> anyhow::Result<PathBuf> {
         .with_context(|| format!("{} is in no git checkout", folder.display()))?;
     Ok(path_of(answer.strip_suffix(b"\n").unwrap_or(&answer)))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub fn write_settings(checkout: &Path, settings: &[(&str, &str)]) {
+    let text: String = settings
+        .iter()
+        .map(|(key, value)| {
+            let (section, name) = key.split_once('.').unwrap();
+            format!("[{section}]\n\t{name} = \"{value}\"\n")
+        })
+        .collect();
+    let config = checkout.join(".git/config");
+    let mut config = std::fs::File::options().append(true).open(config).unwrap();
+    config.write_all(text.as_bytes()).unwrap();
+}
