@@ -120,7 +120,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    - an assignment spread across a tracker and its discussion → `cx.gather`, given to sessions through `Ask::read_first`;
    - a lookup of something the agent cannot get locally → `Factory::tool`;
    - several `gh` calls to learn why a pull request is not merged → `pulls::register` of `crates/pulls`;
-   - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session;
+   - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session (a formatter: `OwnerCheck::fixed_by`);
    - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session;
    - a slow command whose result depends only on its inputs → `wf::Cache`, as in `examples/cache-factory`;
    - a mistake sessions repeat → a check whose message names the fix;

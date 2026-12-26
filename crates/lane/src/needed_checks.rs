@@ -11,6 +11,7 @@ use store::Store;
 use crate::already_passed::OnFiles;
 use crate::check::{Globs, RunCheck};
 use crate::check_by_eye::NeededByEye;
+use crate::check_fix::CheckFix;
 use crate::each_package::{
     CalledFor, Calls, EachPackage, ForPackages, PackagesUnread, calls_of, name_with_a_place,
     on_package, package_asked_for, readiness_on, started_as,
@@ -30,6 +31,7 @@ pub struct OwnerCheck {
     covers: Option<Globs>,
     target: Option<CheckTarget>,
     packages: Option<ForPackages>,
+    fix: Option<CheckFix>,
     readiness: Option<Readiness>,
 }
 
@@ -40,6 +42,7 @@ impl From<RunCheck> for OwnerCheck {
             covers: None,
             target: None,
             packages: None,
+            fix: None,
             readiness: None,
         }
     }
@@ -67,6 +70,17 @@ impl OwnerCheck {
             target: Some(target),
             ..self
         }
+    }
+
+    pub fn fixed_by(self, fix: impl Into<CheckFix>) -> OwnerCheck {
+        OwnerCheck {
+            fix: Some(fix.into()),
+            ..self
+        }
+    }
+
+    pub fn fix(&self) -> Option<&CheckFix> {
+        self.fix.as_ref()
     }
 
     pub fn only_when_ready(self, readiness: Readiness) -> Result<OwnerCheck, Error> {
@@ -136,7 +150,7 @@ impl OwnerCheck {
         self.covers.as_ref().map(Globs::patterns)
     }
 
-    fn is_called_for_by(&self, path: &str) -> bool {
+    pub(crate) fn is_called_for_by(&self, path: &str) -> bool {
         self.covers
             .as_ref()
             .is_none_or(|covers| covers.matches(path))
@@ -228,11 +242,19 @@ impl NeededCheck {
             _ => "",
         };
         format!(
-            "- {}, called for by {every}{}: {}",
+            "- {}, called for by {every}{}: {}{}",
             self.check,
             called_for_in_words(&self.called_for_by),
-            self.on_these_files.in_words()
+            self.on_these_files.in_words(),
+            self.fix_after_a_failure()
         )
+    }
+
+    pub(crate) fn fix_after_a_failure(&self) -> String {
+        match (&self.on_these_files, self.asks_for.fix()) {
+            (OnTheseFiles::Failed(_), Some(fix)) => format!(" {}", fix.offered_in_words()),
+            _ => String::new(),
+        }
     }
 }
 

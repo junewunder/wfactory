@@ -1148,6 +1148,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         output_tail: output_tail(&job.spec.output)?,
         tests_ran,
         reuse: Some(Reuse::AdvisoryOnly),
+        fix: None,
         shared: None,
     }))
 }

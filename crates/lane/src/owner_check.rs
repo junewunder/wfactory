@@ -16,6 +16,7 @@ use crate::Error;
 use crate::already_passed::{EarlierPass, OnFiles, VerdictsOnFiles};
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap};
 use crate::check_answer::check_and_target;
+use crate::check_fix::CheckFix;
 use crate::check_wait::{Leaves, SharedRun, hold_starts};
 use crate::command::Run;
 use crate::each_package::{package_asked_for, packages_in};
@@ -383,6 +384,7 @@ impl RunsSoFar {
 
 struct Asked<'a> {
     to_run: ToRun,
+    fix: Option<&'a CheckFix>,
     readiness: Option<&'a Readiness>,
     offered: usize,
     budget: Budget,
@@ -500,6 +502,7 @@ impl OwnerScope {
         let _entered = span.enter();
         let asked = Asked {
             to_run: ToRun::of(check, target, &self.checkout)?,
+            fix: check.fix(),
             readiness: check.readiness(),
             offered: self.offer_of_check(index),
             budget: Budget::start(runner.clock, ask.wait),
@@ -736,6 +739,11 @@ impl OwnerScope {
             unsteady: unsteady_among(runner.store, check, &judged, &ran.output, None),
             reuse: (judged == Judged::Pass)
                 .then(|| kept.reuse_on(self.tree_of(&self.checkout).as_deref())),
+            fix: asked
+                .fix
+                .filter(|_| matches!(judged, Judged::Fail { .. }))
+                .cloned()
+                .map(Box::new),
             judged,
             ran: SignedDuration::from_millis(ran.ms),
             output: ran.output,

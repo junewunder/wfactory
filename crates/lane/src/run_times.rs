@@ -98,6 +98,7 @@ mod tests {
                     unsteady: Vec::new(),
                     output_tail: String::from("done. It ran 1s."),
                     reuse: None,
+                    fix: None,
                     shared: None,
                 }
                 .in_words()

@@ -4,10 +4,10 @@ use jiff::SignedDuration;
 
 use super::{Chosen, ChosenBy, Factory};
 use crate::describe::{
-    Amount, BuiltFrom, CheckShown, Description, FunctionShown, Functions, Group, JobShown,
-    KindShown, Kinds, Landing, LaneShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE,
-    Printable, ReadinessShown, ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown,
-    Tools, Unprinted, WorkerShown, names_a_secret, wf_tools,
+    Amount, BuiltFrom, CheckShown, Description, FixShown, FunctionShown, Functions, Group,
+    JobShown, KindShown, Kinds, Landing, LaneShown, LimitShown, NewsMoved, OwnersSession,
+    PROGRAMS_CHOOSE, Printable, ReadinessShown, ResolverShown, ScopeShown, Setup, StackLanderShown,
+    Time, ToolShown, Tools, Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
 use crate::guard::Answer;
 use crate::guard::packs::{InForce, Way};
@@ -115,6 +115,7 @@ impl Factory {
             only_when_ready: None,
             target: None,
             new_tests_target: None,
+            fix: None,
         };
         let owners = self.owner_checks.iter().map(|check| CheckShown {
             covers: check
@@ -140,6 +141,12 @@ impl Factory {
                 .proves_new_tests
                 .then(|| self.target_shown(&check.run.name, unprinted))
                 .flatten(),
+            fix: check.fix().map(|fix| FixShown {
+                job: unprinted.prose(&fix.run.name),
+                command: unprinted.command(&fix.run.command),
+                time_limit: Time::from(fix.run.time_limit),
+                on_changed_files: fix.takes_files(),
+            }),
             ..shown(&check.run, "an owner's session")
         });
         let by_eye = self.checks_by_eye.iter().map(|check| CheckShown {
@@ -160,6 +167,7 @@ impl Factory {
             only_when_ready: None,
             target: None,
             new_tests_target: None,
+            fix: None,
         });
         let of_scopes = self.scopes.iter().flat_map(|scope| {
             scope
@@ -229,7 +237,8 @@ impl Factory {
             takes_units: self.programs.kinds().next().is_some(),
             has_checks: !self.owner_checks.is_empty(),
             has_checks_by_eye: !self.checks_by_eye.is_empty(),
-            has_jobs: !self.owner_jobs.is_empty(),
+            has_jobs: !self.owner_jobs.is_empty()
+                || self.owner_checks.iter().any(|check| check.fix().is_some()),
             proves_new_tests: self.proves_new_tests,
             offers_reviews: self.fresh_reviewer.is_some(),
             hands_over: self.stack_lander.is_some(),

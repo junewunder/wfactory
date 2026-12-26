@@ -108,6 +108,12 @@ pub enum Error {
         pattern: String,
         why: String,
     },
+    #[error("the pattern {pattern:?} of the files the fix {fix} takes does not parse: {why}")]
+    BadFixPattern {
+        fix: String,
+        pattern: String,
+        why: String,
+    },
     #[error("the check by eye {check:?} lacks {needs}: give it to CheckByEye::new")]
     CheckByEyeLacks { check: String, needs: &'static str },
     #[error(
@@ -378,6 +384,10 @@ pub enum Error {
     NotATreeToCheck { given: PathBuf, trees: String },
     #[error("{name:?} is not a job this session may start: start_job's name is one of: {names}")]
     NotMayStart { name: String, names: String },
+    #[error(
+        "the fix {fix} was not started: it is given files, and this change touches none that it takes and the check {check} covers. If the check failed on a file outside the change, look at its output"
+    )]
+    NoFileToFix { fix: String, check: String },
     #[error("job {job} was not started by this session: the jobs it started are {started}")]
     NotStartedBySession { job: i64, started: String },
     #[error(

@@ -546,6 +546,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "only_when_ready": null,
             "target": null,
             "new_tests_target": null,
+            "fix": null,
         }])
     );
     assert_eq!(
@@ -638,6 +639,37 @@ fn what_tells_that_a_check_can_run_is_shown_with_what_to_do_when_it_cannot() {
         let human = human_of(&factory);
         assert!(human.contains(&line), "{human}");
     }
+}
+
+#[test]
+fn the_fix_of_a_check_is_shown_with_it_and_gives_an_owners_session_start_job() {
+    let mut press = lane::Run::from(&check("press"));
+    press.command.push(String::from("--flat"));
+    let starts_jobs = |factory: &Factory| {
+        let tools = json_of(factory)["tools"]["list"].take();
+        let start_job = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["tool"] == "start_job")
+            .cloned();
+        start_job.is_some_and(|tool| tool["owners_sessions"] == true)
+    };
+    let none = Factory::new("f").owner_check(check("folded"));
+    assert!(!starts_jobs(&none));
+    let fix = lane::CheckFix::from(press)
+        .on_changed_files(["*.map"])
+        .unwrap();
+    let factory =
+        Factory::new("f").owner_check(lane::OwnerCheck::from(check("folded")).fixed_by(fix));
+    assert!(starts_jobs(&factory));
+    assert_eq!(
+        json_of(&factory)["checks"][0]["fix"],
+        json!({"job": "press", "command": "run-press --flat", "time_limit": "7m", "on_changed_files": true})
+    );
+    let human = human_of(&factory);
+    let line = "run-folded; start_job with press fixes it: run-press --flat on the changed files, limit 7m\n";
+    assert!(human.contains(line), "{human}");
 }
 
 #[test]

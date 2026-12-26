@@ -1585,6 +1585,150 @@ fn the_server_that_replaces_a_killed_one_for_the_same_session_reaches_its_jobs_a
 }
 
 #[test]
+fn a_failed_check_names_its_fix_which_mends_only_files_of_the_change_once_it_is_started() {
+    let checkout = Checkout::new();
+    let write = |name: &str, text: &str| std::fs::write(checkout.root.join(name), text).unwrap();
+    let read = |name: &str| std::fs::read_to_string(checkout.root.join(name)).unwrap();
+    commits_all_but_its_notes(&checkout);
+    write("outside.txt", "left alone  \n");
+    commits_all_but_its_notes(&checkout);
+    let branch = Command::new("git")
+        .args(["checkout", "-q", "-b", "work"])
+        .current_dir(&checkout.root)
+        .output()
+        .unwrap();
+    assert!(branch.status.success(), "{branch:?}");
+    let of_the_change = ["a b.txt", "-e.txt", "it's 100% $HOME.txt"];
+    for name in of_the_change {
+        write(name, "mended  \n");
+    }
+    write("page.md", "two spaces break a line  \n");
+
+    let mut mcp = mcp_with_a_fix(&checkout);
+    let check = json!({"check": "no_trailing_spaces"});
+    let (refused, failed) = mcp.call("run_check", check.clone());
+    assert!(
+        !refused
+            && failed.contains("failed: exit 1")
+            && failed.contains("start_job with name cut_trailing_spaces"),
+        "{failed}"
+    );
+    assert_eq!(checkout.jobs().len(), 1, "the fix started by itself");
+    assert_eq!(read("a b.txt"), "mended  \n");
+
+    let id = mcp.started_job("cut_trailing_spaces");
+    let (refused, ended) = mcp.call("job", json!({"id": id}));
+    assert!(!refused && ended.contains("succeeded"), "{ended}");
+    for name in of_the_change {
+        assert_eq!(read(name), "mended\n", "{name}");
+        assert!(ended.contains(&format!("\n- {name}\n")), "{ended}");
+    }
+    assert_eq!(read("outside.txt"), "left alone  \n");
+    assert_eq!(read("page.md"), "two spaces break a line  \n");
+    assert!(
+        !ended.contains("outside.txt") && !ended.contains("page.md"),
+        "{ended}"
+    );
+
+    let (_, again) = mcp.call("run_check", check);
+    assert!(
+        again.contains("failed: exit 1")
+            && again.contains("outside.txt")
+            && !again.contains("a b.txt"),
+        "{again}"
+    );
+    for (arguments, says) in [
+        (
+            json!({"name": "cut_trailing_spaces", "target": "outside.txt"}),
+            "takes no target",
+        ),
+        (
+            json!({"name": "count_notes", "directory": "."}),
+            "is for the fix of a check",
+        ),
+    ] {
+        let (refused, said) = mcp.call("start_job", arguments);
+        assert!(refused && said.contains(says), "{said}");
+    }
+}
+
+fn with_a_failing_file_in_both_trees(checkout: &Checkout, elsewhere: &Path) -> PathBuf {
+    commits_all_but_its_notes(checkout);
+    let tree = elsewhere.canonicalize().unwrap().join("tree");
+    let made = Command::new("git")
+        .args(["worktree", "add", "-q", "-b", "work"])
+        .arg(&tree)
+        .current_dir(&checkout.root)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    for root in [&tree, &checkout.root] {
+        std::fs::write(root.join("new.txt"), "mended  \n").unwrap();
+    }
+    tree
+}
+
+fn mcp_with_a_fix(checkout: &Checkout) -> Mcp {
+    let mut command = command_in_world(FACTORY, &checkout.root);
+    command.arg("mcp").env("TOOL_FACTORY_FIXES_A_CHECK", "1");
+    mcp_from(command, &checkout.root, None)
+}
+
+fn names_the_fix_for(tree: &Path, answer: &str) -> bool {
+    answer.contains("start_job with name cut_trailing_spaces")
+        && answer.contains(&format!("give start_job the directory {}", tree.display()))
+}
+
+#[test]
+fn the_fix_of_a_check_that_failed_in_another_work_tree_mends_that_tree_and_not_the_checkout() {
+    let checkout = Checkout::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let tree = with_a_failing_file_in_both_trees(&checkout, elsewhere.path());
+    let mut mcp = mcp_with_a_fix(&checkout);
+    let (_, failed) = mcp.call(
+        "run_check",
+        json!({"check": "no_trailing_spaces", "directory": tree}),
+    );
+    assert!(names_the_fix_for(&tree, &failed), "{failed}");
+    let (refused, started) = mcp.call(
+        "start_job",
+        json!({"name": "cut_trailing_spaces", "directory": tree}),
+    );
+    assert!(
+        !refused && started.contains(&format!("It works in {}.", tree.display())),
+        "{started}"
+    );
+    let (_, ended) = mcp.call("job", json!({"id": 2}));
+    assert!(ended.contains("\n- new.txt\n"), "{ended}");
+    let read = |root: &Path| std::fs::read_to_string(root.join("new.txt")).unwrap();
+    assert_eq!(read(&tree), "mended\n");
+    assert_eq!(read(&checkout.root), "mended  \n");
+}
+
+#[test]
+fn a_failure_already_on_record_in_another_work_tree_names_that_tree_for_its_fix() {
+    let checkout = Checkout::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let tree = with_a_failing_file_in_both_trees(&checkout, elsewhere.path());
+    let mut first = mcp_with_a_fix(&checkout);
+    let (_, failed) = first.call(
+        "run_check",
+        json!({"check": "no_trailing_spaces", "directory": tree}),
+    );
+    assert!(failed.contains("failed: exit 1"), "{failed}");
+    let needed = json!({"check": "needed", "directory": tree});
+    for mut session in [first, mcp_with_a_fix(&checkout)] {
+        let (_, told) = session.call("run_check", needed.clone());
+        assert!(
+            told.contains("no_trailing_spaces was not run again")
+                && names_the_fix_for(&tree, &told),
+            "{told}"
+        );
+    }
+    assert_eq!(checkout.jobs().len(), 1);
+}
+
+#[test]
 fn the_tool_and_the_command_name_the_checks_the_change_calls_for_in_the_same_words() {
     let checkout = Checkout::new();
     let git = |args: &[&str]| {
