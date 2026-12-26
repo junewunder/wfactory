@@ -79,6 +79,30 @@ pub struct OwnerChecks {
     set_aside: BTreeMap<CheckedFiles, BTreeSet<JobId>>,
 }
 
+pub(crate) fn on_record(
+    store: &mut Store,
+    check: &RunCheck,
+    files: OnFiles<'_>,
+) -> Result<OnTheseFiles, Error> {
+    let Some(latest) = VerdictsOnFiles::of(store, check, files)?.latest() else {
+        return Ok(OnTheseFiles::NeverRan);
+    };
+    let Some(job) = latest.run.job else {
+        return Ok(OnTheseFiles::NeverRan);
+    };
+    let run = EarlierRun {
+        unit: latest.run.unit,
+        job,
+        at: latest.run.at,
+        output: load_job(store.sql()?, job)?.spec.output,
+    };
+    Ok(if latest.passed {
+        OnTheseFiles::Passed(run)
+    } else {
+        OnTheseFiles::Failed(run)
+    })
+}
+
 impl OwnerChecks {
     pub fn new() -> OwnerChecks {
         OwnerChecks::default()
@@ -94,23 +118,11 @@ impl OwnerChecks {
         check: &RunCheck,
         tree: &str,
     ) -> Result<OnTheseFiles, Error> {
-        let Some(latest) = VerdictsOnFiles::of(store, check, OnFiles::Here(tree))?.latest() else {
-            return Ok(OnTheseFiles::NeverRan);
-        };
-        let Some(job) = latest.run.job else {
-            return Ok(OnTheseFiles::NeverRan);
-        };
-        let run = EarlierRun {
-            unit: latest.run.unit,
-            job,
-            at: latest.run.at,
-            output: load_job(store.sql()?, job)?.spec.output,
-        };
-        let set_aside = self.is_set_aside(check, tree, job);
-        Ok(match (latest.passed, set_aside) {
-            (false, _) => OnTheseFiles::Failed(run),
-            (true, true) => OnTheseFiles::PassSetAside(run),
-            (true, false) => OnTheseFiles::Passed(run),
+        Ok(match on_record(store, check, OnFiles::Here(tree))? {
+            OnTheseFiles::Passed(run) if self.is_set_aside(check, tree, run.job) => {
+                OnTheseFiles::PassSetAside(run)
+            }
+            recorded => recorded,
         })
     }
 

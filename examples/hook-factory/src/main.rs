@@ -85,6 +85,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_REFUSES_UNCHECKED").is_some() {
+        factory.refuses_commits_left_unchecked()
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_HIDDEN_BY_A_PIPE").is_some() {
         factory
             .owner_check(OwnerCheck::from(RunCheck {

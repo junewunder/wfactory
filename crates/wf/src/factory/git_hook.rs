@@ -7,6 +7,8 @@ use std::time::Duration;
 use anyhow::Context;
 use lane::SessionIds;
 
+mod checks;
+
 use super::Factory;
 use crate::cli::{GIT_HOOK, GitHook, GitHookArgs, Global};
 use crate::guard::at_git::{GitAct, InGit, RefSent};
@@ -15,6 +17,7 @@ use crate::guard::refusals::Settled;
 use crate::guard::ways::Ways;
 use crate::guard::{Judged, Judging};
 use crate::hook::{Answer, App, Event, Moment, Step};
+use crate::no_state::StateDirFound;
 use crate::output;
 
 pub const REFUSES_EXIT: u8 = 77;
@@ -78,14 +81,34 @@ impl Who {
     }
 }
 
+pub(super) struct AskedByGit {
+    act: GitAct,
+    who: Who,
+    folder: PathBuf,
+    state_dir: StateDirFound,
+}
+
 impl Factory {
     pub(super) fn answer_git_hook(&self, args: &GitHookArgs, global: &Global) -> ExitCode {
-        let about = args.hook.what_it_is_about();
-        let answer = self.asked_by_git(args, global).unwrap_or_else(|error| {
-            Answer::ForAgent(format!("Its guards could not look: {error:#}."))
-        });
-        let name = &self.name;
-        let ended = match answer {
+        let ended = match asked_of(args, global) {
+            Ok(asked) => {
+                let guards = self
+                    .asked_by_git(&asked, args, global)
+                    .unwrap_or_else(|error| could_not_look("guards", &error));
+                match self.told_to_git(args.hook, guards) {
+                    ExitCode::SUCCESS => self.told_to_git(args.hook, self.left_unchecked(&asked)),
+                    refused => refused,
+                }
+            }
+            Err(error) => self.told_to_git(args.hook, could_not_look("guards and checks", &error)),
+        };
+        os::start_nothing_more_and_end_descendants(ENDING_DESCENDANTS);
+        ended
+    }
+
+    fn told_to_git(&self, hook: GitHook, answer: Answer) -> ExitCode {
+        let (name, about) = (&self.name, hook.what_it_is_about());
+        match answer {
             Answer::Refusal(words) => {
                 output::step(&format!("{name} refuses this {about}. {words}"));
                 ExitCode::from(REFUSES_EXIT)
@@ -97,20 +120,22 @@ impl Factory {
                 ExitCode::SUCCESS
             }
             _ => ExitCode::SUCCESS,
-        };
-        os::start_nothing_more_and_end_descendants(ENDING_DESCENDANTS);
-        ended
+        }
     }
 
-    fn asked_by_git(&self, args: &GitHookArgs, global: &Global) -> anyhow::Result<Answer> {
-        let act = act_of(args)?;
-        let who = Who::of(|name| std::env::var(name).ok());
-        let folder = match crate::logging::git_toplevel() {
-            Some(top) => top,
-            None => std::env::current_dir().context("cannot read the current directory")?,
-        };
-        let state_dir = crate::logging::state_dir(global.state_dir.as_deref())?;
-        let ways = Ways::read(&state_dir).unwrap_or_default();
+    fn asked_by_git(
+        &self,
+        AskedByGit {
+            act,
+            who,
+            folder,
+            state_dir,
+        }: &AskedByGit,
+        args: &GitHookArgs,
+        global: &Global,
+    ) -> anyhow::Result<Answer> {
+        let state_dir = &state_dir.dir;
+        let ways = Ways::read(state_dir).unwrap_or_default();
         let guards: Vec<InForce> = self
             .guards
             .to_judge(&ways)
@@ -120,21 +145,18 @@ impl Factory {
             return Ok(Answer::Nothing);
         }
         let in_git = Arc::new(InGit {
-            folder,
-            act,
+            folder: folder.clone(),
+            act: act.clone(),
             answer_by: None,
         });
         let limit = self.hook_limits.before_tool.unsigned_abs();
-        let judged = Judging::at_git(&guards, &in_git, who == Who::Person, limit).judged();
+        let judged = Judging::at_git(&guards, &in_git, *who == Who::Person, limit).judged();
         if judged.has_nothing_to_log() {
             return Ok(Answer::Nothing);
         }
-        let answer = self.settled_and_logged(&judged, &in_git, &who, global, &state_dir);
+        let answer = self.settled_and_logged(&judged, &in_git, who, global, state_dir);
         Ok(match answer {
-            Answer::Refusal(words) if who == Who::Person => Answer::Refusal(format!(
-                "{words}\nIf it is right all the same, git {} --no-verify leaves this look out.",
-                args.hook.what_it_is_about()
-            )),
+            Answer::Refusal(words) => refusal(words, who, args.hook),
             answer => answer,
         })
     }
@@ -178,6 +200,32 @@ impl Factory {
         }
         answered.unwrap_or_else(|| judged.answer(&Settled::default(), &self.name))
     }
+}
+
+fn refusal(words: String, who: &Who, hook: GitHook) -> Answer {
+    Answer::Refusal(match who {
+        Who::Person => format!(
+            "{words}\nIf it is right all the same, git {} --no-verify leaves this look out.",
+            hook.what_it_is_about()
+        ),
+        Who::Agent { .. } => words,
+    })
+}
+
+fn could_not_look(whose: &str, error: &anyhow::Error) -> Answer {
+    Answer::ForAgent(format!("Its {whose} could not be looked at: {error:#}."))
+}
+
+fn asked_of(args: &GitHookArgs, global: &Global) -> anyhow::Result<AskedByGit> {
+    Ok(AskedByGit {
+        act: act_of(args)?,
+        who: Who::of(|name| std::env::var(name).ok()),
+        folder: match crate::logging::git_toplevel() {
+            Some(top) => top,
+            None => std::env::current_dir().context("cannot read the current directory")?,
+        },
+        state_dir: crate::logging::find_state_dir(global.state_dir.as_deref())?,
+    })
 }
 
 fn act_of(args: &GitHookArgs) -> anyhow::Result<GitAct> {

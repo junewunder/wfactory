@@ -135,9 +135,13 @@ fn where_git_keeps_hooks(folder: &Path) -> anyhow::Result<PathBuf> {
 impl Install {
     fn no_build_notice(&self, hook: GitHook) -> String {
         format!(
-            "{}: no build of this factory is here to ask, so this {} goes on without its guards. This builds one: {}",
+            "{}: no build of this factory is here to ask, so this {} goes on without {}. This builds one: {}",
             self.name,
             hook.what_it_is_about(),
+            match hook {
+                GitHook::PreCommit => "its guards and with no look at its checks",
+                GitHook::PrePush => "its guards",
+            },
             self.build_words().join(" ")
         )
     }

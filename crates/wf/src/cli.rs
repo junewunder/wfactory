@@ -459,8 +459,8 @@ pub enum FactoryCommand {
     #[command(
         hide = true,
         name = GIT_HOOK,
-        about = "Answer git's pre-commit or pre-push hook: ask the guards that are about a commit or a push, with the facts taken from git",
-        after_help = "Run by the hooks guards install-git-hooks writes, not by hand. It exits 77 to refuse and 0 to let git go on, which it also does when it cannot look, so the hook takes any other exit status for a build that cannot answer."
+        about = "Answer git's pre-commit or pre-push hook: ask the guards that are about a commit or a push, with the facts taken from git, and at a commit look up which checks the staged files call for have no pass on exactly them",
+        after_help = "Run by the hooks guards install-git-hooks writes, not by hand. It exits 77 to refuse and 0 to let git go on, which it also does when it cannot look, so the hook takes any other exit status for a build that cannot answer.\n\nThe checks are those of Factory::owner_check that cover a file the index changes against HEAD. It starts none: it looks for a pass on the tree of the index. What is missing is a warning, or a refusal with Factory::refuses_commits_left_unchecked. Commits of wf itself and commits in a unit's work tree are left to that unit's own checks. When the state cannot be opened, or the lookup takes over two seconds, the commit goes on after one line that says why."
     )]
     GitHook(GitHookArgs),
     #[command(

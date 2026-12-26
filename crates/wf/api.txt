@@ -2494,6 +2494,7 @@ fn Factory::questions_take_defaults_after(self, jiff::SignedDuration) -> Factory
 fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
 fn Factory::reads_replies_with(self, impl Fn(Option<&str>) -> Result<Replies, String> + Send + Sync + 'static) -> Factory, in impl Factory
+fn Factory::refuses_commits_left_unchecked(self) -> Factory, in impl Factory
 fn Factory::refuses_up_when(self, fn() -> Option<String>) -> Factory, in impl Factory
 fn Factory::rehearsed(self) -> Result<Rehearsed, String>, in impl Factory
 fn Factory::remote(self, &str, &str) -> Factory, in impl Factory
