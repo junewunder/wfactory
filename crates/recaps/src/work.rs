@@ -120,6 +120,11 @@ impl Changes {
             .collect()
     }
 
+    pub fn last_below(&self, folder: &Path) -> Option<Timestamp> {
+        let below = |change: &&Change| change.file.starts_with(folder);
+        self.every.iter().filter(below).map(|it| it.at).max()
+    }
+
     pub fn count_between(&self, after: Timestamp, until: Option<Timestamp>) -> u64 {
         let files: std::collections::BTreeSet<&Path> = self
             .every
