@@ -9,6 +9,7 @@ use os::Os;
 use rusqlite::Connection;
 use store::Store;
 
+use crate::asked_review::is_of_a_review;
 use crate::check_by_eye::CheckByEye;
 use crate::check_wait::{Leaves, Placed};
 use crate::clock::{Clock, Stopwatch};
@@ -17,10 +18,11 @@ use crate::deciding_files::DecidingFiles;
 use crate::files_copy::FilesCopy;
 use crate::left_to_ci::LeftToCi;
 use crate::needed_checks::OwnerCheck;
+use crate::own_jobs::StartedAs;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job, why_never_started};
 use crate::tools::{
-    Budget, CheckRunner, Patience, RoomWithin, SESSION_ACTOR, StartsLater, Unanswered,
+    Budget, CheckRunner, Patience, REVIEW_TOOL, RoomWithin, SESSION_ACTOR, StartsLater, Unanswered,
     past_its_limit,
 };
 use crate::tree_asked::tree_mark;
@@ -584,6 +586,63 @@ impl OwnerScope {
         Ok(started)
     }
 
+    pub(crate) fn started_itself(
+        &self,
+        sql: &Connection,
+    ) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
+        Ok(self
+            .started_or_left(sql)?
+            .into_iter()
+            .filter(|reached| self.started_with(&reached.tag))
+            .map(|reached| (reached.tag, reached.job))
+            .collect())
+    }
+
+    pub(crate) fn started_as(
+        &self,
+        sql: &Connection,
+        tag: &OwnerJobTag,
+        job: &Job,
+    ) -> Result<StartedAs, Error> {
+        if FilesCopy::of_an_owner_is_worked_by(job) {
+            return Ok(match is_of_a_review(sql, job.id)? {
+                true => StartedAs::Review,
+                false => StartedAs::OnACopy,
+            });
+        }
+        Ok(match (&tag.fixes, &tag.tree) {
+            (Some(_), _) => StartedAs::Fix,
+            (None, Some(_)) => StartedAs::Check,
+            (None, None) => StartedAs::Job,
+        })
+    }
+
+    pub(crate) fn run_of(
+        &self,
+        sql: &Connection,
+        tag: &OwnerJobTag,
+        job: &Job,
+    ) -> Result<Run, Error> {
+        if let Some((_, run)) = self.offer_of(tag, job) {
+            return Ok(Run {
+                time_limit: tag.time_limit(),
+                ..run
+            });
+        }
+        let name = match self.started_as(sql, tag, job)? {
+            StartedAs::Review => String::from(REVIEW_TOOL),
+            _ => job.spec.command.join(" "),
+        };
+        Ok(Run {
+            name,
+            command: job.spec.command.clone(),
+            time_limit: tag.time_limit(),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        })
+    }
+
     pub fn job(
         &self,
         runner: &mut CheckRunner<'_>,
@@ -601,20 +660,7 @@ impl OwnerScope {
         let Some(Reached { tag, job, .. }) = started.iter().find(|one| one.job.id == id) else {
             return Err(not_ours());
         };
-        let run = match self.offer_of(tag, job) {
-            Some((_, run)) => Run {
-                time_limit: tag.time_limit(),
-                ..run
-            },
-            None => Run {
-                name: job.spec.command.join(" "),
-                command: job.spec.command.clone(),
-                time_limit: tag.time_limit(),
-                memory_max: None,
-                memory_needed: None,
-                slots: Vec::new(),
-            },
-        };
+        let run = self.run_of(runner.store.sql()?, tag, job)?;
         let answer = follow_job(
             runner,
             &run,

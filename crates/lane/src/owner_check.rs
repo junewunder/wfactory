@@ -322,6 +322,10 @@ impl OwnerChecks {
             .any(|(to_hear, of)| *to_hear == job && of.tree == tree)
     }
 
+    pub(crate) fn forget(&mut self, job: JobId) {
+        self.unreported.retain(|(to_hear, _)| *to_hear != job);
+    }
+
     fn hears_no_more_of(&mut self, job: JobId, tree: &str) {
         self.unreported
             .retain(|(to_hear, of)| *to_hear != job || of.tree != tree);
@@ -836,6 +840,7 @@ impl OwnerScope {
                     judged,
                     what_failed,
                     output_tail,
+                    ..
                 } => (ran, judged, what_failed, output_tail),
                 JobNow::Running {
                     name,

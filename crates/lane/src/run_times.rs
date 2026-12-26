@@ -73,6 +73,7 @@ mod tests {
                 judged: Judged::Pass,
                 what_failed: None,
                 output_tail: String::from("done. It ran 1s. , after 2s"),
+                why_stopped: None,
             }
             .in_words()
         })

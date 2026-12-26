@@ -1,0 +1,2 @@
+What changed: The tool job without an id lists the jobs the session started, runs of checks included, those that run or wait first and then the last five that ended. With stop and an id it stops one of them and says how it ended. A job of another session, of a lane or typed in the shell is neither listed nor stopped there, and a run of a check another session also waits for goes on for that session. What wf says of a stopped job, also in job wait, now names why it was stopped.
+What to do: Nothing.

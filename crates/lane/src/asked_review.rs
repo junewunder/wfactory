@@ -278,6 +278,14 @@ impl StoredReview {
     }
 }
 
+pub(crate) fn is_of_a_review(sql: &Connection, job: JobId) -> Result<bool, Error> {
+    Ok(sql.query_row(
+        "SELECT EXISTS (SELECT 1 FROM asked_review WHERE job = ?1)",
+        params![job.0],
+        |row| row.get(0),
+    )?)
+}
+
 fn load(sql: &Connection, id: i64) -> Result<AskedReview, Error> {
     sql.query_row(
         &format!("SELECT {COLUMNS} FROM asked_review WHERE id = ?1"),
