@@ -526,6 +526,28 @@ fn work_that_was_merged_is_started_anew_from_the_base_though_the_remote_kept_its
 }
 
 #[test]
+fn merged_work_starts_anew_from_the_fresh_base_after_the_remote_deletes_its_branch() {
+    let world = World::new();
+    let clone = world.clone_of("one", Some(FIRST));
+    let titled = json!({"title": TITLE});
+    world.called(&clone, titled.clone()).unwrap();
+    clone.commits("work.txt");
+    git(&clone.root, &["push", "-q", "origin", "HEAD"]);
+    let branch = clone.branch();
+    world.fake.run(&["pr", "ready", "1"]);
+    world.fake.owner_merges(1, "--merge");
+    git(&world.fake.origin, &["branch", "-D", &branch]);
+    let base = git(&world.fake.origin, &["rev-parse", "main"]);
+    assert_ne!(git(&clone.root, &["rev-parse", "origin/main"]), base);
+
+    world.called(&clone, titled).unwrap();
+
+    assert_eq!(clone.branch(), branch);
+    assert_eq!(git(&clone.root, &["rev-parse", "HEAD^"]), base);
+    assert_eq!(world.fake.head_of(2), clone.head());
+}
+
+#[test]
 fn a_follow_up_pushed_to_a_merged_branch_stays_on_it_and_gets_a_draft() {
     for (session, how) in [
         (Some(FIRST), "--merge"),
@@ -786,6 +808,87 @@ fn local_commits_on_the_branch_are_never_thrown_away() {
     assert!(refused.contains("no remote has"), "{refused}");
     assert_eq!(clone.branches(), before);
     assert_eq!(world.on_the_remote(), [""; 0]);
+}
+
+#[test]
+fn an_empty_start_can_be_repeated_after_the_remote_branch_is_deleted() {
+    for opens_drafts in [true, false] {
+        let world = World::new();
+        let mut clone = world.clone_of("one", Some(FIRST));
+        clone.starting.opens_drafts = opens_drafts;
+        let issue = world.issue();
+        world.starts(&clone, issue).unwrap();
+        let claim = clone.head();
+        let branch = clone.branch();
+        if opens_drafts {
+            world.fake.run(&["pr", "close", "1"]);
+        }
+        git(&world.fake.origin, &["branch", "-D", &branch]);
+
+        world.starts(&clone, issue).unwrap();
+
+        assert_ne!(clone.head(), claim);
+        assert_eq!(
+            git(&world.fake.origin, &["rev-parse", &branch]),
+            clone.head()
+        );
+        if opens_drafts {
+            assert!(world.fake.is_draft(2));
+            assert_eq!(world.fake.head_of(2), clone.head());
+        } else {
+            assert!(world.fake.pull_requests().is_empty());
+        }
+    }
+}
+
+#[test]
+fn work_amended_into_the_start_claim_is_kept_after_the_remote_branch_is_deleted() {
+    let world = World::new();
+    let clone = world.clone_of("one", Some(FIRST));
+    let issue = world.issue();
+    world.starts(&clone, issue).unwrap();
+    std::fs::write(clone.root.join("work.txt"), "work").unwrap();
+    git(&clone.root, &["add", "work.txt"]);
+    git(&clone.root, &["commit", "--amend", "--no-edit"]);
+    let amended = clone.head();
+    world.fake.run(&["pr", "close", "1"]);
+    git(&world.fake.origin, &["branch", "-D", &clone.branch()]);
+
+    let refused = world.starts(&clone, issue).unwrap_err();
+    assert!(refused.contains("no remote has"), "{refused}");
+    assert_eq!(clone.head(), amended);
+    assert!(world.on_the_remote().is_empty());
+}
+
+#[test]
+fn deleting_the_remote_branch_after_closing_a_draft_leaves_the_local_work_safe() {
+    let world = World::new();
+    let clone = world.clone_of("one", Some(FIRST));
+    let issue = world.issue();
+    world.starts(&clone, issue).unwrap();
+    clone.commits("work.txt");
+    git(&clone.root, &["push", "-q", "origin", "HEAD"]);
+    let branch = clone.branch();
+    let before = clone.branches();
+    world.fake.run(&["pr", "close", "1"]);
+    git(&world.fake.origin, &["branch", "-D", &branch]);
+    assert_eq!(
+        git(&clone.root, &["rev-parse", "@{upstream}"]),
+        clone.head()
+    );
+
+    for tree in [false, true] {
+        if tree {
+            git(&clone.root, &["switch", "-q", "main"]);
+        }
+        let refused = world
+            .called(&clone, json!({"issue": issue, "tree": tree}))
+            .unwrap_err();
+        assert!(refused.contains("no remote has"), "{refused}");
+        assert_eq!(clone.branches(), before);
+        assert!(world.on_the_remote().is_empty());
+        assert_eq!(world.fake.pull_requests(), [1]);
+    }
 }
 
 #[test]
