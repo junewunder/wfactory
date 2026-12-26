@@ -501,8 +501,11 @@ fn a_session_hears_which_runner_its_units_check_was_left_under_and_goes_on_once_
     assert_eq!(shown["unit"]["attempt"], 1, "{shown}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "a Mac keeps itself awake for a job"
+)]
 fn job_start_asked_to_keep_a_machine_awake_that_it_cannot_runs_the_job_and_says_so() {
     let machine = Machine::whose_systemd_fails();
     machine.machine_file_says(SUPERVISOR);
@@ -519,6 +522,10 @@ fn job_start_asked_to_keep_a_machine_awake_that_it_cannot_runs_the_job_and_says_
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "picks a job runner by the service manager, which a Mac never has"
+)]
 fn with_no_systemctl_and_no_machine_file_a_check_passes_and_fails_and_status_says_why() {
     let mut machine = Machine::with_no_manager_started();
     machine.has_only_programs_that_are_not_systemds();
@@ -555,6 +562,10 @@ fn with_no_systemctl_and_no_machine_file_a_check_passes_and_fails_and_status_say
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "picks a job runner by the service manager, which a Mac never has"
+)]
 fn a_systemctl_that_finds_no_manager_where_none_was_started_leaves_jobs_to_the_supervisor() {
     let machine = Machine::with_no_manager_started();
     machine.systemctl_runs(&format!("echo '{NO_BUS}' >&2; exit 1"));
@@ -584,6 +595,10 @@ fn no_job_starts_without_the_manager(machine: &Machine, why: &str) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "picks a job runner by the service manager, which a Mac never has"
+)]
 fn a_manager_that_is_slow_is_an_error_and_no_job_runs_without_it() {
     let machine = Machine::with_no_manager_started();
     machine.systemctl_runs("exec sleep 60");
@@ -591,6 +606,10 @@ fn a_manager_that_is_slow_is_an_error_and_no_job_runs_without_it() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "picks a job runner by the service manager, which a Mac never has"
+)]
 fn a_manager_that_refuses_is_an_error_and_no_job_runs_without_it() {
     let machine = Machine::with_no_manager_started();
     machine.systemctl_runs("echo 'Failed to connect to bus: Permission denied' >&2; exit 1");
@@ -598,6 +617,10 @@ fn a_manager_that_refuses_is_an_error_and_no_job_runs_without_it() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "picks a job runner by the service manager, which a Mac never has"
+)]
 fn a_manager_whose_socket_is_there_and_out_of_reach_is_an_error_even_with_no_systemctl() {
     let mut machine = Machine::with_no_manager_started();
     let systemd = machine.at(os::RUNTIME_IN_ITS_FOLDER).join("systemd");

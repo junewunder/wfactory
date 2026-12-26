@@ -273,8 +273,8 @@ fn assert_no_fence(unit: &Unit, os: &Supervised, spec: &JobSpec, says: &str) {
     assert!(!unit.output().exists());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "a Mac has a fence of its own")]
 fn on_linux_the_supervisor_refuses_a_fenced_job_and_starts_nothing() {
     let unit = Unit::new("nofence");
     assert_no_fence(&unit, &unit.os, &fenced(&unit, &["true"]), "behind a fence");
@@ -1274,8 +1274,11 @@ fn a_caffeinate_that_failed_after_the_last_look_at_its_job_is_logged_when_the_jo
     assert_said_once(&unit, &logged, "no assertion today");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "a Mac keeps itself awake for a job"
+)]
 fn on_linux_only_a_job_with_the_flag_logs_that_it_does_not_keep_the_machine_awake() {
     for (keeps_awake, lines) in [(true, 1), (false, 0)] {
         let unit = Unit::new("linuxawake");

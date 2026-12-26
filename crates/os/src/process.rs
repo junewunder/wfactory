@@ -111,6 +111,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads processes from /proc")]
     fn a_process_keeps_the_variables_it_began_with_whatever_it_gives_to_those_it_starts() {
         let mut child = std::process::Command::new("sleep")
             .arg("60")
