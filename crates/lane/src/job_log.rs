@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use failures::{Failure, Named, WhatFailed};
+use failures::{AllThatFailed, Failure, WhatFailed};
 use jiff::Timestamp;
 
 use crate::git::ToolError;
@@ -13,7 +13,7 @@ const GH_KNOWS_NO_FLAG: &str = "unknown flag: --allow-escape-sequences";
 const GH_KNOWS_NO_STEP: &str = "UNKNOWN STEP";
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
-pub fn failures_in_job(gh: &Gh, dir: &Path, job: u64) -> Result<Vec<Named>, ToolError> {
+pub fn failures_in_job(gh: &Gh, dir: &Path, job: u64) -> Result<AllThatFailed, ToolError> {
     let log = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}/logs");
     let with_its_colours = gh.run(dir, &["api", &log, ESCAPES_ALLOWED]);
     let log = match with_its_colours {
@@ -25,14 +25,13 @@ pub fn failures_in_job(gh: &Gh, dir: &Path, job: u64) -> Result<Vec<Named>, Tool
     Ok(failures_in(&log))
 }
 
-fn failures_in(log: &str) -> Vec<Named> {
+fn failures_in(log: &str) -> AllThatFailed {
     messages_by_step(log)
         .iter()
-        .filter_map(|(_, messages)| {
-            failures::results_of_an_actions_log(messages.iter().map(String::as_str))
+        .map(|(_, messages)| {
+            failures::all_that_failed_in_an_actions_log(messages.iter().map(String::as_str))
         })
-        .flat_map(|read| read.failed)
-        .collect()
+        .fold(AllThatFailed::default(), AllThatFailed::and)
 }
 
 pub(crate) struct FailedJob<'a> {

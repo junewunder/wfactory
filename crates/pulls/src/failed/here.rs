@@ -14,6 +14,8 @@ const OF_A_JOB: &str =
     ".jobs[] | {id, name, run_attempt, status, conclusion, started_at, html_url}";
 const FIRST_RERUN: u64 = 2;
 const COMPLETED: &str = "completed";
+const TIMED_OUT: &str = "TIMED_OUT";
+const OF_A_PULL_REQUEST: &str = "/pull/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,7 +46,7 @@ impl Outcome {
         }
         match conclusion.unwrap_or_default().to_ascii_uppercase().as_str() {
             "SUCCESS" => Outcome::Passed,
-            "FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE" => Outcome::Failed,
+            "FAILURE" | TIMED_OUT | "STARTUP_FAILURE" => Outcome::Failed,
             _ => Outcome::NoResult,
         }
     }
@@ -81,6 +83,27 @@ impl ActionsJob {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Links<'a> {
+    pub pull_request_url: &'a str,
+    pub texts_are_read: bool,
+}
+
+impl Links<'_> {
+    pub fn to(self, check: &Check) -> Option<String> {
+        if self.texts_are_read {
+            return check.url().filter(|url| !url.is_empty()).map(one_line);
+        }
+        let ActionsJob { run, job } = ActionsJob::of(check)?;
+        let (repository, _) = self.pull_request_url.rsplit_once(OF_A_PULL_REQUEST)?;
+        Some(format!("{repository}/actions/runs/{run}/job/{job}"))
+    }
+}
+
+fn is_timed_out(conclusion: Option<&str>) -> bool {
+    conclusion.is_some_and(|conclusion| conclusion.eq_ignore_ascii_case(TIMED_OUT))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunHere {
     pub outcome: Outcome,
@@ -89,16 +112,19 @@ pub struct RunHere {
     #[serde(skip)]
     pub(crate) job: Option<ActionsJob>,
     #[serde(skip)]
+    pub(crate) timed_out: bool,
+    #[serde(skip)]
     attempt: u64,
 }
 
 impl RunHere {
-    fn of(check: &Check) -> RunHere {
+    fn of(check: &Check, links: Links<'_>) -> RunHere {
         RunHere {
             outcome: Outcome::of(check),
             at: check.began().1.parse().ok(),
-            url: check.url().filter(|url| !url.is_empty()).map(one_line),
+            url: links.to(check),
             job: ActionsJob::of(check),
+            timed_out: is_timed_out(check.conclusion()),
             attempt: 1,
         }
     }
@@ -193,7 +219,11 @@ impl OnThisCommit {
         })
     }
 
-    pub fn history_of(known: Option<&OnThisCommit>, same: &[&Check]) -> Vec<RunHere> {
+    pub fn history_of(
+        known: Option<&OnThisCommit>,
+        same: &[&Check],
+        links: Links<'_>,
+    ) -> Vec<RunHere> {
         let runs = known.map_or(&[][..], |known| known.runs.as_slice());
         let started_again = |job: ActionsJob| {
             runs.iter()
@@ -202,7 +232,7 @@ impl OnThisCommit {
         let mut history = Vec::new();
         let mut told_whole: Vec<u64> = Vec::new();
         for check in same {
-            let seen = RunHere::of(check);
+            let seen = RunHere::of(check, links);
             let whole = seen.job.and_then(started_again);
             let attempts: Vec<RunHere> = whole
                 .into_iter()
@@ -233,6 +263,7 @@ fn attempts_at(run: &WorkflowRun, name: &str) -> Vec<RunHere> {
                 run: run.id,
                 job: job.id,
             }),
+            timed_out: is_timed_out(job.conclusion.as_deref()),
             attempt: job.run_attempt,
         })
         .collect()

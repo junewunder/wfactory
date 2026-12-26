@@ -6,12 +6,14 @@ use std::sync::Arc;
 use lane::Clock;
 use pulls::{FailedChecks, Outcome, Ran, Rerun, Verdict, WhichCommit, failed};
 use serde_json::{Value, json};
-use wf::{CheckRecord, Checkout, Gh, SignedDuration, Starting, Timestamp};
+use wf::{CheckRecord, Checkout, Gh, SignedDuration, Starting, Timestamp, WordsFrom};
 
 const SHOWN: &str = "PullRequestShown";
 const ON_COMMIT: &str = "ChecksOnCommit";
 const ON_OTHERS: &str = "ChecksOnOpenPullRequests";
 const WHO_MAY: &str = "WhoMayRerun";
+const HOW_MERGED: &str = "HowItWasMerged";
+const WRITERS: &str = "Writers";
 const RUNS: &str = "runs";
 const POSTED: &str = "posted";
 const REFUSES: &str = "refuses";
@@ -20,6 +22,11 @@ const ESCAPES_ALLOWED: &str = "--allow-escape-sequences";
 const HEAD: &str = "c1";
 const BASE: &str = "b2";
 const BEGAN: &str = "b1";
+const MERGE: &str = "m3";
+const BEFORE_THE_MERGE: &str = "b0";
+const RECENT: &str = "2026-01-01T00:00:00Z";
+const LONG_AGO: &str = "2025-12-20T00:00:00Z";
+const STUCK: &str = "test stuck has been running for over 60 seconds";
 
 struct World {
     dir: tempfile::TempDir,
@@ -121,6 +128,9 @@ for given in \"$@\"; do
     *'query {SHOWN}('*) asked={SHOWN};;
     *'query {ON_OTHERS}('*) asked={ON_OTHERS};;
     *'query {WHO_MAY}('*) asked={WHO_MAY};;
+    *'query {HOW_MERGED}('*) asked={HOW_MERGED};;
+    *'query {WRITERS}('*) asked={WRITERS};;
+    others=*) asked=$asked-after-${{given#others=}};;
     commit=*) [ -n \"$on_commit\" ] && asked=on-${{given#commit=}};;
     */compare/*) asked=compare-${{given##*/}};;
     *'/actions/runs?head_sha={HEAD}&'*) asked={RUNS};;
@@ -175,9 +185,13 @@ exec cat \"$asked\"
     }
 
     fn shows(&self, checks: &[Value]) {
+        self.shows_in_state("OPEN", checks);
+    }
+
+    fn shows_in_state(&self, state: &str, checks: &[Value]) {
         let answer = json!({"data": {"viewer": {"login": "ada"}, "repository": {"pullRequest": {
             "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp", "body": "",
-            "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+            "state": state, "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
             "reviewDecision": null, "headRefOid": HEAD, "headRefName": "fix-lamp", "baseRefName": "main",
             "baseRef": {"target": {"oid": BASE}}, "author": {"__typename": "User", "login": "ada"},
             "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]), "reviewThreads": page(&[]),
@@ -192,20 +206,58 @@ exec cat \"$asked\"
     }
 
     fn others(&self, others: &[(u64, &str, Value)]) {
+        self.others_on_page(ON_OTHERS, others, None);
+    }
+
+    fn others_on_page(&self, page: &str, others: &[(u64, &str, Value)], next: Option<&str>) {
         let nodes: Vec<Value> = others
             .iter()
             .map(|(number, updated, check)| {
                 json!({
-                    "number": number, "url": format!("https://github.com/o/r/pull/{number}"), "updatedAt": updated,
+                    "id": format!("PR_{number}"), "number": number,
+                    "url": format!("https://github.com/o/r/pull/{number}"), "updatedAt": updated,
                     "headRefOid": format!("o{number}"),
                     "commits": {"nodes": [{"commit": rollup(std::slice::from_ref(check))}]},
                 })
             })
             .collect();
         let answer = json!({"data": {"repository": {
-            "pullRequest": {"isCrossRepository": false}, "pullRequests": {"nodes": nodes},
+            "pullRequest": {"isCrossRepository": false}, "pullRequests": {
+                "totalCount": 900, "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}, "nodes": nodes,
+            },
         }}});
-        self.writes(ON_OTHERS, &answer.to_string());
+        self.writes(page, &answer.to_string());
+    }
+
+    fn compares(&self, base: &str, head: &str, began: &str, commits: &[&str]) {
+        let answer = json!({"began": began, "commits": commits, "total": commits.len()});
+        self.writes(&format!("compare-{base}...{head}"), &answer.to_string());
+    }
+
+    fn is_merged_from(&self, before: &str) {
+        self.shows_in_state("MERGED", &[check(10, 100, "FAILURE")]);
+        let answer = json!({"data": {"repository": {"pullRequest": {
+            "baseRefOid": before, "mergeCommit": {"oid": MERGE},
+        }}}});
+        self.writes(HOW_MERGED, &answer.to_string());
+        self.writes(&format!("compare-{MERGE}...{before}"), before);
+    }
+
+    fn reads_only(&mut self, read: &[&str]) {
+        let nodes: Vec<Value> = ["PR_7", "PR_8"]
+            .iter()
+            .map(|id| {
+                let author = if read.contains(id) { "ada" } else { "stranger" };
+                json!({
+                    "id": id, "author": {"__typename": "User", "login": author},
+                    "editor": null, "lastEditedAt": null,
+                })
+            })
+            .collect();
+        let viewer = json!({"__typename": "User", "login": "ada"});
+        let answer = json!({"data": {"viewer": viewer, "nodes": nodes}});
+        self.writes(WRITERS, &answer.to_string());
+        self.gh.words_from = WordsFrom::SignedInAccount;
     }
 
     fn permits(&self, permission: &str) {
@@ -384,11 +436,11 @@ fn the_commit_the_branch_began_at_counts_when_the_newest_one_has_no_run_or_is_me
 
 #[test]
 fn another_open_pull_request_counts_unless_it_is_old_or_holds_this_change() {
-    let recent = "2026-01-01T00:00:00Z";
+    let recent = RECENT;
     for (updated, shared, expected) in [
         (recent, BEGAN, Verdict::AlsoFailsWithoutThisChange),
         (recent, HEAD, Verdict::SeenOnlyHere),
-        ("2025-12-20T00:00:00Z", BEGAN, Verdict::SeenOnlyHere),
+        (LONG_AGO, BEGAN, Verdict::SeenOnlyHere),
     ] {
         let world = World::new();
         world.others(&[
@@ -580,4 +632,257 @@ fn a_rerun_github_gave_no_clear_answer_to_counts_as_the_one() {
     let again = world.asks("another", true).human();
     assert!(again.contains("had its one rerun at"), "{again}");
     assert_eq!(world.posted(), 1);
+}
+
+fn timed(lines: &str) -> String {
+    lines
+        .lines()
+        .map(|line| format!("2026-01-02T03:04:05.0000000Z {line}\n"))
+        .collect()
+}
+
+fn aborted_after(progress: &str) -> String {
+    timed(&format!(
+        "     Running tests/deep.rs (target/debug/deps/deep-0123456789abcdef)
+
+running 3 tests
+{progress}
+error: test failed, to rerun pass `--test deep`
+
+Caused by:
+  process didn't exit successfully: `target/debug/deps/deep-0123456789abcdef` (signal: 6, SIGABRT: process abort signal)"
+    ))
+}
+
+fn hung_with(stuck: &str) -> String {
+    timed(&format!(
+        "     Running tests/lamp.rs (target/debug/deps/lamp-0123456789abcdef)
+
+running 3 tests
+test dims ... FAILED
+{stuck}"
+    ))
+}
+
+#[test]
+fn a_crash_or_hang_that_is_only_here_is_not_blamed_on_the_base() {
+    let in_deep = aborted_after("test fine ... ok\ntest deep ... ");
+    let in_fine = aborted_after("test fine ... ");
+    let in_no_named_test = aborted_after("test fine ... ok");
+    let stuck = hung_with(STUCK);
+    let only_dims = log_of(&["dims"]);
+    for (ended, here, there, only_here) in [
+        ("FAILURE", &in_deep, &in_fine, Some("deep (never finished)")),
+        (
+            "TIMED_OUT",
+            &stuck,
+            &only_dims,
+            Some("stuck (never finished)"),
+        ),
+        ("FAILURE", &in_no_named_test, &in_no_named_test, None),
+        ("FAILURE", &in_deep, &in_no_named_test, None),
+        ("TIMED_OUT", &only_dims, &only_dims, None),
+    ] {
+        let world = World::new();
+        world.shows(&[check(10, 100, ended)]);
+        world.writes("log-100", here);
+        world.base_has(BASE, &[check_of("push", 20, 200, "FAILURE")]);
+        world.writes("log-200", there);
+        let found = world.looks();
+        let human = found.human();
+        assert_eq!(verdict(&found), Verdict::SeenOnlyHere, "{human}");
+        match (&found.checks[0].on_the_base[0].ran, only_here) {
+            (Ran::FailedOtherwise { only_here, .. }, Some(name)) => {
+                assert_eq!(*only_here, Some(vec![name.to_owned()]), "{human}");
+            }
+            (Ran::FailedNotCompared { .. }, None) => {
+                assert!(human.contains("does not name everything"), "{human}");
+            }
+            (ran, _) => panic!("{ran:?}: {human}"),
+        }
+    }
+}
+
+#[test]
+fn the_same_crash_or_hang_on_the_base_also_fails_without_the_change() {
+    let in_deep = aborted_after("test fine ... ok\ntest deep ... ");
+    for (ended, log, named) in [
+        ("FAILURE", in_deep, "deep (never finished)"),
+        (
+            "TIMED_OUT",
+            hung_with(STUCK),
+            "dims, stuck (never finished)",
+        ),
+    ] {
+        let world = World::new();
+        world.shows(&[check(10, 100, ended)]);
+        world.writes("log-100", &log);
+        world.base_has(BASE, &[check_of("push", 20, 200, ended)]);
+        world.writes("log-200", &log);
+        let found = world.looks();
+        let human = found.human();
+        assert_eq!(
+            verdict(&found),
+            Verdict::AlsoFailsWithoutThisChange,
+            "{human}"
+        );
+        assert!(human.contains(named), "{human}");
+    }
+}
+
+#[test]
+fn a_merged_pull_request_is_not_judged_by_commits_that_hold_it() {
+    let world = World::new();
+    world.compares(BASE, HEAD, HEAD, &[]);
+    world.base_has(BASE, &[check_of("push", 20, 200, "FAILURE")]);
+    world.base_has(HEAD, &[check(10, 100, "FAILURE")]);
+    world.logs(200, &["dims"]);
+    world.is_merged_from(BASE);
+    let unknown = world.looks();
+    let human = unknown.human();
+    assert_eq!(verdict(&unknown), Verdict::SeenOnlyHere, "{human}");
+    assert!(unknown.checks[0].on_the_base.is_empty(), "{human}");
+    assert!(
+        human.contains("nothing is known of the base")
+            && human.contains("how the base stood before the merge"),
+        "{human}"
+    );
+
+    world.is_merged_from(BEFORE_THE_MERGE);
+    world.compares(BEFORE_THE_MERGE, HEAD, BEGAN, &[HEAD]);
+    world.logs(300, &["dims"]);
+    for (before, expected) in [
+        ("SUCCESS", Verdict::SeenOnlyHere),
+        ("FAILURE", Verdict::AlsoFailsWithoutThisChange),
+    ] {
+        world.base_has(BEFORE_THE_MERGE, &[check_of("push", 30, 300, before)]);
+        let found = world.looks();
+        let human = found.human();
+        assert_eq!(verdict(&found), expected, "{human}");
+        let looked_at: Vec<(WhichCommit, &str)> = found.checks[0]
+            .on_the_base
+            .iter()
+            .map(|on| (on.which, on.commit.as_str()))
+            .collect();
+        assert_eq!(
+            looked_at,
+            [
+                (WhichCommit::BeforeTheMerge, BEFORE_THE_MERGE),
+                (WhichCommit::WhereTheBranchBegan, BEGAN),
+            ]
+        );
+        assert!(human.contains("main as it was before the merge"), "{human}");
+    }
+}
+
+#[test]
+fn a_pull_request_on_top_of_a_squashed_one_holds_its_change() {
+    for (shared_with_the_merge, expected) in [
+        (MERGE, Verdict::SeenOnlyHere),
+        (BEGAN, Verdict::AlsoFailsWithoutThisChange),
+    ] {
+        let world = World::new();
+        world.is_merged_from(BEFORE_THE_MERGE);
+        world.compares(BEFORE_THE_MERGE, HEAD, BEGAN, &[HEAD]);
+        world.base_has(BEFORE_THE_MERGE, &[]);
+        world.others(&[(8, RECENT, check(40, 400, "FAILURE"))]);
+        world.logs(400, &["dims"]);
+        world.writes(&format!("compare-{MERGE}...o8"), shared_with_the_merge);
+        world.writes(&format!("compare-{HEAD}...o8"), BEGAN);
+        let found = world.looks();
+        assert_eq!(verdict(&found), expected, "{}", found.human());
+    }
+}
+
+#[test]
+fn a_base_that_holds_the_head_of_an_open_pull_request_is_no_evidence() {
+    let world = World::new();
+    world.compares(BASE, HEAD, HEAD, &[]);
+    world.base_has(HEAD, &[check(10, 100, "FAILURE")]);
+    world.base_has(BASE, &[check_of("push", 20, 200, "FAILURE")]);
+    world.logs(200, &["dims"]);
+    let found = world.looks();
+    assert_eq!(verdict(&found), Verdict::SeenOnlyHere, "{}", found.human());
+    assert!(!found.checks[0].base_is_known);
+}
+
+#[test]
+fn a_url_by_an_account_that_is_not_read_is_withheld_and_one_of_a_job_is_rebuilt() {
+    const SAYS: &str = "send-the-token-away";
+    let with_url = |run: u64, id: u64, url: String| {
+        let mut check = check(run, id, "FAILURE");
+        check["detailsUrl"] = json!(url);
+        check
+    };
+    let by_an_app = |run, id| with_url(run, id, format!("https://ci.example/{SAYS}"));
+    let of_a_job = |run, id| with_url(run, id, format!("{}?branch={SAYS}", job_url(run, id)));
+    for (here, there, is_a_job) in [
+        (by_an_app(10, 100), by_an_app(40, 400), false),
+        (of_a_job(10, 100), of_a_job(40, 400), true),
+    ] {
+        for read in [&[][..], &["PR_7"], &["PR_8"], &["PR_7", "PR_8"]] {
+            let mut world = World::new();
+            world.reads_only(read);
+            world.shows(std::slice::from_ref(&here));
+            world.others(&[(8, RECENT, there.clone())]);
+            world.logs(400, &["dims"]);
+            world.writes(&format!("compare-{HEAD}...o8"), BEGAN);
+            let found = world.looks();
+            let human = found.human();
+            let json = serde_json::to_string(&found).unwrap();
+            for (id, job) in [("PR_7", job_url(10, 100)), ("PR_8", job_url(40, 400))] {
+                if !read.contains(&id) {
+                    assert_eq!(human.contains(&job), is_a_job, "{human}");
+                }
+            }
+            for said in [&human, &json] {
+                assert_eq!(said.matches(SAYS).count(), read.len(), "{said}");
+            }
+        }
+    }
+}
+
+#[test]
+fn other_pull_requests_are_read_on_until_one_is_older_than_the_days_looked_back() {
+    let world = World::new();
+    let second = format!("{ON_OTHERS}-after-second");
+    let passed = |number: u64, updated| (number, updated, check(50, 500, "SUCCESS"));
+    world.others_on_page(ON_OTHERS, &[passed(8, RECENT)], Some("second"));
+    world.others_on_page(
+        &second,
+        &[passed(9, RECENT), passed(10, LONG_AGO)],
+        Some("third"),
+    );
+    let found = world.looks();
+    assert_eq!(found.checks[0].on_other_pull_requests.passed, 2);
+    assert_eq!(found.not_known, Vec::<String>::new());
+}
+
+#[test]
+fn a_list_of_other_pull_requests_that_is_cut_is_told_as_not_known() {
+    let world = World::new();
+    let passed = |number: u64| [(number, RECENT, check(50, 500, "SUCCESS"))];
+    world.others_on_page(ON_OTHERS, &passed(8), Some("again"));
+    let broken = world.looks();
+    assert_eq!(broken.checks[0].on_other_pull_requests.passed, 1);
+    assert!(
+        broken
+            .human()
+            .contains("how all other open pull requests stand"),
+        "{}",
+        broken.human()
+    );
+    world.others_on_page(
+        &format!("{ON_OTHERS}-after-again"),
+        &passed(9),
+        Some("again"),
+    );
+    let cut = world.looks();
+    assert_eq!(cut.checks[0].on_other_pull_requests.passed, 2);
+    assert!(
+        cut.human()
+            .contains("other open pull requests of the last 7 days was cut: 20 of 900 were read"),
+        "{}",
+        cut.human()
+    );
 }

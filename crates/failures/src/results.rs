@@ -19,6 +19,40 @@ pub struct Results {
     pub ran_every_test: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AllThatFailed {
+    pub failed: Vec<Named>,
+    pub not_finished: Vec<Named>,
+    pub without_a_name: u64,
+}
+
+impl AllThatFailed {
+    pub fn is_empty(&self) -> bool {
+        self.failed.is_empty() && self.not_finished.is_empty() && self.without_a_name == 0
+    }
+
+    pub fn and(mut self, other: AllThatFailed) -> AllThatFailed {
+        self.failed.extend(other.failed);
+        self.not_finished.extend(other.not_finished);
+        self.without_a_name += other.without_a_name;
+        self
+    }
+
+    pub fn not_in(&self, other: &AllThatFailed) -> AllThatFailed {
+        let missing = |ours: &[Named], theirs: &[Named]| {
+            ours.iter()
+                .filter(|one| !theirs.iter().any(|other| one.may_be(other)))
+                .cloned()
+                .collect()
+        };
+        AllThatFailed {
+            failed: missing(&self.failed, &other.failed),
+            not_finished: missing(&self.not_finished, &other.not_finished),
+            without_a_name: self.without_a_name,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Before<'r> {
     Passed,

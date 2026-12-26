@@ -7,7 +7,7 @@ use wf::Checkout;
 
 use crate::branch::pull_request_meant;
 use crate::failed::elsewhere::{Elsewhere, FailedHere, OnBase, OtherPullRequests, Ran};
-use crate::failed::here::{ActionsJob, OnThisCommit, Outcome, RunHere, passed_and_failed};
+use crate::failed::here::{ActionsJob, Links, OnThisCommit, Outcome, RunHere, passed_and_failed};
 use crate::failed::rerun::{EarlierRerun, Rerun, Reruns};
 use crate::judged::LeftOut;
 use crate::reading::{Check, read};
@@ -145,10 +145,7 @@ fn judged(
     elsewhere: &Elsewhere<'_>,
     names_are_read: bool,
 ) -> FailedCheck {
-    let failed_last = history
-        .iter()
-        .rfind(|run| run.outcome == Outcome::Failed)
-        .and_then(|run| run.job);
+    let failed_last = history.iter().rfind(|run| run.outcome == Outcome::Failed);
     let shows_failures = names_are_read && !elsewhere.comes_from_another_repository;
     let mut here = FailedHere::new(check, failed_last, shows_failures);
     let on_the_base = elsewhere.on_the_base(&mut here);
@@ -190,6 +187,10 @@ pub fn failed(
     let head = facts.head_ref_oid.as_str();
     let names_are_read = gh.trusted(root, &[&facts.id])?.text(&facts.id);
     let mut not_known: Vec<String> = read.checks.cut("checks").into_iter().collect();
+    let links = Links {
+        pull_request_url: &facts.url,
+        texts_are_read: names_are_read,
+    };
     let known = OnThisCommit::read(gh, root, head);
     if let Err(error) = &known {
         not_known.push(format!(
@@ -202,7 +203,7 @@ pub fn failed(
         .map(|group| {
             (
                 group[0],
-                OnThisCommit::history_of(known.as_ref().ok(), &group),
+                OnThisCommit::history_of(known.as_ref().ok(), &group, links),
             )
         })
         .filter(|(_, history)| history.iter().any(|run| run.outcome == Outcome::Failed))
@@ -218,8 +219,7 @@ pub fn failed(
     failed_ones.truncate(MOST_CHECKS);
     let mut checks = Vec::new();
     if !failed_ones.is_empty() {
-        let base = facts.base_ref.as_ref().map(|base| &base.target);
-        let elsewhere = Elsewhere::read(gh, root, number, head, base);
+        let elsewhere = Elsewhere::read(gh, root, &read);
         checks.extend(
             failed_ones
                 .into_iter()

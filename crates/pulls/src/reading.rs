@@ -306,6 +306,13 @@ impl Check {
         }
     }
 
+    pub fn conclusion(&self) -> Option<&str> {
+        match self {
+            Check::CheckRun { conclusion, .. } => conclusion.as_deref(),
+            Check::StatusContext { .. } => None,
+        }
+    }
+
     pub fn is_the_same_whatever_started_it(&self, other: &Check) -> bool {
         let whatever_started_it = |check| SameCheck {
             event: None,
@@ -411,6 +418,10 @@ impl Read {
 
     pub fn is_open(&self) -> bool {
         self.facts.state == "OPEN"
+    }
+
+    pub fn is_merged(&self) -> bool {
+        self.facts.state == "MERGED"
     }
 
     pub fn open_threads(&self) -> impl Iterator<Item = &Thread> {

@@ -1,14 +1,15 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::{Context, bail};
-use failures::Named;
-use lane::{Gh, failures_in_job};
+use failures::AllThatFailed;
+use lane::{Gh, Trusted, failures_in_job};
 use serde::{Deserialize, Serialize};
 use wf::{SignedDuration, Timestamp};
 
-use crate::failed::here::{ActionsJob, Outcome};
+use crate::failed::here::{ActionsJob, Links, Outcome, RunHere};
 use crate::reading::{
-    Check, Commit, List, MOST_PAGES, Nodes, OfRepository, Page, asked, latest_of,
+    About, Check, Commit, List, MOST_PAGES, Nodes, OfRepository, Page, Read, asked, latest_of,
 };
 use crate::text::one_line;
 
@@ -22,12 +23,22 @@ const ON_COMMIT: &str = "query=query ChecksOnCommit($owner:String!,$name:String!
     ...on CheckRun{id name status conclusion startedAt detailsUrl checkSuite{app{slug} workflowRun{event workflow{name}}}} \
     ...on StatusContext{id context state targetUrl}}}}}}}}";
 
-const ON_OTHERS: &str = "query=query ChecksOnOpenPullRequests($owner:String!,$name:String!,$number:Int!){\
+const ON_OTHERS: &str = "query=query ChecksOnOpenPullRequests($owner:String!,$name:String!,$number:Int!,$others:String){\
     repository(owner:$owner,name:$name){pullRequest(number:$number){isCrossRepository} \
-    pullRequests(states:OPEN,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number url updatedAt headRefOid \
+    pullRequests(states:OPEN,first:30,after:$others,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount pageInfo{hasNextPage endCursor} nodes{id number url updatedAt headRefOid \
     commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount pageInfo{hasNextPage endCursor} nodes{__typename \
     ...on CheckRun{id name status conclusion startedAt detailsUrl checkSuite{app{slug} workflowRun{event workflow{name}}}} \
     ...on StatusContext{id context state targetUrl}}}}}}}}}}}";
+
+const HOW_MERGED: &str = "query=query HowItWasMerged($owner:String!,$name:String!,$number:Int!){\
+    repository(owner:$owner,name:$name){pullRequest(number:$number){baseRefOid mergeCommit{oid}}}}";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HowMerged {
+    base_ref_oid: String,
+    merge_commit: Option<Commit>,
+}
 
 #[derive(Deserialize)]
 struct Rollup {
@@ -59,6 +70,7 @@ struct Itself {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Other {
+    id: String,
     number: u64,
     url: String,
     updated_at: Timestamp,
@@ -70,7 +82,7 @@ struct Other {
 #[serde(rename_all = "camelCase")]
 struct OpenOnes {
     pull_request: Itself,
-    pull_requests: Nodes<Other>,
+    pull_requests: Page<Other>,
 }
 
 fn all_checks_on(gh: &Gh, root: &Path, commit: &str) -> anyhow::Result<Vec<Check>> {
@@ -103,6 +115,17 @@ pub struct OwnCommits {
     pub began: String,
     commits: Vec<String>,
     are_all_known: bool,
+    merged_as: Option<String>,
+}
+
+fn latest_shared(gh: &Gh, root: &Path, one: &str, other: &str) -> anyhow::Result<String> {
+    let path = format!("repos/{{owner}}/{{repo}}/compare/{one}...{other}");
+    let shared = gh.run(root, &["api", &path, "--jq", ".merge_base_commit.sha"])?;
+    Ok(shared.trim().to_owned())
+}
+
+fn holds(gh: &Gh, root: &Path, commit: &str, other: &str) -> anyhow::Result<bool> {
+    Ok(commit == other || latest_shared(gh, root, commit, other)? == commit)
 }
 
 impl OwnCommits {
@@ -117,13 +140,18 @@ impl OwnCommits {
             began: compared.began,
             are_all_known: compared.commits.len() == compared.total,
             commits: compared.commits,
+            merged_as: None,
         })
     }
 
     fn are_partly_in(&self, gh: &Gh, root: &Path, own: &str, other: &str) -> anyhow::Result<bool> {
-        let path = format!("repos/{{owner}}/{{repo}}/compare/{own}...{other}");
-        let shared = gh.run(root, &["api", &path, "--jq", ".merge_base_commit.sha"])?;
-        let is_own = self.commits.contains(&shared);
+        if let Some(merge) = &self.merged_as
+            && holds(gh, root, merge, other)?
+        {
+            return Ok(true);
+        }
+        let shared = latest_shared(gh, root, own, other)?;
+        let is_own = shared == own || self.commits.contains(&shared);
         if !is_own && !self.are_all_known {
             bail!("this pull request has more commits than GitHub lists");
         }
@@ -230,6 +258,7 @@ impl Ran {
 #[serde(rename_all = "snake_case")]
 pub enum Which {
     Newest,
+    BeforeTheMerge,
     WhereTheBranchBegan,
 }
 
@@ -246,6 +275,7 @@ impl OnBase {
         let commit = &self.commit[..self.commit.floor_char_boundary(SHORT)];
         let place = match self.which {
             Which::Newest => format!("On {commit}, the newest commit of {base}"),
+            Which::BeforeTheMerge => format!("On {commit}, {base} as it was before the merge"),
             Which::WhereTheBranchBegan => format!("On {commit}, where this branch left {base}"),
         };
         format!("{place}: {}", self.ran.human())
@@ -297,29 +327,35 @@ impl OtherPullRequests {
     }
 }
 
-type Failures = Result<Vec<Named>, String>;
+type Failures = Result<AllThatFailed, String>;
 
 pub struct FailedHere<'a> {
     pub check: &'a Check,
-    pub job: Option<ActionsJob>,
+    pub last: Option<RunHere>,
     pub names_are_read: bool,
     read: Option<Failures>,
 }
 
 impl<'a> FailedHere<'a> {
-    pub fn new(check: &'a Check, job: Option<ActionsJob>, names_are_read: bool) -> FailedHere<'a> {
+    pub fn new(check: &'a Check, last: Option<&RunHere>, names_are_read: bool) -> FailedHere<'a> {
         FailedHere {
             check,
-            job,
+            last: last.cloned(),
             names_are_read,
             read: None,
         }
     }
 
     fn failures(&mut self, gh: &Gh, root: &Path) -> &Failures {
-        let job = self.job;
-        self.read
-            .get_or_insert_with(|| failures_of(gh, root, job, "here"))
+        let job = self.last.as_ref().and_then(|run| run.job);
+        let timed_out = self.last.as_ref().is_some_and(|run| run.timed_out);
+        self.read.get_or_insert_with(|| {
+            let mut read = failures_of(gh, root, job, "here")?;
+            if timed_out && read.not_finished.is_empty() {
+                read.without_a_name += 1;
+            }
+            Ok(read)
+        })
     }
 }
 
@@ -349,35 +385,43 @@ fn compared(here: &Failures, there: &Failures, url: Option<String>, names_are_re
             };
         }
     };
-    let named = |failures: Vec<&Named>| {
-        let mut names: Vec<String> = failures
-            .into_iter()
-            .map(|failure| one_line(&failure.name))
-            .collect();
+    let named = |all: &AllThatFailed| {
+        let failed = all.failed.iter().map(|failure| one_line(&failure.name));
+        let not_finished = all
+            .not_finished
+            .iter()
+            .map(|test| format!("{} (never finished)", one_line(&test.name)));
+        let mut names: Vec<String> = failed.chain(not_finished).collect();
         names.dedup();
         names_are_read.then_some(names)
     };
-    let only_here: Vec<&Named> = here
-        .iter()
-        .filter(|failure| !there.iter().any(|other| failure.may_be(other)))
-        .collect();
-    match only_here.is_empty() {
-        true => Ran::FailedTheSame {
+    let only_here = here.not_in(there);
+    let has_a_name_only_here = !(only_here.failed.is_empty() && only_here.not_finished.is_empty());
+    let not_all_named = |place: &str| Ran::FailedNotCompared {
+        url: url.clone(),
+        why: format!("the log {place} does not name everything that failed or never finished"),
+    };
+    match has_a_name_only_here {
+        true if there.without_a_name > 0 => not_all_named("there"),
+        true => Ran::FailedOtherwise {
             url,
-            failures: named(here.iter().collect()),
+            only_here: named(&only_here),
         },
-        false => Ran::FailedOtherwise {
+        false if here.without_a_name > 0 => not_all_named("here"),
+        false => Ran::FailedTheSame {
             url,
-            only_here: named(only_here),
+            failures: named(here),
         },
     }
 }
 
-fn url_of(check: &Check) -> Option<String> {
-    check.url().filter(|url| !url.is_empty()).map(one_line)
-}
-
-fn ran_among(gh: &Gh, root: &Path, here: &mut FailedHere<'_>, checks: &[Check]) -> Ran {
+fn ran_among(
+    gh: &Gh,
+    root: &Path,
+    here: &mut FailedHere<'_>,
+    checks: &[Check],
+    links: Links<'_>,
+) -> Ran {
     let latest: Vec<&Check> = latest_of(checks)
         .into_iter()
         .filter(|check| here.check.is_the_same_whatever_started_it(check))
@@ -391,7 +435,7 @@ fn ran_among(gh: &Gh, root: &Path, here: &mut FailedHere<'_>, checks: &[Check]) 
     let names_are_read = here.names_are_read;
     let mut failed = None;
     for check in with(Outcome::Failed) {
-        let url = url_of(check);
+        let url = links.to(check);
         let ran = match here.failures(gh, root) {
             Err(why) => Ran::FailedNotCompared {
                 url,
@@ -412,7 +456,7 @@ fn ran_among(gh: &Gh, root: &Path, here: &mut FailedHere<'_>, checks: &[Check]) 
     }
     if let Some(passed) = with(Outcome::Passed).next() {
         return Ran::Passed {
-            url: url_of(passed),
+            url: links.to(passed),
         };
     }
     if with(Outcome::Unfinished).next().is_some() {
@@ -436,38 +480,45 @@ pub struct Elsewhere<'a> {
     head: &'a str,
     base: Vec<CommitOfTheBase>,
     own: Option<OwnCommits>,
+    pull_request_url: &'a str,
     others: Vec<(Other, Vec<Check>)>,
+    trusted: Option<Trusted>,
     pub comes_from_another_repository: bool,
     pub not_known: Vec<String>,
 }
 
 impl<'a> Elsewhere<'a> {
-    pub fn read(
-        gh: &'a Gh,
-        root: &'a Path,
-        number: u64,
-        head: &'a str,
-        base: Option<&Commit>,
-    ) -> Elsewhere<'a> {
+    pub fn read(gh: &'a Gh, root: &'a Path, pull_request: &'a Read) -> Elsewhere<'a> {
+        let facts = &pull_request.facts;
         let mut read = Elsewhere {
             gh,
             root,
-            head,
+            head: &facts.head_ref_oid,
             base: Vec::new(),
             own: None,
+            pull_request_url: &facts.url,
             others: Vec::new(),
+            trusted: None,
             comes_from_another_repository: true,
             not_known: Vec::new(),
         };
-        match base {
-            Some(base) => read.base(&base.oid),
+        match &facts.base_ref {
+            _ if pull_request.is_merged() => {
+                if let Err(error) = read.base_before_the_merge(facts.number) {
+                    read.not_known.push(format!(
+                        "how the base stood before the merge: {}",
+                        one_line(&format!("{error:#}"))
+                    ));
+                }
+            }
+            Some(base) => read.base(&base.target.oid),
             None => read.not_known.push(String::from(
                 "how the base stands, since its branch is gone",
             )),
         }
-        if let Err(error) = read.others(number) {
+        if let Err(error) = read.others(facts.number) {
             read.not_known.push(format!(
-                "how other open pull requests stand: {}",
+                "how all other open pull requests stand: {}",
                 one_line(&format!("{error:#}"))
             ));
         }
@@ -475,8 +526,15 @@ impl<'a> Elsewhere<'a> {
     }
 
     fn base(&mut self, newest: &str) {
+        let own = OwnCommits::read(self.gh, self.root, newest, self.head);
+        if own.as_ref().is_ok_and(|own| own.began == self.head) {
+            self.not_known.push(String::from(
+                "how the base stands without this change, since it holds the newest commit of this pull request",
+            ));
+            return;
+        }
         self.base_at(Which::Newest, newest);
-        match OwnCommits::read(self.gh, self.root, newest, self.head) {
+        match own {
             Ok(own) => {
                 if own.began != newest {
                     self.base_at(Which::WhereTheBranchBegan, &own.began);
@@ -490,6 +548,31 @@ impl<'a> Elsewhere<'a> {
         }
     }
 
+    fn base_before_the_merge(&mut self, number: u64) -> anyhow::Result<()> {
+        let of = format!("number={number}");
+        let answer: About<HowMerged> = asked(self.gh, self.root, HOW_MERGED, &["-F", &of], &[])?;
+        let HowMerged {
+            base_ref_oid: before,
+            merge_commit,
+        } = answer.repository.pull_request;
+        let merge = merge_commit
+            .context("GitHub does not say as which commit it was merged")?
+            .oid;
+        let own = OwnCommits::read(self.gh, self.root, &before, self.head)?;
+        if own.began == self.head || holds(self.gh, self.root, &merge, &before)? {
+            bail!("{before}, which GitHub gives for it, holds this change already");
+        }
+        self.base_at(Which::BeforeTheMerge, &before);
+        if own.began != before {
+            self.base_at(Which::WhereTheBranchBegan, &own.began);
+        }
+        self.own = Some(OwnCommits {
+            merged_as: Some(merge),
+            ..own
+        });
+        Ok(())
+    }
+
     fn base_at(&mut self, which: Which, commit: &str) {
         self.base.push(CommitOfTheBase {
             which,
@@ -501,12 +584,43 @@ impl<'a> Elsewhere<'a> {
 
     fn others(&mut self, number: u64) -> anyhow::Result<()> {
         let of = format!("number={number}");
-        let answer: OfRepository<OpenOnes> =
-            asked(self.gh, self.root, ON_OTHERS, &["-F", &of], &[])?;
-        self.comes_from_another_repository = answer.repository.pull_request.is_cross_repository;
         let since = self.gh.clock.now() - SignedDuration::from_hours(24 * DAYS_LOOKED_BACK);
-        let open = answer.repository.pull_requests.nodes.into_iter().flatten();
-        for mut other in open.filter(|other| other.number != number && other.updated_at >= since) {
+        let is_past_them = |open: &List<Other>| {
+            let oldest = open.items.last();
+            oldest.is_some_and(|oldest| oldest.updated_at < since)
+        };
+        let mut open: List<Other> = List::unread();
+        let mut read = Ok(());
+        for _ in 0..MOST_PAGES {
+            let cursors = [open.cursor("others")];
+            let answer: OfRepository<OpenOnes> =
+                match asked(self.gh, self.root, ON_OTHERS, &["-F", &of], &cursors) {
+                    Ok(answer) => answer,
+                    Err(error) => {
+                        read = Err(error);
+                        break;
+                    }
+                };
+            self.comes_from_another_repository = answer.repository.pull_request.is_cross_repository;
+            open.takes(Some(answer.repository.pull_requests));
+            if is_past_them(&open) || !open.is_unfinished() {
+                break;
+            }
+        }
+        if read.is_ok() && !is_past_them(&open) {
+            self.not_known.extend(open.cut(&format!(
+                "other open pull requests of the last {DAYS_LOOKED_BACK} days"
+            )));
+        }
+        let mut seen = HashSet::from([number]);
+        let recent: Vec<Other> = open
+            .items
+            .into_iter()
+            .filter(|other| other.updated_at >= since && seen.insert(other.number))
+            .collect();
+        let texts = recent.iter().map(|other| (other.number, other.id.as_str()));
+        self.trusted = Some(self.gh.trusted_among(self.root, crate::NAME, texts)?);
+        for mut other in recent {
             let tips = std::mem::take(&mut other.commits.nodes);
             let mut checks = List::unread();
             let rollup = tips
@@ -523,7 +637,7 @@ impl<'a> Elsewhere<'a> {
             }
             self.others.push((other, checks.items));
         }
-        Ok(())
+        read
     }
 
     pub fn on_the_base(&self, here: &mut FailedHere<'_>) -> Vec<OnBase> {
@@ -533,7 +647,16 @@ impl<'a> Elsewhere<'a> {
                 which: at.which,
                 commit: at.commit.clone(),
                 ran: match &at.checks {
-                    Ok(checks) => ran_among(self.gh, self.root, here, checks),
+                    Ok(checks) => ran_among(
+                        self.gh,
+                        self.root,
+                        here,
+                        checks,
+                        Links {
+                            pull_request_url: self.pull_request_url,
+                            texts_are_read: true,
+                        },
+                    ),
                     Err(why) => Ran::NotRead { why: why.clone() },
                 },
             })
@@ -553,7 +676,14 @@ impl<'a> Elsewhere<'a> {
             } else if found.failed.len() == COMPARED_PER_CHECK {
                 found.failed_and_not_compared += 1;
             } else {
-                let ran = ran_among(self.gh, self.root, here, checks);
+                let links = Links {
+                    pull_request_url: &other.url,
+                    texts_are_read: self
+                        .trusted
+                        .as_ref()
+                        .is_some_and(|trusted| trusted.text(&other.id)),
+                };
+                let ran = ran_among(self.gh, self.root, here, checks, links);
                 found.failed.push(OnPullRequest {
                     number: other.number,
                     pull_request_url: other.url.clone(),

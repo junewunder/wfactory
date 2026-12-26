@@ -26,7 +26,7 @@ impl Verb for Failed {
     const NAME: &'static str = "failed";
     const ABOUT: &'static str = "Say for each failed check of a pull request whether it also fails without the change, passed and failed on the same commit, or was seen only here, with links to the runs on the base, on other open pull requests and on this commit. It can start the failed jobs once more";
     const MORE: Option<&'static str> = Some(
-        "A failure counts as the same one only when every test that failed here failed there too. The answer decides nothing about merging.\n\nExits 0, or 1 when --rerun was given and started nothing.",
+        "A failure counts as the same one only when every test that failed here failed there too, and every test that never finished here never finished there. For a merged pull request, the base is the one from before the merge. The answer decides nothing about merging.\n\nExits 0, or 1 when --rerun was given and started nothing.",
     );
 
     fn properties() -> Value {
