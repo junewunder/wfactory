@@ -207,6 +207,7 @@ impl TrackerCommand {
                 QuestionCommand::Add { .. } => false,
             },
             TrackerCommand::Add(_)
+            | TrackerCommand::TakeUp { .. }
             | TrackerCommand::Label(_)
             | TrackerCommand::Prioritize(_)
             | TrackerCommand::Exempt(_)

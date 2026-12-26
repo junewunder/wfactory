@@ -31,7 +31,7 @@ const KNOWN: [Known; 13] = [
     Known::of(
         "pr",
         "merge",
-        &["--match-head-commit", "--repo"],
+        &["--body", "--match-head-commit", "--repo"],
         &["--merge", "--rebase", "--squash"],
     ),
     Known::of("pr", "close", &["--comment", "--repo"], &[]),

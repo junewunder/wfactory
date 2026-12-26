@@ -116,7 +116,17 @@ pub fn settle_merged(
             continue;
         };
         match Tracker::new(store).settle_merged(seen, commit, clock.now())? {
-            Some(unit) => settled.push(unit.id),
+            Some(unit) => {
+                crate::pull_request::close_original(
+                    store,
+                    &unit,
+                    gh,
+                    repo,
+                    commit,
+                    Some(seen.pull_request),
+                );
+                settled.push(unit.id);
+            }
             None => tracing::info!(name: "merged_outside.moved_on", "merged_outside.moved_on"),
         }
     }

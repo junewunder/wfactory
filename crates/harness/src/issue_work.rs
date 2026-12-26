@@ -109,8 +109,13 @@ pub fn maintain_under(
     let at: IssueRef = unit.payload()?;
     let by = arm.names_its_checks.unwrap_or(*by);
     let beside = cx.pull_requests_beside_claim()?;
-    let issue = cx.gather(workspace, ASSIGNMENT, |tree| {
-        assignment_beside(gh, &tree.path, &at, red_base, by, beside)
+    let contribution = lane::Contribution::of(unit);
+    let from_issue = contribution.is_none();
+    let issue = cx.gather(workspace, ASSIGNMENT, |tree| match contribution {
+        Some(original) => {
+            Assignment::from_contribution(original, &unit.title, red_base.clone(), by).to_json()
+        }
+        None => assignment_beside(gh, &tree.path, &at, red_base, by, beside),
     })?;
     let read = gathered_in(workspace, &issue)?;
     let arm = &arm.checked_by(read.checked_by);
@@ -124,22 +129,31 @@ pub fn maintain_under(
             why: approved_twice(&at),
         });
     }
-    let pictures = cx.gather_pictures(workspace, &read.texts(), |tree| {
-        gh.rendered_issue(&tree.path, &at)
-    })?;
-    let corrections = corrections::gather(cx, workspace, &issue)?;
+    let (pictures, corrections) = if from_issue {
+        let pictures = cx.gather_pictures(workspace, &read.texts(), |tree| {
+            gh.rendered_issue(&tree.path, &at)
+        })?;
+        let corrections = corrections::gather(cx, workspace, &issue)?;
+        further_findings::file_under(cx, gh, &at, &unit.title);
+        (pictures, corrections)
+    } else {
+        (Vec::new(), None)
+    };
     let given = Given {
         issue,
         pictures,
         corrections,
         case_gate: None,
         chosen_run_as: RunAs::default(),
-        files_pieces_with: Some(gh.clone()),
+        files_pieces_with: from_issue.then(|| gh.clone()),
     };
-    further_findings::file_under(cx, gh, &at, &unit.title);
     cx.reviews_read_what_merges_left_out();
     let (reads_with, claimed) = (gh.clone(), at.clone());
-    let latest = move |root: &Path| read_issue(&reads_with, root, &claimed);
+    let pinned = (!from_issue).then_some(read);
+    let latest = move |root: &Path| match &pinned {
+        Some(read) => Ok(read.clone()),
+        None => read_issue(&reads_with, root, &claimed),
+    };
     loop {
         let passed = match rounds(
             cx,

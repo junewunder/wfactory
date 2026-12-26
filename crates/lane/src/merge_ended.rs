@@ -37,8 +37,12 @@ pub struct MergeAsk<'a> {
 
 impl MergeAsk<'_> {
     pub fn ended(&self) -> Result<MergeEnded, Error> {
+        self.ended_with_body(None)
+    }
+
+    pub(crate) fn ended_with_body(&self, body: Option<&str>) -> Result<MergeEnded, Error> {
         let number = self.number.to_string();
-        let args = [
+        let mut args = vec![
             "pr",
             "merge",
             &number,
@@ -46,6 +50,11 @@ impl MergeAsk<'_> {
             "--match-head-commit",
             self.head,
         ];
+        if self.method == MergeMethod::Squash
+            && let Some(body) = body
+        {
+            args.extend(["--body", body]);
+        }
         let ran = self.gh.ran(self.root, &args)?;
         self.read_after(Some(ran))
     }

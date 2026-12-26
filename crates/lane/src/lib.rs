@@ -42,6 +42,7 @@ mod codex_hooks;
 mod command;
 mod commit_title;
 mod company;
+mod contribution;
 mod deciding_files;
 mod dev_ports;
 mod dev_server;
@@ -324,6 +325,7 @@ pub use crate::company::{
     A_SETTLING_IS_WAITED_FOR, COMPANY_WAIT_FILE, LoneChange, WaitsForCompany, WaitsForSettling,
     branch_is_broken, company_may_come, landing_limit, waits_for_company, waits_for_settling,
 };
+pub use crate::contribution::{Contribution, TakenUp};
 pub use crate::deciding_files::DecidingFiles;
 pub use crate::dev_ports::{DevServerPort, HeldPort};
 pub use crate::dev_server::{

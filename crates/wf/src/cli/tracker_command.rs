@@ -13,6 +13,21 @@ pub enum TrackerCommand {
     )]
     Add(AddArgs),
     #[command(
+        about = "Queue a unit to finish a pull request, including one from a fork, at a commit you confirm",
+        after_help = "Run in the project factory, signed in to GitHub with write access. Review the files and type the full head commit ID to let the factory run this code. wf fetches that commit and creates a branch in the project. Only the factory that creates the branch queues a unit. Later pushes to the original do not enter it.\n\nThe program gets the pull request number and your note in the unit body and in the payload fields number and note. The payload also gives repo, url, author, head, confirmed_by, co_authors and text. The title and body from GitHub appear in text and the unit body only when the factory reads that account's words. After landing, wf links the result on the original and closes it."
+    )]
+    TakeUp {
+        #[arg(help = "Number of the open pull request in this repository")]
+        number: u64,
+        #[arg(long, help = "What the unit still needs to do")]
+        note: String,
+        #[arg(
+            long,
+            help = "Program to run, by default the factory's only issue kind or the usual kind for tracker add"
+        )]
+        kind: Option<String>,
+    },
+    #[command(
         about = "Add labels to a unit and remove them, such as +gpu -small",
         after_help = "Lanes started with --only or --not choose units by their labels. Removing a label the unit does not carry does nothing. To remove a label that reads as one of this command's own flags, such as -v or -h, put -- before the changes: tracker label 3 -- -v"
     )]
@@ -172,6 +187,7 @@ impl TrackerCommand {
     pub fn name(&self) -> &'static str {
         match self {
             TrackerCommand::Add(_) => "tracker add",
+            TrackerCommand::TakeUp { .. } => "tracker take-up",
             TrackerCommand::List(_) => "tracker list",
             TrackerCommand::Show(_) => "tracker show",
             TrackerCommand::Steps(_) => "tracker steps",

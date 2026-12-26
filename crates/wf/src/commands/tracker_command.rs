@@ -115,6 +115,9 @@ pub(super) fn execute_tracker(
                 call,
             )
         }
+        TrackerCommand::TakeUp { number, note, kind } => {
+            add::take_up(*number, note, kind.as_deref(), call)
+        }
         TrackerCommand::Label(LabelArgs { id, changes }) => label(call.unit(id)?, changes, call),
         TrackerCommand::Prioritize(PrioritizeArgs { id, priority, .. }) => {
             let new = priority.map_or(NewPriority::First, NewPriority::Exactly);

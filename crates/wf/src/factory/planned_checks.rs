@@ -814,6 +814,7 @@ impl Factory {
                 question_then(question, Resolved::Withdrawn, (None, note), look)
             }
             TrackerCommand::Add(_)
+            | TrackerCommand::TakeUp { .. }
             | TrackerCommand::Label(_)
             | TrackerCommand::Need(_)
             | TrackerCommand::Unneed(_)
