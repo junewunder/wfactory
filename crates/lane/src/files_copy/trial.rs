@@ -19,20 +19,13 @@ pub struct TrialTree {
 }
 
 impl TrialTree {
-    pub fn at_commit(state_dir: &Path, checkout: &Path, commit: &str) -> Result<TrialTree, Error> {
+    pub fn reserve(state_dir: &Path, checkout: &Path) -> Result<TrialTree, Error> {
         let copy = FilesCopy {
             state_dir: resolve(state_dir.to_path_buf())?,
             under: TRIALS_DIR,
             id: fresh_server_id(),
         };
-        let trial = TrialTree::holding(copy, checkout)?;
-        match trial.check_out(commit) {
-            Ok(()) => Ok(trial),
-            Err(error) => {
-                trial.copy.remove_or_warn(checkout);
-                Err(error)
-            }
-        }
+        TrialTree::holding(copy, checkout)
     }
 
     pub fn left_by_ended_runs(state_dir: &Path, checkout: &Path) -> Result<Vec<TrialTree>, Error> {
@@ -53,7 +46,7 @@ impl TrialTree {
         })
     }
 
-    fn check_out(&self, commit: &str) -> Result<(), Error> {
+    pub fn check_out(&self, commit: &str) -> Result<(), Error> {
         let dir = self.copy.dir();
         std::fs::create_dir_all(&dir).map_err(io("create", &dir))?;
         let _trees = hold_trees(&self.copy.state_dir)?;
@@ -64,6 +57,10 @@ impl TrialTree {
         )?;
         tracing::info!(name: "copy.made", copy = self.copy.id, files = commit, "copy.made");
         Ok(())
+    }
+
+    pub fn id(&self) -> &str {
+        &self.copy.id
     }
 
     pub fn dir(&self) -> PathBuf {
@@ -95,7 +92,7 @@ impl TrialTree {
     }
 
     pub fn remove(self) -> Result<(), Error> {
-        self.copy.remove(&self.checkout)
+        self.copy.remove_and_log(&self.checkout)
     }
 
     pub fn remove_or_warn(self) {

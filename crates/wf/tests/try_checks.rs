@@ -10,16 +10,29 @@ use test_services::{RUNTIME_DIR_ENV, StandIn, command_in_world, until};
 const NPM: &str = "#!/bin/sh\nexec sh \"scripts/${2#test:}.sh\"\n";
 const PACKAGE: &str = r#"{"scripts": {
     "test:passes": "a", "test:fails": "a", "test:hangs": "a", "test:writes": "a", "test:reads": "a",
+    "interrupts": "a", "leaves": "a",
     "ship": "git push"
 }}"#;
-const SCRIPTS: [(&str, &str); 6] = [
+const SCRIPTS: [(&str, &str); 8] = [
     ("passes", "echo fine\n"),
     ("fails", "echo broken\nexit 3\n"),
     ("hangs", "exec sleep 600\n"),
     ("writes", "echo more >> tracked.txt\n"),
     ("reads", "cat loose.txt\n"),
+    ("interrupts", "touch interrupt-the-diff\n"),
+    (
+        "leaves",
+        "mkdir kept\necho cached > kept/file\nchmod 555 kept\n",
+    ),
     ("ship", "echo shipped\n"),
 ];
+const GIT_IN_THE_SIGNALLED_GROUP: &str = "#!/bin/sh
+if [ \"$1\" = diff ] && [ -e interrupt-the-diff ]; then
+    kill -TERM $PPID
+    kill -TERM $$
+fi
+PATH=\"${PATH#*:}\" exec git \"$@\"
+";
 const TERMINATED: i32 = 128 + 15;
 
 struct World {
@@ -138,6 +151,42 @@ impl World {
         child
     }
 
+    fn is_stopped_in_its_second_trial_by(&self, git: &str) -> Output {
+        write_program(self.repo.parent().unwrap().join("bin/git"), git).unwrap();
+        let ended = self.run(&[
+            "--json",
+            "try-checks",
+            "test:passes",
+            "npm run interrupts",
+            "npm run ship",
+        ]);
+        let shown = read(&ended);
+        assert_eq!(result_of(&shown, "test:passes")["result"], "passed");
+        assert_eq!(shown["tried"].as_array().unwrap().len(), 1, "{shown}");
+        assert!(shown["declare"].is_string(), "{shown}");
+        self.assert_nothing_is_left();
+        ended
+    }
+
+    fn logged_of_each_trial(&self) -> Vec<(String, String, bool)> {
+        let log = rusqlite::Connection::open(self.state_dir().join("log.db")).unwrap();
+        let mut trials = log
+            .prepare(
+                "SELECT s.fields ->> 'check',
+                        group_concat(e.name, ' ' ORDER BY e.id)
+                          FILTER (WHERE e.fields ->> 'copy' = s.fields ->> 'copy'),
+                        max(e.name = 'transition' AND e.fields ->> 'machine' = 'job')
+                 FROM span s JOIN event e ON e.span = s.id
+                 WHERE s.name = 'check_trial' GROUP BY s.id ORDER BY s.id",
+            )
+            .unwrap();
+        trials
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
     fn trees(&self) -> usize {
         self.git(&["worktree", "list"]).lines().count() - 1
     }
@@ -249,6 +298,60 @@ fn an_interrupted_run_says_what_it_found_and_leaves_no_work_tree_and_no_job() {
     let ended = hangs.wait_with_output().unwrap();
     assert_eq!(ended.status.code(), Some(TERMINATED), "{ended:?}");
     assert_eq!(read(&ended)["interrupted_by"], 15);
+    world.assert_nothing_is_left();
+}
+
+#[test]
+fn a_signal_that_also_ends_the_git_that_reads_a_trial_is_told_as_the_signal_with_what_was_found() {
+    let world = World::on_a_stand_in();
+    let ended = world.is_stopped_in_its_second_trial_by(GIT_IN_THE_SIGNALLED_GROUP);
+    assert_eq!(ended.status.code(), Some(TERMINATED), "{ended:?}");
+    let shown = read(&ended);
+    assert_eq!(shown["interrupted_by"], 15, "{shown}");
+    assert_eq!(shown["stopped_by_error"], Value::Null, "{shown}");
+}
+
+#[test]
+fn an_error_in_a_later_trial_comes_after_what_was_found_before_it() {
+    let world = World::on_a_stand_in();
+    let only_git_ends = GIT_IN_THE_SIGNALLED_GROUP.replace("kill -TERM $PPID", ":");
+    let ended = world.is_stopped_in_its_second_trial_by(&only_git_ends);
+    assert_eq!(ended.status.code(), Some(1), "{ended:?}");
+    let shown = read(&ended);
+    let error = shown["stopped_by_error"].as_str().unwrap();
+    assert!(error.contains("npm run interrupts"), "{error}");
+    let said = String::from_utf8(ended.stderr).unwrap();
+    assert!(said.contains(error), "{said}");
+}
+
+#[test]
+fn a_work_tree_that_cannot_be_removed_is_told_and_costs_no_result() {
+    let world = World::on_a_stand_in();
+    let ended = world.run(&["--json", "try-checks", "npm run leaves", "npm run ship"]);
+    assert_eq!(ended.status.code(), Some(1), "{ended:?}");
+    let shown = read(&ended);
+    for name in ["leaves", "ship"] {
+        assert_eq!(result_of(&shown, name)["result"], "passed", "{shown}");
+    }
+    let declared = shown["declare"].as_str().unwrap();
+    assert_eq!(declared.matches(".owner_check(").count(), 2, "{declared}");
+    let left = shown["not_removed"].as_array().unwrap();
+    assert_eq!(left.len(), 1, "{shown}");
+    assert_eq!(left[0]["command"], "npm run leaves");
+    let why = left[0]["why"].as_str().unwrap();
+    assert!(why.contains("denied"), "{why}");
+    assert_eq!(
+        world.logged_of_each_trial(),
+        [
+            ("npm run leaves", "copy.made copy.not_removed", true),
+            ("npm run ship", "copy.made copy.removed", true),
+        ]
+        .map(|(check, copies, job)| (check.to_owned(), copies.to_owned(), job))
+    );
+    let tree = PathBuf::from(left[0]["tree"].as_str().unwrap());
+    let writable = tree.metadata().unwrap().permissions();
+    std::fs::set_permissions(tree.join("kept"), writable).unwrap();
+    world.tries(&["npm run test:passes"]);
     world.assert_nothing_is_left();
 }
 

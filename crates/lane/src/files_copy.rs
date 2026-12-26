@@ -229,13 +229,19 @@ impl FilesCopy {
         unless_missing(std::fs::remove_file(&lock), &lock)
     }
 
-    pub(crate) fn remove_or_warn(&self, checkout: &Path) {
-        match self.remove(checkout) {
+    fn remove_and_log(&self, checkout: &Path) -> Result<(), Error> {
+        let removed = self.remove(checkout);
+        match &removed {
             Ok(()) => tracing::info!(name: "copy.removed", copy = self.id, "copy.removed"),
             Err(error) => {
                 tracing::warn!(name: "copy.not_removed", copy = self.id, why = %error, "copy.not_removed");
             }
         }
+        removed
+    }
+
+    pub(crate) fn remove_or_warn(&self, checkout: &Path) {
+        self.remove_and_log(checkout).ok();
     }
 
     fn all_in(state_dir: &Path, under: &'static str) -> Result<Vec<FilesCopy>, Error> {
