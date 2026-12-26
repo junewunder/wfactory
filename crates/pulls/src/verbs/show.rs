@@ -11,6 +11,7 @@ use crate::judged::{Shown, judge};
 use crate::last_shown::LastShown;
 use crate::reading::{Read, read, required_checks};
 use crate::verb::{Chosen, Said, Verb};
+use crate::verbs::number_property;
 
 #[derive(Debug, Args, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,7 +26,7 @@ impl Verb for Show {
     const ABOUT: &'static str = "List everything that keeps a pull request from merging, and whose turn each thing is: the author, a named reviewer or a check";
 
     fn properties() -> Value {
-        json!({"number": {"type": "integer", "minimum": 1, "description": NUMBER}})
+        json!({"number": number_property()})
     }
 
     fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {

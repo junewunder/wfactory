@@ -1,6 +1,7 @@
 pub mod answer;
 pub mod base;
 pub mod change;
+pub mod done;
 pub mod issue;
 pub mod merge;
 pub mod open;
@@ -12,6 +13,7 @@ pub mod wait;
 
 use serde_json::{Value, json};
 
+use crate::branch::NUMBER;
 use crate::verb::Entry;
 
 pub const VERBS: &[Entry] = &[
@@ -26,7 +28,16 @@ pub const VERBS: &[Entry] = &[
     Entry::of::<answer::Settle>(),
     Entry::of::<wait::UntilItNeedsYou>(),
     Entry::of::<merge::Merge>(),
+    Entry::of::<done::Finish>(),
 ];
+
+pub fn number_property() -> Value {
+    json!({
+        "type": "integer",
+        "minimum": 1,
+        "description": format!("{NUMBER}. For done: {}", done::NUMBER),
+    })
+}
 
 pub fn issue_property() -> Value {
     json!({

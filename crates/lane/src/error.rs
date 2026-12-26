@@ -165,6 +165,8 @@ pub enum Error {
     WhoWorksWhereUnread { why: String },
     #[error("{} is no work tree of this repository any more: {why}", path.display())]
     NotAWorkTreeOfThisRepository { path: PathBuf, why: String },
+    #[error("the ignored files of the work tree {} could not all be removed, so the tree stays: {why}", path.display())]
+    IgnoredFilesStay { path: PathBuf, why: String },
     #[error("cannot read which tests and rules the change since commit {since} loosened: {why}")]
     LoosenedNotRead { since: String, why: String },
     #[error(

@@ -10,6 +10,7 @@ use crate::discussion::{Discussion, Talk, Who};
 use crate::reading::{Account, Nodes, Requested, asked};
 use crate::text::one_line;
 use crate::verb::{Chosen, Said, Verb};
+use crate::verbs::number_property;
 
 const ROOM_FOR_TEXTS: usize = 20 * 1024;
 const SOMEONE: &str = "a deleted account";
@@ -100,7 +101,7 @@ impl Verb for List {
     const ABOUT: &'static str = "List the remarks on a pull request that are not settled yet, each with a short name to give to answer";
 
     fn properties() -> Value {
-        json!({"number": {"type": "integer", "minimum": 1, "description": NUMBER}})
+        json!({"number": number_property()})
     }
 
     fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {

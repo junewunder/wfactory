@@ -18,9 +18,11 @@ pulldown-cmark.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+store.workspace = true
 tracing.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+tracker.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
