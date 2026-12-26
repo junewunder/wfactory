@@ -11,6 +11,7 @@ workspace = true
 anyhow.workspace = true
 clap = { workspace = true, features = ["string"] }
 facts.workspace = true
+failures.workspace = true
 jiff.workspace = true
 jobs.workspace = true
 lane.workspace = true
@@ -18,6 +19,7 @@ logdb.workspace = true
 machines.workspace = true
 os.workspace = true
 regex.workspace = true
+repo-checks.workspace = true
 rusqlite.workspace = true
 secrets.workspace = true
 serde.workspace = true

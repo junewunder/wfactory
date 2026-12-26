@@ -4,10 +4,11 @@ use anyhow::{Context, ensure};
 use regex::Regex;
 use wf::report::one_line;
 
+use crate::call_failures::{WorkedNext, worked_next};
 use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
 use crate::comparison::Period;
 use crate::count::FrictionName;
-use crate::friction::one_per_session_first;
+use crate::friction::{Kind, one_per_session_first};
 use crate::judged::{Coverage, session_in_words};
 use crate::measured::whole_seconds_around;
 use crate::offered::{OfferKind, counted};
@@ -27,6 +28,7 @@ pub struct Draft {
     name: String,
     picked: Picked,
     sessions_do: &'static str,
+    failure: Option<Failure>,
     sessions: usize,
     calls: usize,
     coverage: Coverage,
@@ -35,6 +37,12 @@ pub struct Draft {
     examples: Vec<String>,
     used: BTreeMap<OfferKind, BTreeSet<String>>,
     recurring_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Failure {
+    says: String,
+    worked_next: Option<WorkedNext>,
 }
 
 impl StateLog {
@@ -51,7 +59,7 @@ impl Draft {
     ) -> anyhow::Result<Draft> {
         let name = friction.as_str();
         let found = friction.findings(calls);
-        let (_, behind) = friction.shape_in(&found).with_context(|| {
+        let (shape, behind) = friction.shape_in(&found).with_context(|| {
             format!("no session has the friction {name}: friction list shows every name")
         })?;
         let sessions: BTreeSet<Session> = behind.iter().map(|call| call.session).collect();
@@ -69,6 +77,7 @@ impl Draft {
             .into_iter()
             .filter_map(|call| Some(public_call(calls, logged.get(&call.session)?, call)))
             .collect();
+        let absolute_path = Regex::new(ABSOLUTE_PATH)?;
         let mut times_shown: BTreeMap<&String, usize> = BTreeMap::new();
         for path in examples.iter().flat_map(|example| &example.paths) {
             *times_shown.entry(path).or_default() += 1;
@@ -77,6 +86,15 @@ impl Draft {
             name: name.to_owned(),
             picked: calls.picked,
             sessions_do: friction.sessions_do(),
+            failure: (found.kind == Kind::CallFailure).then(|| Failure {
+                says: shape.to_owned(),
+                worked_next: worked_next(calls, behind).map(|next| WorkedNext {
+                    call: absolute_path
+                        .replace_all(&next.call, HIDDEN_PATH)
+                        .into_owned(),
+                    ..next
+                }),
+            }),
             sessions: sessions.len(),
             calls: behind.len(),
             coverage: found.coverage(behind, calls.sessions.len()),
@@ -113,6 +131,16 @@ impl Draft {
         if !self.units.is_empty() {
             paragraphs.push(String::from("The units:"));
             paragraphs.push(bullets(&self.units));
+        }
+        if let Some(failure) = &self.failure {
+            paragraphs.push(String::from(
+                "What it says, with paths, numbers, ids, times and quoted text taken out:",
+            ));
+            let next = failure.worked_next.as_ref();
+            let said: Vec<String> = std::iter::once(failure.says.clone())
+                .chain(next.map(|next| next.human(self.sessions)))
+                .collect();
+            paragraphs.push(format!("```text\n{}\n```", said.join("\n")));
         }
         paragraphs.push(String::from(
             "Example calls, with only what may be made public:",

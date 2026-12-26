@@ -3311,6 +3311,7 @@ fn report::shell::Simple::only_sets_variables(&self) -> bool, in impl report::sh
 fn report::shell::Simple::program_and_arguments(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::program_and_arguments_after_keywords_and_assignments(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::shape(&self) -> String, in impl report::shell::Simple
+fn report::shell::Simple::shape_without_paths(&self) -> String, in impl report::shell::Simple
 fn report::shell::Simple::substitutions(&self) -> Vec<report::shell::Pipeline>, in impl report::shell::Simple
 fn report::shell::Simple::words_as_data(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool, in impl report::shell::Simple
@@ -3334,6 +3335,7 @@ fn report::shell::git::with_home(&[String], Option<&std::path::Path>) -> Vec<Str
 fn report::shell::in_the_checkout_around(&std::path::Path, &str) -> Option<std::path::PathBuf>
 fn report::shell::is_complete(&str) -> bool
 fn report::shell::is_well_known(&str) -> bool
+fn report::shell::may_have_given_the_failure(&str) -> Vec<report::shell::Simple>
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::only_reads(&str, &[&str]) -> bool
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>

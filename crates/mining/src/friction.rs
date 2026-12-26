@@ -6,6 +6,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use wf::report::{nearest_rank, one_line};
 
+use crate::call_failures::{WorkedNext, worked_next};
 use crate::calls::{Call, Calls, Session};
 use crate::check_reruns::CheckReruns;
 use crate::detectors::DETECTORS;
@@ -33,6 +34,7 @@ pub enum Kind {
     Read,
     Request,
     Detour,
+    CallFailure,
     EmptyInput,
     SharedFix,
     GateFailure,
@@ -47,6 +49,7 @@ impl Kind {
             Kind::Read => "read",
             Kind::Request => "request",
             Kind::Detour => "detour",
+            Kind::CallFailure => "call-failure",
             Kind::EmptyInput => "empty-input",
             Kind::SharedFix => "shared-fix",
             Kind::GateFailure => "gate-failure",
@@ -139,6 +142,8 @@ pub struct Friction {
     pub loops_by_session: Vec<InSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detour: Option<Detour>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worked_next: Option<WorkedNext>,
     pub examples: Vec<Example>,
 }
 
@@ -151,6 +156,7 @@ pub struct FrictionList {
     pub friction: Vec<Friction>,
     pub offered_commands: Vec<OfferedCommandUse>,
     pub unjudged: Vec<UnjudgedSession>,
+    pub sessions_without_results: usize,
     pub looked_in_on_while_running: Vec<LookedInOn>,
     pub owner_sessions: OwnerSessions,
     pub check_reruns: CheckReruns,
@@ -210,6 +216,7 @@ pub fn friction_and_the_everyday(calls: &Calls) -> FrictionList {
         friction,
         offered_commands,
         unjudged,
+        sessions_without_results: findings.iter().map(Findings::without_results).sum(),
         looked_in_on_while_running: calls.looked_in_on_while_running.clone(),
         owner_sessions: calls.owner_sessions.clone(),
         check_reruns: calls.check_reruns.clone(),
@@ -306,6 +313,9 @@ impl Friction {
             calls: behind.len(),
             coverage: Coverage::new(calls.sessions.len(), not_judged.len(), not_judged.values()),
             detour: found.detour,
+            worked_next: (kind == Kind::CallFailure)
+                .then(|| worked_next(calls, behind))
+                .flatten(),
             examples: one_per_session_first(behind, MAX_EXAMPLES)
                 .into_iter()
                 .map(|call| Example {
@@ -341,6 +351,11 @@ impl Friction {
             lines.extend(self.loops_by_session.iter().map(InSession::human));
         }
         lines.extend(self.detour.as_ref().map(Detour::human));
+        lines.extend(
+            self.worked_next
+                .as_ref()
+                .map(|next| next.human(self.sessions)),
+        );
         lines.push(String::from("examples:"));
         lines.extend(self.examples.iter().map(Example::human));
         lines.join("\n")
@@ -407,8 +422,23 @@ impl FrictionList {
                     let detour = friction.detour?;
                     Some(format!("{}, {}", friction.name, detour.human()))
                 }));
+                judged.extend(self.friction.iter().filter_map(|friction| {
+                    let next = friction.worked_next.as_ref()?;
+                    Some(format!(
+                        "{}, {}",
+                        friction.name,
+                        next.human(friction.sessions)
+                    ))
+                }));
                 judged.extend(offered_commands::in_words(&self.offered_commands));
                 judged.extend(unjudged_in_words(&self.unjudged));
+                if !lanes && self.sessions_without_results > 0 {
+                    judged.push(format!(
+                        "sessions not judged for {}, since the log keeps no results of calls: {}",
+                        Kind::CallFailure.as_str(),
+                        self.sessions_without_results
+                    ));
+                }
                 judged
             }
         };
