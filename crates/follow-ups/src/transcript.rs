@@ -81,7 +81,7 @@ impl SoFar {
             Line::User(user) => Some(&user.head),
             Line::Attachment(attached) => Some(&attached.head),
             Line::Assistant(assistant) => Some(&assistant.head),
-            Line::System(_) | Line::Other => None,
+            Line::System(_) | Line::CostState(_) | Line::Other => None,
         };
         if let Some(folder) = head.and_then(|head| head.cwd.as_ref())
             && !self.folders.contains(folder)

@@ -1,6 +1,7 @@
 use std::io::BufRead;
 
 use crate::event::{Event, events_of};
+use crate::line::{Line, Usage};
 
 pub const LINE_LIMIT_BYTES: usize = 64 << 20;
 
@@ -10,7 +11,34 @@ pub(crate) enum Read {
     End,
 }
 
-pub fn read(mut lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result<u64> {
+#[derive(Debug, Clone, PartialEq)]
+pub enum Told {
+    Event(Box<Event>),
+    AppsOwnTotal(Usage),
+}
+
+pub fn read(lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result<u64> {
+    read_lines(lines, |line| {
+        events_of(line).into_iter().for_each(&mut take)
+    })
+}
+
+pub fn read_with_the_apps_totals(
+    lines: impl BufRead,
+    mut take: impl FnMut(Told),
+) -> std::io::Result<u64> {
+    read_lines(lines, |line| match line {
+        Line::CostState(state) => state
+            .total()
+            .into_iter()
+            .for_each(|total| take(Told::AppsOwnTotal(total))),
+        line => events_of(line)
+            .into_iter()
+            .for_each(|event| take(Told::Event(Box::new(event)))),
+    })
+}
+
+fn read_lines(mut lines: impl BufRead, mut take: impl FnMut(Line)) -> std::io::Result<u64> {
     let mut broken_lines = 0;
     let mut line = Vec::new();
     loop {
@@ -19,7 +47,7 @@ pub fn read(mut lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Re
             Read::TooLong => broken_lines += 1,
             Read::Line if line.trim_ascii().is_empty() => {}
             Read::Line => match serde_json::from_slice(&line) {
-                Ok(line) => events_of(line).into_iter().for_each(&mut take),
+                Ok(line) => take(line),
                 Err(_) => broken_lines += 1,
             },
         }

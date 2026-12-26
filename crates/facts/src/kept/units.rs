@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use serde_json::Value;
@@ -7,6 +7,9 @@ use super::open;
 use super::whose::{Whose, text};
 
 const UNITS: &str = "SELECT id, key, title FROM state.unit ORDER BY id";
+const TAKEN: &str = "
+SELECT json_extract(fields, '$.id'), json_extract(fields, '$.holder') FROM event
+WHERE name IN ('unit.taken_by_hand', 'unit.claimed_outside')";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Worked {
@@ -38,4 +41,25 @@ pub(crate) fn units_of_sessions(state_dir: &Path) -> anyhow::Result<HashMap<Stri
         }
     }
     Ok(worked)
+}
+
+pub fn units_sessions_took(state_dir: &Path) -> anyhow::Result<HashMap<String, BTreeSet<i64>>> {
+    let mut took: HashMap<String, BTreeSet<i64>> = HashMap::new();
+    let Some(opened) = open(state_dir)? else {
+        return Ok(took);
+    };
+    let whose = Whose::read(&opened)?;
+    for row in opened.reader.query(TAKEN)?.rows {
+        if let [Value::Number(unit), Value::String(holder)] = row.as_slice()
+            && let Some(unit) = unit.as_i64()
+        {
+            for session in whose.of_holder(holder) {
+                took.entry(session).or_default().insert(unit);
+            }
+        }
+    }
+    for (unit, session) in whose.units_and_sessions() {
+        took.entry(session.to_owned()).or_default().insert(unit);
+    }
+    Ok(took)
 }

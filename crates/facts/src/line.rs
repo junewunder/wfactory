@@ -55,6 +55,7 @@ pub enum Line {
     Assistant(Assistant),
     Attachment(Attached),
     System(System),
+    CostState(CostState),
     #[serde(other)]
     Other,
 }
@@ -72,6 +73,15 @@ pub struct Head {
     is_meta: bool,
     entrypoint: Option<String>,
     pub cwd: Option<PathBuf>,
+    pub git_branch: Option<String>,
+    forked_from: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostState {
+    #[serde(default)]
+    model_usage: Value,
 }
 
 #[derive(Deserialize)]
@@ -329,6 +339,10 @@ impl Content {
 }
 
 impl Head {
+    pub fn is_copied_from_another_session(&self) -> bool {
+        self.forked_from.is_some()
+    }
+
     pub fn headless(&self) -> Option<bool> {
         Some(self.entrypoint.as_deref()? == HEADLESS)
     }
@@ -524,6 +538,24 @@ pub enum Said {
     },
 }
 
+impl CostState {
+    pub fn total(&self) -> Option<Usage> {
+        let of_each_model = self.model_usage.as_object()?;
+        let sum = |name: &str| {
+            of_each_model
+                .values()
+                .map(|used| used[name].as_u64())
+                .sum::<Option<u64>>()
+        };
+        Some(Usage {
+            input_tokens: sum("inputTokens"),
+            cache_creation_input_tokens: sum("cacheCreationInputTokens"),
+            cache_read_input_tokens: sum("cacheReadInputTokens"),
+            output_tokens: sum("outputTokens"),
+        })
+    }
+}
+
 impl Assistant {
     pub fn is_a_provider_error(&self) -> bool {
         self.is_api_error_message
@@ -539,6 +571,10 @@ impl Assistant {
 
     pub fn usage(&self) -> Option<&Usage> {
         self.message.usage.as_ref()
+    }
+
+    pub fn has_its_last_count(&self) -> bool {
+        self.message.stop_reason.is_some()
     }
 
     pub fn ends_the_turn(&self) -> bool {

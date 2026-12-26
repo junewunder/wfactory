@@ -4,13 +4,16 @@ use wf::{Factory, Hand, SignedDuration};
 
 use crate::figures::Figures;
 use crate::forecast::forecast;
+use crate::opened::opened_sessions;
 use crate::summary::summary;
 use crate::units::{Group, Units, units};
 
 const UNITS: &str = "units";
 const SUMMARY: &str = "summary";
 const FORECAST: &str = "forecast";
+const SESSIONS: &str = "sessions";
 const SINCE: &str = "since";
+const SESSIONS_SINCE: &str = "28d";
 
 pub fn register(factory: Factory) -> Factory {
     factory.command(command(), run)
@@ -18,7 +21,7 @@ pub fn register(factory: Factory) -> Factory {
 
 fn command() -> Command {
     Command::new("cost")
-        .about("Show what the factory's sessions used, and when each plan's windows run out")
+        .about("Show what the factory's sessions and those someone opened used, and when each plan's windows run out")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -36,6 +39,15 @@ fn command() -> Command {
                 .arg(since_arg(
                     "Only what landed and what was spent this recently, such as 8h or 7d (each day is 24 hours)",
                 )),
+        )
+        .subcommand(
+            Command::new(SESSIONS)
+                .about("List what each session someone opened used, its subagents included, with totals per week")
+                .after_help("Reads the transcripts of Claude Code and the histories of Codex for this checkout and its worktrees. A session no lane ran counts as opened, also when a program started it. Lanes' sessions are in cost units.\n\nIN is input not read from the provider's cache, CACHED is input read from it, and OUT is output, all in tokens. A session with subagents shows its own tokens + those of its subagents = the sum. Each reply counts once, however many lines the app wrote for it, and a reply copied into a fork of a session counts only for the session that made it. A figure says \"at least\" when a reply was cut off before its last count, a line could not be read, or a Codex turn was stopped.\n\nAPP'S OWN TOTAL compares the sum with the total Claude Code wrote when it closed. It says how many tokens more or fewer the app counted, and is - when the app wrote none. The app also counts calls it writes no reply for, such as those that name a session. Codex's counts come from its own running total, so there is nothing to compare.\n\nTOOK names the units a session took. cost units counts such a session too, under NO USAGE, so do not add its tokens to those of cost units.\n\nA week starts on Monday, 00:00 UTC, and a reply counts in the week it was made. A listed session is shown with all it ever used, so its line can hold tokens from before the first week shown.\n\nWith --json it prints one object with the fields since (the first Monday), sessions, weeks, sessions_that_could_not_be_read and left_out_on_request. A session has session, app, last_reply, branches, models, own, subagents, total, apps_own_total and units_taken. A week has from, sessions, own, subagents, total, sessions_that_took_a_unit and used_by_sessions_that_took_a_unit, which has own, subagents and total. Each of own, subagents and total has input_tokens, cached_input_tokens, output_tokens and at_least.")
+                .arg(since_arg(
+                    "Whole weeks from the one this long ago on, such as 7d or 90d, and the sessions with a reply in them",
+                ).default_value(SESSIONS_SINCE))
+                .arg(facts::transcripts_arg()),
         )
         .subcommand(
             Command::new(FORECAST)
@@ -71,6 +83,11 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     if report == SUMMARY {
         let summary = summary(hand.state_dir(), since)?;
         return hand.show(&summary.human(), &serde_json::to_value(&summary)?);
+    }
+    if report == SESSIONS {
+        let since = since.context("cost sessions looks back over a period: give --since AGO")?;
+        let opened = opened_sessions(hand, since, &facts::folders(matches))?;
+        return hand.show(&opened.human(), &serde_json::to_value(&opened)?);
     }
     let units = units(hand.state_dir(), since)?;
     hand.show(&units.human(), &serde_json::to_value(&units)?)

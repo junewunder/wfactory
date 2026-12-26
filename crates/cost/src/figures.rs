@@ -46,7 +46,7 @@ pub(crate) fn tokens_in_words(tokens: Option<u64>, usage_unknown: u64) -> String
     }
 }
 
-fn grouped(number: u64) -> String {
+pub(crate) fn grouped(number: u64) -> String {
     let digits = number.to_string();
     let mut shown = String::new();
     for (at, digit) in digits.chars().enumerate() {
