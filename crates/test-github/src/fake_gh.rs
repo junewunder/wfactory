@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use lane::{Clock, Gh, VirtualClock, WordsFrom};
 use serde_json::{Value, json};
 
+const PROJECT: &str = "github.com/o/r";
 const FIRST_ISSUE: u64 = 101;
 const ROLES_BY_RANK: [(&str, &str); 6] = [
     ("none", "none"),
@@ -141,6 +142,13 @@ impl FakeGh {
         let at = self.state.join("accounts");
         std::fs::create_dir_all(&at).unwrap();
         std::fs::write(at.join(login), answer.to_string()).unwrap();
+    }
+
+    pub fn takes_from_fork(&self, owner: &str, fork: &Path) {
+        let at = self.state.join("forks");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join(owner), fork.display().to_string()).unwrap();
+        std::fs::write(self.state.join("project"), PROJECT).unwrap();
     }
 
     pub fn viewer_has(&self, permission: &str) {
@@ -292,13 +300,19 @@ impl FakeGh {
     }
 
     pub fn head_of(&self, number: u64) -> String {
+        let owner = self.pr_file(number, "head_owner");
+        let of_a_fork = std::fs::read_to_string(self.state.join("forks").join(&owner));
+        let repository = match of_a_fork {
+            Ok(fork) if !owner.is_empty() => PathBuf::from(fork),
+            _ => self.origin.clone(),
+        };
         let branch = format!("refs/heads/{}", self.branch_of(number));
-        if let Ok(head) = std::fs::read_to_string(self.origin.join(&branch)) {
+        if let Ok(head) = std::fs::read_to_string(repository.join(&branch)) {
             return head.trim().to_owned();
         }
         let head = std::process::Command::new("git")
             .arg("--git-dir")
-            .arg(&self.origin)
+            .arg(&repository)
             .args(["rev-parse", &branch])
             .output()
             .unwrap();
@@ -309,6 +323,7 @@ impl FakeGh {
     pub fn run(&self, args: &[&str]) -> String {
         let ran = std::process::Command::new(&self.program)
             .args(args)
+            .env("GH_REPO", PROJECT)
             .output()
             .unwrap();
         assert!(ran.status.success(), "gh {args:?}: {ran:?}");

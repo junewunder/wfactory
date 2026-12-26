@@ -205,6 +205,34 @@ struct SubagentFile {
     path: PathBuf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentTranscript {
+    pub id: String,
+    pub agent_type: Option<String>,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Default)]
+pub struct SubagentTranscripts {
+    pub found: Vec<SubagentTranscript>,
+    pub some_not_listed: bool,
+}
+
+pub fn subagent_transcripts(projects: &Path, session: &str) -> SubagentTranscripts {
+    let SubagentFiles { files, not_listed } = subagent_files(projects, session);
+    SubagentTranscripts {
+        found: files
+            .into_iter()
+            .map(|SubagentFile { id, path }| SubagentTranscript {
+                agent_type: type_of_subagent(&path),
+                id,
+                path,
+            })
+            .collect(),
+        some_not_listed: !not_listed.is_empty(),
+    }
+}
+
 #[derive(Default)]
 struct SubagentFiles {
     files: Vec<SubagentFile>,

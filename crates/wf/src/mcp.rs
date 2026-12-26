@@ -53,6 +53,7 @@ pub use self::job_target::JobTarget;
 pub(crate) use self::job_target::{TargetOf, target_args};
 use self::moved::newer_build_failed_answer;
 pub use self::moved::{CallAfterTheMove, CallForTheNewerBuild, Ended, unanswered};
+pub use self::past_answers::SearchesSessions;
 pub use self::reviewer::ReviewerServer;
 pub(crate) use self::run_check::names_to_offer;
 pub(crate) use self::served::Followed;
@@ -103,6 +104,7 @@ pub struct Server<'a> {
     pub harness_tools: &'a [HarnessTool],
     pub tools: &'a [SessionTool],
     pub job_targets: &'a [JobTarget],
+    pub job_variables: &'a [crate::JobVariables],
     pub dev_servers: &'a [lane::DevServer],
     pub passed_env: BTreeMap<String, String>,
     pub memory_reserve: u64,
@@ -122,6 +124,7 @@ pub struct Server<'a> {
     pub panics: ToolPanics,
     pub guards: GuardsHere,
     pub explainers: Explainers,
+    pub searches_sessions: Option<SearchesSessions>,
     pub room_waits: Option<crate::room_waits::RoomWaits>,
 }
 

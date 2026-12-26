@@ -13,6 +13,9 @@ impl Factory {
             return Ok(());
         }
         let repo = self.repo(root.to_owned());
+        if let Err(unfit) = repo.fork_can_be_named() {
+            anyhow::bail!(crate::up::no_fork_to_push_to(starting, &repo, &unfit));
+        }
         let base = lane::BaseOnRemote::of(&repo);
         if let lane::BaseOnRemote::NotTold { why } = &base {
             tracing::warn!(
@@ -62,6 +65,17 @@ mod tests {
             "upstream/trunk",
             "remote add upstream URL",
             ".remote(REMOTE, BRANCH)",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        let to_a_fork = Factory::new("f")
+            .program("unit", nothing)
+            .remote("upstream", "trunk")
+            .pushes_to_fork("mine");
+        let said = refused(to_a_fork).unwrap();
+        for part in [
+            "pushes to the fork mine",
+            "the remote mine names no GitHub repository",
         ] {
             assert!(said.contains(part), "{part}: {said}");
         }

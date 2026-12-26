@@ -7,6 +7,7 @@ use wf::report::shell::{everything_ran_from, files_written};
 
 use super::judged::{Rules, judged};
 use super::*;
+use crate::git::answers::Answers;
 use crate::git::{MadeFolder, write_settings};
 
 struct Releases;
@@ -25,13 +26,21 @@ impl HeldBranches for Broken {
 
 struct Clone {
     folder: MadeFolder,
+    answers: Answers,
 }
 
 impl Clone {
-    fn whose_default_is(branch: &str, made_once: &MadeOnce) -> Clone {
+    fn at_folder(folder: MadeFolder) -> Clone {
         Clone {
-            folder: MadeFolder::copy_of(made_once, |folder| Clone { folder }.pushes_to(branch)),
+            folder,
+            answers: Answers::default(),
         }
+    }
+
+    fn whose_default_is(branch: &str, made_once: &MadeOnce) -> Clone {
+        Clone::at_folder(MadeFolder::copy_of(made_once, |folder| {
+            Clone::at_folder(folder).pushes_to(branch);
+        }))
     }
 
     fn pushes_to(&self, branch: &str) {
@@ -107,7 +116,10 @@ impl Clone {
         let written: Vec<PathBuf> = written.iter().map(|file| folder.join(file)).collect();
         let written: Vec<&std::path::Path> = written.iter().map(PathBuf::as_path).collect();
         let calls = everything_ran_from(command, &folder);
-        judged(&calls, &folder, &written, &Rules::of::<H>().unwrap()).unwrap()
+        self.answers
+            .handed_in_while_nothing_changes_in(self.folder.path(), || {
+                judged(&calls, &folder, &written, &Rules::of::<H>().unwrap()).unwrap()
+            })
     }
 
     #[track_caller]

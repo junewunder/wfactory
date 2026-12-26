@@ -5,8 +5,8 @@ use jiff::SignedDuration;
 use machines::job;
 
 use super::parsers::{
-    parse_duration, parse_env, parse_job_state, parse_reason, parse_room_poll, parse_size,
-    parse_slot,
+    parse_duration, parse_env, parse_job_state, parse_passed, parse_reason, parse_room_poll,
+    parse_size, parse_slot,
 };
 use crate::unit_name::UnitName;
 
@@ -34,7 +34,7 @@ pub struct SlotHoldArgs {
 pub enum JobCommand {
     #[command(
         about = "Start a command as a detached job and print its id and name",
-        after_help = format!("Its stdout and stderr go to jobs/<id>.out in the state directory. From this shell the job gets {passed}, each if it is set and --env does not set it. It gets {unit} the same way, so a job started inside a unit is still known to be in it. No other variable of this shell is passed, and the job also sees the systemd user manager's own environment, or, where jobs run under the job supervisor, only {from_the_caller} of this shell. On a Mac, those of ~/.cargo/bin, /opt/homebrew/bin and /usr/local/bin that exist and are not in its PATH are added at the end of it, and job show lists them. The job supervisor also lets a job open {open_files} files, or as many as the hard limit allows, where this shell allows fewer.\n\nBefore you start a command again, job earlier -- COMMAND shows how long its earlier runs took, the memory they reached and what a start would count it at.\n\nRefused for room it exits 1 with the numbers and starts nothing. With --wait it waits in wf: job room lists it from its first refusal, and the log holds when the wait began, a beat every ten minutes, and how it ended with how long it took (job.waits_for_room, job.found_room, job.left_without_room). Ctrl-C, SIGTERM or SIGHUP while it waits ends the wait with nothing started and exits 128 plus the signal, unless the signal was ignored when wf started, as SIGHUP is under nohup. A signal that arrives once the job is admitted is too late: the job starts and is printed.\n\nA job run again and again whose result depends only on its inputs is worth keeping in the cache instead: see cache --help.", passed = crate::job::PASSED_THROUGH.join(", "), unit = lane::WF_UNIT, from_the_caller = os::FROM_THE_CALLER.join(", "), open_files = os::OPEN_FILES)
+        after_help = format!("Its stdout and stderr go to jobs/<id>.out in the state directory. From this shell the job gets {passed}, each if it is set and --env does not set it. It gets {unit} the same way, so a job started inside a unit is still known to be in it. No other variable of this shell is passed unless --pass names it, and the job also sees the systemd user manager's own environment, or, where jobs run under the job supervisor, only {from_the_caller} of this shell. On a Mac, those of ~/.cargo/bin, /opt/homebrew/bin and /usr/local/bin that exist and are not in its PATH are added at the end of it, and job show lists them. The job supervisor also lets a job open {open_files} files, or as many as the hard limit allows, where this shell allows fewer.\n\nBefore you start a command again, job earlier -- COMMAND shows how long its earlier runs took, the memory they reached and what a start would count it at.\n\nRefused for room it exits 1 with the numbers and starts nothing. With --wait it waits in wf: job room lists it from its first refusal, and the log holds when the wait began, a beat every ten minutes, and how it ended with how long it took (job.waits_for_room, job.found_room, job.left_without_room). Ctrl-C, SIGTERM or SIGHUP while it waits ends the wait with nothing started and exits 128 plus the signal, unless the signal was ignored when wf started, as SIGHUP is under nohup. A signal that arrives once the job is admitted is too late: the job starts and is printed.\n\nA job run again and again whose result depends only on its inputs is worth keeping in the cache instead: see cache --help.", passed = crate::job::PASSED_THROUGH.join(", "), unit = lane::WF_UNIT, from_the_caller = os::FROM_THE_CALLER.join(", "), open_files = os::OPEN_FILES)
     )]
     Start {
         #[arg(
@@ -44,6 +44,8 @@ pub enum JobCommand {
         dir: Option<PathBuf>,
         #[arg(long = "env", value_name = "K=V", value_parser = parse_env, help = "Set a variable for the job; repeat for more")]
         env: Vec<(String, String)>,
+        #[arg(long = "pass", value_name = "NAME", value_parser = parse_passed, help = "Hand on this variable of this shell, such as TOKEN; repeat for more. Its value is on no command line and in no log, only its name. One that is not set refuses the start by name, and an empty one counts as set")]
+        pass: Vec<String>,
         #[arg(long, value_parser = parse_size, help = "Kill the job past this much memory, such as 512M or 2G; no swap. On a machine without systemd, such as a Mac, wf adds up the memory of the job's processes once a second and ends the job when that is past the cap, so the job can pass it for a moment")]
         memory_max: Option<u64>,
         #[arg(long, value_parser = parse_size, help = "The memory the job will hold at its most, such as 2G, without the files the system keeps in memory for it: a peak you measured (job earlier -- COMMAND finds those of its earlier runs), or a guess you say is one, never the cap or another command's number. A first run starts only if that much is free after the reserve, what running jobs hold back and the one margin; once earlier runs of the same command recorded a peak, it is counted at the highest of the last five instead, and a running job at what it has shown after its first two minutes, above or below this. Refused otherwise, with the numbers")]

@@ -79,6 +79,18 @@ impl Found {
     }
 }
 
+pub enum PointsAt {
+    ThisSession,
+    Session {
+        session: String,
+        asked: Option<String>,
+    },
+    NotShown {
+        session: String,
+        why: String,
+    },
+}
+
 struct Making {
     maker: Maker,
     began: Instant,
@@ -112,7 +124,7 @@ fn tell_of_named_sessions(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<
     };
     let making = Making::within_the_time_of(hand);
     let mentions = mentions_in(prompt);
-    let known = Known::about(&mentions, event, hand)?;
+    let known = Known::about(&mentions, &event.folder, hand)?;
     let mut told = Told::to(hand.state_dir(), Session::new(event.app, &event.session))
         .unwrap_or_else(|error| {
             tracing::warn!(name: "recap.told_unread", error = format!("{error:#}"), "recap.told_unread");
@@ -208,7 +220,7 @@ fn repository_around(folder: &Path) -> Option<String> {
 impl<'a> Known<'a> {
     fn about(
         mentions: &[Mention],
-        event: &Event,
+        folder: &Path,
         hand: &'a Hand<'_, ()>,
     ) -> anyhow::Result<Known<'a>> {
         let chats: BTreeSet<String> = mentions.iter().flat_map(Mention::chats).collect();
@@ -237,7 +249,7 @@ impl<'a> Known<'a> {
             store: opened_store(hand.state_dir()),
             transcripts: transcripts_of(&wanted)?,
             chats,
-            repository: repository_around(hand.root().unwrap_or(&event.folder)),
+            repository: repository_around(hand.root().unwrap_or(folder)),
         })
     }
 
@@ -419,6 +431,40 @@ impl<'a> Known<'a> {
             command,
         })
     }
+}
+
+pub fn what_a_link_points_at(
+    link: &str,
+    this_session: &str,
+    folder: &Path,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Option<PointsAt>> {
+    let mut mentions = mentions_in(link);
+    for mention in &mut mentions {
+        mention.by_hand = true;
+    }
+    let known = Known::about(&mentions, folder, hand)?;
+    let Some(pointed) = known
+        .pointed_at(&mentions, this_session)?
+        .into_iter()
+        .next()
+    else {
+        let is_its = |session: &ThreadSession| session.id == this_session;
+        let names_it = mentions
+            .iter()
+            .any(|mention| mention.inside.iter().any(|id| id == this_session))
+            || known.chats.values().flatten().any(is_its);
+        return Ok(names_it.then_some(PointsAt::ThisSession));
+    };
+    let session = pointed.session.id.clone();
+    Ok(match known.look_at(&pointed)? {
+        None => None,
+        Some(Found::NoRecap(why)) => Some(PointsAt::NotShown { session, why }),
+        Some(Found::Made(_) | Found::ToMake(_)) => {
+            let asked = together::first_asked(&Session::new(App::ClaudeCode, &session))?;
+            Some(PointsAt::Session { session, asked })
+        }
+    })
 }
 
 impl Making {

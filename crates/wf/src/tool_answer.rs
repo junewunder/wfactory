@@ -195,7 +195,7 @@ impl Answer {
 
     pub(crate) fn ending_with(self, text: Option<String>) -> Answer {
         Answer {
-            ends_with: text.map(String::into_boxed_str),
+            ends_with: text.map(String::into_boxed_str).or(self.ends_with),
             ..self
         }
     }

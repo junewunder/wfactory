@@ -157,6 +157,13 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = match std::env::var("HOOK_AFTER_COMPACTION").as_deref() {
+        Ok("few-words") => {
+            recaps::register_after_compaction_within::<{ recaps::FEWEST_WORDS }>(factory)
+        }
+        Ok(_) => recaps::register_after_compaction(factory).tells_a_session_what_it_still_holds(),
+        Err(_) => factory,
+    };
     let factory = match std::env::var("HOOK_LEAVES").as_deref() {
         Ok("stashed") => recaps::tells_a_session_what_it_leaves::<StashesAlone>(factory),
         Ok(_) => recaps::tells_a_session_what_it_leaves::<recaps::EveryKind>(factory),

@@ -6,7 +6,7 @@ use os::RunsWithInput;
 use serde_json::{Value, json};
 
 use super::{LeftOut, ScriptTools};
-use crate::mcp::{Checkout, SessionTool, ToolFn};
+use crate::mcp::{Checkout, SessionTool};
 
 const FOLDER: &str = "lookups";
 const SAYS: &str = "description = \"Say it\"\ntime = \"20s\"\n";
@@ -41,15 +41,12 @@ impl Here {
     }
 
     fn call(&self, tool: &SessionTool, arguments: &Value) -> Result<String, String> {
-        let ToolFn::WithData(held) = &tool.call else {
-            panic!("{tool:?} holds no data")
-        };
         let checkout = Checkout {
             root: self.0.path(),
             gh: &lane::Gh::on(crate::SystemClock),
             state_dir: self.0.path(),
         };
-        let answer = held.call(&checkout, arguments)?;
+        let answer = tool.call.call_on(&checkout, arguments)?;
         let [AnswerPart::Own(said)] = answer.parts() else {
             panic!("{answer:?}")
         };

@@ -250,6 +250,12 @@ fn the_reason_typed_with_a_refusal_is_a_follow_up_and_a_bare_refusal_is_not() {
         .user(refused("STOP what you are doing."))
         .user(refused(
             "To tell you how to proceed, the user said:\nnever touch that file",
+        ))
+        .user(refused(
+            "To tell you how to proceed, the user said:\n[From the app, not the user: a chat message closed these questions before their answers were submitted, nothing was refused.]",
+        ))
+        .user(refused(
+            "To tell you how to proceed, the user said:\nThe user wants to clarify these questions.",
         ));
     assert_eq!(texts_of(session), ["never touch that file"]);
 }

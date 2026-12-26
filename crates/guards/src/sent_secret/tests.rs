@@ -5,6 +5,7 @@ use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::{everything_ran_from, files_written};
 
 use super::*;
+use crate::git::answers::Answers;
 use crate::git::{MadeFolder, write_settings};
 
 const LETTERS: &str = "Ab3dE5gH7jK9mN1pQ3sT5vW7xY9zB1cD3fG5";
@@ -18,6 +19,7 @@ impl TestValues for Known {
 
 struct World {
     dir: MadeFolder,
+    answers: Answers,
 }
 
 fn token() -> String {
@@ -32,11 +34,18 @@ fn shows_nothing_of(secret: &str, text: &str) {
 }
 
 impl World {
+    fn at(dir: MadeFolder) -> World {
+        World {
+            dir,
+            answers: Answers::default(),
+        }
+    }
+
     fn new() -> World {
         static MADE: MadeOnce = MadeOnce::new();
-        World {
-            dir: MadeFolder::copy_of(&MADE, |dir| World { dir }.pushes_a_first_commit()),
-        }
+        World::at(MadeFolder::copy_of(&MADE, |dir| {
+            World::at(dir).pushes_a_first_commit();
+        }))
     }
 
     fn pushes_a_first_commit(&self) {
@@ -110,7 +119,10 @@ impl World {
     }
 
     fn finds(&self, command: &str) -> Option<Found> {
-        looked(&self.call(command), &[]).unwrap()
+        self.answers
+            .handed_in_while_nothing_changes_in(self.dir.path(), || {
+                looked(&self.call(command), &[]).unwrap()
+            })
     }
 
     #[track_caller]

@@ -9,13 +9,17 @@ use wf::Hand;
 use wf::first_look::WorkTree;
 
 use crate::evidence::{CheckRun, Evidence, MayChange, RanIn, Verdict};
+use crate::exchanges::{
+    Exchanges, OfferedOption, Part, Question, RefusedCall, Reply, WithThePerson,
+};
 use crate::recap::{
     ChangedSince, Check, Commit, Cut, File, MOST_CHECKS, MOST_COMMITS, MOST_FILES, MOST_RUNNING,
-    MOST_TYPED, MOST_UNCOMMITTED, Made, Open, Recap, Typed, Uncommitted, counted,
+    MOST_TYPED, MOST_UNCOMMITTED, Made, Open, Recap, Typed, Uncommitted, counted, on_one_line,
 };
-use crate::work::{Changes, commits, settled, trees, uncommitted};
+use crate::work::{Changes, Commits, commits, settled, trees, uncommitted};
 
 const LONGEST_MESSAGE: usize = 240;
+const CUT_HERE: &str = "… (+";
 const LONGEST_NAME: usize = 160;
 const LETTERS_OF_A_COMMIT: usize = 10;
 const KNOWN_TO_CHECK: [&str; 16] = [
@@ -46,6 +50,10 @@ pub struct Asked<'a> {
 
 pub struct Text(Secrets);
 
+pub fn is_cut(text: &str) -> bool {
+    text.contains(CUT_HERE)
+}
+
 pub fn checks_to_know<S>(hand: &Hand<'_, S>) -> NamedChecks {
     let known = KNOWN_TO_CHECK
         .iter()
@@ -60,13 +68,27 @@ impl Text {
         Text(lane::secrets_near(folders))
     }
 
+    pub fn on_its_lines(&self, text: &str) -> String {
+        let hidden = self.0.hide(text);
+        let shown = |letter: &char| !letter.is_control() || matches!(letter, '\n' | '\t');
+        let shown: String = hidden.chars().filter(shown).collect();
+        shown.trim().to_owned()
+    }
+
+    fn whole(&self, text: &str) -> String {
+        self.0.hide(text)
+    }
+
+    fn whole_of(&self, text: Option<&String>) -> Option<String> {
+        text.map(|text| self.whole(text))
+    }
+
+    pub fn without_secrets(&self, text: &str) -> String {
+        self.0.hide(text)
+    }
+
     pub fn on_one_line(&self, text: &str) -> String {
-        self.0
-            .hide(text)
-            .split(|letter: char| letter.is_whitespace() || letter.is_control())
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
+        on_one_line(&self.0.hide(text))
     }
 
     fn short(&self, text: &str, longest: usize) -> String {
@@ -77,7 +99,7 @@ impl Text {
         }
         let start: String = line.chars().take(longest).collect();
         let more = counted((letters - longest) as u64, "more letter");
-        format!("{start}… (+{more})")
+        format!("{start}{CUT_HERE}{more})")
     }
 
     fn name(&self, text: &str) -> String {
@@ -166,12 +188,7 @@ fn changed_while_it_ran(
     }
 }
 
-fn checks(
-    evidence: &Evidence,
-    changes: &Changes,
-    folder: Option<&Path>,
-    text: &Text,
-) -> Vec<Check> {
+pub fn last_runs(evidence: &Evidence, folder: Option<&Path>) -> Vec<(CheckRun, u64)> {
     let every: Vec<CheckRun> = evidence
         .checks
         .iter()
@@ -180,20 +197,34 @@ fn checks(
             ..run.clone()
         })
         .collect();
-    let mut of_each: BTreeMap<(&str, &RanIn), Vec<&CheckRun>> = BTreeMap::new();
-    for run in &every {
+    let mut of_each: BTreeMap<(String, RanIn), Vec<CheckRun>> = BTreeMap::new();
+    for run in every {
         of_each
-            .entry((&run.name, &run.ran_in))
+            .entry((run.name.clone(), run.ran_in.clone()))
             .or_default()
             .push(run);
     }
-    let mut last: Vec<(&CheckRun, u64)> = of_each
+    let mut last: Vec<(CheckRun, u64)> = of_each
         .into_values()
-        .filter_map(|runs| Some((*runs.last()?, runs.len() as u64)))
+        .filter_map(|mut runs| {
+            let count = runs.len() as u64;
+            Some((runs.pop()?, count))
+        })
         .collect();
     last.sort_by_key(|(run, _)| (run.verdict != Verdict::Failed, std::cmp::Reverse(run.asked)));
-    last.into_iter()
+    last
+}
+
+fn checks(
+    evidence: &Evidence,
+    changes: &Changes,
+    folder: Option<&Path>,
+    text: &Text,
+) -> Vec<Check> {
+    last_runs(evidence, folder)
+        .into_iter()
         .map(|(run, runs)| {
+            let run = &run;
             let changed_since = changed_since(run, evidence, changes, folder);
             Check {
                 name: named(&run.name, &run.ran_in, folder, text),
@@ -203,6 +234,53 @@ fn checks(
                     .unwrap_or(0),
                 changed_since,
             }
+        })
+        .collect()
+}
+
+fn reply(reply: &Reply, text: &Text) -> Reply {
+    match reply {
+        Reply::Chose(chosen) => Reply::Chose(chosen.iter().map(|one| text.whole(one)).collect()),
+        Reply::Typed(typed) => Reply::Typed(text.whole(typed)),
+        Reply::ChoseAndTyped(both) => Reply::ChoseAndTyped(text.whole(both)),
+        Reply::Unanswered(why) => Reply::Unanswered(*why),
+        Reply::NotKnown => Reply::NotKnown,
+    }
+}
+
+fn questions(exchanges: &Exchanges, text: &Text) -> Vec<Question> {
+    let part = |part: &Part| Part {
+        question: text.whole(&part.question),
+        options: part
+            .options
+            .iter()
+            .map(|option| OfferedOption {
+                label: text.whole(&option.label),
+                description: text.whole(&option.description),
+            })
+            .collect(),
+        reply: reply(&part.reply, text),
+        note: text.whole_of(part.note.as_ref()),
+    };
+    exchanges
+        .questions
+        .iter()
+        .map(|question| Question {
+            parts: question.parts.iter().map(part).collect(),
+            typed_instead: text.whole_of(question.typed_instead.as_ref()),
+            ..question.clone()
+        })
+        .collect()
+}
+
+fn refused_calls(exchanges: &Exchanges, text: &Text) -> Vec<RefusedCall> {
+    exchanges
+        .refused
+        .iter()
+        .map(|refused| RefusedCall {
+            what: text.name(&refused.what),
+            reason: text.whole_of(refused.reason.as_ref()),
+            ..refused.clone()
         })
         .collect()
 }
@@ -224,45 +302,88 @@ fn uncommitted_of(
     }
 }
 
+pub struct Gathered {
+    pub text: Text,
+    folder: Option<PathBuf>,
+    changes: Changes,
+    trees: Vec<WorkTree>,
+    commits: Commits,
+    pub checks: Vec<Check>,
+}
+
+impl Gathered {
+    pub fn from(evidence: &Evidence, note: Option<&Note>) -> Gathered {
+        let changes = Changes::of(evidence, note);
+        let trees = trees(evidence, &changes);
+        let folder = evidence.folders.first().map(|folder| settled(folder));
+        let near = evidence
+            .folders
+            .iter()
+            .chain(&evidence.exchanges.folders_of_subagents)
+            .map(PathBuf::as_path)
+            .filter(|folder| folder.is_dir());
+        let text = Text::near(near.chain(trees.iter().map(|tree| tree.folder())));
+        let commits = commits(evidence, &trees);
+        let checks = checks(evidence, &changes, folder.as_deref(), &text);
+        Gathered {
+            text,
+            folder,
+            changes,
+            trees,
+            commits,
+            checks,
+        }
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = (&Path, File)> {
+        self.changes.files().into_iter().map(|(file, how)| {
+            let path = self.text.path(file, self.folder.as_deref());
+            (file, File { path, how })
+        })
+    }
+
+    pub fn commits_newest_first(&self) -> impl Iterator<Item = Commit> {
+        self.commits.made.iter().rev().map(|made| Commit {
+            id: made.id.chars().take(LETTERS_OF_A_COMMIT).collect(),
+            subject: self.text.name(&made.subject),
+            surely_its: made.surely,
+        })
+    }
+
+    pub fn some_commits_unread(&self) -> bool {
+        self.commits.some_unread
+    }
+
+    pub fn more_files_may_have_changed(&self, evidence: &Evidence) -> bool {
+        self.changes.some_may_be_unseen(evidence, &self.trees)
+    }
+
+    pub fn uncommitted(&self) -> Option<Vec<PathBuf>> {
+        uncommitted(&self.trees)
+    }
+}
+
 pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> Recap {
-    let changes = Changes::of(evidence, note);
-    let trees = trees(evidence, &changes);
-    let folder = evidence.folders.first().map(|folder| settled(folder));
-    let folder = folder.as_deref();
-    let near = evidence
-        .folders
-        .iter()
-        .map(PathBuf::as_path)
-        .filter(|folder| folder.is_dir());
-    let text = Text::near(near.chain(trees.iter().map(|tree| tree.folder())));
-    let commits = commits(evidence, &trees);
-    let checks = checks(evidence, &changes, folder, &text);
+    let gathered = Gathered::from(evidence, note);
+    let (text, folder) = (&gathered.text, gathered.folder.as_deref());
     let typed = evidence.typed.iter().map(|typed| Typed {
         at: typed.at,
         text: text.short(&typed.text, LONGEST_MESSAGE),
     });
-    let files = changes.files().into_iter().map(|(file, how)| File {
-        path: text.path(file, folder),
-        how,
-    });
-    let made = commits.made.iter().rev().map(|made| Commit {
-        id: made.id.chars().take(LETTERS_OF_A_COMMIT).collect(),
-        subject: text.name(&made.subject),
-        surely_its: made.surely,
-    });
     let left_running = evidence.left_running.iter().map(|left| {
         let ran_in = settled_in(&left.ran_in, folder);
-        named(&left.what, &ran_in, folder, &text)
+        named(&left.what, &ran_in, folder, text)
     });
     let open = Open {
-        failed_checks: checks
+        failed_checks: gathered
+            .checks
             .iter()
             .filter(|check| check.verdict == Verdict::Failed)
             .count() as u64,
         uncommitted: match asked.made {
-            Made::AtAStop => {
-                uncommitted(&trees).map(|files| uncommitted_of(files, &changes, folder, &text))
-            }
+            Made::AtAStop => gathered
+                .uncommitted()
+                .map(|files| uncommitted_of(files, &gathered.changes, folder, text)),
             Made::FromItsTranscript => None,
         },
         end_not_seen: Cut::to(left_running.collect(), MOST_RUNNING),
@@ -278,11 +399,16 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
         made: asked.made,
         unread_lines: evidence.unread_lines,
         typed: Cut::to_the_first_and_the_last(typed.collect(), MOST_TYPED),
-        files: Cut::to(files.collect(), MOST_FILES),
-        more_files_may_have_changed: changes.some_may_be_unseen(evidence, &trees),
-        commits: Cut::to(made.collect(), MOST_COMMITS),
-        some_commits_unread: commits.some_unread,
-        checks: Cut::to(checks, MOST_CHECKS),
+        exchanges: Some(WithThePerson {
+            questions: questions(&evidence.exchanges, text),
+            refused: refused_calls(&evidence.exchanges, text),
+            some_unread: evidence.exchanges.some_unread,
+        }),
+        files: Cut::to(gathered.files().map(|(_, file)| file).collect(), MOST_FILES),
+        more_files_may_have_changed: gathered.more_files_may_have_changed(evidence),
+        commits: Cut::to(gathered.commits_newest_first().collect(), MOST_COMMITS),
+        some_commits_unread: gathered.some_commits_unread(),
+        checks: Cut::to(gathered.checks, MOST_CHECKS),
         open,
     }
 }

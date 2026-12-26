@@ -168,6 +168,9 @@ impl Factory {
             FactoryCommand::Describe { group } => Output::of(cli.global.json)
                 .show(&self.describe(*group))
                 .map(|()| ExitCode::SUCCESS),
+            FactoryCommand::TryTools(args) => crate::run(&cli.global, "try-tools", |_, _, out| {
+                self.try_tools(args, out)
+            }),
             FactoryCommand::DescribeForUp => Output::of(true)
                 .show(&self.compared())
                 .map(|()| ExitCode::SUCCESS),
@@ -503,6 +506,7 @@ impl Factory {
 
     pub(super) fn checked(mut self) -> Result<Factory, String> {
         self = self.without_a_file_that_does_not_fit();
+        self = self.checked_fork()?;
         self.checked_queue_cap()?;
         self.checked_kinds_worked_from_a_body()?;
         self.checked_question_defaults()?;
@@ -515,6 +519,7 @@ impl Factory {
         self.scoped = self.checked_scopes()?;
         self.refused_owner_checks()?;
         self.refused_checks_by_eye()?;
+        self.refused_job_variables()?;
         self.refused_dev_servers()?;
         self.refused_reviewer()?;
         self.checked_own_build()?;

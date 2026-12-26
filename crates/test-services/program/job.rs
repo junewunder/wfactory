@@ -52,11 +52,7 @@ impl Job {
             match word.as_str() {
                 "--user" | "--quiet" | "--collect" | "--expand-environment=no" => {}
                 "--unit" => job.name.clone_from(value()?),
-                "-E" => {
-                    let entry = value()?;
-                    pair(entry)?;
-                    job.environment.push(entry.clone());
-                }
+                "-E" => job.environment.push(with_its_value(value()?)),
                 "-p" => {
                     let (key, value) = pair(value()?)?;
                     job.keeps(key, value)?;
@@ -173,6 +169,14 @@ impl Job {
         c::let_every_signal_through()?;
         c::become_program(program, &arguments, &environment)
     }
+}
+
+fn with_its_value(entry: &str) -> String {
+    if entry.contains('=') {
+        return entry.to_owned();
+    }
+    let own = std::env::var_os(entry).unwrap_or_default();
+    format!("{entry}={}", own.to_string_lossy())
 }
 
 fn pair(entry: &str) -> std::result::Result<(&str, &str), Refused> {

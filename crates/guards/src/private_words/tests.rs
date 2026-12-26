@@ -6,6 +6,7 @@ use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::{everything_ran_from, files_written};
 
 use super::*;
+use crate::git::answers::Answers;
 use crate::git::{MadeFolder, write_settings};
 
 const HOME: &str = "/home/adalove";
@@ -13,7 +14,10 @@ const HOST: &str = "quill-desk";
 
 struct World {
     dir: MadeFolder,
+    beside: tempfile::TempDir,
     lists_at_first: OnceCell<Lists>,
+    gh_that_fails: OnceCell<Gh>,
+    answers: Answers,
 }
 
 impl World {
@@ -27,7 +31,10 @@ impl World {
     fn at(dir: MadeFolder) -> World {
         World {
             dir,
+            beside: tempfile::tempdir().unwrap(),
             lists_at_first: OnceCell::new(),
+            gh_that_fails: OnceCell::new(),
+            answers: Answers::default(),
         }
     }
 
@@ -119,12 +126,12 @@ impl World {
     }
 
     fn gh(&self, visibility: Option<&str>) -> Gh {
-        let program = self.dir.path().join("gh");
+        let program = self.beside.path().join("gh");
         let answer = match visibility {
             Some(visibility) => format!("echo {visibility}"),
             None => String::from("exit 1"),
         };
-        let asked = self.dir.path().join("asked");
+        let asked = self.beside.path().join("asked");
         let script = format!(
             "#!/bin/sh\necho \"$@\" >> '{}'\n{answer}\n",
             asked.display()
@@ -132,13 +139,21 @@ impl World {
         os::write_program(&program, script).unwrap();
         let mut gh = Gh::on(wf::SystemClock);
         gh.program = program;
-        gh.backoff.file = Some(self.dir.path().join("kept/github.json"));
+        gh.backoff.file = Some(self.beside.path().join("kept/github.json"));
         gh
     }
 
     fn finds(&self, command: &str) -> Option<Found> {
         let lists = self.lists_at_first.get_or_init(|| self.lists());
-        looked(&self.call(command), lists, &self.gh(None)).unwrap()
+        let gh = self.gh_that_fails.get_or_init(|| self.gh(None));
+        self.looks(command, lists, gh)
+    }
+
+    fn looks(&self, command: &str, lists: &Lists, gh: &Gh) -> Option<Found> {
+        self.answers
+            .handed_in_while_nothing_changes_in(self.dir.path(), || {
+                looked(&self.call(command), lists, gh).unwrap()
+            })
     }
 
     #[track_caller]
@@ -287,18 +302,18 @@ fn a_listed_word_passes_in_the_repositorys_own_address_alone() {
 #[test]
 fn in_a_private_repository_the_guard_is_off_unless_the_person_says_otherwise() {
     let world = World::new().on_github();
-    let call = world.call("git commit --allow-empty -m 'Ask ann'");
+    let asks = "git commit --allow-empty -m 'Ask ann'";
     let found = |visibility| {
-        let _ = std::fs::remove_dir_all(world.dir.path().join("kept"));
-        looked(&call, &world.lists(), &world.gh(visibility)).unwrap()
+        let _ = std::fs::remove_dir_all(world.beside.path().join("kept"));
+        world.looks(asks, &world.lists(), &world.gh(visibility))
     };
     assert_eq!(found(Some("private")), None);
     for visibility in [Some("public"), Some("internal"), None] {
         assert!(found(visibility).is_some(), "{visibility:?}");
     }
     let gh = world.gh(Some("private"));
-    let elsewhere = world.call("gh gist create --desc 'Ask ann' tracked");
-    assert!(looked(&elsewhere, &world.lists(), &gh).unwrap().is_some());
+    let elsewhere = "gh gist create --desc 'Ask ann' tracked";
+    assert!(world.looks(elsewhere, &world.lists(), &gh).is_some());
     world.git(&["config", known::HOLDS_IN_PRIVATE_TOO_SETTING, "true"]);
     assert!(found(Some("private")).is_some());
 }
@@ -307,8 +322,8 @@ fn in_a_private_repository_the_guard_is_off_unless_the_person_says_otherwise() {
 fn github_is_asked_only_once_and_only_when_something_was_found() {
     let world = World::new().on_github();
     let gh = world.gh(Some("private"));
-    let asked = || std::fs::read_to_string(world.dir.path().join("asked")).unwrap_or_default();
-    let finds = |command: &str| looked(&world.call(command), &world.lists(), &gh).unwrap();
+    let asked = || std::fs::read_to_string(world.beside.path().join("asked")).unwrap_or_default();
+    let finds = |command: &str| world.looks(command, &world.lists(), &gh);
     assert_eq!(finds("git commit --allow-empty -m clean"), None);
     assert_eq!(asked(), "");
     for _ in 0..2 {
@@ -485,7 +500,7 @@ fn the_list_and_the_setting_of_the_repository_a_call_sends_from_hold_for_it() {
     let listed = ["config", lane::LIST_SETTING, list.to_str().unwrap()];
     world.git_in("b", &listed);
     let gh = world.gh(Some("private"));
-    let finds = |command: &str| looked(&world.call(command), &world.lists(), &gh).unwrap();
+    let finds = |command: &str| world.looks(command, &world.lists(), &gh);
     for (into_b, back_in_a) in [
         (
             "cd ../b && git commit --allow-empty -m 'Ask marzipan'",

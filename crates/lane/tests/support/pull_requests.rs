@@ -199,6 +199,13 @@ pub fn add(harness: &Harness, kind: &str) -> UnitId {
         .unwrap()
 }
 
+pub fn gh_for(gh: &FakeGh, repo: &Repo) -> lane::Gh {
+    lane::Gh {
+        project: repo.fork.as_ref().map(|_| repo.remote.clone()),
+        ..gh.shared()
+    }
+}
+
 pub struct Lane<'h> {
     pub harness: &'h Harness,
     pub gh: &'h FakeGh,
@@ -210,14 +217,20 @@ pub struct Lane<'h> {
     pub prepare: Option<lane::Prepare>,
     pub resolvers: Vec<Resolver>,
     pub path: Option<PathBuf>,
+    pub repo: Repo,
 }
 
 impl<'h> Lane<'h> {
     pub fn new(harness: &'h Harness, gh: &'h FakeGh) -> Lane<'h> {
+        Lane::on(harness, gh, Repo::new(&harness.root))
+    }
+
+    pub fn on(harness: &'h Harness, gh: &'h FakeGh, repo: Repo) -> Lane<'h> {
         Lane {
             harness,
             gh,
-            probes: lane::pull_request_probes(&gh.shared(), &Repo::new(&harness.root), EVERY),
+            probes: lane::pull_request_probes(&gh_for(gh, &repo), &repo, EVERY),
+            repo,
             queue_cap: None,
             usage_file: None,
             build: support::first_build(),
@@ -256,7 +269,8 @@ impl<'h> Lane<'h> {
         let mut setup = self
             .harness
             .setup_on(&mut store, &self.harness.worker, clock);
-        setup.settings.gh = self.gh.shared();
+        setup.settings.gh = gh_for(self.gh, &self.repo);
+        setup.repo = self.repo.clone();
         setup.settings.probes = self.probes.iter().map(|probe| probe.name.clone()).collect();
         setup.settings.poll = EVERY;
         setup.settings.usage_file = self.usage_file.clone();

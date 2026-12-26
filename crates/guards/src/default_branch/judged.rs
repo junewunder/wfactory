@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 
 use globset::GlobMatcher;
 use wf::guard::{Advice, GitAct, InGit, RefSent};
-use wf::report::shell::git::{
-    Act, Does, Force, GitCall, Push, PushedRef, RefChange, what_git_would_do,
-};
+use wf::report::shell::git::{Act, Does, Force, GitCall, Push, PushedRef, RefChange};
 use wf::report::shell::{Place, RanIn};
 use wf::shell_join;
 
@@ -13,7 +11,7 @@ use super::HeldBranches;
 use super::moves::{may_leave_the_branch, starts_at};
 use crate::forced_push::clone::{BRANCHES, CloneHere, DefaultOf, REMOTE_BRANCHES};
 use crate::generated::matcher;
-use crate::git::{Git, fields, git_folder_of, path_of};
+use crate::git::{Git, fields, git_folder_of, path_of, what_git_would_do};
 use crate::git_words::subcommand;
 
 const GIT: &str = "git";

@@ -5,6 +5,7 @@ mod push;
 mod words;
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 pub use push::{Force, Push, PushedRef, RefChange};
 pub use words::GitWords;
@@ -106,15 +107,25 @@ pub enum Stash {
 
 type Acts = anyhow::Result<Option<Vec<Act>>>;
 
+pub type AsksGit = fn(&mut Command) -> std::io::Result<Output>;
+
 pub fn what_git_would_do(ran: &Ran, folder: &Path) -> anyhow::Result<Option<GitCall>> {
+    what_git_would_do_asking(Command::output, ran, folder)
+}
+
+pub fn what_git_would_do_asking(
+    asks: AsksGit,
+    ran: &Ran,
+    folder: &Path,
+) -> anyhow::Result<Option<GitCall>> {
     if ran.program != GIT {
         return Ok(None);
     }
-    let whole = call(&ran.args, folder)?;
+    let whole = call(asks, &ran.args, folder)?;
     if ran.args_as_sh_splits_them == ran.args {
         return Ok(Some(whole));
     }
-    let split = call(&ran.args_as_sh_splits_them, folder)?;
+    let split = call(asks, &ran.args_as_sh_splits_them, folder)?;
     Ok(Some(if split == whole {
         whole
     } else {
@@ -173,7 +184,7 @@ pub(crate) fn would_clean_from(
     let Some((for_git, [_, args @ ..])) = before_the_subcommand(args) else {
         return Ok(false);
     };
-    let Some(look) = Look::in_a_work_tree(folder, for_git)? else {
+    let Some(look) = Look::in_a_work_tree(Command::output, folder, for_git)? else {
         return Ok(false);
     };
     let Some(top) = &look.checkout.work_tree else {
@@ -198,7 +209,7 @@ fn asks_for_help(name: &str, args: &[String]) -> bool {
     }
 }
 
-fn call(args: &[String], folder: &Path) -> anyhow::Result<GitCall> {
+fn call(asks: AsksGit, args: &[String], folder: &Path) -> anyhow::Result<GitCall> {
     let args: Vec<String> = with_home(args, std::env::home_dir().as_deref())
         .into_iter()
         .map(|arg| match in_the_checkout_around(folder, &arg) {
@@ -212,7 +223,7 @@ fn call(args: &[String], folder: &Path) -> anyhow::Result<GitCall> {
             does: Does::Unknown,
         });
     };
-    let look = Look::at(folder, for_git)?;
+    let look = Look::at(asks, folder, for_git)?;
     let does = match words.split_first() {
         None => Does::OnlyReads,
         Some((name, args)) => does(look.as_ref(), name, args)?,

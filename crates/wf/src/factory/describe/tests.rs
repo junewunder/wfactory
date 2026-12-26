@@ -25,6 +25,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("worker", |f| f.worker(lane::Codex::new("m"))),
     ("remote", |f| f.remote("upstream", "main")),
     ("branch", |f| f.remote("origin", "trunk")),
+    ("fork", |f| f.pushes_to_fork("mine")),
     ("max_attempts", |f| f.max_attempts(71)),
     ("max_sessions", |f| f.max_sessions(72)),
     ("max_tokens", |f| {
@@ -49,6 +50,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("script_folders", |f| f.script_tools("no-such-folder")),
     ("explains_failures", |f| {
         f.explains_failures(|_, _| Ok(None))
+    }),
+    ("searches_sessions", |f| {
+        f.past_answers_search_sessions(|_, _| Ok(Vec::new()))
     }),
     ("ground_rules", |f| f.ground_rules("Fold by hand.")),
     ("hooks", |f| f.on_hook("greets", greets())),
@@ -97,6 +101,10 @@ const EXAMPLES: &[(&str, Sets)] = &[
         Factory::refuses_commits_left_unchecked,
     ),
     ("job_targets", |f| f.job_target(target("fold"))),
+    ("job_variables", |f| {
+        f.owner_job(lane::Run::from(&check("fold")))
+            .job_variables(crate::JobVariables::of("fold").needs(["FOLD_TOKEN"]))
+    }),
     ("env", |f| f.env("FOLD_MODE", "tight")),
     ("prepare", |f| f.prepare(|_| Ok(()))),
     ("memory_reserve", |f| f.memory_reserve(78 << 30)),
@@ -550,6 +558,11 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
         .owner_check(check("folded"))
         .owner_job(lane::Run::from(&check("press")))
         .checkout_job(lane::Run::from(&check("load")))
+        .job_variables(
+            crate::JobVariables::of("press")
+                .needs(["TOKEN"])
+                .takes(["DISPLAY"]),
+        )
         .job_target(target("press"))
         .job_target(target("only_in_a_program"))
         .tool(tool("fold_map", "Fold a map. Use it often."))
@@ -594,9 +607,9 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
     assert_eq!(
         said["jobs"],
         json!([
-            {"job": "press", "command": "run-press", "time_limit": "7m", "target": "a map.", "belongs_to_the_checkout": false},
-            {"job": "load", "command": "run-load", "time_limit": "7m", "target": null, "belongs_to_the_checkout": true},
-            {"job": "only_in_a_program", "command": null, "time_limit": null, "target": "a map.", "belongs_to_the_checkout": false},
+            {"job": "press", "command": "run-press", "time_limit": "7m", "target": "a map.", "belongs_to_the_checkout": false, "needs_variables": ["TOKEN"], "takes_variables": ["DISPLAY"]},
+            {"job": "load", "command": "run-load", "time_limit": "7m", "target": null, "belongs_to_the_checkout": true, "needs_variables": [], "takes_variables": []},
+            {"job": "only_in_a_program", "command": null, "time_limit": null, "target": "a map.", "belongs_to_the_checkout": false, "needs_variables": [], "takes_variables": []},
         ])
     );
     assert_eq!(said["tools"]["list"][0]["says"], "Fold a map.");

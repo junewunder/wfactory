@@ -87,6 +87,7 @@ impl Server<'_> {
                         root: scope.workspace.clone(),
                         remote: self.proving.remote.clone(),
                         branch: self.proving.branch.clone(),
+                        fork: None,
                     };
                     if let Some(since) = scope.since_its_pass(&mut self.store, &repo, finished) {
                         said = format!("{}\n\n{}", said.trim_end(), since.in_words());

@@ -186,7 +186,7 @@ fn let_through(
     branch: &str,
 ) -> Result<HashSet<String>, ToolError> {
     let pattern = format!("{LET_THROUGH_REFS}{branch}/*");
-    let listed = git.run(dir, &["ls-remote", &repo.remote, &pattern])?;
+    let listed = git.run(dir, &["ls-remote", repo.pushes_to(), &pattern])?;
     let mut commits = HashSet::new();
     for line in listed.lines() {
         if let Some((head, name)) = line.split_once('\t')
@@ -216,7 +216,9 @@ impl Cx<'_> {
             root,
             remote,
             branch: onto,
+            ..
         } = self.repo;
+        let pushes_to = self.repo.pushes_to();
         let branch = unit_branch(self.store, self.unit.id)?;
         let bases = self
             .store
@@ -246,19 +248,19 @@ impl Cx<'_> {
         let (root, tree) = (shown(root), shown(&tree));
         let kept = keeping_its_own(&git, dir, &tree, &format!("{remote}/{onto}"), &heads, &lost)?;
         let on_the_remote = format!("refs/heads/{branch}");
-        let pushed = git.run(dir, &["ls-remote", remote, &on_the_remote])?;
+        let pushed = git.run(dir, &["ls-remote", pushes_to, &on_the_remote])?;
         let pushed = pushed.split_whitespace().next();
         let finish = format!(
             "git -C {root} branch -f {branch} \"$(git -C {tree} rev-parse HEAD)\" &&\ngit -C {root} worktree remove {tree}"
         );
         let push_over = |seen: &str| {
             format!(
-                "git -C {tree} push --force-with-lease={on_the_remote}:{seen} {remote} HEAD:{on_the_remote} &&\n"
+                "git -C {tree} push --force-with-lease={on_the_remote}:{seen} {pushes_to} HEAD:{on_the_remote} &&\n"
             )
         };
         let overwritten = match pushed {
             Some(tip) if !all_held(&git, dir, tip, &heads)? => format!(
-                "{}The branch on {remote} is at {tip}, which holds commits this unit's work does not. These commands do not pick them, and the push overwrites them. Before you run them, see what each holds and save what you need:\ngit -C {root} fetch {remote} {on_the_remote} && git -C {root} log -p {tip} --not {}\n\n",
+                "{}The branch on {pushes_to} is at {tip}, which holds commits this unit's work does not. These commands do not pick them, and the push overwrites them. Before you run them, see what each holds and save what you need:\ngit -C {root} fetch {pushes_to} {on_the_remote} && git -C {root} log -p {tip} --not {}\n\n",
                 if kept.left_out.is_empty() { "\n\n" } else { "" },
                 heads.join(" ")
             ),
@@ -269,7 +271,7 @@ impl Cx<'_> {
             (
                 push_over(tip),
                 format!(
-                    "\n\nIf the push is refused because the branch moved, someone pushed to it since and nothing was overwritten. To add their commits without merges and finish, run these and requeue the unit:\ngit -C {tree} fetch {remote} &&\ngit -C {tree} fetch {remote} {on_the_remote} &&\n{{ test -z \"$(git -C {tree} rev-list --no-merges {added})\" || git -C {tree} cherry-pick --keep-redundant-commits --no-merges --topo-order {added}; }} &&\n{}{finish}\n\nIf its pull request shows a failed {STACK_LANDER_STATUS} status, run this too:\n(cd {root} && gh api 'repos/{{owner}}/{{repo}}/statuses/{head}' --silent -f state=success -f context={STACK_LANDER_STATUS})",
+                    "\n\nIf the push is refused because the branch moved, someone pushed to it since and nothing was overwritten. To add their commits without merges and finish, run these and requeue the unit:\ngit -C {tree} fetch {remote} &&\ngit -C {tree} fetch {pushes_to} {on_the_remote} &&\n{{ test -z \"$(git -C {tree} rev-list --no-merges {added})\" || git -C {tree} cherry-pick --keep-redundant-commits --no-merges --topo-order {added}; }} &&\n{}{finish}\n\nIf its pull request shows a failed {STACK_LANDER_STATUS} status, run this too:\n(cd {root} && gh api 'repos/{{owner}}/{{repo}}/statuses/{head}' --silent -f state=success -f context={STACK_LANDER_STATUS})",
                     push_over(&format!("\"$(git -C {tree} rev-parse FETCH_HEAD)\""))
                 ),
             )
@@ -308,7 +310,7 @@ impl Cx<'_> {
         let picks = kept.picks;
         Err(Error::BringsBack {
             why: format!(
-                "{onto} was moved back, and this unit's work at {} still holds commits it dropped, so landing it would bring them back. Nothing landed. The commits:\n{}\n\nA copy of one that a session rebased has another id and is not listed.\n\nTo keep only the unit's own work, run these and requeue the unit.{fix_kept}{left_out}{overwritten}Merge commits are left out{carried}, so look over the result:\ngit -C {root} fetch {remote} &&\ngit -C {root} worktree add --detach {tree} {remote}/{onto} &&\n{picks}{push}{finish}\n\nTo land the dropped commits with this unit after all, run this and requeue it. It covers these commits for this unit and nothing dropped later:\ngit -C {root} push {remote} {}{clear_the_status}",
+                "{onto} was moved back, and this unit's work at {} still holds commits it dropped, so landing it would bring them back. Nothing landed. The commits:\n{}\n\nA copy of one that a session rebased has another id and is not listed.\n\nTo keep only the unit's own work, run these and requeue the unit.{fix_kept}{left_out}{overwritten}Merge commits are left out{carried}, so look over the result:\ngit -C {root} fetch {remote} &&\ngit -C {root} worktree add --detach {tree} {remote}/{onto} &&\n{picks}{push}{finish}\n\nTo land the dropped commits with this unit after all, run this and requeue it. It covers these commits for this unit and nothing dropped later:\ngit -C {root} push {pushes_to} {}{clear_the_status}",
                 heads[0], lost.named, lost.let_through
             ),
         })

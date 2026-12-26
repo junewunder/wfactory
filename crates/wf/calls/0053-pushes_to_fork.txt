@@ -1,0 +1,3 @@
+What it gives: Each unit's branch is pushed to your fork, and its pull request is opened on the project that .remote(..) names. The base still comes from the project, and wf merges nothing there.
+Worth it for: work on a project you may read but not push to.
+Shortest call: .remote("upstream", "main").pushes_to_fork("origin")

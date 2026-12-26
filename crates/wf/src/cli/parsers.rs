@@ -69,6 +69,13 @@ pub(super) fn parse_env(text: &str) -> Result<(String, String), String> {
     }
 }
 
+pub(super) fn parse_passed(text: &str) -> Result<String, String> {
+    match crate::job_variables::refused_name(text) {
+        Some(why) => Err(why),
+        None => Ok(text.to_owned()),
+    }
+}
+
 pub(super) fn parse_slot(text: &str) -> Result<String, String> {
     if jobs::is_slot_name(text) {
         Ok(text.to_owned())

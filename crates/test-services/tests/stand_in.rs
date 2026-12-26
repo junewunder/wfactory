@@ -12,6 +12,7 @@ const LOOKS: u32 = 600;
 const BETWEEN_LOOKS: Duration = Duration::from_millis(50);
 const SOON: Duration = Duration::from_millis(400);
 const LONG: Duration = Duration::from_secs(20);
+const HANDED_ON_BY_NAME: &str = "CARGO_MANIFEST_DIR";
 
 fn until<T>(what: &str, look: impl Fn() -> Option<T>) -> T {
     for _ in 0..LOOKS {
@@ -97,6 +98,21 @@ impl Manager {
             .map(|what| self.name(what).systemd_unit())
             .collect();
         self.stand_in.is_none().then(|| own_services(&units, &[]))
+    }
+
+    fn environment_shown(&self, what: &str) -> String {
+        let systemctl = self
+            .stand_in
+            .as_ref()
+            .map_or_else(|| PathBuf::from("systemctl"), StandIn::systemctl);
+        let shown = std::process::Command::new(systemctl)
+            .args(["--user", "show", "-p", "Environment"])
+            .arg(self.name(what).systemd_unit())
+            .output()
+            .unwrap();
+        assert!(shown.status.success(), "{shown:?}");
+        let shown = String::from_utf8(shown.stdout).unwrap();
+        shown.strip_prefix("Environment=").unwrap().to_owned()
     }
 
     fn output(&self, what: &str) -> PathBuf {
@@ -411,9 +427,11 @@ fn both_run_a_job_in_its_folder_with_its_environment_and_tell_what_it_promised()
             &[
                 "sh",
                 "-c",
-                "pwd; echo \"$GREETS\" >&2; echo $WF_SLOTS; exec sleep 60",
+                "pwd; echo \"$GREETS\" >&2; echo \"$CARGO_MANIFEST_DIR\"; echo $WF_SLOTS; exec sleep 60",
             ],
         );
+        let own = std::env::var(HANDED_ON_BY_NAME).unwrap();
+        spec.env.insert(HANDED_ON_BY_NAME.into(), own.clone());
         spec.env.insert(
             String::from("GREETS"),
             String::from("a \"b\" $HOME WF_SLOTS=none"),
@@ -425,10 +443,13 @@ fn both_run_a_job_in_its_folder_with_its_environment_and_tell_what_it_promised()
         assert_eq!(
             manager.until_it_says("promises", "heavy,gpu\n"),
             format!(
-                "{}\na \"b\" $HOME WF_SLOTS=none\nheavy,gpu\n",
+                "{}\na \"b\" $HOME WF_SLOTS=none\n{own}\nheavy,gpu\n",
                 manager.dir.path().canonicalize().unwrap().display()
             )
         );
+        let told = manager.environment_shown("promises");
+        let entry = format!("{HANDED_ON_BY_NAME}={own}");
+        assert!(told.split_whitespace().any(|word| word == entry), "{told}");
         let promised = manager.os.promised().unwrap();
         let [promise] = &promised[..] else {
             panic!("not one promise: {promised:?}");

@@ -5,17 +5,26 @@ use test_services::MadeOnce;
 use wf::report::shell::everything_ran_from;
 
 use super::*;
+use crate::git::answers::Answers;
 use crate::git::{MadeFolder, write_settings};
 
 struct Clone {
     folder: MadeFolder,
+    answers: Answers,
 }
 
 impl Clone {
-    fn copy_of(made_once: &MadeOnce, make: impl FnOnce(&Clone)) -> Clone {
+    fn at_folder(folder: MadeFolder) -> Clone {
         Clone {
-            folder: MadeFolder::copy_of(made_once, |folder| make(&Clone { folder })),
+            folder,
+            answers: Answers::default(),
         }
+    }
+
+    fn copy_of(made_once: &MadeOnce, make: impl FnOnce(&Clone)) -> Clone {
+        Clone::at_folder(MadeFolder::copy_of(made_once, |folder| {
+            make(&Clone::at_folder(folder));
+        }))
     }
 
     fn on_a_pushed_branch() -> Clone {
@@ -95,9 +104,12 @@ impl Clone {
 
     fn found_from(&self, name: &str, command: &str, custom: &Custom) -> Option<Advice> {
         let folder = self.at(name);
-        let calls = everything_ran_from(command, &folder);
-        let here: Vec<_> = calls.iter().filter(|found| is_here(found)).collect();
-        judged(&here, calls.len(), &folder, custom).unwrap()
+        self.answers
+            .handed_in_while_nothing_changes_in(self.folder.path(), || {
+                let calls = everything_ran_from(command, &folder);
+                let here: Vec<_> = calls.iter().filter(|found| is_here(found)).collect();
+                judged(&here, calls.len(), &folder, custom).unwrap()
+            })
     }
 
     fn refused(&self, command: &str) -> Advice {

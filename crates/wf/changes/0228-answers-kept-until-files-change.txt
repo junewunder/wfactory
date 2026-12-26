@@ -1,0 +1,2 @@
+What changed: A session's tool can say which files its answers depend on, and wf then keeps each answer until one of them changes: reads = ["src/**/*.rs"] in a script's declaration, or SessionTool::reads for a tool in Rust. A second equal call answers from wf::Cache, with a last line that says so. ToolFn has a new form for it, ToolFn::Kept.
+What to do: Nothing for a factory whose tools name no files. Give a match on a ToolFn an arm for Kept. Do not name files for a tool that reads the network or a database.

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use facts::{Event, InShell, NamedChecks, Outcome, Sender, What};
 use jiff::{SignedDuration, Timestamp};
@@ -12,8 +12,8 @@ use wf::hook::{App, Call};
 use crate::answers::{
     TaskNow, how_a_job_stands_in, job_said_in, job_started_in, task_now_in, tasks_ended_in,
 };
+use crate::exchanges::{ASKS_THE_PERSON, Exchanges};
 
-const ASKS_THE_PERSON: &str = "AskUserQuestion";
 const START_AN_AGENT: [&str; 2] = ["Agent", "Task"];
 const STARTED_BY_THIS_CALL: &str = "started the job ";
 const LEFT_AN_AGENT_RUNNING: &str = "Async agent launched";
@@ -84,6 +84,19 @@ pub struct LeftRunning {
     pub ran_in: RanIn,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Used {
+    Read {
+        at: Timestamp,
+        file: PathBuf,
+    },
+    ByACommand {
+        at: Timestamp,
+        command: String,
+        folder: PathBuf,
+    },
+}
+
 #[derive(Debug, Default)]
 pub struct Evidence {
     pub first: Option<Timestamp>,
@@ -92,9 +105,11 @@ pub struct Evidence {
     pub typed: Vec<Typed>,
     pub edited: Vec<Edited>,
     pub may_change: Vec<MayChange>,
+    pub used: Vec<Used>,
     pub checks: Vec<CheckRun>,
     pub left_running: Vec<LeftRunning>,
     pub question: Option<Timestamp>,
+    pub exchanges: Exchanges,
     pub unread_lines: u64,
 }
 
@@ -123,6 +138,7 @@ struct Pending {
     call: Option<String>,
     began: Timestamp,
     may_change: Option<MayChange>,
+    used: Option<Used>,
     awaited: Awaited,
 }
 
@@ -271,6 +287,21 @@ impl Evidence {
     }
 }
 
+fn used_by(app: App, call: &Call, at: Timestamp, cwd: Option<&Path>) -> Option<Used> {
+    let folder = cwd.unwrap_or(Path::new(""));
+    if let Some(command) = app.shell_command(call) {
+        return Some(Used::ByACommand {
+            at,
+            command: command.to_owned(),
+            folder: folder.to_path_buf(),
+        });
+    }
+    app.read_file(call).map(|file| Used::Read {
+        at,
+        file: folder.join(file),
+    })
+}
+
 fn verdict_of(outcome: Outcome) -> Verdict {
     match outcome {
         Outcome::Passed => Verdict::Passed,
@@ -291,6 +322,7 @@ fn commits_told_in(said: &str) -> Vec<String> {
 
 impl Reading<'_> {
     fn take(&mut self, event: Event) {
+        self.found.exchanges.take(&event, None);
         let Event {
             at,
             by_subagent,
@@ -334,6 +366,7 @@ impl Reading<'_> {
                 exit,
                 left_running,
                 said,
+                ..
             } => {
                 if let Some(pending) = call.and_then(|call| self.pending.remove(&call)) {
                     let answer = Answer {
@@ -373,6 +406,7 @@ impl Reading<'_> {
         let served = |tool: &str| call.tool == lane::served_name(tool);
         let named = |key: &str| call.input[key].as_str().unwrap_or_default();
         let edited = app.edited_files(&call);
+        let used = used_by(app, &call, at, cwd.as_deref());
         let awaited = if !edited.is_empty() {
             let folder = cwd.unwrap_or_default();
             Awaited::Edits(edited.into_iter().map(|file| folder.join(file)).collect())
@@ -424,6 +458,7 @@ impl Reading<'_> {
                 names_a_commit,
                 commits_told: Vec::new(),
             }),
+            used,
             awaited,
         }
     }
@@ -433,6 +468,7 @@ impl Reading<'_> {
         if answer.refused {
             return;
         }
+        self.found.used.extend(pending.used.take());
         if let Awaited::Shell(_) = &pending.awaited
             && let Some(task) = answer.left_running
         {
@@ -682,6 +718,7 @@ impl Reading<'_> {
                 }
                 _ => {}
             }
+            self.found.used.extend(pending.used);
             self.found.may_change.extend(pending.may_change);
         }
         for (CheckInTree { check, tree }, run) in self.asked_checks.runs {
@@ -702,6 +739,7 @@ impl Reading<'_> {
             .sort_by(|one, other| (one.asked, &one.name).cmp(&(other.asked, &other.name)));
         self.found.left_running.sort_unstable();
         self.found.unread_lines = unread_lines;
+        self.found.exchanges.end();
         self.found
     }
 }

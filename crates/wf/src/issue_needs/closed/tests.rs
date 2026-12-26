@@ -222,6 +222,7 @@ impl World {
             default_branch: crate::hand::DefaultBranch {
                 remote: "origin".into(),
                 name: "main".into(),
+                fork: None,
             },
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: crate::mcp::ToolsOffered::default(),

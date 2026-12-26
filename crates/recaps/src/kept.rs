@@ -21,7 +21,7 @@ const OWNER_ONLY_FOLDER: u32 = 0o700;
 pub const RECAPS: Place = Place {
     name: "recaps",
     path: FOLDER,
-    holds: "a short recap of each session: what a person typed, shortened, the files and commits it made, its checks and what it left open; and of which sessions each session was already told, with a SHA-256 of what it was told; and which uncommitted files, stashes and unpushed commits of its own it was told that it leaves",
+    holds: "a short recap of each session: what a person typed, shortened, the questions put to them with their answers and the calls they refused with their reasons, whole, the files and commits it made, its checks and what it left open; and of which sessions each session was already told, with a SHA-256 of what it was told; and which uncommitted files, stashes and unpushed commits of its own it was told that it leaves",
     typed_by_a_person: true,
     count,
     remove,
@@ -126,6 +126,19 @@ fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {
 
 pub fn kept_of(state_dir: &Path, app: &str, session: &str) -> anyhow::Result<Option<Recap>> {
     read(&path_of(&state_dir.join(FOLDER), app, session))
+}
+
+pub fn every_kept(state_dir: &Path) -> anyhow::Result<Vec<Recap>> {
+    let paths = files_in(&state_dir.join(FOLDER))?;
+    let of_recaps = paths.iter().filter(|path| is_a(KEPT, path));
+    Ok(of_recaps
+        .filter_map(|path| {
+            read(path).unwrap_or_else(|error| {
+                tracing::warn!(name: "recap.passed_over", error = format!("{error:#}"), "recap.passed_over");
+                None
+            })
+        })
+        .collect())
 }
 
 fn lock(folder: &Path) -> anyhow::Result<File> {
