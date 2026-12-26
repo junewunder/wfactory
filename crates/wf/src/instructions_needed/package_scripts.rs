@@ -1,15 +1,20 @@
 const RUN: &str = "run";
 const RUN_IN_FULL: &str = "run-script";
-const FLAGS_WITH_A_VALUE: [&str; 8] = [
-    "--cwd",
+const NPM_FLAGS_WITH_A_VALUE: [&str; 5] = ["--loglevel", "--prefix", "--workspace", "-C", "-w"];
+const PNPM_FLAGS_WITH_A_VALUE: [&str; 10] = [
     "--dir",
+    "--env-file",
     "--filter",
+    "--filter-prod",
+    "--loglevel",
     "--prefix",
-    "--workspace",
+    "--reporter",
+    "--workspace-concurrency",
     "-C",
     "-F",
-    "-w",
 ];
+const YARN_FLAGS_WITH_A_VALUE: [&str; 1] = ["--cwd"];
+const BUN_FLAGS_WITH_A_VALUE: [&str; 4] = ["--cwd", "--env-file", "--filter", "-F"];
 const NPM_RUNS: [&str; 6] = ["restart", "start", "stop", "t", "test", "tst"];
 const PNPM_OWN: [&str; 90] = [
     "access",
@@ -188,7 +193,7 @@ const BUN_OWN: [&str; 29] = [
 ];
 
 pub fn with_the_script_run_in_full(manager: &str, mut args: Vec<String>) -> Vec<String> {
-    let Some(at) = first_word(&args) else {
+    let Some(at) = first_word(&args, flags_with_a_value(manager)) else {
         return args;
     };
     let word = args[at].as_str();
@@ -213,12 +218,22 @@ pub fn with_the_script_run_in_full(manager: &str, mut args: Vec<String>) -> Vec<
     args
 }
 
-fn first_word(args: &[String]) -> Option<usize> {
+fn flags_with_a_value(manager: &str) -> &'static [&'static str] {
+    match manager {
+        "npm" => &NPM_FLAGS_WITH_A_VALUE,
+        "pnpm" => &PNPM_FLAGS_WITH_A_VALUE,
+        "yarn" => &YARN_FLAGS_WITH_A_VALUE,
+        "bun" => &BUN_FLAGS_WITH_A_VALUE,
+        _ => &[],
+    }
+}
+
+fn first_word(args: &[String], flags_with_a_value: &[&str]) -> Option<usize> {
     let mut follows_a_flag_with_a_value = false;
     args.iter().position(|arg| {
         let is_a_value = std::mem::replace(
             &mut follows_a_flag_with_a_value,
-            FLAGS_WITH_A_VALUE.contains(&arg.as_str()),
+            flags_with_a_value.contains(&arg.as_str()),
         );
         !is_a_value && !arg.starts_with('-')
     })

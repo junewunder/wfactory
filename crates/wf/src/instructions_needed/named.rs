@@ -142,13 +142,8 @@ fn is_at_or_below(path: &str, folder: &str) -> bool {
 
 impl NamedCommand {
     fn of(ran: shell::Ran) -> NamedCommand {
-        let args: Vec<String> = ran
-            .args
-            .iter()
-            .filter(|arg| !is_filled_in(arg))
-            .cloned()
-            .collect();
-        let args = with_the_script_run_in_full(&ran.program, args);
+        let mut args = with_the_script_run_in_full(&ran.program, ran.args);
+        args.retain(|arg| !is_filled_in(arg));
         let flags_begin = args
             .iter()
             .position(|arg| arg.starts_with('-'))
@@ -181,7 +176,10 @@ impl NamedCommand {
 
     pub fn runs(&self, check: &NamedCommand) -> bool {
         let args = self.begins.iter().chain(&self.also_given).cloned();
-        check.is_run_by(&Ran::of(self.program.clone(), args.collect()))
+        check.is_run_by(&Ran {
+            program: self.program.clone(),
+            args: args.collect(),
+        })
     }
 }
 
@@ -586,6 +584,17 @@ mod tests {
             ("npm test", "npm run test -- --watch", "npm run lint"),
             ("npm run test", "npm --prefix web test", "npm install"),
             ("pnpm lint", "pnpm --filter web run lint", "pnpm add lint"),
+            ("pnpm lint", "pnpm -w run lint", "pnpm -w add lint"),
+            ("pnpm lint", "pnpm -w lint", "pnpm -w run test"),
+            ("pnpm run lint", "pnpm -w lint", "pnpm -w test"),
+            ("pnpm -w lint", "pnpm -w run lint", "pnpm run lint"),
+            (
+                "pnpm --filter <package> lint",
+                "pnpm --filter web run lint",
+                "pnpm --filter web test",
+            ),
+            ("npm test", "npm -w web test", "npm -w test install"),
+            ("npm run lint", "npm -w web run lint", "npm -w lint test"),
             ("yarn run lint", "yarn lint --fix", "yarn add lint"),
             ("npm run ci", "npm run-script ci", "npm ci"),
             ("bun run test", "bun run test", "bun test"),

@@ -372,6 +372,30 @@ fn both_forms_of_a_package_script_are_one_command() {
 }
 
 #[test]
+fn a_package_script_holds_a_part_that_runs_it_from_the_top_or_for_one_package() {
+    let past = Past::of(&[
+        (
+            "AGENTS.md",
+            "- Run `pnpm -w lint`.\n- Run `pnpm -w run lint`.\n\
+             - Run `pnpm --filter <package> lint`.\n- Run `pnpm --filter <package> run lint`.\n",
+        ),
+        ("package.json", r#"{"scripts": {"lint": "eslint ."}}"#),
+        ("pnpm-lock.yaml", ""),
+    ]);
+    past.session("top", &past.repo, &[bash("pnpm -w run lint")]);
+    let report = past.report();
+    let parts = report["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 4);
+    for part in parts {
+        assert_eq!(
+            part["already_held"],
+            json!([{"name": "pnpm run lint", "file": "package.json"}]),
+            "{part}"
+        );
+    }
+}
+
+#[test]
 fn fewer_than_ten_sessions_are_counted_but_ranked_in_no_way() {
     let past = Past::of(&[
         ("AGENTS.md", THREE_SECTIONS),
