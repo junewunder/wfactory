@@ -1978,6 +1978,7 @@ dependencies = [
  "tempfile",
  "test-services",
  "toml",
+ "uuid",
  "wf",
 ]
 
