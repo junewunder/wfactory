@@ -42,17 +42,17 @@ mod to_try;
 
 use by_named_tests::{FailedAlone, FailedTests, Split, TestsPassed};
 use company::Readiness;
-use conflicts::SettledAgain;
 pub use conflicts::{
     ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
     STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
 };
+use conflicts::{SettledAgain, StackUnderCheck};
 pub use gives_back::remove_stack_lander_builds;
 use kept_still::KeptStill;
 pub use kept_still::{KEPT_STILL_AT_MOST, KEPT_STILL_DIR};
 use moved::Lands;
 pub use solved_before::SOLVED_CONFLICTS_DIR;
-use to_try::ToTry;
+use to_try::{Group, ToTry};
 
 pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";
 pub const QUICK_CHECK_PASSED_ON: &str = "WF_QUICK_CHECK_PASSED_ON";
@@ -248,8 +248,15 @@ impl Finished {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    ToLand,
+    FindsACulprit,
+}
+
 struct Stack {
     on: Vec<Finished>,
+    purpose: Purpose,
     base: String,
     began: Timestamp,
     commit: String,
@@ -640,12 +647,10 @@ impl StackLander {
             return Ok(round);
         };
         wait.extend(left_out_by_tests);
-        if let Some(conflicts) = &self.conflicts {
-            conflicts.first_the_settled(&mut others);
-        }
+        self.puts_the_settled_first(&mut others);
         let mut may_wait = wait.is_empty();
         let mut to_try = ToTry::new(others, wait);
-        while let Some(asked) = to_try.next() {
+        while let Some(Group { asked, purpose }) = to_try.next() {
             let (not_judged, mut asked): (Vec<Finished>, Vec<Finished>) = asked
                 .into_iter()
                 .partition(|one| self.is_left_out_and_not_judged(one));
@@ -657,13 +662,13 @@ impl StackLander {
             asked.extend(pass_alone);
             let mut judged_alone: Vec<Finished> = Vec::new();
             let settled_again = self.settled_again_now();
-            let stacked = self.stacked(&asked, &mut round, &mut judged_alone)?;
+            let stacked = self.stacked(&asked, purpose, &mut round, &mut judged_alone)?;
             may_wait &= judged_alone.is_empty();
             to_try.try_each_alone_at_the_end(judged_alone);
             let Some(mut stack) = stacked else {
                 match self.branch_under_what_is_held_back(&asked, gate)? {
                     Base::Passes => {}
-                    Base::Fails => to_try.try_next(asked),
+                    Base::Fails => to_try.try_next(asked, purpose),
                     Base::Moved => {
                         round.started_over = true;
                         break;
@@ -730,7 +735,7 @@ impl StackLander {
                         continue;
                     }
                     Split::CheckWholeAgain => {
-                        to_try.try_next(stack.on);
+                        to_try.try_next(stack.on, purpose);
                         continue;
                     }
                     Split::Halve => {}
@@ -745,8 +750,8 @@ impl StackLander {
                     }
                 }
                 let second = stack.on.split_off(stack.on.len() / 2);
-                to_try.try_next(second);
-                to_try.try_next(stack.on);
+                to_try.try_next(second, Purpose::FindsACulprit);
+                to_try.try_next(stack.on, Purpose::FindsACulprit);
                 continue;
             }
             let Answer { by, mut gated } = answer;
@@ -778,7 +783,7 @@ impl StackLander {
                     return Ok(round);
                 }
                 if again.by != by {
-                    to_try.try_next(stack.on);
+                    to_try.try_next(stack.on, purpose);
                     continue;
                 }
                 gated = again.gated;
@@ -903,7 +908,7 @@ impl StackLander {
                 round.started_over = true;
                 let any_below = !below.is_empty();
                 if any_below {
-                    to_try.try_next(below);
+                    to_try.try_next(below, Purpose::ToLand);
                 }
                 return Ok(any_below);
             }
@@ -977,7 +982,8 @@ impl StackLander {
         let mut to_add = Vec::from(halves_last_first(failed_together));
         while let Some(adding) = to_add.pop() {
             let asked: Vec<Finished> = pass_together.iter().chain(&adding).cloned().collect();
-            let Some(stack) = self.stacked(&asked, round, &mut judged_alone)? else {
+            let purpose = Purpose::FindsACulprit;
+            let Some(stack) = self.stacked(&asked, purpose, round, &mut judged_alone)? else {
                 continue;
             };
             let before = numbers(&pass_together);
@@ -1038,7 +1044,8 @@ impl StackLander {
         let mut not_sent_back = Vec::new();
         for one in left_out {
             let alone = std::slice::from_ref(&one);
-            if let Some(stack) = self.stacked(alone, round, &mut Vec::new())? {
+            let purpose = Purpose::FindsACulprit;
+            if let Some(stack) = self.stacked(alone, purpose, round, &mut Vec::new())? {
                 let tests = self.tests_that_left_out(&one);
                 match self.fails_alone(&stack, &tests, gate)? {
                     Alone::Fails { why, output } => {
@@ -1296,15 +1303,15 @@ impl StackLander {
 
     fn finished_and_not(&mut self) -> Result<(Vec<Finished>, Vec<Finished>), Error> {
         let mut open = self.open()?;
-        if let Some(conflicts) = &self.conflicts {
+        if self.conflicts.is_some() {
             for one in &mut open {
                 one.a_merge_tells_whether_it_conflicts();
             }
-            conflicts.first_the_settled(&mut open);
         }
         let (finished, mut not_finished): (Vec<_>, Vec<_>) =
             open.into_iter().partition(|one| self.may_land(one));
-        let (finished, unheard) = self.without_unheard_remarks(finished)?;
+        let (mut finished, unheard) = self.without_unheard_remarks(finished)?;
+        self.puts_the_settled_first(&mut finished);
         not_finished.extend(unheard);
         let now = (self.read_clock)();
         self.readiness
@@ -1436,6 +1443,7 @@ impl StackLander {
         let (tree, base) = self.at_the_branch()?;
         Ok(Stack {
             on: Vec::new(),
+            purpose: Purpose::ToLand,
             began: (self.read_clock)(),
             commit: base.clone(),
             files: self.git.run(&tree, &["rev-parse", "HEAD^{tree}"])?,
@@ -1505,6 +1513,7 @@ impl StackLander {
     fn stacked(
         &mut self,
         asked: &[Finished],
+        purpose: Purpose,
         round: &mut StackRound,
         judged_alone: &mut Vec<Finished>,
     ) -> Result<Option<Stack>, Error> {
@@ -1556,7 +1565,9 @@ impl StackLander {
             round.conflicts.remove(&one.number());
             round.not_written_again.remove(&one.number());
             let merged = self.merged_onto(&tree, one, asked.len() == 1)?;
-            if matches!(merged, Merged::Conflicts(_)) && self.merged_as_settled(&tree, one)? {
+            if matches!(merged, Merged::Conflicts(_))
+                && self.merged_as_settled(&tree, one, purpose)?
+            {
                 on.push(one.clone());
                 continue;
             }
@@ -1594,7 +1605,7 @@ impl StackLander {
             for one in &on {
                 if self.is_held_back(&tree, &base, one) {
                     judged_alone.truncate(judged_alone_before);
-                    return self.stacked(asked, round, judged_alone);
+                    return self.stacked(asked, purpose, round, judged_alone);
                 }
             }
         }
@@ -1603,6 +1614,7 @@ impl StackLander {
         }
         Ok(Some(Stack {
             on,
+            purpose,
             base,
             began: (self.read_clock)(),
             commit: self.git.head(&tree)?,
@@ -1840,11 +1852,16 @@ impl StackLander {
         self.unmeasured_since_a_gate = true;
         if !stack.on.is_empty() {
             if let Some(conflicts) = &self.conflicts {
-                conflicts.is_checked(
-                    &stack.commit,
-                    &stack.base,
-                    stack.on.iter().map(Finished::key),
-                );
+                let purpose = match check {
+                    StackGate::NamedTests => Purpose::FindsACulprit,
+                    StackGate::Quick | StackGate::Full => stack.purpose,
+                };
+                conflicts.is_checked(StackUnderCheck {
+                    commit: stack.commit.clone(),
+                    base: stack.base.clone(),
+                    on: stack.on.iter().map(Finished::key).collect(),
+                    purpose,
+                });
             }
             self.say_what_is_checked(&stack.on);
         }

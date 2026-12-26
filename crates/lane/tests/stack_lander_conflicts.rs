@@ -15,7 +15,7 @@ use lane::{
     A_SETTLING_IS_WAITED_FOR, BEING_CHECKED_REFS, Clock, ConflictSettler, Conflicts, Error,
     FAILED_LOOKS_BORNE, Gated, KEPT_STILL_AT_MOST, KEPT_STILL_DIR, LEFT_TO_ITS_LANE,
     MOST_TRIES_AT_A_CONFLICT, Repo, Resolver, SETTLES_CONFLICTS, SOLVED_CONFLICTS_DIR, Settling,
-    StackLander, StackRound, ToGate, ToSettle, Turn,
+    StackGate, StackLander, StackRound, ToGate, ToSettle, Turn,
 };
 use support::fake_gh::{FakeGh, fork_opens_from};
 use support::{Harness, captured};
@@ -1837,4 +1837,187 @@ fn what_a_command_builds_to_write_a_file_again_counts_with_no_conflict_to_settle
     assert!(target.join("written").exists());
     assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
     assert!(!target.exists());
+}
+
+fn passed() -> Gated {
+    Gated::Passed { job: JobId(1) }
+}
+
+fn fails_by(failed_tests: &[&str]) -> Gated {
+    Gated::Failed {
+        why: String::from("exit code 101"),
+        output: String::from("red"),
+        failed_tests: failed_tests.iter().map(ToString::to_string).collect(),
+    }
+}
+
+fn never_asked(asked: &ToSettle<'_>) -> Settling {
+    panic!("#{} is settled onto {}", asked.pull_request, asked.onto)
+}
+
+impl Queue {
+    fn turns_ready(&self, number: u64, gate: &str) {
+        self.gh.has_status(&self.gh.head_of(number), GATE, gate);
+    }
+
+    fn one_not_ready_that_conflicts_with_the_branch(&self) -> u64 {
+        let (number, _) = self.adds("settled");
+        self.turns_ready(number, "pending");
+        self.main_adds("moved");
+        number
+    }
+
+    fn conflicts_with_what_is_settled(&self, name: &str) -> u64 {
+        self.finishes(name, LIST, &format!("first\nmoved by {name}\n"))
+            .0
+    }
+}
+
+#[test]
+fn a_settled_conflict_outlasts_the_check_of_one_alone_and_is_in_the_next_stack() {
+    let queue = Queue::new();
+    let settled = queue.one_not_ready_that_conflicts_with_the_branch();
+    let alone = queue.conflicts_with_what_is_settled("alone");
+    let [third, fourth] = ["third", "fourth"].map(|name| queue.finishes_beside(name));
+    let mut lander = queue.lander().sorts_by_named_tests(true);
+    let mut settler = queue.settler();
+    let mut turns = Vec::new();
+    let (round, log) = captured(|| {
+        lander.round(&mut |asked: &ToGate<'_>| {
+            let on = asked.pull_requests;
+            let others_landed = queue.landed() == [third, fourth];
+            Ok::<_, Error>(match asked.check {
+                StackGate::NamedTests if on == [alone] && others_landed => {
+                    turns.push(turn(&mut settler, never_asked));
+                    passed()
+                }
+                StackGate::Full if on == [alone] => Gated::Stopped {
+                    why: String::from("the lander is stopped"),
+                },
+                _ if on.contains(&alone) => fails_by(&["breaks"]),
+                StackGate::Full if on == [third, fourth] => {
+                    queue.turns_ready(settled, "success");
+                    turns.push(turn(&mut settler, keeps_both));
+                    passed()
+                }
+                _ => passed(),
+            })
+        })
+    });
+    let round = round.unwrap();
+    assert_eq!(round.landed[0].pull_requests, [third, fourth], "{round:?}");
+    let pull_request = settled;
+    assert_eq!(
+        turns,
+        [Turn::Settled { pull_request }, Turn::NothingToSettle]
+    );
+    let lost = log.named("stack_lander.settled_conflict_no_longer_fits");
+    assert!(lost.is_empty(), "{lost:?}");
+    let round = queue.round(&mut lander, &mut || {});
+    assert_eq!(round.landed[0].pull_requests, [settled], "{round:?}");
+}
+
+#[test]
+fn the_halves_of_a_stack_that_failed_start_no_settlement_and_the_stack_after_them_does() {
+    let queue = Queue::new();
+    let late = queue.one_not_ready_that_conflicts_with_the_branch();
+    let halves = ["one", "two"].map(|name| queue.finishes_beside(name));
+    let mut lander = queue.lander();
+    let mut settler = queue.settler();
+    let mut looked_during = Vec::new();
+    lander
+        .round(&mut |asked: &ToGate<'_>| {
+            Ok::<_, Error>(match asked.pull_requests {
+                on if on == halves => fails_by(&[]),
+                on => {
+                    queue.turns_ready(late, "success");
+                    let ended = turn(&mut settler, never_asked);
+                    assert_eq!(ended, Turn::NothingToSettle);
+                    looked_during.push(on.to_vec());
+                    passed()
+                }
+            })
+        })
+        .unwrap();
+    assert_eq!(looked_during, halves.map(|half| vec![half]));
+    let settled = Turn::Settled { pull_request: late };
+    assert_eq!(turn(&mut settler, keeps_both), settled);
+}
+
+#[test]
+fn a_newer_settlement_stands_beside_the_one_onto_the_branch_also_while_its_checks_run_again() {
+    let queue = Queue::new();
+    let twice = queue.one_not_ready_that_conflicts_with_the_branch();
+    queue.turns_ready(twice, "success");
+    let (mut lander, mut settler) = (queue.lander(), queue.settler());
+    let settled = Turn::Settled {
+        pull_request: twice,
+    };
+    assert_eq!(turn(&mut settler, keeps_both), settled);
+    queue.turns_ready(twice, "pending");
+    assert_eq!(turn(&mut settler, never_asked), Turn::NothingToSettle);
+    let fails = queue.conflicts_with_what_is_settled("fails");
+    let mut settled_again = None;
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            Ok::<_, Error>(if asked.pull_requests == [fails] {
+                settled_again.get_or_insert_with(|| {
+                    queue.turns_ready(twice, "success");
+                    turn(&mut settler, keeps_both)
+                });
+                fails_by(&[])
+            } else {
+                passed()
+            })
+        })
+        .unwrap();
+    assert_eq!(round.sent_back, [fails], "{round:?}");
+    assert_eq!(settled_again, Some(settled));
+    let round = queue.round(&mut lander, &mut || {});
+    assert_eq!(round.landed[0].pull_requests, [twice], "{round:?}");
+}
+
+#[test]
+fn a_settlement_is_kept_when_the_branch_moves_and_forgotten_once_it_conflicts_with_the_branch() {
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
+    let mut settler = queue.settler();
+    turn(&mut settler, keeps_both);
+    let before = support::remote_head(&queue.harness);
+    support::push_elsewhere(&queue.harness.origin, "other.txt", "other");
+    assert_eq!(turn(&mut settler, never_asked), Turn::NothingToSettle);
+    support::push_elsewhere(&queue.harness.origin, LIST, "all else\n");
+    let interrupted = |_: &ToSettle<'_>| Settling::Interrupted { why: String::new() };
+    let (_, log) = captured(|| turn(&mut settler, interrupted));
+    let forgotten = log.named("stack_lander.settled_conflict_no_longer_fits");
+    assert_eq!(forgotten.len(), 1, "{forgotten:?}");
+    assert_eq!(forgotten[0]["settled_onto"], before);
+    assert_eq!(
+        forgotten[0]["why"],
+        "the branch holds what conflicts with it"
+    );
+}
+
+#[test]
+fn one_lands_as_it_was_settled_before_while_it_is_settled_onto_another_stack() {
+    let queue = Queue::new();
+    let twice = queue.one_not_ready_that_conflicts_with_the_branch();
+    queue.turns_ready(twice, "success");
+    let (mut lander, mut settler) = (queue.lander(), queue.settler());
+    turn(&mut settler, keeps_both);
+    queue.turns_ready(twice, "pending");
+    queue.conflicts_with_what_is_settled("stopped");
+    lander
+        .round(&mut |_: &ToGate<'_>| Ok::<_, Error>(Gated::Stopped { why: String::new() }))
+        .unwrap();
+    queue.turns_ready(twice, "success");
+    let (settled, log) = captured(|| {
+        settler.turn(&mut |asked: &ToSettle<'_>| {
+            let round = queue.round(&mut lander, &mut || {});
+            assert_eq!(round.landed[0].pull_requests, [twice], "{round:?}");
+            Ok::<_, Error>(keeps_both(asked))
+        })
+    });
+    let pull_request = twice;
+    assert_eq!(settled.unwrap(), Turn::Settled { pull_request });
+    assert!(log.named("conflict.illegal").is_empty());
 }

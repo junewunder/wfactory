@@ -8,7 +8,7 @@ use machines::{Machine, settle_command, step};
 
 use super::kept_still::KeptStill;
 use super::solved_before::{AsBegun, InTree, SolvedBefore};
-use super::{Finished, LISTED_AT_MOST, Merged, StackLander};
+use super::{Finished, LISTED_AT_MOST, Merged, Purpose, StackLander};
 use crate::Error;
 use crate::being_checked::Says;
 use crate::git::ToolError;
@@ -24,6 +24,8 @@ type Head = (u64, String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Made {
+    of: Head,
+    branch: String,
     onto: String,
     onto_holds: Vec<String>,
     commit: String,
@@ -44,7 +46,6 @@ struct Conflict {
     reuses: u32,
     could_not_run: u32,
     ran_for_another_since: bool,
-    made: Option<Made>,
     settles_onto: Option<(u64, String)>,
     missed: bool,
 }
@@ -56,9 +57,6 @@ impl Conflict {
         match step(from, event) {
             Ok(to) => {
                 self.state = to;
-                if to != State::Settled {
-                    self.made = None;
-                }
                 if to != State::Settling {
                     self.settles_onto = None;
                 }
@@ -72,10 +70,17 @@ impl Conflict {
 }
 
 #[derive(Debug, Clone)]
-struct StackUnderCheck {
-    commit: String,
-    base: String,
-    on: BTreeSet<Head>,
+pub(super) struct StackUnderCheck {
+    pub(super) commit: String,
+    pub(super) base: String,
+    pub(super) on: BTreeSet<Head>,
+    pub(super) purpose: Purpose,
+}
+
+struct LandsNext {
+    tree: PathBuf,
+    branch: String,
+    holds: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -83,6 +88,7 @@ struct Board {
     checked: Option<StackUnderCheck>,
     set_apart: BTreeSet<String>,
     conflicts: Vec<Conflict>,
+    made_newest_last: Vec<Made>,
     never_taken: BTreeSet<String>,
     settles: bool,
     hands_over_at: Option<Timestamp>,
@@ -106,7 +112,6 @@ impl Board {
                 reuses: 0,
                 could_not_run: 0,
                 ran_for_another_since: false,
-                made: None,
                 settles_onto: None,
                 missed: false,
             });
@@ -145,12 +150,8 @@ impl Conflicts {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn is_checked(&self, commit: &str, base: &str, on: impl Iterator<Item = Head>) {
-        self.board().checked = Some(StackUnderCheck {
-            commit: commit.to_owned(),
-            base: base.to_owned(),
-            on: on.collect(),
-        });
+    pub(super) fn is_checked(&self, stack: StackUnderCheck) {
+        self.board().checked = Some(stack);
     }
 
     pub(super) fn keeps_still(&self, kept_still: KeptStill) {
@@ -204,22 +205,29 @@ impl Conflicts {
         }
     }
 
-    pub(super) fn first_the_settled(&self, finished: &mut [Finished]) {
+    fn made_newest_first(&self) -> Vec<Made> {
         let board = self.board();
-        let first: Vec<&String> = board
-            .conflicts
-            .iter()
-            .filter_map(|one| Some((one, one.made.as_ref()?)))
-            .flat_map(|(one, made)| made.onto_holds.iter().chain([&one.of.1]))
-            .collect();
-        finished.sort_by_key(|one| {
-            let at = first.iter().position(|head| *head == one.head());
-            at.unwrap_or(first.len())
-        });
+        board.made_newest_last.iter().rev().cloned().collect()
     }
 
-    fn made_for(&self, head: &Head) -> Option<Made> {
-        self.board().of(head)?.made.clone()
+    fn made_for(&self, head: &Head) -> Vec<Made> {
+        let mut made = self.made_newest_first();
+        made.retain(|made| made.of == *head);
+        made
+    }
+
+    fn keeps_what_was_made_for(&self, open: &BTreeSet<Head>) {
+        let mut board = self.board();
+        board
+            .made_newest_last
+            .retain(|made| open.contains(&made.of));
+    }
+
+    fn forgets(&self, outgrown: &Made) {
+        self.board()
+            .made_newest_last
+            .retain(|made| made != outgrown);
+        self.missed(&outgrown.of);
     }
 
     fn settles(&self, settles: bool) {
@@ -248,8 +256,13 @@ impl Conflicts {
 
     pub(super) fn landed(&self, on: &[Finished]) {
         let mut board = self.board();
+        let landed: BTreeSet<Head> = on.iter().map(Finished::key).collect();
+        board
+            .made_newest_last
+            .retain(|made| !landed.contains(&made.of));
         for one in on {
-            if board.of(&one.key()).is_some() {
+            let conflict = board.of(&one.key());
+            if conflict.is_some_and(|conflict| conflict.state != State::Settling) {
                 board.moved(&one.key(), Event::HeadGone, "it landed");
             }
         }
@@ -346,14 +359,13 @@ impl Conflicts {
         finished.sort_by_key(|one| board.of(&one.key()).map_or(0, |one| one.could_not_run));
     }
 
-    fn settled(&self, head: &Head, made: Made) {
+    fn settled(&self, made: Made) {
         let mut board = self.board();
-        board.moved(head, Event::BothSidesKept, "");
-        if let Some(at) = board.conflicts.iter().position(|one| one.of == *head) {
-            let mut settled = board.conflicts.remove(at);
-            settled.made = (settled.state == State::Settled).then_some(made);
-            board.conflicts.push(settled);
-        }
+        board.moved(&made.of, Event::BothSidesKept, "");
+        board
+            .made_newest_last
+            .retain(|one| one.of != made.of || one.onto != made.onto);
+        board.made_newest_last.push(made);
     }
 
     fn gives_up(&self, head: &Head, why: &str) {
@@ -439,6 +451,7 @@ pub struct ConflictSettler {
     failed_looks: u32,
     command: SettleCommand,
     solved_before: Option<SolvedBefore>,
+    outgrown_looked_for_at: Option<String>,
 }
 
 impl Drop for ConflictSettler {
@@ -463,6 +476,7 @@ impl ConflictSettler {
             failed_looks: 0,
             command,
             solved_before: None,
+            outgrown_looked_for_at: None,
         };
         settler.command_ends();
         settler
@@ -522,6 +536,11 @@ impl ConflictSettler {
             let open = finished.iter().chain(&not_finished);
             solved_before.keeps_only(&open.map(Finished::number).collect());
         }
+        if all_are_listed {
+            let open = finished.iter().chain(&not_finished);
+            self.conflicts
+                .keeps_what_was_made_for(&open.map(Finished::key).collect());
+        }
         let waits_in_a_lane = not_finished.iter().filter(|one| {
             !one.is_cross_repository && one.head_ref_name.starts_with(tracker::BRANCH_PREFIX)
         });
@@ -533,7 +552,14 @@ impl ConflictSettler {
             self.conflicts
                 .settles(all_are_listed && !self.hands_conflicts_over());
         }
-        let (tree, mut holds) = self.at_what_lands_next(&mut finished)?;
+        let Some(LandsNext {
+            tree,
+            branch,
+            mut holds,
+        }) = self.at_what_lands_next(&mut finished)?
+        else {
+            return Ok(Turn::NothingToSettle);
+        };
         self.conflicts
             .last_those_the_command_could_not_run_for(&mut finished);
         let earlier = std::mem::take(&mut self.merged_before);
@@ -564,7 +590,7 @@ impl ConflictSettler {
                 git.restore(&tree, commit).map_err(Error::from)?;
                 self.merged_before.insert(merge, commit.clone());
                 holds.push(head.1.clone());
-                if self.conflicts.made_for(&head).is_some() {
+                if !self.conflicts.made_for(&head).is_empty() {
                     under = (commit.clone(), holds.clone());
                 }
                 continue;
@@ -575,12 +601,12 @@ impl ConflictSettler {
                 Merged::Conflicts(_) => {
                     if !self
                         .plans
-                        .merged_as_settled(&tree, one)
+                        .merged_as_settled(&tree, one, Purpose::ToLand)
                         .map_err(Error::from)?
                     {
                         let onto =
                             self.the_least_it_conflicts_with(&tree, one, under, (before, holds))?;
-                        return self.settles(&tree, one, onto, settle);
+                        return self.settles((&tree, &branch), one, onto, settle);
                     }
                 }
                 Merged::NotWrittenAgain { why, .. } => {
@@ -591,7 +617,7 @@ impl ConflictSettler {
             }
             let commit = git.head(&tree).map_err(Error::from)?;
             holds.push(head.1.clone());
-            if self.conflicts.made_for(&head).is_some() {
+            if !self.conflicts.made_for(&head).is_empty() {
                 under = (commit.clone(), holds.clone());
             }
             self.merged_before.insert(merge, commit);
@@ -620,21 +646,54 @@ impl ConflictSettler {
     }
 
     fn at_what_lands_next(
-        &self,
+        &mut self,
         finished: &mut Vec<Finished>,
-    ) -> Result<(PathBuf, Vec<String>), Error> {
+    ) -> Result<Option<LandsNext>, Error> {
         let (tree, tip) = self.plans.at_the_branch()?;
+        self.forgets_what_the_branch_outgrew(&tree, &tip)?;
         let checked = self.conflicts.board().checked.clone();
-        let Some(StackUnderCheck { commit, base, on }) = checked else {
-            return Ok((tree, vec![tip]));
+        let the_branch_alone = |tree| LandsNext {
+            tree,
+            branch: tip.clone(),
+            holds: vec![tip.clone()],
+        };
+        let Some(StackUnderCheck {
+            commit,
+            base,
+            on,
+            purpose,
+        }) = checked
+        else {
+            return Ok(Some(the_branch_alone(tree)));
         };
         if is_ancestor(&self.plans.git, &tree, &commit, &tip)? {
-            return Ok((tree, vec![tip]));
+            return Ok(Some(the_branch_alone(tree)));
+        }
+        if purpose == Purpose::FindsACulprit {
+            return Ok(None);
         }
         self.plans.git.restore(&tree, &commit)?;
         finished.retain(|one| !on.contains(&one.key()));
         let on = on.into_iter().map(|(_, head)| head);
-        Ok((tree, on.chain([base]).collect()))
+        Ok(Some(LandsNext {
+            tree,
+            holds: on.chain([base.clone()]).collect(),
+            branch: base,
+        }))
+    }
+
+    fn forgets_what_the_branch_outgrew(&mut self, tree: &Path, tip: &str) -> Result<(), Error> {
+        if self.outgrown_looked_for_at.as_deref() == Some(tip) {
+            return Ok(());
+        }
+        for made in self.conflicts.made_newest_first() {
+            if !self.plans.may_fit_again(tree, tip, &made)? {
+                made.no_longer_fits(tip, "the branch holds what conflicts with it");
+                self.conflicts.forgets(&made);
+            }
+        }
+        self.outgrown_looked_for_at = Some(tip.to_owned());
+        Ok(())
     }
 
     fn can_be_merged(&self, tree: &Path, one: &Finished) -> Result<bool, Error> {
@@ -648,7 +707,7 @@ impl ConflictSettler {
 
     fn settles<E: From<Error>>(
         &mut self,
-        tree: &Path,
+        (tree, branch): (&Path, &str),
         one: &Finished,
         (onto, onto_holds): (String, Vec<String>),
         settle: &mut dyn FnMut(&ToSettle<'_>) -> Result<Settling, E>,
@@ -691,12 +750,13 @@ impl ConflictSettler {
         }
         Ok(match ended {
             Ok(BothSides { commit, .. }) => {
-                let made = Made {
+                self.conflicts.settled(Made {
+                    of: head,
+                    branch: branch.to_owned(),
                     onto,
                     onto_holds,
                     commit,
-                };
-                self.conflicts.settled(&head, made);
+                });
                 Turn::Settled { pull_request }
             }
             Err(Settling::CouldNotRun { why }) if !only_for_this_one => {
@@ -884,58 +944,140 @@ impl StackLander {
         conflicts.is_some_and(|conflicts| conflicts.settles_meanwhile(&one.key()))
     }
 
-    pub(super) fn merged_as_settled(&self, tree: &Path, one: &Finished) -> Result<bool, ToolError> {
-        let made = self
-            .conflicts
-            .as_ref()
-            .and_then(|conflicts| conflicts.made_for(&one.key()));
-        let Some(Made {
-            onto,
-            onto_holds,
-            commit,
-        }) = made
-        else {
+    pub(super) fn puts_the_settled_first(&self, finished: &mut [Finished]) {
+        let Some(conflicts) = &self.conflicts else {
+            return;
+        };
+        let newest_first = conflicts.made_newest_first();
+        let mut first_last_first: Vec<&String> = Vec::new();
+        let mut placed: BTreeSet<&Head> = BTreeSet::new();
+        for made in &newest_first {
+            let waits = finished.iter().any(|one| one.key() == made.of);
+            if !waits || !placed.insert(&made.of) {
+                continue;
+            }
+            let others = newest_first.iter().filter(|other| other.of == made.of);
+            let used = others
+                .clone()
+                .find(|other| others.clone().count() == 1 || self.can_be_under(other, finished))
+                .unwrap_or(made);
+            first_last_first.push(&used.of.1);
+            first_last_first.extend(used.onto_holds.iter().rev());
+        }
+        let first: Vec<&String> = first_last_first.into_iter().rev().collect();
+        finished.sort_by_key(|one| {
+            let at = first.iter().position(|head| *head == one.head());
+            at.unwrap_or(first.len())
+        });
+    }
+
+    fn can_be_under(&self, made: &Made, finished: &[Finished]) -> bool {
+        let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
+        made.onto_holds.iter().all(|held| {
+            finished.iter().any(|one| one.head() == held)
+                || is_ancestor(&self.git, &self.repo.root, held, &tip).unwrap_or(false)
+        })
+    }
+
+    fn first_not_under<'m>(
+        &self,
+        tree: &Path,
+        onto: &str,
+        made: &'m Made,
+    ) -> Result<Option<&'m String>, ToolError> {
+        for held in &made.onto_holds {
+            if !is_ancestor(&self.git, tree, held, onto)? {
+                return Ok(Some(held));
+            }
+        }
+        Ok(None)
+    }
+
+    fn carried(
+        &self,
+        tree: &Path,
+        (from, onto): (&str, &str),
+        made: &Made,
+    ) -> Result<Option<String>, ToolError> {
+        let from = format!("--merge-base={from}");
+        let args = ["merge-tree", "--write-tree", &from, onto, &made.commit];
+        let ran = self.git.ran(tree, &args)?;
+        match ran.code {
+            Some(0) => Ok(ran.stdout.lines().next().map(str::to_owned)),
+            Some(1) => Ok(None),
+            _ => Err(crate::git::failed(tree, &args, &ran)),
+        }
+    }
+
+    fn may_fit_again(&self, tree: &Path, tip: &str, made: &Made) -> Result<bool, ToolError> {
+        if self.carried(tree, (&made.onto, tip), made)?.is_some() {
+            return Ok(true);
+        }
+        Ok(self.first_not_under(tree, tip, made)?.is_some()
+            && self.carried(tree, (&made.branch, tip), made)?.is_some())
+    }
+
+    pub(super) fn merged_as_settled(
+        &self,
+        tree: &Path,
+        one: &Finished,
+        purpose: Purpose,
+    ) -> Result<bool, ToolError> {
+        let Some(conflicts) = &self.conflicts else {
             return Ok(false);
         };
+        let newest_first = conflicts.made_for(&one.key());
+        if newest_first.is_empty() {
+            return Ok(false);
+        }
         let before = self.git.head(tree)?;
         let files_of = |commit: &str| {
             let files = format!("{commit}^{{tree}}");
             self.git.run(tree, &["rev-parse", "--verify", &files])
         };
-        if files_of(&onto)? == files_of(&before)? {
-            self.commit_merge(tree, one, &before, &files_of(&commit)?)?;
-            return Ok(true);
-        }
-        let no_longer_fits = |why: &str| {
-            if let Some(conflicts) = &self.conflicts {
-                conflicts.missed(&one.key());
-            }
-            tracing::info!(name: "stack_lander.settled_conflict_no_longer_fits", pull_request = one.number(), head = one.head(), settled_onto = onto, onto = before, why, "stack_lander.settled_conflict_no_longer_fits");
-        };
-        for held in &onto_holds {
-            if !is_ancestor(&self.git, tree, held, &before)? {
-                no_longer_fits(&format!("{held} was under it and is not now"));
-                return Ok(false);
+        let files_before = files_of(&before)?;
+        for made in &newest_first {
+            if files_of(&made.onto)? == files_before {
+                self.commit_merge(tree, one, &before, &files_of(&made.commit)?)?;
+                return Ok(true);
             }
         }
-        let from = format!("--merge-base={onto}");
-        let args = ["merge-tree", "--write-tree", &from, &before, &commit];
-        let ran = self.git.ran(tree, &args)?;
-        let Some(files) = ran.stdout.lines().next().filter(|_| ran.code == Some(0)) else {
-            no_longer_fits("what landed since conflicts with it");
-            return Ok(false);
-        };
-        self.commit_merge(tree, one, &before, files)?;
-        let merge = CleanMerge {
-            before: &before,
-            merged_in: one.head(),
-            base: Some(&before),
-        };
-        if mend_a_clean_merge(&self.git, tree, &merge, &self.resolvers)?.is_some() {
+        let mut misfit = None;
+        for made in &newest_first {
+            if let Some(held) = self.first_not_under(tree, &before, made)? {
+                misfit.get_or_insert((made, format!("{held} was under it and is not now")));
+                continue;
+            }
+            let Some(files) = self.carried(tree, (&made.onto, &before), made)? else {
+                let why = String::from("what landed since conflicts with it");
+                misfit.get_or_insert((made, why));
+                continue;
+            };
+            self.commit_merge(tree, one, &before, &files)?;
+            let merge = CleanMerge {
+                before: &before,
+                merged_in: one.head(),
+                base: Some(&before),
+            };
+            if mend_a_clean_merge(&self.git, tree, &merge, &self.resolvers)?.is_none() {
+                return Ok(true);
+            }
             self.git.restore(tree, &before)?;
-            return Ok(false);
         }
-        Ok(true)
+        if purpose == Purpose::ToLand
+            && let Some((made, why)) = misfit
+        {
+            made.no_longer_fits(&before, &why);
+            conflicts.missed(&one.key());
+        }
+        Ok(false)
+    }
+}
+
+impl Made {
+    fn no_longer_fits(&self, onto: &str, why: &str) {
+        let (number, head) = &self.of;
+        tracing::info!(name: "stack_lander.settled_conflict_no_longer_fits", pull_request = number, head, settled_onto = self.onto, onto, why, "stack_lander.settled_conflict_no_longer_fits");
     }
 }
 
