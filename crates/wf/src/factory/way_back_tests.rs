@@ -18,7 +18,6 @@ use crate::output::Render;
 use crate::up::Upped;
 use crate::way_back::{WayBack, newest};
 
-const OLDER: &str = "run_stack_lander";
 const LANE: &str = "wf-toy-lane-1";
 const STACK_LANDER: &str = "wf-toy-stack-lander";
 const RUNNING: Observed = Observed::Running {
@@ -104,7 +103,7 @@ impl World {
     }
 
     fn is_at_an_older_schema(&self) -> i64 {
-        store::rewrite_as_of(&self.live(), OLDER).unwrap();
+        store::rewrite_as_of(&self.live(), store::newest_migration_but_one()).unwrap();
         let live = Connection::open(self.live()).unwrap();
         let older = schema_of(&live);
         live.execute("UPDATE run SET build_schema = ?1", [older])

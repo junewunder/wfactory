@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Output;
 
-use test_services::{command_in_world, write_install_of_a_mac};
+use test_services::{command_in_world, write_cp_of_a_mac};
 
 #[test]
 fn a_program_written_while_other_threads_spawn_always_runs() {
@@ -57,11 +57,28 @@ fn a_program_written_is_runnable_by_its_owner_and_holds_its_contents() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "again\n");
 }
 
+#[test]
+fn a_program_is_replaced_while_an_earlier_one_there_still_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("tool");
+    os::write_program(&program, std::fs::read("/bin/sleep").unwrap()).unwrap();
+    let mut runs = command_in_world(&program, dir.path())
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let replaced = os::write_program(&program, "#!/bin/sh\necho hi\n");
+    runs.kill().unwrap();
+    runs.wait().unwrap();
+    replaced.unwrap();
+    let ran = command_in_world(&program, dir.path()).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "hi\n");
+}
+
 const PROGRAM_ENV: &str = "OS_TEST_PROGRAM";
 const WRITES: &str = "the_program_named_in_the_environment_is_written";
 
 #[test]
-#[ignore = "run in a child process by the tests that put an install of their own first on the PATH"]
+#[ignore = "run in a child process by the tests that put a cp of their own first on the PATH"]
 fn the_program_named_in_the_environment_is_written() {
     let program = std::env::var_os(PROGRAM_ENV).unwrap();
     if let Err(error) = os::write_program(program, "#!/bin/sh\necho hi\n") {
@@ -69,7 +86,7 @@ fn the_program_named_in_the_environment_is_written() {
     }
 }
 
-fn written_with_the_install_in(bin: &Path, program: &Path) -> Output {
+fn written_with_the_cp_in(bin: &Path, program: &Path) -> Output {
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     command_in_world(os::executable().unwrap(), bin)
         .args(["--exact", WRITES, "--ignored", "--nocapture"])
@@ -80,31 +97,31 @@ fn written_with_the_install_in(bin: &Path, program: &Path) -> Output {
 }
 
 #[test]
-fn a_program_is_written_into_a_new_folder_by_the_install_of_a_mac() {
+fn a_program_is_written_into_a_new_folder_by_the_cp_of_a_mac() {
     let dir = tempfile::tempdir().unwrap();
-    write_install_of_a_mac(dir.path()).unwrap();
+    write_cp_of_a_mac(dir.path()).unwrap();
     let program = dir.path().join("not/there/yet/tool");
-    let written = written_with_the_install_in(dir.path(), &program);
+    let written = written_with_the_cp_in(dir.path(), &program);
     assert!(written.status.success(), "{written:?}");
     let ran = command_in_world(&program, dir.path()).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "hi\n");
 }
 
 #[test]
-fn an_install_that_fails_is_an_error_with_the_path_and_its_words() {
+fn a_cp_that_fails_is_an_error_with_the_path_and_its_words() {
     let dir = tempfile::tempdir().unwrap();
     os::write_program(
-        dir.path().join("install"),
+        dir.path().join("cp"),
         "#!/bin/sh\necho 'no room on the disk' >&2\nexit 71\n",
     )
     .unwrap();
     let program = dir.path().join("tool");
-    let refused = written_with_the_install_in(dir.path(), &program);
+    let refused = written_with_the_cp_in(dir.path(), &program);
     assert!(!refused.status.success(), "{refused:?}");
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(
         said.contains(&format!(
-            "install could not write the program {}: no room on the disk",
+            "cp could not write the program {}: no room on the disk",
             program.display()
         )),
         "{said}"

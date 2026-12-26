@@ -328,8 +328,9 @@ mod tests {
             let repeated = (0..120)
                 .map(|line| format!("  {line} --> {place}\n"))
                 .collect::<String>();
+            let every_place_in_a_line = 0..format!("  119 --> {place}\n").len();
             for start in ["", failed] {
-                for after in 0..100 {
+                for after in every_place_in_a_line.clone() {
                     let long_line = format!("error: {} {place}\n", "x".repeat(300 + after));
                     let end = "y".repeat(after);
                     std::fs::write(&output, format!("{start}{long_line}{repeated}{end}")).unwrap();

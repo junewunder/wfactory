@@ -86,9 +86,16 @@ pub fn write_program_with_mode(
         .tempfile()?
         .into_temp_path();
     std::fs::write(&source, contents)?;
-    let installed = Command::new("install")
-        .arg("-m")
-        .arg(format!("{mode:o}"))
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!("cannot replace the program {}: {error}", path.display()),
+            ));
+        }
+        _ => {}
+    }
+    let copied = Command::new("cp")
         .arg("--")
         .arg(&*source)
         .arg(path)
@@ -97,15 +104,16 @@ pub fn write_program_with_mode(
         .map_err(|error| {
             std::io::Error::new(
                 error.kind(),
-                format!("cannot run install to write {}: {error}", path.display()),
+                format!("cannot run cp to write {}: {error}", path.display()),
             )
         })?;
-    if !installed.status.success() {
+    if !copied.status.success() {
         return Err(std::io::Error::other(format!(
-            "install could not write the program {}: {}",
+            "cp could not write the program {}: {}",
             path.display(),
-            String::from_utf8_lossy(&installed.stderr).trim()
+            String::from_utf8_lossy(&copied.stderr).trim()
         )));
     }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     source.close()
 }

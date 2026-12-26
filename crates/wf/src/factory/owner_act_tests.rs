@@ -1,11 +1,13 @@
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
 use clap::Parser;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
+use store::Store;
 use strum::IntoEnumIterator;
-use test_services::Scripted;
+use test_services::{MadeOnce, Scripted};
 use tracker::{
     Acting, Grantable, HandOff, LanderTakes, NewGoalLane, NewQuestion, OwnerAction, Runs, Tracker,
     UnitId, Up,
@@ -326,7 +328,7 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
     let state_dir = dir.join("state");
     let out = Output::of(true);
     let os = Scripted::new();
-    let factory = Factory::new("f");
+    let factory = Factory::new("f").env("PATH", "/no-worker-here");
     let ended = match &cli.command {
         FactoryCommand::RepairNote {
             pull_request,
@@ -419,10 +421,14 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
 }
 
 fn logged(dir: &Path, words: &[&str]) -> (anyhow::Result<()>, Vec<Value>) {
+    logged_while(dir, || execute(dir, words))
+}
+
+fn logged_while<T>(dir: &Path, act: impl FnOnce() -> T) -> (T, Vec<Value>) {
     let log = dir.join("log.db");
     let (layer, guard) =
         logdb::open(&log, String::from("test"), |error| panic!("{error}")).unwrap();
-    let ran = test_log::captured_by(layer, || execute(dir, words));
+    let ran = test_log::captured_by(layer, act);
     drop(guard);
     let filter = logdb::Filter {
         name: Some(String::from("owner.acted")),
@@ -434,17 +440,16 @@ fn logged(dir: &Path, words: &[&str]) -> (anyhow::Result<()>, Vec<Value>) {
     (ran, events.into_iter().map(|event| event.fields).collect())
 }
 
-fn everything(dir: &Path) -> String {
-    let mut store = open_store(&dir.join("state"), now()).unwrap();
-    let run = Runs::new(&mut store).open_run().unwrap();
+fn everything(store: &mut Store, dir: &Path) -> String {
+    let run = Runs::new(store).open_run().unwrap();
     let holds = lane::claim_holds(
         &dir.join("state"),
         run.as_ref(),
         now(),
         &jiff::tz::TimeZone::UTC,
     );
-    let settings = Runs::new(&mut store).settings().unwrap();
-    let tracker = Tracker::new(&mut store);
+    let settings = Runs::new(store).settings().unwrap();
+    let tracker = Tracker::new(store);
     format!(
         "{run:?} {holds:?} {settings:?} {:?} {:?} {}",
         tracker.show(UnitId(1)).unwrap(),
@@ -454,9 +459,19 @@ fn everything(dir: &Path) -> String {
 }
 
 fn prepared(action: OwnerAction) -> tempfile::TempDir {
+    static PREPARED: LazyLock<Vec<MadeOnce>> =
+        LazyLock::new(|| OwnerAction::iter().map(|_| MadeOnce::new()).collect());
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("state")).unwrap();
-    prepare(&dir.path().join("state"), action);
+    let make = |dir: &Path| {
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        prepare(&dir.join("state"), action);
+    };
+    if action == OwnerAction::MoveBack {
+        make(dir.path());
+    } else {
+        let this = OwnerAction::iter().position(|each| each == action).unwrap();
+        PREPARED[this].put_in(dir.path(), make).unwrap();
+    }
     dir
 }
 
@@ -520,16 +535,18 @@ fn a_down_once_landed_logs_its_last_moment_and_a_dry_run_logs_nothing() {
 fn every_owner_command_by_another_name_without_a_reason_names_note_and_changes_nothing() {
     for action in OwnerAction::iter() {
         let dir = prepared(action);
-        let before = everything(dir.path());
-        for note in [&[][..], &["--note", ""], &["--note", "  "]] {
-            let mut said = vec!["--by", OVERSEER];
-            said.extend(with_options(words(action), note));
-            let (ran, events) = logged(dir.path(), &said);
-            let refused = ran.unwrap_err().to_string();
-            assert!(refused.contains("--note"), "{said:?}: {refused}");
-            assert!(events.is_empty(), "{said:?}: {events:?}");
-            assert_eq!(everything(dir.path()), before, "{said:?}");
-        }
+        let mut store = open_store(&dir.path().join("state"), now()).unwrap();
+        let before = everything(&mut store, dir.path());
+        let ((), events) = logged_while(dir.path(), || {
+            for note in [&[][..], &["--note", ""], &["--note", "  "]] {
+                let mut said = vec!["--by", OVERSEER];
+                said.extend(with_options(words(action), note));
+                let refused = execute(dir.path(), &said).unwrap_err().to_string();
+                assert!(refused.contains("--note"), "{said:?}: {refused}");
+                assert_eq!(everything(&mut store, dir.path()), before, "{said:?}");
+            }
+        });
+        assert!(events.is_empty(), "{action}: {events:?}");
     }
 }
 
@@ -619,7 +636,8 @@ fn an_ungranted_up_is_refused_before_anything_moves_and_a_granted_one_names_its_
     execute(dir.path(), &["up", "--until", "2027-02-01T00:00:00Z"]).unwrap();
     let copies = dir.path().join("state/run");
     std::fs::remove_dir_all(&copies).unwrap();
-    let before = everything(dir.path());
+    let mut store = open_store(&dir.path().join("state"), now()).unwrap();
+    let before = everything(&mut store, dir.path());
     let up = |until: &'static str| {
         let by = ["--by", OVERSEER, "up", "--note", WHY, "--until", until];
         logged(dir.path(), &by)
@@ -629,9 +647,10 @@ fn an_ungranted_up_is_refused_before_anything_moves_and_a_granted_one_names_its_
         let refused = ran.unwrap_err().to_string();
         assert!(refused.contains("`grant 1 later-stop --note"), "{refused}");
         assert!(events.is_empty(), "{events:?}");
-        assert_eq!(everything(dir.path()), before);
+        assert_eq!(everything(&mut store, dir.path()), before);
         assert!(!copies.exists());
     }
+    drop(store);
     let (ran, events) = up("2027-01-31T00:00:00Z");
     ran.unwrap();
     assert_eq!(events[0].get("grant"), None);
