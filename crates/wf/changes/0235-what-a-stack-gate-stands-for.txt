@@ -1,0 +1,2 @@
+What changed: LatestStackGate has the new field stands_for: the names of the checks that a gate of the stack lander is, its own name and those of the checks given to Factory::stack_lander_takes_passes_of. checks --json shows it. OwnerCheck::runs_in is new and gives the check on each package of a tree, or the check itself when it does not run for each package.
+What to do: Set stands_for where you write a LatestStackGate out, such as in a test, and add `..` where you match one with all its fields.

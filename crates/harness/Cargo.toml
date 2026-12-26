@@ -26,6 +26,7 @@ mining.workspace = true
 os.workspace = true
 experiments.workspace = true
 cost.workspace = true
+plans.workspace = true
 proof.workspace = true
 recaps.workspace = true
 pulldown-cmark.workspace = true

@@ -317,13 +317,26 @@ mod tests {
     }
 
     #[test]
-    fn the_check_that_runs_named_tests_is_none_of_the_stack_gates() {
+    fn the_stack_gates_stand_for_the_checks_declared_the_same_and_named_tests_are_none_of_them() {
         let failed = lane::FailureNames::new("^failed: (.+)$").unwrap();
         let factory = lands_stacks()
+            .stack_lander_takes_passes_of(runs("suite"))
+            .stack_lander_takes_passes_of(runs("units_suite"))
             .stack_lander_quick_check(runs("quick"))
             .stack_lander_sorts_by_tests(failed, runs("tests"));
-        let (gate, _) = factory.stack_lander.clone().unwrap();
-        assert_eq!(factory.stack_gates(), [gate, runs("quick")]);
+        let gates: Vec<(lane::RunCheck, Vec<String>)> = factory
+            .stack_gates()
+            .into_iter()
+            .map(|gate| (gate.check, gate.stands_for))
+            .collect();
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        assert_eq!(
+            gates,
+            [
+                (runs("suite"), names(&["suite", "units_suite"])),
+                (runs("quick"), names(&["quick"])),
+            ]
+        );
     }
 
     #[test]

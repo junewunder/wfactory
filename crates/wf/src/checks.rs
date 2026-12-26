@@ -38,6 +38,7 @@ pub struct LatestOwnerCheck {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LatestStackGate {
+    pub stands_for: Vec<String>,
     pub command: Vec<String>,
     pub verdict: CheckVerdict,
     pub commit: String,
@@ -45,6 +46,27 @@ pub struct LatestStackGate {
     pub commits_back: u32,
     pub job: JobId,
     pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GateOfStacks {
+    pub check: lane::RunCheck,
+    pub stands_for: Vec<String>,
+}
+
+impl GateOfStacks {
+    pub fn of(gate: &lane::RunCheck, declared_the_same: &[lane::RunCheck]) -> GateOfStacks {
+        let mut stands_for = vec![gate.name.clone()];
+        for same in declared_the_same {
+            if !stands_for.contains(&same.name) {
+                stands_for.push(same.name.clone());
+            }
+        }
+        GateOfStacks {
+            check: gate.clone(),
+            stands_for,
+        }
+    }
 }
 
 impl ChecksAt {
@@ -58,11 +80,11 @@ impl ChecksAt {
     }
 }
 
-pub fn checks_at(
+pub(crate) fn checks_at(
     store: &mut Store,
     root: &Path,
     rev: &str,
-    stack_gates: &[lane::RunCheck],
+    stack_gates: &[GateOfStacks],
 ) -> anyhow::Result<ChecksAt> {
     let commit = resolve(root, rev)?.with_context(|| {
         format!(
@@ -82,9 +104,10 @@ pub fn checks_at(
     )?;
     let newest_first: Vec<CommitTree<'_>> = commit_trees(&listed).collect();
     let checks = Tracker::new(store).latest_checks(newest_first.iter().copied())?;
+    let gates: Vec<lane::RunCheck> = stack_gates.iter().map(|gate| gate.check.clone()).collect();
     let stack_gates = latest_stack_gates(
         root,
-        lane::judged_stack_gates(store, stack_gates)?,
+        (lane::judged_stack_gates(store, &gates)?, stack_gates),
         &newest_first,
     )?;
     let owner_checks = latest_owner_checks(lane::judged_owner_checks(store)?, &newest_first)?;
@@ -143,7 +166,7 @@ fn commit_trees(listed: &str) -> impl Iterator<Item = CommitTree<'_>> {
 
 fn latest_stack_gates(
     root: &Path,
-    runs: Vec<StackGateRun>,
+    (runs, gates): (Vec<StackGateRun>, &[GateOfStacks]),
     newest_first: &[CommitTree<'_>],
 ) -> anyhow::Result<Vec<LatestStackGate>> {
     let mut first_at: HashMap<&str, usize> = HashMap::new();
@@ -183,6 +206,11 @@ fn latest_stack_gates(
             latest.insert(
                 run.command.clone(),
                 LatestStackGate {
+                    stands_for: gates
+                        .iter()
+                        .find(|gate| gate.check.command == run.command)
+                        .map(|gate| gate.stands_for.clone())
+                        .unwrap_or_default(),
                     command: run.command,
                     verdict: run.verdict,
                     commit: run.commit,
@@ -651,6 +679,7 @@ mod tests {
         assert_eq!(
             json["stack_gates"],
             serde_json::json!([{
+                "stands_for": [],
                 "command": ["suite"],
                 "verdict": "pass",
                 "commit": tip,

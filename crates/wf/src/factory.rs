@@ -666,10 +666,13 @@ impl Factory {
         &self.stack_lander_same_check
     }
 
-    pub(crate) fn stack_gates(&self) -> Vec<lane::RunCheck> {
-        let gate = self.stack_lander.iter().map(|(gate, _)| gate);
-        gate.chain(&self.stack_lander_quick_check)
-            .cloned()
+    pub(crate) fn stack_gates(&self) -> Vec<crate::checks::GateOfStacks> {
+        let full = self
+            .stack_lander
+            .iter()
+            .map(|(gate, _)| crate::checks::GateOfStacks::of(gate, &self.stack_lander_same_check));
+        let quick = self.stack_lander_quick_check.iter();
+        full.chain(quick.map(|gate| crate::checks::GateOfStacks::of(gate, &[])))
             .collect()
     }
 

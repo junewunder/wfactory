@@ -14,7 +14,7 @@ use crate::check_by_eye::NeededByEye;
 use crate::check_fix::CheckFix;
 use crate::each_package::{
     CalledFor, Calls, EachPackage, ForPackages, OnePackage, PackagesUnread, calls_of,
-    name_with_a_place, on_package, package_asked_for, readiness_on, started_as,
+    name_with_a_place, on_package, package_asked_for, packages_in, readiness_on, started_as,
 };
 use crate::files_here::{files_as_they_stand, git_tree_of, submodules_of};
 use crate::git::Git;
@@ -139,6 +139,16 @@ impl OwnerCheck {
             Some(_) => package_asked_for(&self.run, name).is_some(),
             None => self.run.name == name,
         }
+    }
+
+    pub fn runs_in(&self, checkout: &Path, tree: &str) -> Result<Vec<OwnerCheck>, Error> {
+        let Some(packages) = &self.packages else {
+            return Ok(vec![self.clone()]);
+        };
+        Ok(packages_in(packages.workspace, checkout, tree)?
+            .iter()
+            .map(|package| self.on_one_package(package))
+            .collect())
     }
 
     pub(crate) fn packages(&self) -> Option<&ForPackages> {

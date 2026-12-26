@@ -50,6 +50,7 @@ os = { path = "crates/os" }
 packages = { path = "crates/packages" }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 proof = { path = "crates/proof" }
+plans = { path = "crates/plans" }
 pulls = { path = "crates/pulls" }
 public-api = { path = "crates/public-api" }
 pulldown-cmark = { version = "0.13.6", default-features = false }
