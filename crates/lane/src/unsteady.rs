@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use failures::Named;
+use failures::{FoundIn, Named};
 use jiff::Timestamp;
 use jobs::{Job, JobId, load_job};
 use rusqlite::params;
@@ -11,10 +11,12 @@ use tracker::{CheckVerdict, Tracker};
 
 use crate::Error;
 use crate::check::{Judged, RunCheck};
+use crate::what_failed::start_of;
 
-const NOTE_BYTES: usize = 900;
+pub(crate) const NOTE_BYTES: usize = 900;
 const NAME_BYTES: usize = 200;
 const HEADING: &str = "Known to be unsteady, from the record of earlier runs:\n";
+const LEFT_OUT_BYTES: usize = 50;
 const SETTLES_NOTHING: &str = "The check is still failed. Where such a test covers files this change touches, a rerun settles nothing about the change.\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +28,7 @@ pub struct HowOften {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnsteadyTest {
     pub name: String,
+    pub binary_if_several_of_that_name_failed: Option<String>,
     pub failed_where_the_check_passed: Option<HowOften>,
     pub run_twice_by_passing_gates: Option<HowOften>,
 }
@@ -74,7 +77,7 @@ fn looked_up(
     if failed.is_empty() {
         return Ok(Vec::new());
     }
-    let mut run_twice: BTreeMap<String, HowOften> = Tracker::new(store)
+    let run_twice: BTreeMap<String, HowOften> = Tracker::new(store)
         .flaky_tests()?
         .into_iter()
         .map(|flaky| {
@@ -86,25 +89,48 @@ fn looked_up(
         })
         .collect();
     let failures = failures_where_the_check_passed(judgements(store, check, this_run)?)?;
-    let mut told = BTreeSet::new();
-    Ok(failed
+    Ok(each_once(&failed)
         .into_iter()
-        .filter(|test| told.insert(test.name.clone()))
         .filter_map(|test| {
             let failed_at = failures
                 .iter()
                 .filter(|(_, tests)| tests.iter().any(|other| test.may_be(other)))
                 .map(|(at, _)| *at);
             let unsteady = UnsteadyTest {
+                name: test.name.clone(),
+                binary_if_several_of_that_name_failed: binary_of(test)
+                    .filter(|_| several_of_its_name(test, &failed))
+                    .map(str::to_owned),
                 failed_where_the_check_passed: how_often(failed_at),
-                run_twice_by_passing_gates: run_twice.remove(&test.name),
-                name: test.name,
+                run_twice_by_passing_gates: run_twice.get(&test.name).copied(),
             };
             (unsteady.failed_where_the_check_passed.is_some()
                 || unsteady.run_twice_by_passing_gates.is_some())
             .then_some(unsteady)
         })
         .collect())
+}
+
+fn each_once(failed: &[Named]) -> Vec<&Named> {
+    failed
+        .iter()
+        .enumerate()
+        .filter(|(at, test)| !failed[..*at].contains(test))
+        .map(|(_, test)| test)
+        .collect()
+}
+
+fn binary_of(test: &Named) -> Option<&str> {
+    match &test.found_in {
+        FoundIn::Test { binary } => binary.as_deref(),
+        FoundIn::Build { .. } => None,
+    }
+}
+
+fn several_of_its_name(test: &Named, failed: &[Named]) -> bool {
+    failed
+        .iter()
+        .any(|other| other.name == test.name && other.found_in != test.found_in)
 }
 
 fn how_often(failed_at: impl Iterator<Item = Timestamp>) -> Option<HowOften> {
@@ -161,21 +187,27 @@ fn judgements(
     check: &RunCheck,
     this_run: Option<NotOnRecordYet<'_>>,
 ) -> Result<Vec<Judgement>, Error> {
-    let of_steps = Tracker::new(store).runs_on_trees(&check.name, &check.command)?;
+    let tracker = Tracker::new(store);
+    let of_steps = tracker.runs_on_trees(&check.name, &check.command)?;
+    let of_keyed_steps = tracker.runs_under_keys(&check.name, &check.command)?;
     let mut judgements = Vec::new();
     for run in of_steps {
         let Some(verdict) = run.verdict else {
             continue;
         };
-        let output = match run.job {
-            Some(job) => Some(load_job(store.sql()?, JobId(job))?.spec.output),
-            None => None,
-        };
         judgements.push(Judgement {
             files: run.files.unwrap_or(run.tree),
             passed: verdict == CheckVerdict::Pass,
             at: run.at,
-            output,
+            output: output_of(store, run.job)?,
+        });
+    }
+    for run in of_keyed_steps {
+        judgements.push(Judgement {
+            files: run.key,
+            passed: run.verdict == CheckVerdict::Pass,
+            at: run.at,
+            output: output_of(store, run.job)?,
         });
     }
     judgements.extend(judgements_of_sessions(store, check)?);
@@ -188,6 +220,13 @@ fn judgements(
         })
     }));
     Ok(judgements)
+}
+
+fn output_of(store: &Store, job: Option<i64>) -> Result<Option<PathBuf>, Error> {
+    let Some(job) = job else {
+        return Ok(None);
+    };
+    Ok(Some(load_job(store.sql()?, JobId(job))?.spec.output))
 }
 
 fn judgements_of_sessions(store: &Store, check: &RunCheck) -> Result<Vec<Judgement>, Error> {
@@ -248,9 +287,15 @@ impl UnsteadyTest {
             )
         });
         let seen: Vec<String> = [on_the_same_files, alone].into_iter().flatten().collect();
+        let binary = self
+            .binary_if_several_of_that_name_failed
+            .as_ref()
+            .map_or_else(String::new, |binary| {
+                format!(" in {}", start_of(binary, NAME_BYTES))
+            });
         format!(
-            "- {}: {}\n",
-            crate::what_failed::start_of(&self.name, NAME_BYTES),
+            "- {}{binary}: {}\n",
+            start_of(&self.name, NAME_BYTES),
             seen.join("; ")
         )
     }
@@ -263,7 +308,9 @@ pub(crate) fn note(tests: &[UnsteadyTest]) -> Option<String> {
     let mut said = String::from(HEADING);
     for (before, test) in tests.iter().enumerate() {
         let line = test.in_words();
-        if before > 0 && said.len() + line.len() + SETTLES_NOTHING.len() > NOTE_BYTES {
+        if before > 0
+            && said.len() + line.len() + LEFT_OUT_BYTES + SETTLES_NOTHING.len() > NOTE_BYTES
+        {
             said.push_str(&format!(
                 "and {} more with such a record\n",
                 tests.len() - before

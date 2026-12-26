@@ -1795,6 +1795,10 @@ field tracker::checks::RunOnTree::job: Option<i64>
 field tracker::checks::RunOnTree::tree: String
 field tracker::checks::RunOnTree::verdict: Option<CheckVerdict>
 field tracker::checks::RunOnTree::why: Option<String>
+field tracker::checks::RunUnderKey::at: jiff::Timestamp
+field tracker::checks::RunUnderKey::job: Option<i64>
+field tracker::checks::RunUnderKey::key: String
+field tracker::checks::RunUnderKey::verdict: CheckVerdict
 field tracker::checks::VerdictRun::at: jiff::Timestamp
 field tracker::checks::VerdictRun::effect: i64
 field tracker::checks::VerdictRun::failures: Vec<String>
@@ -2926,6 +2930,7 @@ fn Tracker::requeue_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Resu
 fn Tracker::requeue_with_attempts(&mut self, UnitId, std::num::NonZeroU32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::resume(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<tracker::waits::Resume, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::runs_on_trees(&self, &str, &[String]) -> Result<Vec<tracker::checks::RunOnTree>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::runs_under_keys(&self, &str, &[String]) -> Result<Vec<tracker::checks::RunUnderKey>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::set_aside(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::set_aside_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::settle(&mut self, UnitId, &tracker::settled::ItsLanding, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
@@ -3761,6 +3766,7 @@ impl Clone for tracker::check_by_eye::AnsweredByEye
 impl Clone for tracker::check_by_eye::AskedByEye
 impl Clone for tracker::checks::OnTree
 impl Clone for tracker::checks::RunOnTree
+impl Clone for tracker::checks::RunUnderKey
 impl Clone for tracker::checks::VerdictRun
 impl Clone for tracker::edits::Edited
 impl Clone for tracker::edits::NewText
@@ -4332,6 +4338,7 @@ impl Eq for tracker::check_by_eye::AnsweredByEye
 impl Eq for tracker::check_by_eye::AskedByEye
 impl Eq for tracker::checks::OnTree
 impl Eq for tracker::checks::RunOnTree
+impl Eq for tracker::checks::RunUnderKey
 impl Eq for tracker::checks::VerdictRun
 impl Eq for tracker::edits::NewText
 impl Eq for tracker::effort::UnknownEffort
@@ -4834,6 +4841,7 @@ impl PartialEq for tracker::check_by_eye::AnsweredByEye
 impl PartialEq for tracker::check_by_eye::AskedByEye
 impl PartialEq for tracker::checks::OnTree
 impl PartialEq for tracker::checks::RunOnTree
+impl PartialEq for tracker::checks::RunUnderKey
 impl PartialEq for tracker::checks::VerdictRun
 impl PartialEq for tracker::edits::Edited
 impl PartialEq for tracker::edits::NewText
@@ -5665,6 +5673,7 @@ impl std::fmt::Debug for tracker::check_by_eye::AnsweredByEye
 impl std::fmt::Debug for tracker::check_by_eye::AskedByEye
 impl std::fmt::Debug for tracker::checks::OnTree
 impl std::fmt::Debug for tracker::checks::RunOnTree
+impl std::fmt::Debug for tracker::checks::RunUnderKey
 impl std::fmt::Debug for tracker::checks::VerdictRun
 impl std::fmt::Debug for tracker::edits::Edited
 impl std::fmt::Debug for tracker::edits::NewText
@@ -6225,6 +6234,7 @@ struct tracker::check_by_eye::AnsweredByEye, unnamed
 struct tracker::check_by_eye::AskedByEye, unnamed
 struct tracker::checks::OnTree<'t>, unnamed
 struct tracker::checks::RunOnTree, unnamed
+struct tracker::checks::RunUnderKey, unnamed
 struct tracker::checks::VerdictRun, unnamed
 struct tracker::edits::NewText<'a>, unnamed
 struct tracker::effort::UnknownEffort, unnamed

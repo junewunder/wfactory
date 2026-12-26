@@ -133,8 +133,8 @@ pub use crate::carried::{
 };
 pub use crate::check_by_eye::{AnsweredByEye, AskedByEye};
 pub use crate::checks::{
-    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, OnTree, RunOnTree, VerdictRun,
-    verdict_at_commit,
+    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, OnTree, RunOnTree, RunUnderKey,
+    VerdictRun, verdict_at_commit,
 };
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,

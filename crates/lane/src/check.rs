@@ -23,7 +23,7 @@ use crate::needed_checks::changed_files;
 use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::unsteady::{NotOnRecordYet, unsteady_among};
 use crate::wait::{Launch, Waited, run_ms};
-use crate::what_failed::{failures_shown, shown_then_tail, with_unsteady_noted};
+use crate::what_failed::{failures_shown, shown_then_tail};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
@@ -807,7 +807,7 @@ impl Cx<'_> {
         };
         let record = self.record_of(check, tree.clone(), &waited, never_launched, None)?;
         Ok(CheckRecord {
-            what_failed: self.unsteady_noted(check, &record, &waited.job, Some(this_run)),
+            what_failed: self.unsteady_noted(check, &record, this_run)?,
             files,
             ..record
         })
@@ -817,13 +817,14 @@ impl Cx<'_> {
         &mut self,
         check: &RunCheck,
         record: &CheckRecord,
-        job: &Job,
-        this_run: Option<NotOnRecordYet<'_>>,
-    ) -> Option<Box<str>> {
-        let shown = record.what_failed.as_deref()?;
-        let output = &job.spec.output;
-        let unsteady = unsteady_among(self.store, check, &record.judged, output, this_run);
-        Some(with_unsteady_noted(shown, &unsteady).into_boxed_str())
+        this_run: NotOnRecordYet<'_>,
+    ) -> Result<Option<Box<str>>, Error> {
+        let output = &this_run.job.spec.output;
+        let unsteady = unsteady_among(self.store, check, &record.judged, output, Some(this_run));
+        if unsteady.is_empty() {
+            return Ok(record.what_failed.clone());
+        }
+        failures_shown(&record.judged, output, &unsteady)
     }
 
     fn files_at_candidate(
@@ -902,7 +903,7 @@ impl Cx<'_> {
             Judged::Fail { .. } => Some(output_tail(&waited.job.spec.output)?),
             _ => None,
         };
-        let what_failed = failures_shown(&judged, &waited.job.spec.output)?;
+        let what_failed = failures_shown(&judged, &waited.job.spec.output, &[])?;
         let failures = match (&judged, check.failure_names()) {
             (Judged::Fail { .. }, Some(names)) => {
                 Some(failures_in(names, &waited.job.spec.output)?)

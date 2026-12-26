@@ -22,14 +22,14 @@ const FACTORYS_GATE: &str = "factorys-gate";
 const COULD_NOT_RUN: i32 = 127;
 
 struct Prints {
-    text: &'static str,
+    text: String,
     code: i32,
     edits_the_files: bool,
 }
 
-fn prints(text: &'static str, code: i32) -> Prints {
+fn prints(text: impl Into<String>, code: i32) -> Prints {
     Prints {
-        text,
+        text: text.into(),
         code,
         edits_the_files: false,
     }
@@ -129,6 +129,60 @@ fn a_test_that_failed_where_the_check_then_passed_is_noted_when_it_fails_on_othe
         "{said}"
     );
     assert_eq!(session.started(), 3, "nothing is run again by itself");
+}
+
+fn works_fails_in(binaries: &[&str]) -> Prints {
+    let printed: String = binaries
+        .iter()
+        .map(|binary| {
+            format!(
+                "     Running tests/{binary}.rs (target/debug/deps/{binary}-0123456789abcdef)\n\nrunning 1 test\ntest tests::works ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n\n"
+            )
+        })
+        .collect();
+    prints(printed, 1)
+}
+
+#[test]
+fn of_two_failed_tests_of_one_name_only_the_one_with_a_record_is_noted_and_by_its_binary() {
+    for order in [["a", "b"], ["b", "a"]] {
+        let harness = Harness::new();
+        in_turn(
+            &harness,
+            GATE,
+            [works_fails_in(&["b"]), passes(), works_fails_in(&order)],
+        );
+        let mut session = OwnerSession::of(&harness);
+        fails(&mut session);
+        ends(&mut session);
+        session.writes(NOTES, "other files\n");
+        let said = fails(&mut session).in_words();
+        let (_, noted) = said.split_once(NOTED).expect("a note");
+        assert!(
+            noted.contains("\n- tests::works in tests/b.rs (")
+                && noted.contains(": failed once on"),
+            "{order:?}: {said}"
+        );
+        assert_eq!(noted.matches("\n- tests::works").count(), 1, "{said}");
+    }
+}
+
+#[test]
+fn each_of_two_failed_tests_of_one_name_is_noted_when_both_have_a_record() {
+    let harness = Harness::new();
+    let both = || works_fails_in(&["a", "b"]);
+    in_turn(&harness, GATE, [both(), passes(), both()]);
+    let mut session = OwnerSession::of(&harness);
+    fails(&mut session);
+    ends(&mut session);
+    session.writes(NOTES, "other files\n");
+    let said = fails(&mut session).in_words();
+    for binary in ["a", "b"] {
+        assert!(
+            said.contains(&format!("\n- tests::works in tests/{binary}.rs (")),
+            "{said}"
+        );
+    }
 }
 
 #[test]
@@ -257,12 +311,76 @@ fn session_then_gate(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, S
     session_then(cx, unit, stricter)
 }
 
-fn session_then_keyed_gate(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
-    let keyed = RunCheck {
+fn keyed_suite() -> RunCheck {
+    RunCheck {
         keyed: Some(Keyed::reads([support::GREETING]).unwrap()),
         ..run_check(SUITE, SUITE)
+    }
+}
+
+fn session_then_keyed_gate(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
+    session_then(cx, unit, keyed_suite())
+}
+
+fn keyed_gate_on(harness: &Harness, greeting: &str) -> Verdict {
+    harness.clock.advance(SignedDuration::from_mins(1));
+    let claim = harness.claim("write the greeting");
+    harness.plan(SessionPlan::done(greeting));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &support::ask("write it")).unwrap()
+    else {
+        panic!("not done");
     };
-    session_then(cx, unit, keyed)
+    cx.check(&workspace, &candidate, &[Check::Run(keyed_suite())])
+        .unwrap()
+}
+
+fn keyed_gate_fails_on(harness: &Harness, greeting: &str) -> String {
+    match keyed_gate_on(harness, greeting) {
+        Verdict::Fail(findings) => findings.to_string(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_keyed_gate_check_notes_a_test_that_failed_and_then_passed_under_one_key() {
+    let harness = Harness::new();
+    in_turn(
+        &harness,
+        SUITE,
+        [prints(RACES, 1), passes(), prints(RACES_AND_BREAKS, 1)],
+    );
+    assert!(!keyed_gate_fails_on(&harness, "one").contains(NOTED));
+    let failed_at = harness.clock.now();
+    let passed = keyed_gate_on(&harness, "one");
+    assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
+    let said = keyed_gate_fails_on(&harness, "two");
+    assert!(
+        said.contains(&format!(
+            "earlier runs:\n- tests::races: failed once on files this check also passed on, last at {failed_at}\nThe check is still failed."
+        )),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_keyed_gate_check_that_passed_only_under_another_key_calls_nothing_unsteady() {
+    for last in ["one", "three"] {
+        let harness = Harness::new();
+        in_turn(
+            &harness,
+            SUITE,
+            [prints(RACES, 1), passes(), prints(RACES, 1)],
+        );
+        keyed_gate_fails_on(&harness, "one");
+        let passed = keyed_gate_on(&harness, "two");
+        assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
+        let said = keyed_gate_fails_on(&harness, last);
+        assert!(!said.contains(NOTED), "{last}: {said}");
+    }
 }
 
 fn session_then(cx: &mut Cx<'_>, unit: &tracker::Unit, gate: RunCheck) -> Result<Outcome, Stop> {
