@@ -176,6 +176,25 @@ fn a_verdict_does_not_count_when_the_reviewer_edited_added_removed_or_committed_
 }
 
 #[test]
+fn an_asked_review_counts_edits_to_a_tracked_finder_file_but_omits_untracked_ones() {
+    let harness = Harness::new();
+    std::fs::write(harness.root.join(".DS_Store"), "fixture").unwrap();
+    support::git(&harness.root, &["add", "-f", ".DS_Store"]);
+    support::git(&harness.root, &["commit", "-q", "-m", "track fixture"]);
+    let why = why_none(
+        &harness,
+        |tree| {
+            support::git(tree, &["config", "core.excludesFile", "/dev/null"]);
+            std::fs::write(tree.join(".DS_Store"), "edited fixture").unwrap();
+            std::fs::write(tree.join("._name"), "sidecar").unwrap();
+        },
+        0,
+    );
+    assert!(why.contains("M .DS_Store"), "{why}");
+    assert!(!why.contains("._name"), "{why}");
+}
+
+#[test]
 fn a_reviewer_that_hands_nothing_in_gives_no_verdict_and_its_exit_is_named() {
     let why = why_none(&Harness::new(), |_| {}, 3);
     assert!(why.contains("without submitting pass or fix"), "{why}");

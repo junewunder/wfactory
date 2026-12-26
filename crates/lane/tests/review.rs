@@ -166,6 +166,42 @@ fn a_reviewer_runs_read_only_on_its_own_model_with_no_mcp_server_but_the_harness
 }
 
 #[test]
+fn a_review_pass_stands_with_untracked_finder_files_before_and_during_review() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan {
+        writes: vec![(".DS_Store".into(), "view".into())],
+        ..SessionPlan::done("hello, world")
+    });
+    harness.plan(SessionPlan {
+        writes: vec![("folder/._name".into(), "sidecar".into())],
+        ..SessionPlan::says(Submitted::Pass, "right")
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    support::git(
+        &workspace.path,
+        &["config", "core.excludesFile", "/dev/null"],
+    );
+    let candidate = done_with(&mut cx, &workspace);
+    assert_eq!(
+        support::git(&workspace.path, &["status", "--porcelain"]),
+        "?? .DS_Store"
+    );
+    let reviewed = cx.review(&workspace, &candidate, &review_ask()).unwrap();
+    assert_eq!(
+        reviewed,
+        Reviewed::Pass {
+            report: "right".into()
+        }
+    );
+    assert!(workspace.path.join(".DS_Store").exists());
+    assert!(workspace.path.join("folder/._name").exists());
+}
+
+#[test]
 fn a_reviewers_write_is_refused_undone_and_gives_no_verdict() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");

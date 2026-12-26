@@ -266,7 +266,7 @@ pub(crate) fn changed_from(
     dir: &Path,
     commit: &str,
 ) -> Result<Option<String>, Error> {
-    let mut changed = git.run(dir, &["status", "--porcelain"])?;
+    let mut changed = git.changes(dir)?;
     let head = git.head(dir)?;
     if head != commit {
         changed.push_str(&format!("\nHEAD moved from {commit} to {head}"));
