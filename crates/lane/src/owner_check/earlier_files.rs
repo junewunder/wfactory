@@ -102,9 +102,11 @@ impl OwnerCheckAnswer {
         let run = self.run.in_words();
         match &self.on_earlier_files {
             Some(earlier) => {
-                let earlier = match self.run.failed_so_far() {
-                    Some(_) => earlier.after_its_failure_was_told(),
-                    None => earlier.in_words(),
+                let its_failure_was_told =
+                    self.run.failed_so_far().is_some() && self.run.job() == Some(earlier.job);
+                let earlier = match its_failure_was_told {
+                    true => earlier.after_its_failure_was_told(),
+                    false => earlier.in_words(),
                 };
                 format!("{}\n\n{earlier}", run.trim_end())
             }

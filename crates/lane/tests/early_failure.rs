@@ -218,6 +218,43 @@ fn a_failure_told_of_a_run_on_earlier_files_is_said_once() {
 }
 
 #[test]
+fn a_failure_told_of_the_run_after_an_edit_is_kept_apart_from_what_the_stopped_run_showed() {
+    for (stopped_printed, stopped_failed) in
+        [(ANOTHER_FAILED, true), ("test holds ... ok\n", false)]
+    {
+        let harness = that_prints(GATE, vec![(3, FAILED)]);
+        let mut session = OwnerSession::of(&harness);
+        let first = session.looks().job().unwrap();
+        let stopped_output = harness.os.starts()[0].output.clone();
+        std::fs::write(&stopped_output, stopped_printed).unwrap();
+        session.writes(NOTES, "edited\n");
+        let (words, took) = waited(&harness, || {
+            let answer = session.answers(WAIT, Restart::WhenFilesChanged);
+            answer.in_words()
+        });
+        assert_told_early(&words, took, "Call run_check with the same check");
+        let (of_the_new, of_the_stopped) = words
+            .split_once(&format!("Job {first}, the run of this check"))
+            .unwrap();
+        assert!(!of_the_new.contains("adds_up"), "{words}");
+        assert!(of_the_stopped.contains("was stopped"), "{words}");
+        assert!(!of_the_stopped.contains("- tells\n"), "{words}");
+        for said in [
+            "- adds_up",
+            "may still hold",
+            &stopped_output.display().to_string(),
+        ] {
+            assert_eq!(
+                of_the_stopped.contains(said),
+                stopped_failed,
+                "{said:?}: {words}"
+            );
+        }
+        assert_eq!(session.started(), 2);
+    }
+}
+
+#[test]
 fn all_needed_checks_are_answered_at_the_first_failure_of_the_one_that_runs() {
     let harness = that_prints(GATE, vec![(3, FAILED)]);
     let mut session = OwnerSession::of(&harness);
