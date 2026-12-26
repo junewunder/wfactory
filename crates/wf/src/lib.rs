@@ -284,7 +284,21 @@ fn run_command(
         commands::show_instructions(global.state_dir.as_deref(), asked, now(), out)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::Report(ReportCommand::HeavyCommands(asked)) = command {
+        let offered = report::heavy_commands::Offered::by_no_factory();
+        return show_heavy_commands(global, asked, &offered);
+    }
     run_where(command.where_no_state_is(), global, command.name(), execute)
+}
+
+fn show_heavy_commands(
+    global: &Global,
+    asked: &cli::HeavyCommandsAsked,
+    offered: &report::heavy_commands::Offered,
+) -> anyhow::Result<ExitCode> {
+    let out = Output::of(global.json);
+    commands::show_heavy_commands(global.state_dir.as_deref(), asked, offered, now(), out)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run(

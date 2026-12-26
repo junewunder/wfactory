@@ -1,0 +1,33 @@
+wf::Factory::new("declares")
+.owner_job(wf::Run {
+    // 1 argument left out, written as LEFT_OUT: put back what looks like a secret or lies in a home folder.
+    // The memory is not known, as wf has recorded no run of this as a job. This measures it:
+    // starter job run -- deploy --key LEFT_OUT
+    name: String::from("deploy"),
+    command: ["deploy", "--key", "LEFT_OUT"].map(String::from).to_vec(),
+    time_limit: wf::SignedDuration::from_mins(2),
+    memory_max: None,
+    memory_needed: None,
+    slots: Vec::new(),
+})
+.owner_job(wf::Run {
+    // The memory is not known, as wf has recorded no run of this as a job. This measures it:
+    // starter job run -- sh -c 'cd ./web && env LEVEL=2 npm test -- '\''a
+    // b'\'''
+    name: String::from("npm_test"),
+    command: ["sh", "-c", "cd ./web && env LEVEL=2 npm test -- 'a\nb'"].map(String::from).to_vec(),
+    time_limit: wf::SignedDuration::from_mins(2),
+    memory_max: None,
+    memory_needed: None,
+    slots: Vec::new(),
+})
+.owner_job(wf::Run {
+    // The memory is not known, as wf has recorded no run of this as a job. This measures it:
+    // starter job run -- make 'it'\''s' 'the "whole" \ thing'
+    name: String::from("make"),
+    command: ["make", "it's", "the \"whole\" \\ thing"].map(String::from).to_vec(),
+    time_limit: wf::SignedDuration::from_mins(2),
+    memory_max: None,
+    memory_needed: None,
+    slots: Vec::new(),
+})

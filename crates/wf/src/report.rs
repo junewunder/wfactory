@@ -1,5 +1,6 @@
 pub mod checkout;
 pub mod decisions;
+pub(crate) mod heavy_commands;
 pub mod served_tools;
 pub mod shell;
 
@@ -20,6 +21,7 @@ pub const UNKNOWN_KIND: &str = "unknown";
 pub const TRANSCRIPT_KIND: &str = "transcript";
 pub const SUBAGENT_KIND: &str = "subagent";
 pub const OWNER_KIND: &str = "owner-session";
+const SUBAGENTS_FOLDER: &str = "subagents";
 const EXAMPLE_CHARS: usize = 400;
 const SHOWN_CHARS: usize = 100;
 
@@ -827,6 +829,33 @@ pub(crate) struct KeptFile {
     pub path: PathBuf,
     pub started_by: Option<String>,
     pub kept: lane::KeptTranscript,
+}
+
+impl KeptFile {
+    pub(crate) fn session(&self) -> PathBuf {
+        let of_its_folder = self
+            .path
+            .ancestors()
+            .find(|above| {
+                above
+                    .file_name()
+                    .is_some_and(|name| name == SUBAGENTS_FOLDER)
+            })
+            .and_then(Path::parent);
+        match (of_its_folder, &self.started_by) {
+            (Some(session), _) => session.to_path_buf(),
+            (None, Some(session)) if self.kept.by_subagent => self.path.with_file_name(session),
+            _ => self.path.with_extension(""),
+        }
+    }
+
+    pub(crate) fn started_in<'c>(&self, cwd: &'c Path) -> Option<&'c Path> {
+        cwd.ancestors().find(|folder| {
+            let name = lane::project_dir_name(folder);
+            let mut above = self.path.ancestors().skip(1);
+            above.any(|above| above.file_name().is_some_and(|found| *found == *name))
+        })
+    }
 }
 
 pub(crate) fn kept_transcripts(

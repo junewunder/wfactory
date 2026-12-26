@@ -271,11 +271,11 @@ pub use crate::claim_request::{
     ANSWER_WITHIN, AskedHolder, SILENT_FOR, Sign, SignKind, ask_holder,
 };
 pub use crate::claude::{
-    BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript,
-    LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,
-    TRANSCRIPT_EXTENSION, default_projects_dir, latest_stream_json_call, limit_ended_by,
-    mcp_config, parse_kept_transcript, parse_stream_json, project_dir_name, rate_limits_of,
-    transcript_files,
+    AnswerTold, BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptAnswer,
+    KeptCall, KeptTranscript, LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode,
+    READ_TOOLS, TOOL_INPUT_CHARS, TRANSCRIPT_EXTENSION, default_projects_dir,
+    latest_stream_json_call, limit_ended_by, mcp_config, parse_kept_transcript, parse_stream_json,
+    project_dir_name, rate_limits_of, transcript_files,
 };
 pub use crate::clean::{Clean, Cleared, InTheWay, Left, Stays, WouldGo};
 pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -714,6 +714,59 @@ pub struct KeptCall {
     pub call: ToolCall,
     pub at: Option<Timestamp>,
     pub cwd: Option<PathBuf>,
+    pub limit: Option<SignedDuration>,
+    pub answered: Option<KeptAnswer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptAnswer {
+    pub at: Option<Timestamp>,
+    pub told: AnswerTold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerTold {
+    Passed,
+    Failed,
+    CutOff,
+}
+
+const BEGINS_THE_LINE_OF_A_CUT_OFF_COMMAND: [&str; 3] = [
+    "Command timed out after ",
+    "Command was moved to the background",
+    "Command running in background with ID",
+];
+
+impl KeptAnswer {
+    fn on(line: &Value, answer: &Value) -> KeptAnswer {
+        let about = &line["toolUseResult"];
+        let says_so = || {
+            text_of(&answer["content"]).lines().any(|line| {
+                BEGINS_THE_LINE_OF_A_CUT_OFF_COMMAND
+                    .iter()
+                    .any(|begins| line.starts_with(begins))
+            })
+        };
+        let is_cut_off =
+            about["interrupted"] == true || about["backgroundTaskId"].is_string() || says_so();
+        KeptAnswer {
+            at: timestamp_on(line),
+            told: match answer["is_error"] == true {
+                _ if is_cut_off => AnswerTold::CutOff,
+                true => AnswerTold::Failed,
+                false => AnswerTold::Passed,
+            },
+        }
+    }
+}
+
+fn timestamp_on(line: &Value) -> Option<Timestamp> {
+    line["timestamp"].as_str()?.parse().ok()
+}
+
+fn limit_asked_for(block: &Value) -> Option<SignedDuration> {
+    let asked = block["input"]["timeout"].as_i64()?;
+    Some(SignedDuration::from_millis(asked))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -733,12 +786,13 @@ pub fn parse_kept_transcript(text: &str) -> KeptTranscript {
         if value["type"] == "user" {
             for (at, answer) in calls_by_id.answered_on(&value) {
                 note_refusals(&mut kept.calls[at].call, answer);
+                kept.calls[at].answered = Some(KeptAnswer::on(&value, answer));
             }
         }
         if value["type"] != "assistant" {
             continue;
         }
-        let at = value["timestamp"].as_str().and_then(|at| at.parse().ok());
+        let at = timestamp_on(&value);
         let cwd = value["cwd"].as_str().map(PathBuf::from);
         let calls_before = kept.calls.len();
         calls_by_id.made_on(&value, calls_before);
@@ -747,14 +801,21 @@ pub fn parse_kept_transcript(text: &str) -> KeptTranscript {
             .into_iter()
             .flatten()
             .filter(|block| block["type"] == "tool_use")
-            .map(|block| block["id"].as_str().map(str::to_owned));
-        kept.calls
-            .extend(ids.zip(tool_calls_on(&value)).map(|(id, call)| KeptCall {
-                id,
-                call,
-                at,
-                cwd: cwd.clone(),
-            }));
+            .map(|block| {
+                let id = block["id"].as_str().map(str::to_owned);
+                (id, limit_asked_for(block))
+            });
+        kept.calls.extend(
+            ids.zip(tool_calls_on(&value))
+                .map(|((id, limit), call)| KeptCall {
+                    id,
+                    call,
+                    at,
+                    cwd: cwd.clone(),
+                    limit,
+                    answered: None,
+                }),
+        );
         if kept.calls.len() > calls_before && value["isSidechain"] != true {
             by_the_session_itself = true;
         }

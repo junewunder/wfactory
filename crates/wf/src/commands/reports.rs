@@ -4,10 +4,13 @@ use anyhow::Context;
 use jiff::Timestamp;
 
 use super::{DATABASE_FILE, open_store, since_micros};
-use crate::cli::{DecisionsAsked, InstructionsAsked, ServedToolsAsked, ToolsAsked};
+use crate::cli::{
+    DecisionsAsked, HeavyCommandsAsked, InstructionsAsked, ServedToolsAsked, ToolsAsked,
+};
 use crate::logging::log_path;
 use crate::output::Output;
 use crate::report::checkout::{CheckoutFolders, folders_of};
+use crate::report::heavy_commands::{Asked, Offered, heavy_commands};
 
 pub(super) fn show_decisions(
     asked: &DecisionsAsked,
@@ -94,6 +97,39 @@ pub(crate) fn show_instructions(
     } else {
         out.show(&instructions::list(&asked.checkout)?)
     }
+}
+
+pub(crate) fn show_heavy_commands(
+    state_dir: Option<&Path>,
+    asked: &HeavyCommandsAsked,
+    offered: &Offered,
+    now: Timestamp,
+    out: Output,
+) -> anyhow::Result<()> {
+    let here = Path::new(".");
+    let checkout = match &asked.checkout {
+        Some(checkout) => Some(checkout.as_path()),
+        None => asked.transcripts.is_empty().then_some(here),
+    };
+    let (found, folders) = match checkout {
+        Some(checkout) => {
+            let (found, folders) = read_checkout(state_dir, checkout, &asked.transcripts)?;
+            (Some(found), folders)
+        }
+        None => (None, asked.transcripts.clone()),
+    };
+    let files = crate::report::kept_transcripts(&folders, since_micros(now, asked.since)?)?;
+    let state = crate::logging::find_state_dir(state_dir)?.dir;
+    out.show(&heavy_commands(
+        &files,
+        &Asked {
+            checkout,
+            offered,
+            database: &state.join(DATABASE_FILE),
+            top: asked.top,
+        },
+        found,
+    )?)
 }
 
 pub(super) fn tools_in_log(

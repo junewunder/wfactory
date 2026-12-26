@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use jiff::SignedDuration;
@@ -262,7 +263,12 @@ fn by_eye(name: &str) -> lane::CheckByEye {
     lane::CheckByEye::new(name, look, ["maps/**"]).unwrap()
 }
 
+thread_local! {
+    static CHECKS_MADE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
 fn check(name: &str) -> lane::RunCheck {
+    CHECKS_MADE.with_borrow_mut(|made| made.push(name.to_owned()));
     lane::RunCheck {
         name: name.to_owned(),
         command: vec![format!("run-{name}")],
@@ -349,6 +355,26 @@ fn every_setting_of_a_factory_changes_what_describe_says_or_is_listed_with_a_rea
             assert_ne!(human_of(&set), human, "describe does not show {field}");
         }
     }
+}
+
+#[test]
+fn each_check_and_job_a_factory_can_declare_is_left_out_of_the_heavy_commands() {
+    let mut declared_by = BTreeSet::new();
+    for (field, sets) in EXAMPLES {
+        CHECKS_MADE.take();
+        let offered = sets(Factory::new("f")).offers_as_a_job_or_check();
+        for name in CHECKS_MADE.take() {
+            assert!(
+                offered.leaves_out(&name, &format!("run-{name} | tail")),
+                "report heavy-commands lists the command of {field} as if it were not declared: add {field} to offers_as_a_job_or_check"
+            );
+            declared_by.insert(*field);
+        }
+    }
+    assert!(
+        declared_by.contains("stack_lander_checks_reused_with"),
+        "{declared_by:?}"
+    );
 }
 
 #[test]

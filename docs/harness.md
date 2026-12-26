@@ -111,6 +111,7 @@ Leave it out where no command can judge the work, or where there are too few ses
 
 1. **Mine.**
    `wf report tools --checkout DIR` ranks what past Claude Code sessions in the repo spent their calls on, and `wf report instructions --checkout DIR` lists the instructions every session carries.
+   `wf report heavy-commands --checkout DIR` writes the lines that make a job of each slow command that sessions keep typing.
    Plain `wf` comes from `cargo install --path crates/wf` in a checkout of wfactory.
    Read a sample of the surrounding calls: what was the agent after, and could the factory do that before asking it?
 2. **Remove work from the session.**

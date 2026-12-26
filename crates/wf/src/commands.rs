@@ -31,7 +31,7 @@ pub use open_store::{
     open_store_to_move_the_run, open_store_to_show, with_the_store_or_an_empty_one_aside,
 };
 pub use reports::tools_in_transcripts;
-pub(crate) use reports::{read_checkout, show_instructions};
+pub(crate) use reports::{read_checkout, show_heavy_commands, show_instructions};
 pub(crate) use submit::{Submitted, SubmittedQuestion};
 pub use table::table;
 pub use tracker_command::{NEEDS_SOMEBODY_EXIT, PLAIN_WF_RUNS_NO_PROBES, TIME_OVER_EXIT};
@@ -192,6 +192,13 @@ pub fn execute(
         Command::Report(ReportCommand::Instructions(asked)) => {
             show_instructions(Some(state_dir), asked, now, out)
         }
+        Command::Report(ReportCommand::HeavyCommands(asked)) => show_heavy_commands(
+            Some(state_dir),
+            asked,
+            &crate::report::heavy_commands::Offered::by_no_factory(),
+            now,
+            out,
+        ),
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),
