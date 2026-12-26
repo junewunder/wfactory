@@ -7,7 +7,6 @@ use serde::Deserialize;
 use crate::reading::{List, MOST_PAGES, OfRepository, Page, asked};
 use crate::rules::files::escaped;
 use crate::rules::{MergeMethod, Requires};
-use crate::text::one_line;
 
 const RULES: &str = "query=query RulesOfTheBranch($owner:String!,$name:String!,$ref:String!,$rules:String){\
     repository(owner:$owner,name:$name){ref(qualifiedName:$ref){\
@@ -155,9 +154,6 @@ fn joined(protection: Option<Protection>, rules: Vec<Rule>) -> OfTheBranch {
     }
     if requires.linear_history {
         methods.retain(|method| *method != MergeMethod::Merge);
-    }
-    for check in &mut requires.checks {
-        *check = one_line(check);
     }
     requires.checks.sort();
     requires.checks.dedup();

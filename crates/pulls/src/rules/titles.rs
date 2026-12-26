@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 use crate::rules::{Share, too_few};
+use crate::text::one_line;
 
 const TYPES: [&str; 21] = [
     "build", "bugfix", "chore", "ci", "deps", "doc", "docs", "feat", "feature", "fix", "hotfix",
@@ -60,6 +61,13 @@ struct Typed<'t> {
     scoped: bool,
 }
 
+fn is_one_word(name: &str) -> bool {
+    name.chars().any(char::is_alphabetic)
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-".contains(c))
+}
+
 fn typed(title: &str) -> Option<Typed<'_>> {
     let (prefix, _) = title.split_once(": ")?;
     let prefix = prefix.strip_suffix('!').unwrap_or(prefix);
@@ -70,10 +78,8 @@ fn typed(title: &str) -> Option<Typed<'_>> {
         ),
         None => (prefix, false),
     };
-    TYPES
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(name))
-        .then_some(Typed { name, scoped })
+    let is_known = TYPES.iter().any(|known| known.eq_ignore_ascii_case(name));
+    (is_known || (scoped && is_one_word(name))).then_some(Typed { name, scoped })
 }
 
 fn is_an_issues_key(word: &str) -> bool {
@@ -196,7 +202,8 @@ impl Titles {
         if first.form != TitleForm::Type {
             return format!("{form}, in {count} of {all}");
         }
-        let types = self.types.join(", ");
+        let types: Vec<String> = self.types.iter().map(|name| one_line(name)).collect();
+        let types = types.join(", ");
         match self.with_scope {
             0 => format!("{form}, in {count} of {all}. Types used: {types}"),
             scoped if scoped == count => {
@@ -219,6 +226,11 @@ mod tests {
             ("fix(web): keep the lamp lit", TitleForm::Type),
             ("feat!: drop the old lamp", TitleForm::Type),
             ("Docs: name the lamp", TitleForm::Type),
+            ("infra(web): keep the lamp lit", TitleForm::Type),
+            ("i18n(app)!: name the lamp", TitleForm::Type),
+            ("infra: keep the lamp lit", TitleForm::Area),
+            ("infra(): keep the lamp lit", TitleForm::Area),
+            ("net/http(client): close the body", TitleForm::Area),
             ("net/http: close the body", TitleForm::Area),
             ("cmd/go, runtime: start faster", TitleForm::Area),
             ("[web] keep the lamp lit", TitleForm::Bracket),

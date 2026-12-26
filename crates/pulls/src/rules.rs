@@ -98,7 +98,8 @@ pub struct Requires {
 
 impl Requires {
     fn human(&self) -> String {
-        let checks = match self.checks.as_slice() {
+        let checks: Vec<String> = self.checks.iter().map(|check| one_line(check)).collect();
+        let checks = match checks.as_slice() {
             [] => String::from("no check"),
             [check] => format!("the check \"{check}\""),
             checks => format!("the checks \"{}\"", checks.join("\", \"")),
@@ -144,6 +145,7 @@ pub struct Rules {
     pub commit: String,
     pub templates: Known<Vec<Template>>,
     pub contributing: Known<Option<Contributing>>,
+    pub merged_only_among_updated_last: Option<usize>,
     pub titles: Known<Titles>,
     pub merge_methods: Vec<MergeMethod>,
     pub requires: Known<Requires>,
@@ -159,6 +161,7 @@ impl Rules {
     fn asks_nothing(&self) -> bool {
         self.templates.is_read_and(Vec::is_empty)
             && self.contributing.is_read_and(Option::is_none)
+            && self.merged_only_among_updated_last.is_none()
             && self.titles.is_read_and(Titles::asks_nothing)
             && self.merge_methods == MergeMethod::ALL
             && self
@@ -180,9 +183,22 @@ impl Rules {
             Known::Read(titles) if titles.counted == 0 => format!("no pull request {into}"),
             Known::Read(titles) if titles.counted == 1 => format!("the one pull request {into}"),
             Known::Read(titles) => {
-                format!("the latest {} pull requests {into}", titles.counted)
+                let among = self
+                    .merged_only_among_updated_last
+                    .map(|read| format!(" among the {read} updated last"))
+                    .unwrap_or_default();
+                format!("the latest {} pull requests {into}{among}", titles.counted)
             }
             Known::NotRead(_) => format!("the latest pull requests {into}"),
+        }
+    }
+
+    fn file(&self, repository: &str, commit: &str, path: &str) -> String {
+        let path = one_line(path);
+        if (repository, commit) == (&self.repository, &self.commit) {
+            path
+        } else {
+            format!("{path} of {repository}")
         }
     }
 
@@ -192,12 +208,13 @@ impl Rules {
             what,
             source: source.to_owned(),
         };
+        let file = |of: &Template| self.file(&of.repository, &of.commit, &of.path);
         match &self.templates {
             Known::NotRead(why) => vec![line(not_read("description template", why), places)],
             Known::Read(templates) => match templates.as_slice() {
                 [] => vec![line(String::from("description template: none"), places)],
                 [only] => vec![line(
-                    format!("description template: {}", only.path),
+                    format!("description template: {}", file(only)),
                     &only.url,
                 )],
                 several => several
@@ -208,7 +225,7 @@ impl Rules {
                         line(
                             format!(
                                 "description template {at} of {all}, none of them chosen: {}",
-                                template.path
+                                file(template)
                             ),
                             &template.url,
                         )
@@ -247,7 +264,10 @@ impl Rules {
             }
         };
         RulesLine {
-            what: format!("contributing guide: {}, {headings}", guide.path),
+            what: format!(
+                "contributing guide: {}, {headings}",
+                self.file(&guide.repository, &guide.commit, &guide.path)
+            ),
             source: guide.url.clone(),
         }
     }
@@ -418,11 +438,14 @@ pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
     let files = Files::of_the_base(gh, root, name, &repository.url, &commit);
     let asks = files::asks(&files);
     let of_the_branch = branch::read(gh, root, &base.name);
-    let titled = merged::latest_by_people(gh, root, &base.name);
-    let (titles, details) = match &titled {
-        Ok(titled) => (
-            Known::Read(Titles::counted(titled.iter().map(|one| one.title.as_str()))),
-            merged::details(gh, root, titled).map_err(|error| one_line(&format!("{error:#}"))),
+    let latest = merged::latest_by_people(gh, root, &base.name);
+    let (titles, details) = match &latest {
+        Ok(latest) => (
+            Known::Read(Titles::counted(
+                latest.by_people.iter().map(|one| one.title.as_str()),
+            )),
+            merged::details(gh, root, &latest.by_people)
+                .map_err(|error| one_line(&format!("{error:#}"))),
         ),
         Err(error) => {
             let why = one_line(&format!("{error:#}"));
@@ -454,6 +477,9 @@ pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
         commit,
         templates: asks.templates,
         contributing: asks.contributing,
+        merged_only_among_updated_last: latest
+            .ok()
+            .and_then(|latest| latest.only_among_updated_last),
         titles,
         requires: of_the_branch.map(|of| of.requires).into(),
         release_notes,

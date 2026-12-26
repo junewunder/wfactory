@@ -1,10 +1,11 @@
 use std::path::Path;
 
+use anyhow::bail;
 use lane::Gh;
 use serde::Deserialize;
 
 use crate::reading::{Account, List, Nodes, OfRepository, Page, asked};
-use crate::rules::Share;
+use crate::rules::{Share, too_few};
 
 pub const COUNTED: usize = 30;
 const PAGES: usize = 3;
@@ -113,9 +114,15 @@ pub fn signed_off(merged: &[Merged]) -> Share {
     }
 }
 
-pub fn latest_by_people(gh: &Gh, root: &Path, base: &str) -> anyhow::Result<Vec<Titled>> {
+pub struct Latest {
+    pub by_people: Vec<Titled>,
+    pub only_among_updated_last: Option<usize>,
+}
+
+pub fn latest_by_people(gh: &Gh, root: &Path, base: &str) -> anyhow::Result<Latest> {
     let into = format!("base={base}");
     let mut list: List<Titled> = List::unread();
+    let mut are_the_latest = false;
     for _ in 0..PAGES {
         let cursors = [list.cursor("after")];
         let answer: OfRepository<Listed> = asked(gh, root, LATEST, &["-f", &into], &cursors)?;
@@ -127,15 +134,26 @@ pub fn latest_by_people(gh: &Gh, root: &Path, base: &str) -> anyhow::Result<Vec<
             .filter(|merged| merged.is_by_a_person())
             .filter(|merged| Some(merged.merged_at.as_str()) >= read_back_to)
             .count();
-        if !list.is_unfinished() || surely_latest >= COUNTED {
+        are_the_latest = !list.is_unfinished() || surely_latest >= COUNTED;
+        if are_the_latest {
             break;
         }
     }
+    let read = list.items.len();
     let mut merged = list.items;
     merged.retain(Titled::is_by_a_person);
     merged.sort_by(|one, other| other.merged_at.cmp(&one.merged_at));
     merged.truncate(COUNTED);
-    Ok(merged)
+    if !are_the_latest && too_few(merged.len()) {
+        bail!(
+            "GitHub lists more merged pull requests than the {read} updated last, which were read, and too few of those are by people: {}",
+            merged.len()
+        );
+    }
+    Ok(Latest {
+        by_people: merged,
+        only_among_updated_last: (!are_the_latest).then_some(read),
+    })
 }
 
 impl Titled {

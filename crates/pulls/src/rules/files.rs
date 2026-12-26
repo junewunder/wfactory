@@ -33,12 +33,16 @@ const OWNERS_OBJECT: &str = "query=query ObjectOfTheOwner($owner:String!,$name:S
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Template {
+    pub repository: String,
+    pub commit: String,
     pub path: String,
     pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Contributing {
+    pub repository: String,
+    pub commit: String,
     pub path: String,
     pub url: String,
     pub about_pull_requests: Known<Vec<String>>,
@@ -164,14 +168,6 @@ impl<'g> Files<'g> {
         format!("{}/blob/{}/{}", self.url, self.commit, escaped(path))
     }
 
-    fn shown(&self, path: &str) -> String {
-        let path = one_line(path);
-        match self.of_the_owner {
-            true => format!("{path} of {}", self.repository),
-            false => path,
-        }
-    }
-
     fn object(&self, path: &str) -> anyhow::Result<Option<Object>> {
         let at = format!("at={}:{path}", self.commit);
         let variables = ["-f", at.as_str()];
@@ -241,8 +237,10 @@ impl<'g> Files<'g> {
         Ok(paths
             .into_iter()
             .map(|path| Template {
+                repository: self.repository.clone(),
+                commit: self.commit.clone(),
                 url: self.url_of(&path),
-                path: self.shown(&path),
+                path,
             })
             .collect())
     }
@@ -259,8 +257,10 @@ impl<'g> Files<'g> {
             Ok(about_pull_requests(&path, &text))
         });
         Some(Contributing {
+            repository: self.repository.clone(),
+            commit: self.commit.clone(),
             url: self.url_of(&path),
-            path: self.shown(&path),
+            path,
             about_pull_requests: headings.into(),
         })
     }

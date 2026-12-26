@@ -123,6 +123,12 @@ impl World {
         self.changed(&[]);
     }
 
+    fn merged_without_end(&self, titled: &[Value]) {
+        let list = of_repository(json!({"pullRequests": unfinished_page(titled)}));
+        self.answers(LATEST, list.clone());
+        self.answers(&format!("{LATEST}.next"), list);
+    }
+
     fn titled(&self, titles: &[(usize, &str)]) {
         let titles = titles
             .iter()
@@ -185,6 +191,13 @@ fn of_repository(repository: Value) -> Value {
 
 fn page(nodes: &[Value]) -> Value {
     json!({"totalCount": nodes.len(), "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": nodes})
+}
+
+fn unfinished_page(nodes: &[Value]) -> Value {
+    let mut page = page(nodes);
+    page["pageInfo"] = json!({"hasNextPage": true, "endCursor": "NEXT"});
+    page["totalCount"] = json!(5000);
+    page
 }
 
 fn tree(names: &Value) -> Value {
@@ -302,6 +315,19 @@ fn a_form_of_titles_is_named_with_its_count_and_a_split_one_is_no_form() {
         "titles: `type(scope): …`, in 28 of 30. Types used: fix"
     );
 
+    world.titled(&[
+        (22, "fix(web): keep the lamp lit"),
+        (8, "infra(web): hang the lamp"),
+    ]);
+    assert_eq!(
+        world.says("titles"),
+        "titles: `type(scope): …`, in 30 of 30. Types used: fix, infra"
+    );
+
+    let long = format!("{}(web): keep the lamp lit", "l".repeat(200));
+    world.titled(&[(30, &long)]);
+    assert!(world.says("titles").ends_with("l…"));
+
     world.titled(&[(16, "fix(web): keep the lamp lit"), (14, "Lamps")]);
     assert_eq!(
         world.says("titles"),
@@ -340,9 +366,8 @@ fn more_are_read_until_none_merged_later_can_be_missing() {
     for old in &mut old {
         old["mergedAt"] = json!("2020-01-01T00:00:00Z");
     }
-    let mut first = page(&old);
-    first["pageInfo"] = json!({"hasNextPage": true, "endCursor": "NEXT"});
-    world.answers(LATEST, of_repository(json!({"pullRequests": first})));
+    let first = json!({"pullRequests": unfinished_page(&old)});
+    world.answers(LATEST, of_repository(first));
     let late: Vec<Value> = (41..71)
         .map(|at| merged(at, "fix: keep the lamp lit", "User"))
         .collect();
@@ -353,6 +378,65 @@ fn more_are_read_until_none_merged_later_can_be_missing() {
     assert_eq!(
         world.says("titles"),
         "titles: `type: …`, in 30 of 30. Types used: fix"
+    );
+}
+
+#[test]
+fn a_list_cut_before_people_were_found_is_unread_and_not_nothing_asked() {
+    for by_people in [0, 1] {
+        let world = World::asking_nothing();
+        let mut titled: Vec<Value> = (0..100)
+            .map(|at| merged(at, "Bump the lamp", "Bot"))
+            .collect();
+        world.merged_without_end(&titled);
+        titled.truncate(100 - by_people);
+        titled.extend((0..by_people).map(|at| merged(at, "Lamps", "User")));
+        world.answers(
+            LATEST,
+            of_repository(json!({"pullRequests": unfinished_page(&titled)})),
+        );
+        let rules = world.rules();
+        assert_eq!(world.calls(LATEST).len(), 3);
+        assert!(matches!(rules.titles, Known::NotRead(_)), "{rules:?}");
+        assert!(
+            matches!(rules.sign_off.merged, Known::NotRead(_)),
+            "{rules:?}"
+        );
+        assert!(
+            matches!(rules.release_notes, Known::NotRead(_)),
+            "{rules:?}"
+        );
+        let human = rules.human();
+        let why = format!(
+            "than the 300 updated last, which were read, and too few of those are by people: {by_people}"
+        );
+        assert!(human.contains(&why), "{human}");
+        for false_claim in ["asks nothing", "no pull request", "the one pull request"] {
+            assert!(!human.contains(false_claim), "{human}");
+        }
+    }
+}
+
+#[test]
+fn a_cut_list_that_may_miss_later_ones_says_what_it_was_counted_among() {
+    let world = World::asking_nothing();
+    let mut titled: Vec<Value> = (0..100).map(|at| merged(at, "Lamps", "User")).collect();
+    world.merged_without_end(&titled);
+    let rules = world.rules();
+    assert_eq!(rules.merged_only_among_updated_last, None);
+    assert!(rules.human().contains("asks nothing"));
+
+    for old in &mut titled {
+        old["mergedAt"] = json!("2020-01-01T00:00:00Z");
+    }
+    world.merged_without_end(&titled);
+    let rules = world.rules();
+    assert_eq!(rules.merged_only_among_updated_last, Some(300));
+    let human = rules.human();
+    assert!(!human.contains("asks nothing"), "{human}");
+    assert!(
+        human.contains("(source: the latest 30 pull requests merged into main by people among the 300 updated last)"),
+        "{human}"
     );
 }
 
@@ -410,6 +494,36 @@ fn a_repository_without_a_template_has_the_one_of_its_owner() {
             json!({"owner": {"repository": {"object": text("# Your first pull request")}}}),
         ),
     );
+    let rules = world.rules();
+    let Known::Read(templates) = &rules.templates else {
+        panic!("{:?}", rules.templates);
+    };
+    let owners_file = |path: &str| {
+        let url = format!("https://github.com/o/.github/blob/feed/{path}");
+        (
+            String::from("o/.github"),
+            String::from("feed"),
+            path.to_owned(),
+            url,
+        )
+    };
+    let [template] = templates.clone().try_into().unwrap();
+    assert_eq!(
+        (
+            template.repository,
+            template.commit,
+            template.path,
+            template.url
+        ),
+        owners_file("PULL_REQUEST_TEMPLATE.md")
+    );
+    let Known::Read(Some(guide)) = rules.contributing else {
+        panic!("{:?}", rules.contributing);
+    };
+    assert_eq!(
+        (guide.repository, guide.commit, guide.path, guide.url),
+        owners_file("CONTRIBUTING.md")
+    );
     assert_eq!(
         world.says("description template"),
         "description template: PULL_REQUEST_TEMPLATE.md of o/.github"
@@ -426,6 +540,28 @@ fn a_repository_without_a_template_has_the_one_of_its_owner() {
     owners["isPrivate"] = json!(true);
     world.owner_has(owners);
     assert_eq!(paths(&world.rules()), Vec::<&str>::new());
+}
+
+#[test]
+fn a_long_path_is_cut_only_where_it_is_shown() {
+    let world = World::asking_nothing();
+    world.holds(json!({"github": ["PULL_REQUEST_TEMPLATE/"]}));
+    let name = format!("{}.md", "lamp".repeat(50));
+    world.object(".github/PULL_REQUEST_TEMPLATE", tree(&json!([name])));
+    let path = format!(".github/PULL_REQUEST_TEMPLATE/{name}");
+    let rules = world.rules();
+    assert_eq!(paths(&rules), [path.as_str()]);
+    let Known::Read(templates) = &rules.templates else {
+        panic!("{:?}", rules.templates);
+    };
+    assert_eq!(
+        (
+            templates[0].repository.as_str(),
+            templates[0].commit.as_str()
+        ),
+        ("o/r", TIP)
+    );
+    assert!(rules.lines()[0].what.ends_with('…'));
 }
 
 #[test]
