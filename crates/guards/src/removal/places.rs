@@ -129,13 +129,7 @@ pub fn may_have_removed_what_is_held(
         if place.starts_with(&folder) {
             continue;
         }
-        if temporary.contains(&place)
-            || !temporary
-                .iter()
-                .any(|dir| dir.parent().is_some() && place.starts_with(dir))
-            || place.iter().any(|part| part == GIT_FOLDER)
-            || place.join(GIT_FOLDER).exists()
-        {
+        if !looks_like_scratch(&place, &temporary) {
             return true;
         }
         scratch.insert(place);
@@ -147,16 +141,31 @@ pub fn may_have_removed_what_is_held(
         .chain(root)
         .filter_map(checkout_around)
         .collect::<BTreeSet<_>>();
-    checkouts.iter().any(|checkout| {
-        let Ok(listed) = Git::new(checkout, &["worktree", "list", "--porcelain", "-z"]).bytes()
-        else {
-            return true;
-        };
-        fields(&listed)
-            .filter_map(|field| field.strip_prefix(b"worktree "))
-            .map(path_of)
-            .any(|tree| tree.ancestors().any(|place| scratch.contains(place)))
-    })
+    checkouts
+        .iter()
+        .any(|checkout| may_contain_a_work_tree(&scratch, checkout))
+}
+
+fn looks_like_scratch(place: &Path, temporary: &[PathBuf]) -> bool {
+    for folder in place.ancestors() {
+        if temporary.iter().any(|dir| dir == folder) {
+            return folder != place && folder.parent().is_some();
+        }
+        if folder.ends_with(GIT_FOLDER) || folder.join(GIT_FOLDER).exists() {
+            return false;
+        }
+    }
+    false
+}
+
+fn may_contain_a_work_tree(places: &BTreeSet<PathBuf>, checkout: &Path) -> bool {
+    let Ok(listed) = Git::new(checkout, &["worktree", "list", "--porcelain", "-z"]).bytes() else {
+        return true;
+    };
+    fields(&listed)
+        .filter_map(|field| field.strip_prefix(b"worktree "))
+        .map(path_of)
+        .any(|tree| tree.ancestors().any(|place| places.contains(place)))
 }
 
 pub fn what_is_in(place: &Path) -> String {
