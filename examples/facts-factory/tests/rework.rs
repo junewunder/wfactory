@@ -248,6 +248,86 @@ fn a_full_revert_is_all_of_the_change_whatever_its_message_says() {
 }
 
 #[test]
+fn a_full_revert_is_all_of_the_change_when_git_keeps_another_of_several_equal_lines() {
+    let world = World::new();
+    let before = "alpha;\nshared;\n";
+    let after = "shared;\nx;\nalpha;\ny;\nshared;\nz;\n";
+    world.lands(58, "Begin", &[("a.rs", before)]);
+    world.lands(50, "Change it", &[("a.rs", after)]);
+    world.lands(49, "Put it back", &[("a.rs", before)]);
+    let shown = world.shown(&[]);
+    assert_eq!(counts(&shown, "Change it"), (4, 4));
+    assert_eq!(shown["changes"][0]["share"], json!(1.0));
+    assert_eq!(counts(&shown, "Begin"), (0, 2));
+
+    world.lands(48, "Empty it", &[("a.rs", "")]);
+    let shown = world.shown(&[]);
+    assert_eq!(counts(&shown, "Change it"), (4, 4));
+    assert_eq!(counts(&shown, "Begin"), (2, 2));
+}
+
+#[test]
+fn a_full_revert_charges_only_the_change_however_its_equal_lines_are_ordered() {
+    const FILES: usize = 400;
+    let mut state = 1_u32;
+    let mut below = |end: usize| {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (state >> 16) as usize % end
+    };
+    let mut shuffled = |file: usize| {
+        (0..=below(9)).fold(String::new(), |mut text, _| {
+            writeln!(text, "file {file} line {};", below(4)).unwrap();
+            text
+        })
+    };
+    let world = World::new();
+    let texts: Vec<[String; 3]> = (0..FILES)
+        .map(|file| [(); 3].map(|()| shuffled(file)))
+        .collect();
+    let lands = |days_ago, title: &str, nth: usize| {
+        for (file, texts) in texts.iter().enumerate() {
+            world.write(&format!("{file}.rs"), &texts[nth]);
+        }
+        world.commit(days_ago, title);
+    };
+    lands(55, "Begin", 0);
+    lands(54, "Go on", 1);
+    lands(53, "Change it", 2);
+    let changed = world.shown(&[]);
+    lands(52, "Put it back", 1);
+    let shown = world.shown(&[]);
+
+    let (rewritten, added) = counts(&shown, "Change it");
+    assert!(added > 100, "{shown}");
+    assert_eq!(rewritten, added);
+    for title in ["Begin", "Go on"] {
+        assert_eq!(counts(&shown, title), counts(&changed, title), "{title}");
+    }
+}
+
+#[test]
+fn a_full_revert_is_all_of_the_change_when_git_pairs_other_files_as_renamed() {
+    let ten = numbered("one", 0..10);
+    for (first, second) in [("b.rs", "c.rs"), ("x/a.rs", "b.rs"), ("b.rs", "x/a.rs")] {
+        for (more, less) in [("", ""), ("more;\n", ""), ("", "more;\n")] {
+            let world = World::new();
+            let (one, two) = (format!("{ten}{more}"), format!("{ten}{less}"));
+            world.lands(58, "Begin", &[("a.rs", &ten)]);
+            std::fs::remove_file(world.root().join("a.rs")).unwrap();
+            world.lands(50, "Change it", &[(first, &one), (second, &two)]);
+            for path in [first, second] {
+                std::fs::remove_file(world.root().join(path)).unwrap();
+            }
+            world.lands(49, "Put it back", &[("a.rs", &ten)]);
+            let shown = world.shown(&[]);
+            let (rewritten, added) = counts(&shown, "Change it");
+            assert_eq!(rewritten, added, "{first} {second}: {shown}");
+            assert_eq!(counts(&shown, "Begin"), (0, 10), "{first} {second}");
+        }
+    }
+}
+
+#[test]
 fn a_file_planned_to_go_is_left_out_by_its_glob() {
     let world = World::new();
     let made = numbered("made", 0..10);

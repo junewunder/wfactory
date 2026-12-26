@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
 
 use globset::GlobSet;
 use jiff::{SignedDuration, Timestamp};
@@ -31,21 +33,37 @@ struct AddedBy {
 
 type LastAddedBy = Option<AddedBy>;
 
-struct Gone<'a> {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Text(u64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Owned {
+    by: AddedBy,
+    text: Text,
+}
+
+type Known = Vec<Option<Owned>>;
+
+struct Gone {
     file: usize,
-    text: &'a [u8],
+    text: Text,
     added_by: LastAddedBy,
 }
 
-struct Came<'a> {
+struct Stays {
     file: usize,
-    text: &'a [u8],
-    moved_from: Option<LastAddedBy>,
+    text: Option<Text>,
+    from: Option<LastAddedBy>,
+}
+
+struct Kept {
+    line: usize,
+    stays: Stays,
 }
 
 pub struct Replay<'r> {
     pub changes: Vec<Change>,
-    files: HashMap<String, Vec<LastAddedBy>>,
+    files: HashMap<String, Known>,
     within: SignedDuration,
     left_out: &'r GlobSet,
 }
@@ -88,37 +106,92 @@ fn part(path: &str) -> String {
     folders.join("/")
 }
 
-fn has_a_letter_or_digit(line: &[u8]) -> bool {
-    line.iter()
-        .any(|byte| byte.is_ascii_alphanumeric() || !byte.is_ascii())
+impl Text {
+    fn of(line: &[u8]) -> Option<Text> {
+        let has_a_letter_or_digit = line
+            .iter()
+            .any(|byte| byte.is_ascii_alphanumeric() || !byte.is_ascii());
+        has_a_letter_or_digit.then(|| {
+            let mut hasher = DefaultHasher::new();
+            line.trim_ascii().hash(&mut hasher);
+            Text(hasher.finish())
+        })
+    }
 }
 
-fn match_moved<'a>(
-    gone: &mut Vec<Gone<'a>>,
-    came: &mut [Came<'a>],
-    place: impl Fn(usize) -> Option<usize>,
-) {
-    let mut waiting: HashMap<(Option<usize>, &[u8]), Vec<usize>> = HashMap::new();
-    for (nth, line) in came.iter().enumerate().rev() {
-        if line.moved_from.is_none() {
-            waiting
-                .entry((place(line.file), line.text))
-                .or_default()
-                .push(nth);
+fn kept_with_a_text_that_went(
+    nth: usize,
+    file: &File<'_>,
+    known: &Known,
+    went: &HashSet<Text>,
+) -> Vec<Kept> {
+    let mut hunks = file.hunks.iter().peekable();
+    let mut kept = Vec::new();
+    for (line, owned) in known.iter().enumerate() {
+        while hunks
+            .next_if(|hunk| hunk.at + hunk.removed.len() <= line)
+            .is_some()
+        {}
+        if hunks.peek().is_some_and(|hunk| hunk.at <= line) {
+            continue;
+        }
+        if let Some(owned) = owned.filter(|owned| went.contains(&owned.text)) {
+            kept.push(Kept {
+                line,
+                stays: Stays {
+                    file: nth,
+                    text: Some(owned.text),
+                    from: Some(Some(owned.by)),
+                },
+            });
         }
     }
-    gone.retain(|line| {
-        let found = waiting
-            .get_mut(&(place(line.file), line.text))
-            .and_then(Vec::pop);
-        if let Some(nth) = found {
-            came[nth].moved_from = Some(line.added_by);
+    kept
+}
+
+fn let_the_older_stay(
+    gone: &mut Vec<Gone>,
+    stays: &mut [&mut Stays],
+    place: impl Fn(usize) -> Option<usize>,
+    git_may_have_picked_another: impl Fn(usize) -> bool,
+) {
+    gone.sort_by_key(|line| line.added_by);
+    let mut waiting: HashMap<(Option<usize>, Text), Vec<usize>> = HashMap::new();
+    let mut newest_last: HashMap<(Option<usize>, Text), Vec<usize>> = HashMap::new();
+    for (nth, line) in stays.iter().enumerate().rev() {
+        let Some(text) = line.text else { continue };
+        let equal = (place(line.file), text);
+        if line.from.is_none() {
+            waiting.entry(equal).or_default().push(nth);
+        } else if git_may_have_picked_another(line.file) {
+            newest_last.entry(equal).or_default().push(nth);
         }
-        found.is_none()
+    }
+    for equal in newest_last.values_mut() {
+        equal.sort_by_key(|nth| stays[*nth].from);
+    }
+    gone.retain_mut(|line| {
+        let equal = (place(line.file), line.text);
+        if let Some(nth) = waiting.get_mut(&equal).and_then(Vec::pop) {
+            stays[nth].from = Some(line.added_by);
+            return false;
+        }
+        let change = |added_by: LastAddedBy| added_by.map(|by| by.change);
+        let newer = newest_last.get_mut(&equal).and_then(|equal| {
+            equal.pop_if(|nth| {
+                stays[*nth]
+                    .from
+                    .is_some_and(|by| change(by) > change(line.added_by))
+            })
+        });
+        if let Some(by) = newer.and_then(|nth| stays[nth].from.as_mut()) {
+            std::mem::swap(by, &mut line.added_by);
+        }
+        true
     });
 }
 
-fn put_into(known: &mut Vec<LastAddedBy>, file: &File<'_>, mut now: Vec<Vec<LastAddedBy>>) {
+fn put_into(known: &mut Known, file: &File<'_>, mut now: Vec<Known>) {
     for hunk in file.hunks.iter().rev() {
         if known.len() < hunk.at {
             known.resize(hunk.at, None);
@@ -147,22 +220,42 @@ impl<'r> Replay<'r> {
         let mut came = Vec::new();
         for (nth, (file, known)) in files.iter().zip(&known).enumerate() {
             for hunk in &file.hunks {
-                gone.extend(hunk.removed.iter().enumerate().map(|(line, text)| Gone {
-                    file: nth,
-                    text: text.trim_ascii(),
-                    added_by: known.get(hunk.at + line).copied().flatten(),
+                gone.extend(hunk.removed.iter().enumerate().filter_map(|(line, text)| {
+                    let owned = known.get(hunk.at + line).copied().flatten();
+                    Some(Gone {
+                        file: nth,
+                        text: Text::of(text)?,
+                        added_by: owned.map(|owned| owned.by),
+                    })
                 }));
-                came.extend(hunk.added.iter().map(|text| Came {
+                came.extend(hunk.added.iter().map(|text| Stays {
                     file: nth,
-                    text: text.trim_ascii(),
-                    moved_from: None,
+                    text: Text::of(text),
+                    from: None,
                 }));
             }
         }
-        gone.retain(|line| has_a_letter_or_digit(line.text));
-        gone.sort_by_key(|line| line.added_by);
-        match_moved(&mut gone, &mut came, Some);
-        match_moved(&mut gone, &mut came, |_| None);
+        let went: HashSet<Text> = gone.iter().map(|line| line.text).collect();
+        let mut kept: Vec<Kept> = files
+            .iter()
+            .zip(&known)
+            .enumerate()
+            .flat_map(|(nth, (file, known))| kept_with_a_text_that_went(nth, file, known, &went))
+            .collect();
+        let mut stays: Vec<&mut Stays> = came
+            .iter_mut()
+            .chain(kept.iter_mut().map(|kept| &mut kept.stays))
+            .collect();
+        let is_renamed = |nth: usize| files[nth].was != files[nth].path;
+        let_the_older_stay(&mut gone, &mut stays, Some, |_| true);
+        let_the_older_stay(&mut gone, &mut stays, |_| None, is_renamed);
+        for Kept { line, stays } in kept {
+            known[stays.file][line] = stays
+                .from
+                .flatten()
+                .zip(stays.text)
+                .map(|(by, text)| Owned { by, text });
+        }
 
         let change = self.changes.len();
         self.charge(&gone, change, landed.at);
@@ -173,14 +266,14 @@ impl<'r> Replay<'r> {
             parts: Vec::new(),
             rewritten_by: BTreeMap::new(),
         };
-        let mut came = came.into_iter().map(|line| match line.moved_from {
-            Some(added_by) => added_by,
-            None if has_a_letter_or_digit(line.text) => {
+        let mut came = came.into_iter().map(|line| {
+            let text = line.text?;
+            let by = line.from.unwrap_or_else(|| {
                 let part = this.part_of(&files[line.file].path);
                 this.parts[part].1.added += 1;
                 Some(AddedBy { change, part })
-            }
-            None => None,
+            })?;
+            Some(Owned { by, text })
         });
         for (file, known) in files.iter().zip(&mut known) {
             let now = file
@@ -199,7 +292,7 @@ impl<'r> Replay<'r> {
         }
     }
 
-    fn take_known<'a>(&mut self, files: Vec<File<'a>>) -> (Vec<File<'a>>, Vec<Vec<LastAddedBy>>) {
+    fn take_known<'a>(&mut self, files: Vec<File<'a>>) -> (Vec<File<'a>>, Vec<Known>) {
         files
             .into_iter()
             .map(|file| {
@@ -210,7 +303,7 @@ impl<'r> Replay<'r> {
             .unzip()
     }
 
-    fn charge(&mut self, gone: &[Gone<'_>], by: usize, at: Timestamp) {
+    fn charge(&mut self, gone: &[Gone], by: usize, at: Timestamp) {
         for AddedBy { change, part } in gone.iter().filter_map(|line| line.added_by) {
             let change = &mut self.changes[change];
             if at.duration_since(change.at) <= self.within {
