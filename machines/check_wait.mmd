@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> waiting
+    waiting --> told: tell_the_end
+    waiting --> left: leave
+    waiting --> left: find_its_server_gone
+    told --> [*]
+    left --> [*]
