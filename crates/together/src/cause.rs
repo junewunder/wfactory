@@ -6,12 +6,13 @@ use machines::agent_call::State as CallState;
 use wf::first_look::{WorkTree, work_tree_holding};
 
 use crate::calls::NotedCall;
-use crate::git::path_from;
+use crate::git::{path_from, status};
 use crate::known::Differs;
 use crate::moves::{Brings, FilesMoved, Move};
 use crate::note::{Changed, Content, Note, Session, Whose};
 use crate::on_disk::{changed_at, look_at};
-use crate::whose::{When, whose};
+use crate::own_call::OwnCall;
+use crate::whose::{Could, How, When};
 
 const LISTS_EVERY_FILE: [&str; 5] = [
     "ls-files",
@@ -29,6 +30,7 @@ pub enum Cause {
     Git(Brings),
     NoSession,
     NoSessionOrACommandLeftRunning,
+    NoSessionOrTheCommandJustRun,
     CannotBeTold,
 }
 
@@ -43,11 +45,12 @@ struct Tree {
     tree: WorkTree,
     moved: FilesMoved,
     listed: Option<BTreeSet<PathBuf>>,
+    uncommitted: Option<BTreeSet<PathBuf>>,
 }
 
 pub struct Judge<'a> {
     pub session: &'a Session,
-    pub call_began: Option<i64>,
+    pub own_call: Option<&'a OwnCall>,
     pub calls: &'a [NotedCall],
     changes: HashMap<PathBuf, Vec<(&'a Session, &'a Changed)>>,
     trees: HashMap<String, Tree>,
@@ -79,7 +82,7 @@ fn leaves(changed: &Changed, content: &Content, when: When) -> bool {
 
 impl<'a> Judge<'a> {
     pub fn new(
-        (session, call_began): (&'a Session, Option<i64>),
+        (session, own_call): (&'a Session, Option<&'a OwnCall>),
         calls: &'a [NotedCall],
         notes: &'a [Note],
         differ: &[Differs],
@@ -111,13 +114,14 @@ impl<'a> Judge<'a> {
                     moved: FilesMoved::since(&tree, first)?,
                     tree,
                     listed: None,
+                    uncommitted: None,
                 };
                 Ok((top, tree))
             })
             .collect::<anyhow::Result<_>>()?;
         Ok(Judge {
             session,
-            call_began,
+            own_call,
             calls,
             changes,
             trees,
@@ -137,7 +141,7 @@ impl<'a> Judge<'a> {
         let last_of_another = since
             .iter()
             .filter(|(session, changed)| {
-                *session != self.session && !matches!(changed.whose, Whose::OneOf(_))
+                *session != self.session && changed.is_by(session, session)
             })
             .max_by_key(|(_, changed)| changed.at)
             .map(|(session, changed)| Judged::Elsewhere(by_a_session(session, &changed.whose)));
@@ -146,12 +150,13 @@ impl<'a> Judge<'a> {
             .filter(|(_, changed)| leaves(changed, &differs.content, when))
             .max_by_key(|(_, changed)| changed.at);
         if let Some((session, changed)) = left_it_so {
-            if *session != self.session || matches!(changed.whose, Whose::OneOf(_)) {
+            let edited_it = self.in_this_call(differs, when) == Some(How::ByEditingIt);
+            if !edited_it && !changed.is_by(self.session, session) {
                 return Ok(Judged::Elsewhere(by_a_session(session, &changed.whose)));
             }
             return Ok(last_of_another.unwrap_or_else(|| {
-                if changed.whose == Whose::PerhapsIts {
-                    self.own_unless_only_a_command_left_running_could(when)
+                if changed.whose == Whose::PerhapsIts && !edited_it {
+                    self.own_unless_only_a_command_left_running_could(differs, when)
                 } else {
                     Judged::ItsOwn
                 }
@@ -168,16 +173,18 @@ impl<'a> Judge<'a> {
     ) -> anyhow::Result<Judged> {
         let held = work_tree_holding(&differs.known.file)
             .filter(|(tree, _)| self.trees.contains_key(&tree.top));
-        let moved = held.as_ref().and_then(|(tree, place)| {
-            let tree = self.trees.get(&tree.top)?;
-            tree.moved.last_of(place, differs.known.log_bytes)
-        });
-        let in_this_call = self.is_in_this_call(when);
+        let in_this_call = self.in_this_call(differs, when);
+        let moved = match &held {
+            Some((tree, place)) => self.moved(&tree.top, place, differs.known.log_bytes)?,
+            None => None,
+        };
         match moved {
             Some(Move::ToAnotherBranch) => return Ok(Judged::ToldAsASwitch),
-            Some(Move::By(Brings::Reset)) if in_this_call => return Ok(Judged::ItsOwn),
+            Some(Move::By(Brings::Reset)) if in_this_call == Some(How::ByACallThatRan) => {
+                return Ok(Judged::ItsOwn);
+            }
             Some(Move::By(brings)) => return Ok(Judged::Elsewhere(Cause::Git(brings))),
-            None => {}
+            Some(Move::Commits) | None => {}
         }
         let place = held
             .as_ref()
@@ -190,31 +197,32 @@ impl<'a> Judge<'a> {
                     .is_none_or(|(tree, _)| tree.top == call.work_tree)
             })
             .collect();
-        let could = whose(&could_reach, place, when);
-        let own_command_could =
-            in_this_call || could.iter().any(|(session, _)| session == self.session);
-        let mut others: Vec<(Session, Whose)> = could
+        let mut could = Could::have_changed(&could_reach, place, when);
+        if let Some(how) = in_this_call {
+            could.add(self.session, how);
+        }
+        if could.most_likely() == Some(self.session) {
+            return Ok(last_of_another.unwrap_or(Judged::ItsOwn));
+        }
+        let another = could
+            .whose()
             .into_iter()
-            .filter(|(session, _)| session != self.session)
-            .collect();
-        if !others.is_empty() {
-            if own_command_could {
-                others.push((self.session.clone(), Whose::Its));
-            }
-            return Ok(Judged::Elsewhere(match others.as_slice() {
-                [(session, whose)] => by_a_session(session, whose),
-                several => {
-                    Cause::OneOf(several.iter().map(|(session, _)| session.clone()).collect())
-                }
-            }));
+            .find(|(session, _)| session != self.session);
+        if let Some((session, whose)) = another {
+            return Ok(Judged::Elsewhere(by_a_session(&session, &whose)));
+        }
+        if in_this_call.is_some() {
+            return Ok(
+                last_of_another.unwrap_or(Judged::Elsewhere(Cause::NoSessionOrTheCommandJustRun))
+            );
         }
         let is_listed = match &held {
             Some((tree, place)) => self.git_lists(&tree.top, place)?,
             None => false,
         };
-        if own_command_could {
+        if could.has(self.session) {
             return Ok(if is_listed {
-                self.own_unless_only_a_command_left_running_could(when)
+                self.own_unless_only_a_command_left_running_could(differs, when)
             } else {
                 Judged::ItsOwn
             });
@@ -226,18 +234,42 @@ impl<'a> Judge<'a> {
         })))
     }
 
-    fn is_in_this_call(&self, when: When) -> bool {
-        self.call_began.is_some_and(|began| when.time() >= began)
+    fn in_this_call(&self, differs: &Differs, when: When) -> Option<How> {
+        self.own_call?
+            .could_have_changed(&differs.known.file, when.time())
     }
 
-    fn own_unless_only_a_command_left_running_could(&self, when: When) -> Judged {
+    fn moved(&mut self, top: &str, place: &Path, after: usize) -> anyhow::Result<Option<Move>> {
+        let Some(tree) = self.trees.get_mut(top) else {
+            return Ok(None);
+        };
+        let Some(moved) = tree.moved.last_of(place, after) else {
+            return Ok(None);
+        };
+        let uncommitted = match tree.uncommitted.take() {
+            Some(uncommitted) => uncommitted,
+            None => status(&tree.tree)?
+                .uncommitted
+                .into_iter()
+                .map(|listed| listed.path)
+                .collect(),
+        };
+        let was_changed_since = tree.uncommitted.insert(uncommitted).contains(place);
+        Ok((!was_changed_since).then_some(moved))
+    }
+
+    fn own_unless_only_a_command_left_running_could(
+        &self,
+        differs: &Differs,
+        when: When,
+    ) -> Judged {
         let runs_since = |state: fn(CallState) -> bool| {
             self.calls.iter().any(|call| {
                 call.session == *self.session && state(call.state) && call.began <= when.time()
             })
         };
-        let another_call_could =
-            self.is_in_this_call(when) || runs_since(CallState::awaits_its_answer);
+        let another_call_could = self.in_this_call(differs, when) >= Some(How::ByACallThatRan)
+            || runs_since(CallState::awaits_its_answer);
         if !another_call_could && runs_since(|state| state == CallState::LeftRunning) {
             Judged::Elsewhere(Cause::NoSessionOrACommandLeftRunning)
         } else {

@@ -104,6 +104,9 @@ fn by_whom(cause: &Cause, own: &Session, request: &dyn Fn(&Session) -> Option<St
         Cause::NoSessionOrACommandLeftRunning => String::from(
             "By no other session, so by a person or a command this session left running",
         ),
+        Cause::NoSessionOrTheCommandJustRun => {
+            String::from("By no other session, so by a person or the command this session just ran")
+        }
         Cause::CannotBeTold => {
             String::from("By whom cannot be told, since git does not list these")
         }

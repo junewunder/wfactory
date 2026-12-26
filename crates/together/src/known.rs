@@ -12,6 +12,7 @@ use crate::git::Heads;
 use crate::kept::{Folder, Locked};
 use crate::note::{Content, Session};
 use crate::on_disk::{Budget, Seen, look_at};
+use crate::own_call::Began;
 use crate::path_text;
 use crate::state_text;
 
@@ -289,6 +290,49 @@ impl KnownFiles {
             .filter(|known| taken.contains(&known.file))
             .collect();
         step(&mut taken, Change::ReadOrEdit)
+    }
+
+    pub fn take_as_it_was_before(
+        &mut self,
+        subagent: Option<&str>,
+        file: PathBuf,
+        began: &Began,
+        here: &mut Here<'_>,
+    ) -> anyhow::Result<()> {
+        if here.is_kept_by_a_tool(&file) {
+            return Ok(());
+        }
+        let log_bytes = match began.log_bytes_for(&file) {
+            Some(bytes) => bytes,
+            None => here.log_bytes_for(&file)?,
+        };
+        let agent = self.agent(subagent);
+        let nth = agent.files.iter().position(|known| known.file == file);
+        let before = nth.and_then(|nth| agent.files.get(nth));
+        let known = match before {
+            Some(before) if before.state == State::Current => KnownContent {
+                at: before.at.max(began.at),
+                log_bytes: before.log_bytes.max(log_bytes),
+                ..before.clone()
+            },
+            _ => KnownContent {
+                file,
+                state: before.map_or(State::INITIAL, |before| before.state),
+                seen: None,
+                content: Content::NotRead,
+                at: began.at,
+                log_bytes,
+            },
+        };
+        let place = if let Some(place) = nth.and_then(|nth| agent.files.get_mut(nth)) {
+            *place = known;
+            place
+        } else {
+            agent.files.push(known);
+            let last = agent.files.len() - 1;
+            &mut agent.files[last]
+        };
+        step(&mut [place], Change::ReadOrEdit)
     }
 
     pub fn compare(

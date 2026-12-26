@@ -5,6 +5,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
@@ -13,6 +14,21 @@ const ONE: &str = "session-one";
 const TWO: &str = "session-two";
 const GIT_THAT_COUNTS: &str =
     "#!/bin/sh\necho \"$*\" >> \"$GIT_CALLS\"\nexec \"$REAL_GIT\" \"$@\"\n";
+
+static HOLDS_THE_DIGEST_OF_THE_FACTORY: LazyLock<PathBuf> = LazyLock::new(|| {
+    let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("together_cache");
+    let aside = tempfile::tempdir().unwrap();
+    let made = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), aside.path())
+        .args(["job", "sweep"])
+        .current_dir(aside.path())
+        .env("HOME", aside.path())
+        .env("WF_STATE_DIR", aside.path().join("state"))
+        .env("XDG_CACHE_HOME", &cache)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    cache
+});
 
 struct World {
     dir: tempfile::TempDir,
@@ -75,6 +91,7 @@ impl World {
             .current_dir(self.repo())
             .env("HOME", self.folder(""))
             .env("WF_STATE_DIR", self.folder("state"))
+            .env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_THE_FACTORY)
             .env("HOOK_TOGETHER", "1")
             .env("HOOK_LIMIT_MS", "60000")
             .env("PATH", format!("{}:{path}", self.folder("bin").display()))

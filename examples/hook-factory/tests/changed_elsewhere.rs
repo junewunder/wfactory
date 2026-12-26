@@ -51,6 +51,10 @@ fn shell(id: &str, command: &str) -> Value {
     json!({"tool_name": "Bash", "tool_use_id": id, "tool_input": {"command": command}, "tool_response": {}})
 }
 
+fn write(id: &str, file: &str) -> Value {
+    json!({"tool_name": "Write", "tool_use_id": id, "tool_input": {"file_path": file, "content": "x"}, "tool_response": {}})
+}
+
 fn of_a_subagent(mut call: Value) -> Value {
     call["agent_id"] = json!("helper");
     call["agent_type"] = json!("general");
@@ -154,6 +158,20 @@ impl World {
         self.before(session, &call);
         sh(&self.repo(), script);
         self.after(session, &call)
+    }
+
+    fn writes(&self, session: &str, file: &str) -> String {
+        let call = write("w", file);
+        self.before(session, &call);
+        sh(&self.repo(), &format!("echo written >> {file}"));
+        self.after(session, &call)
+    }
+
+    fn leaves_a_server_running(&self, session: &str) {
+        let mut serves = shell("s", "make serve");
+        serves["tool_input"]["run_in_background"] = json!(true);
+        self.before(session, &serves);
+        self.after(session, &serves);
     }
 
     fn by_hand(&self, script: &str) {
@@ -354,10 +372,7 @@ fn a_change_two_sessions_could_have_made_is_told_in_doubt() {
 fn a_command_left_running_hides_no_change_a_person_makes() {
     let world = World::new();
     world.reads(ME, "cat one ignored");
-    let mut serves = shell("s", "make serve");
-    serves["tool_input"]["run_in_background"] = json!(true);
-    world.before(ME, &serves);
-    world.after(ME, &serves);
+    world.leaves_a_server_running(ME);
     world.by_hand("echo by hand >> one; echo output >> ignored");
     assert_eq!(
         world.reads(ME, "ls"),
@@ -393,4 +408,147 @@ fn what_a_session_knew_is_forgotten_with_its_note() {
         .unwrap();
     assert!(forgets.status.success(), "{forgets:?}");
     assert!(!known.exists());
+}
+
+#[test]
+fn a_write_outside_the_repository_hides_no_change_made_in_it() {
+    let world = World::new();
+    world.reads(ME, "cat one two ../outside");
+    let notes = world.folder("notes.md");
+    let notes = notes.to_str().unwrap();
+    world.by_hand("echo by hand >> one");
+    assert_eq!(
+        world.writes(ME, notes),
+        told(&[&format!("{BY_NOBODY}: one.")])
+    );
+
+    let still_running = shell("l", "make");
+    world.before(OTHER, &still_running);
+    world.by_hand("echo during >> two");
+    assert_eq!(
+        world.writes(ME, notes),
+        told(&[&format!("{BY_OTHER}: two.")])
+    );
+    world.after(OTHER, &still_running);
+
+    let outside = world.folder("outside");
+    assert_eq!(world.writes(ME, outside.to_str().unwrap()), "");
+    world.by_hand("echo by hand >> ../notes.md");
+    assert_eq!(
+        world.reads(ME, "ls"),
+        told(&[&format!(
+            "By whom cannot be told, since git does not list these: {notes}."
+        )])
+    );
+}
+
+#[test]
+fn a_command_run_from_outside_git_leaves_a_change_in_doubt() {
+    let world = World::new();
+    let mut call = shell("m", "make it so");
+    call["cwd"] = json!(world.folder(""));
+    world.reads(ME, "cat one two");
+    world.by_hand("echo by hand >> one");
+    world.before(ME, &call);
+    assert_eq!(
+        world.after(ME, &call),
+        told(&[
+            "By no other session, so by a person or the command this session just ran: repo/one."
+        ])
+    );
+    world.by_hand("echo new >> two; git commit -qam new");
+    world.reads(ME, "cat two");
+    world.by_hand("git reset -q --hard HEAD~1");
+    world.before(ME, &call);
+    assert_eq!(world.after(ME, &call), told(&["By git reset: repo/two."]));
+}
+
+#[test]
+fn what_a_session_did_itself_brings_nothing_while_another_left_a_command_running() {
+    let world = World::new();
+    world.reads(ME, "cat one ignored");
+    world.leaves_a_server_running(OTHER);
+    assert_eq!(world.writes(ME, "one"), "");
+    assert_eq!(world.runs(ME, "echo x >> one; echo x >> ignored"), "");
+    let of_the_helper = of_a_subagent(shell("h", "make"));
+    world.before(ME, &of_the_helper);
+    world.by_hand("echo helped >> one");
+    world.after(ME, &of_the_helper);
+    assert_eq!(world.reads(ME, "ls"), "");
+
+    assert_eq!(world.writes(ME, "two"), "");
+    assert_eq!(world.runs(ME, "echo x >> three"), "");
+    world.by_hand("echo x >> two; echo x >> three");
+    assert_eq!(
+        world.reads(ME, "ls"),
+        told(&[
+            "Perhaps by session session-other, first asked \"Fold the paper\": three, two (changed by this session too)."
+        ]),
+        "it knew what it had written without reading it"
+    );
+}
+
+#[test]
+fn an_edit_is_the_sessions_own_though_a_command_of_another_ran_meanwhile() {
+    let world = World::new();
+    world.reads(ME, "cat one");
+    world.before(OTHER, &shell("l", "make"));
+    assert_eq!(world.writes(ME, "one"), "");
+    assert_eq!(world.reads(ME, "ls"), "");
+}
+
+#[test]
+fn a_move_of_git_is_not_blamed_for_what_was_done_to_its_files_afterwards() {
+    let world = World::new();
+    world.by_hand(
+        "git switch -qc side; for f in one two three; do echo side > $f; done; git commit -qam side; git switch -q main",
+    );
+    let by_hand = |files: &str| told(&[&format!("{BY_NOBODY}: {files}.")]);
+    world.reads(ME, "cat one two three");
+    world.by_hand(
+        "git switch -q side; echo by hand >> one; echo by hand >> two; git commit -qm two two",
+    );
+    assert_eq!(world.reads(ME, "ls"), by_hand("one, two"));
+
+    world.by_hand("git checkout -q one; git switch -q main");
+    world.reads(ME, "cat one two three");
+    world.by_hand("git merge -q --no-edit side; echo by hand >> one");
+    assert_eq!(
+        world.reads(ME, "ls"),
+        told(&["By git merge: three, two.", &format!("{BY_NOBODY}: one.")])
+    );
+}
+
+#[test]
+fn a_file_changed_while_the_command_that_read_it_ran_on_is_told() {
+    let world = World::new();
+    let reads_and_runs_on = shell("t", "sed -n 1,80p one two; make");
+    let in_doubt = |file: &str| {
+        told(&[&format!(
+            "By this session or by session session-other, first asked \"Fold the paper\", whose commands ran at the same time: {file}."
+        )])
+    };
+    for (file, was) in [("one", "not known"), ("two", "known"), ("one", "outdated")] {
+        world.before(ME, &reads_and_runs_on);
+        world.runs(OTHER, &format!("echo theirs >> {file}"));
+        assert_eq!(world.after(ME, &reads_and_runs_on), in_doubt(file), "{was}");
+        assert_eq!(world.reads(ME, "ls"), "", "{was}");
+    }
+
+    world.reads(ME, "cat one two");
+    world.runs(OTHER, "echo before >> one");
+    world.before(ME, &reads_and_runs_on);
+    world.by_hand("echo formatted >> one; echo formatted >> two");
+    assert_eq!(world.after(ME, &reads_and_runs_on), "");
+
+    world.runs(
+        ME,
+        "git commit -qam all; git switch -qc side; echo side >> one; git commit -qam side; git switch -q main",
+    );
+    world.before(ME, &reads_and_runs_on);
+    world.by_hand("git merge -q side");
+    assert_eq!(
+        world.after(ME, &reads_and_runs_on),
+        told(&["By git merge: one (changed by this session too)."])
+    );
 }

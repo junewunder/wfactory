@@ -45,6 +45,8 @@ pub struct Changed {
     pub at: Timestamp,
     pub content: Content,
     pub whose: Whose,
+    #[serde(default)]
+    pub most_likely: Option<Session>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +112,13 @@ impl Session {
 impl Changed {
     pub fn file(&self) -> PathBuf {
         self.work_tree.join(&self.path)
+    }
+
+    pub(crate) fn is_by(&self, session: &Session, noted_for: &Session) -> bool {
+        match &self.whose {
+            Whose::OneOf(_) => self.most_likely.as_ref() == Some(session),
+            Whose::Its | Whose::PerhapsIts => session == noted_for,
+        }
     }
 }
 

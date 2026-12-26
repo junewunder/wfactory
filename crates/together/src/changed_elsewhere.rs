@@ -11,6 +11,7 @@ use crate::kept::{Folder, Locked};
 use crate::known::{Differs, Here, KnownFiles, Settled};
 use crate::look::SeenAfterACall;
 use crate::note::{Content, Note, Notes, Session, Whose};
+use crate::own_call::OwnCall;
 use crate::words::{ChangedFile, message};
 use crate::{is_of_a_lane, look_once_after_this_call, may_change_files};
 
@@ -69,7 +70,20 @@ fn changed_elsewhere(
     let session = Session::of(event);
     let subagent = event.subagent.as_deref();
     let mut known = KnownFiles::of(folder, &session)?;
-    known.take(subagent, read.into_iter().collect(), here)?;
+    let own_call = OwnCall::of(event, seen.began.clone());
+    let mut read_at_the_end = BTreeSet::new();
+    for file in read {
+        let began = own_call
+            .as_ref()
+            .and_then(|call| call.began_before_a_change_of(&file));
+        match began {
+            Some(began) => known.take_as_it_was_before(subagent, file, began, here)?,
+            None => {
+                read_at_the_end.insert(file);
+            }
+        }
+    }
+    known.take(subagent, read_at_the_end, here)?;
     let differ = known.compare(subagent, here)?;
     let mut told = Vec::new();
     if !differ.is_empty() {
@@ -77,8 +91,8 @@ fn changed_elsewhere(
         let notes = Notes::in_folder(folder).written_since(since.unwrap_or_default())?;
         let calls = Calls::under_way(folder)?;
         let compared = differ.len();
-        let mut judge = Judge::new((&session, seen.call_began), &calls, &notes, &differ)?;
-        let its_own_changes = changed_by(Notes::in_folder(folder).of(&session)?);
+        let mut judge = Judge::new((&session, own_call.as_ref()), &calls, &notes, &differ)?;
+        let its_own_changes = changed_by(&session, Notes::in_folder(folder).of(&session)?);
         let mut settled: HashMap<PathBuf, (Settled, Differs)> = HashMap::new();
         for differs in differ {
             let file = differs.known.file.clone();
@@ -109,21 +123,22 @@ fn changed_elsewhere(
     let edited = seen
         .changed
         .iter()
-        .filter(|changed| changed.whose == Whose::Its)
+        .filter(|changed| changed.whose != Whose::PerhapsIts && changed.is_by(&session, &session))
         .map(|changed| {
             let file = changed.file();
             file.canonicalize().unwrap_or(file)
-        });
+        })
+        .chain(own_call.iter().flat_map(OwnCall::edited).cloned());
     let edited = edited.filter(|file| !file.is_dir()).collect();
     known.take(subagent, edited, here)?;
     known.write(locked)?;
     Ok(told)
 }
 
-fn changed_by(note: Option<Note>) -> BTreeSet<PathBuf> {
+fn changed_by(session: &Session, note: Option<Note>) -> BTreeSet<PathBuf> {
     note.into_iter()
         .flat_map(|note| note.changed)
-        .filter(|changed| !matches!(changed.whose, Whose::OneOf(_)))
+        .filter(|changed| changed.is_by(session, session))
         .map(|changed| changed.file())
         .collect()
 }

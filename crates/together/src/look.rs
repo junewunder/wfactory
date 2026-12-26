@@ -14,15 +14,14 @@ use crate::git::{self, Baseline, Heads, KnownFile, Listed, Since};
 use crate::kept::{Folder, Locked};
 use crate::note::{self, Changed, Content, Found, LookedAfter, Session};
 use crate::on_disk::{Budget, Seen, changed_at, look_at};
+use crate::own_call::Began;
 use crate::path_text::AnyPath;
-use crate::whose::{When, whose};
-
-const BEFORE_ANY_CALL: i64 = 0;
+use crate::whose::{Could, When};
 
 #[derive(Debug, Clone, Default)]
 pub struct SeenAfterACall {
     pub changed: Vec<Changed>,
-    pub call_began: Option<i64>,
+    pub began: Option<Began>,
 }
 
 pub struct Looker<'a> {
@@ -71,10 +70,7 @@ impl Looker<'_> {
             None => place_of(event, call).map(|place| place.tree),
         };
         let Some(tree) = tree else {
-            return Ok(SeenAfterACall {
-                changed: Vec::new(),
-                call_began: Some(BEFORE_ANY_CALL),
-            });
+            return Ok(SeenAfterACall::default());
         };
         let known = git::baseline_of(locked, &tree)?;
         if noted.is_none() {
@@ -93,21 +89,25 @@ impl Looker<'_> {
         }
         calls.write(locked)?;
         let nth = noted.unwrap_or(calls.0.len() - 1);
-        let began = calls.0.get(nth).map_or(ended, |noted| noted.began);
         let top = tree.folder().to_path_buf();
+        let began = calls.0.get(nth).map(|noted| Began {
+            at: noted.began,
+            work_tree: top.clone(),
+            log_bytes: noted.heads_before.log_bytes.unwrap_or_default(),
+        });
         Looker {
             locked,
             tree,
             known,
         }
         .look(&mut calls)?;
-        let began_at = as_time(began)?;
+        let began_at = as_time(began.as_ref().map_or(ended, |began| began.at))?;
         let mut note = note::read_or_empty(locked, &Session::of(event))?;
         note.changed
             .retain(|changed| changed.work_tree == top && changed.at >= began_at);
         Ok(SeenAfterACall {
             changed: note.changed,
-            call_began: Some(began),
+            began,
         })
     }
 
@@ -173,13 +173,15 @@ impl Looker<'_> {
                     (Some(_), Some(sha256)) => Content::Sha256(sha256.clone()),
                     (Some(_), None) => Content::NotRead,
                 };
-                for (session, whose) in whose(&here, &path, when) {
+                let could = Could::have_changed(&here, &path, when);
+                for (session, whose) in could.whose() {
                     found.entry(session).or_default().changed.push(Changed {
                         work_tree: self.tree.folder().to_path_buf(),
                         path: path.clone(),
                         at: as_time(when.time())?,
                         content: content.clone(),
                         whose,
+                        most_likely: could.most_likely().cloned(),
                     });
                 }
             }

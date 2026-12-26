@@ -30,6 +30,7 @@ pub enum Brings {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Move {
+    Commits,
     ToAnotherBranch,
     By(Brings),
 }
@@ -42,25 +43,31 @@ struct Moved {
     log_ends: usize,
 }
 
+impl Moved {
+    fn is_from_nothing(&self) -> bool {
+        self.from.bytes().all(|digit| digit == b'0')
+    }
+}
+
 #[derive(Default)]
 pub struct FilesMoved {
     newest_first: Vec<(usize, Move, Vec<PathBuf>)>,
     by_file: HashMap<PathBuf, Vec<usize>>,
 }
 
-fn kind_of(why: &str) -> Option<Move> {
+fn kind_of(why: &str) -> Move {
     let act = why.split_once(": ").map_or(why, |(act, _)| act);
     if act == MERGES_AFTER_A_CONFLICT {
-        return Some(Move::By(Brings::Merge));
+        return Move::By(Brings::Merge);
     }
-    Some(match act.split(' ').next()? {
+    match act.split(' ').next().unwrap_or_default() {
         "checkout" | "switch" | "branch" => Move::ToAnotherBranch,
         "pull" => Move::By(Brings::Pull),
         "merge" => Move::By(Brings::Merge),
         "rebase" => Move::By(Brings::Rebase),
         "reset" => Move::By(Brings::Reset),
-        _ => return None,
-    })
+        _ => Move::Commits,
+    }
 }
 
 fn moves_in(log: &[u8], after: usize) -> Vec<Moved> {
@@ -73,7 +80,7 @@ fn moves_in(log: &[u8], after: usize) -> Vec<Moved> {
         let line = String::from_utf8_lossy(line);
         let read = line.trim_end().split_once('\t').and_then(|(moved, why)| {
             let mut commits = moved.split(' ');
-            Some((commits.next()?, commits.next()?, kind_of(why)?))
+            Some((commits.next()?, commits.next()?, kind_of(why)))
         });
         let Some((from, to, by)) = read else {
             goes_on = false;
@@ -103,7 +110,7 @@ impl FilesMoved {
             return Ok(found);
         };
         let mut moves = moves_in(&log, log_bytes);
-        moves.retain(|moved| moved.from != moved.to);
+        moves.retain(|moved| moved.from != moved.to && !moved.is_from_nothing());
         moves.reverse();
         moves.truncate(MOST_MOVES_ASKED_ABOUT);
         if moves.is_empty() {
@@ -175,8 +182,10 @@ mod tests {
                 .collect()
         };
         let all = [
+            (Move::Commits, "ab"),
             (Move::By(Brings::Rebase), "bd"),
             (Move::By(Brings::Pull), "de"),
+            (Move::Commits, "ef"),
             (Move::By(Brings::Pull), "fg"),
             (Move::ToAnotherBranch, "gh"),
             (Move::By(Brings::Merge), "hi"),
@@ -184,7 +193,7 @@ mod tests {
         ]
         .map(|(by, commits)| (by, commits.to_owned()));
         assert_eq!(found(0), all);
-        assert_eq!(found(log.find("g h A").unwrap()), all[3..]);
+        assert_eq!(found(log.find("g h A").unwrap()), all[5..]);
         assert_eq!(found(log.len() + 1), []);
     }
 }

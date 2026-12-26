@@ -13,6 +13,7 @@ mod look;
 mod moves;
 mod note;
 mod on_disk;
+mod own_call;
 mod path_text;
 mod place;
 mod state_text;
