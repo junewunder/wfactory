@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use secrets::Secrets;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use facts::line::{Head, Line};
@@ -13,7 +13,7 @@ use crate::held::HeldUnit;
 
 pub const MAX_CALLS: usize = 10;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FollowUp {
     pub id: String,
     pub session: String,
@@ -24,7 +24,7 @@ pub struct FollowUp {
     pub calls_before: Vec<Call>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Call {
     pub at: Timestamp,
     pub tool: String,

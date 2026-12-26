@@ -8,6 +8,7 @@ use anyhow::Context;
 use facts::{Goes, Held, Place};
 use jiff::Timestamp;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use wf::UnitId;
 
 use crate::held::{HeldUnit, Holds};
@@ -15,6 +16,7 @@ use crate::transcript::FollowUp;
 
 pub const FOLDER: &str = "follow-ups";
 pub const RECORDS_FILE: &str = "records.jsonl";
+pub const LABELS_FILE: &str = "labels.jsonl";
 const PARTIAL: &str = "partial";
 const OWNER_ONLY_FOLDER: u32 = 0o700;
 const OWNER_ONLY_FILE: u32 = 0o600;
@@ -22,7 +24,7 @@ const OWNER_ONLY_FILE: u32 = 0o600;
 pub const FOLLOW_UPS: Place = Place {
     name: "follow-ups",
     path: FOLDER,
-    holds: "messages typed after a session's first tool call, with the calls just before each",
+    holds: "messages typed after a session's first tool call, with the calls just before each and the label it was given",
     typed_by_a_person: true,
     count,
     remove,
@@ -36,9 +38,10 @@ struct Identified {
     unit: Option<HeldUnit>,
 }
 
-fn read_records(
+fn read_lines<T: DeserializeOwned>(
     path: &Path,
-    mut read: impl FnMut(Identified, &[u8]) -> anyhow::Result<()>,
+    if_broken: &str,
+    mut read: impl FnMut(T, &[u8]) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let cannot_read = || format!("cannot read {}", path.display());
     let file = match File::open(path) {
@@ -47,16 +50,33 @@ fn read_records(
     };
     for (index, line) in BufReader::new(file).split(b'\n').enumerate() {
         let line = line.with_context(cannot_read)?;
-        let record = serde_json::from_slice(&line).map_err(|_| {
-            anyhow::anyhow!(
-                "line {} of {} is not a follow-up record: remove the line, or move the file away, and collect again",
-                index + 1,
-                path.display()
-            )
-        })?;
+        let record = serde_json::from_slice(&line)
+            .map_err(|_| anyhow::anyhow!("line {} of {} {if_broken}", index + 1, path.display()))?;
         read(record, &line)?;
     }
     Ok(())
+}
+
+pub fn read_records<T: DeserializeOwned>(
+    path: &Path,
+    read: impl FnMut(T, &[u8]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    read_lines(
+        path,
+        "is not a follow-up record: remove the line, or move the file away, and collect again",
+        read,
+    )
+}
+
+pub fn read_labels<T: DeserializeOwned>(
+    path: &Path,
+    read: impl FnMut(T, &[u8]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    read_lines(
+        path,
+        "is not a label, or its rule holds a path or an address: remove the line and label that follow-up again",
+        read,
+    )
 }
 
 pub fn for_unit(
@@ -66,7 +86,7 @@ pub fn for_unit(
     let path = state_dir.join(FOLDER).join(RECORDS_FILE);
     let mut title = None;
     let mut times = Vec::new();
-    read_records(&path, |record, _| {
+    read_records(&path, |record: Identified, _| {
         if let Some(held) = record.unit
             && held.id == unit
             && let Some(at) = record.at
@@ -80,9 +100,9 @@ pub fn for_unit(
     Ok((title, times))
 }
 
-fn by_session(path: &Path) -> anyhow::Result<BTreeMap<Option<String>, Held>> {
+fn by_session(folder: &Path) -> anyhow::Result<BTreeMap<Option<String>, Held>> {
     let mut sessions: BTreeMap<Option<String>, Held> = BTreeMap::new();
-    read_records(path, |record, line| {
+    let mut add = |record: Identified, line: &[u8]| {
         let held = sessions
             .entry(record.session.clone())
             .or_insert_with(|| Held {
@@ -98,13 +118,14 @@ fn by_session(path: &Path) -> anyhow::Result<BTreeMap<Option<String>, Held>> {
         held.last = held.last.max(record.at);
         held.bytes += line.len() as u64 + 1;
         Ok(())
-    })?;
+    };
+    read_records(&folder.join(RECORDS_FILE), &mut add)?;
+    read_labels(&folder.join(LABELS_FILE), &mut add)?;
     Ok(sessions)
 }
 
 fn count(state_dir: &Path) -> anyhow::Result<Vec<Held>> {
-    let path = state_dir.join(FOLDER).join(RECORDS_FILE);
-    Ok(by_session(&path)?.into_values().collect())
+    Ok(by_session(&state_dir.join(FOLDER))?.into_values().collect())
 }
 
 fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
@@ -113,28 +134,57 @@ fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
         return Ok(());
     }
     let _locked_folder = lock(&folder)?;
-    let path = folder.join(RECORDS_FILE);
-    remove_if_there(&path.with_extension(PARTIAL))?;
-    let going: BTreeSet<Option<String>> = by_session(&path)?
+    let files = [LABELS_FILE, RECORDS_FILE].map(|file| folder.join(file));
+    for path in &files {
+        remove_if_there(&path.with_extension(PARTIAL))?;
+    }
+    let going: BTreeSet<Option<String>> = by_session(&folder)?
         .into_iter()
         .filter(|(_, held)| goes(held))
         .map(|(session, _)| session)
         .collect();
-    if going.is_empty() {
-        return Ok(());
+    let [labels, records] = &files;
+    let mut stays = Staying::of(&going);
+    read_labels(labels, |label, line| stays.look_at(&label, line))?;
+    stays.write(labels)?;
+    let mut stays = Staying::of(&going);
+    read_records(records, |record, line| stays.look_at(&record, line))?;
+    stays.write(records)
+}
+
+struct Staying<'a> {
+    going: &'a BTreeSet<Option<String>>,
+    lines: Vec<u8>,
+    left_some_out: bool,
+}
+
+impl Staying<'_> {
+    fn of(going: &BTreeSet<Option<String>>) -> Staying<'_> {
+        Staying {
+            going,
+            lines: Vec::new(),
+            left_some_out: false,
+        }
     }
-    let mut stays = Vec::new();
-    read_records(&path, |record, line| {
-        if !going.contains(&record.session) {
-            stays.extend_from_slice(line);
-            stays.push(b'\n');
+
+    fn look_at(&mut self, record: &Identified, line: &[u8]) -> anyhow::Result<()> {
+        if self.going.contains(&record.session) {
+            self.left_some_out = true;
+        } else {
+            self.lines.extend_from_slice(line);
+            self.lines.push(b'\n');
         }
         Ok(())
-    })?;
-    if stays.is_empty() {
-        remove_if_there(&path)
-    } else {
-        write(&path, &stays)
+    }
+
+    fn write(&self, path: &Path) -> anyhow::Result<()> {
+        if !self.left_some_out {
+            Ok(())
+        } else if self.lines.is_empty() {
+            remove_if_there(path)
+        } else {
+            write(path, &self.lines)
+        }
     }
 }
 
@@ -147,13 +197,13 @@ fn remove_if_there(path: &Path) -> anyhow::Result<()> {
     }
 }
 
-fn lock(folder: &Path) -> anyhow::Result<File> {
+pub fn lock(folder: &Path) -> anyhow::Result<File> {
     File::open(folder)
         .and_then(|opened| opened.lock().map(|()| opened))
         .with_context(|| format!("cannot lock {}", folder.display()))
 }
 
-fn write(path: &Path, lines: &[u8]) -> anyhow::Result<()> {
+pub fn write(path: &Path, lines: &[u8]) -> anyhow::Result<()> {
     let partial = path.with_extension(PARTIAL);
     OpenOptions::new()
         .write(true)
@@ -190,7 +240,7 @@ impl Kept {
         let mut lines = Vec::new();
         let mut ids = BTreeSet::new();
         let mut changed = false;
-        read_records(&path, |record, line| {
+        read_records(&path, |record: Identified, line| {
             ids.insert(record.id);
             if record.unit.is_none()
                 && let (Some(session), Some(at)) = (record.session, record.at)
