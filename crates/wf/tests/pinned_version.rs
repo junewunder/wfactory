@@ -12,6 +12,7 @@ const THIS_VERSION: &str = env!("CARGO_PKG_VERSION");
 const THIS_WF: &str = env!("CARGO_BIN_EXE_wf-without-guides");
 const OLDER: &str = "0.0.9";
 const NEWER: &str = "9.9.9";
+const MOVED_AT: &str = "0123456789abcdef0123456789abcdef01234567";
 const NO_CHECKS: &str = "format = 1\n";
 
 fn system() -> String {
@@ -180,8 +181,8 @@ impl TwoTrees {
         let state = rusqlite::Connection::open(self.main.join(".wf/state.db")).unwrap();
         let changed = state
             .execute(
-                "UPDATE meta SET value = json_set(value, '$.version', ?1, '$.packed_as', NULL) WHERE key = ?2",
-                [version, "schema_wf"],
+                "UPDATE meta SET value = json_set(value, '$.version', ?1, '$.packed_as', NULL, '$.revision', ?3) WHERE key = ?2",
+                [version, "schema_wf", MOVED_AT],
             )
             .unwrap();
         assert_eq!(changed, 1);
@@ -284,7 +285,8 @@ fn a_newer_version_that_is_not_here_is_fetched_by_the_worktree_that_pins_it_or_i
         stderr(&ran)
     };
     let said = refused();
-    assert!(said.contains("cargo install --git"), "{said}");
+    let install = store::install_wf(MOVED_AT);
+    assert!(said.contains(&install), "{said}");
     world.pin(main, NEWER);
     let said = refused();
     let fetches = format!("`sh {}/wf.sh get`", main.display());

@@ -120,7 +120,7 @@ fn a_newer_store_names_the_wf_to_install() {
     );
     let install = "cargo install --git https://github.com/junewunder/wfactory";
     assert!(
-        message.contains(&format!("{install} --rev {rev} wf")),
+        message.contains(&format!("{install} --rev {rev} plain-wf")),
         "{message}"
     );
     assert!(!message.contains(state.to_str().unwrap()), "{message}");
@@ -134,7 +134,10 @@ fn a_newer_store_names_the_wf_to_install() {
         )
         .unwrap();
         let message = refusal();
-        assert!(message.contains(&format!("{install} wf")), "{message}");
+        assert!(
+            message.contains(&format!("{install} plain-wf")),
+            "{message}"
+        );
         assert!(!message.contains("--rev"), "{message}");
     }
 }
