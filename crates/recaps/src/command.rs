@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use facts::NamedChecks;
 use jiff::Timestamp;
 use wf::Handler::WithoutStore;
@@ -19,8 +19,8 @@ use crate::hand_over::{HandOver, MOST_WORDS_OF_A_HAND_OVER, MOST_WORDS_OF_A_NOTE
 use crate::kept::{keep, kept_of};
 use crate::left::print_left;
 use crate::listed;
-use crate::make::{Asked, checks_to_know, recap_of};
-use crate::recap::{Made, Recap};
+use crate::make::{Asked, WithItsReport, checks_to_know, recap_of, subagents_of};
+use crate::recap::{Made, Recap, Report, counted};
 
 pub const SESSIONS: &str = "sessions";
 pub const WRITE: &str = "write";
@@ -29,8 +29,10 @@ const LEFT: &str = "left";
 const HAND_OVER: &str = "hand-over";
 const NOTE: &str = "note";
 const ID: &str = "id";
+const SUBAGENT: &str = "subagent";
 pub const NOW: &str = "now";
 const FAILED: u8 = 1;
+const FOLDERS_TO_PROJECTS: usize = 2;
 
 fn id() -> Arg {
     Arg::new(ID).value_name("ID").required(true)
@@ -39,13 +41,20 @@ fn id() -> Arg {
 pub fn register(factory: Factory) -> Factory {
     let show = Command::new(SHOW)
         .about("Print the recap of one session: what was asked, answered, refused, changed, checked and left open")
-        .after_help("Prints the recap written after the session's last stop, or makes one from its transcript when none was written. It comes from the messages a person typed, the tool calls and their results, git and the files seen to change, never from what the agent said. Each question put with the question tool is there whole, with its options and what a person chose or typed, and so is the reason given for each call a person refused; the call id beside it finds its place in the transcript, or in that of the subagent named. A question asked in plain text is not told as one. For a recap written before recaps kept these, they are read from the transcript, and called not known when it is gone. What was not seen is left out or called not known. Passwords and tokens wf knows by their shape, their name or an ignored .env file are written as (hidden); others stay, so read it before you share it. facts forget removes the recap of a session.")
+        .after_help("Prints the recap written after the session's last stop, or makes one from its transcript when none was written. It comes from the messages a person typed, the tool calls and their results, git and the files seen to change, never from what the agent said. The one exception is marked: of each subagent the session sent out, the recap has the description it was given and, in quotes, the start of its report. Those are agents' words that nothing checked. --subagent prints one report whole. Each question put with the question tool is there whole, with its options and what a person chose or typed, and so is the reason given for each call a person refused; the call id beside it finds its place in the transcript, or in that of the subagent named. A question asked in plain text is not told as one. For a recap written before recaps kept these, they are read from the transcript, and called not known when it is gone. What was not seen is left out or called not known. Passwords and tokens wf knows by their shape, their name or an ignored .env file are written as (hidden); others stay, so read it before you share it. facts forget removes the recap of a session.")
         .arg(id().help("The session's id, as facts list shows it"))
         .arg(
             Arg::new(NOW)
                 .long(NOW)
                 .action(ArgAction::SetTrue)
                 .help("Make the recap from the transcript as it is now, also when one was written after the last stop"),
+        )
+        .arg(
+            Arg::new(SUBAGENT)
+                .long(SUBAGENT)
+                .value_name("N")
+                .value_parser(value_parser!(u64).range(1..))
+                .help("Print the whole report of the subagent with this number in the recap, read from its own transcript"),
         );
     let left = Command::new(LEFT)
         .about("List the unfinished work in this repository by the session that left it")
@@ -120,12 +129,22 @@ impl Maker {
             at: self.now,
             made,
         };
-        let (mut evidence, note) = self.evidence_of(transcript, session)?;
-        if let Some(projects) = transcript.parent().and_then(Path::parent) {
-            read_subagents(projects, session, &mut evidence.exchanges);
-        }
+        let (evidence, note) = self.evidence_with_subagents(transcript, session)?;
         let recap = recap_of(&asked, &evidence, note.as_ref());
         Ok((recap, evidence, note))
+    }
+
+    fn evidence_with_subagents(
+        &self,
+        transcript: &Path,
+        session: &Session,
+    ) -> anyhow::Result<(Evidence, Option<Note>)> {
+        let (mut evidence, note) = self.evidence_of(transcript, session)?;
+        if let Some(projects) = transcript.ancestors().nth(FOLDERS_TO_PROJECTS) {
+            evidence.read_subagents(lane::subagent_files(projects, &session.id));
+            read_exchanges_of_subagents(projects, session, &mut evidence.exchanges);
+        }
+        Ok((evidence, note))
     }
 
     pub fn evidence_of(
@@ -148,7 +167,7 @@ pub fn transcript_of(session: &Session) -> anyhow::Result<Option<PathBuf>> {
     }
 }
 
-fn read_subagents(projects: &Path, session: &Session, exchanges: &mut Exchanges) {
+fn read_exchanges_of_subagents(projects: &Path, session: &Session, exchanges: &mut Exchanges) {
     let subagents = lane::subagent_transcripts(projects, &session.id);
     exchanges.some_unread |= subagents.some_not_listed;
     for subagent in subagents.found {
@@ -237,6 +256,9 @@ fn print_recap(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Exit
         true => None,
         false => kept_of(hand.state_dir(), &session.app, &session.id)?,
     };
+    if let Some(n) = matches.get_one::<u64>(SUBAGENT) {
+        return print_report(hand, &session, *n, kept.as_ref());
+    }
     let recap = match kept {
         Some(recap) if recap.exchanges.is_none() => Recap {
             exchanges: exchanges_in_its_transcript(hand, &session),
@@ -248,6 +270,75 @@ fn print_recap(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Exit
         }
     };
     hand.show(&recap.to_string(), &serde_json::to_value(&recap)?)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn subagents_now(hand: &Hand<'_, ()>, session: &Session) -> anyhow::Result<Vec<WithItsReport>> {
+    let Some(transcript) = transcript_of(session)? else {
+        return Ok(Vec::new());
+    };
+    let (evidence, note) = Maker::by(hand).evidence_with_subagents(&transcript, session)?;
+    Ok(subagents_of(&evidence, note.as_ref()))
+}
+
+fn print_report(
+    hand: &Hand<'_, ()>,
+    session: &Session,
+    n: u64,
+    kept: Option<&Recap>,
+) -> anyhow::Result<ExitCode> {
+    let mut now = subagents_now(hand, session)?;
+    let count = now.len() as u64;
+    let in_the_recap = kept.and_then(|recap| recap.subagents.shown.iter().find(|one| one.n == n));
+    let agent = in_the_recap.and_then(|one| one.agent.as_ref());
+    let found = now.iter().position(|one| match agent {
+        Some(agent) => one.subagent.agent.as_ref() == Some(agent),
+        None => one.subagent.n == n,
+    });
+    let found = found.map(|at| now.swap_remove(at));
+    let one = match (found, in_the_recap) {
+        (Some(found), Some(kept)) => Some(found.or_as_kept(kept)),
+        (None, Some(kept)) => Some(WithItsReport::only_kept(kept, Report::NoLongerKept)),
+        (found, None) => found,
+    };
+    let WithItsReport {
+        mut subagent,
+        whole_report,
+        ..
+    } = one.with_context(|| {
+        let seen = counted(count, "subagent");
+        format!(
+            "the session {} has no subagent {n}: it was seen to have {seen}. sessions show {} lists them with their numbers",
+            session.id, session.id
+        )
+    })?;
+    subagent.n = n;
+    let mut lines = vec![
+        format!(
+            "Subagent {n} of the session {}: {}",
+            session.id, subagent.description
+        ),
+        format!(
+            "It {}, {}.",
+            subagent.how_it_ended(),
+            subagent.what_it_changed()
+        ),
+    ];
+    lines.push(match (&whole_report, &subagent.report) {
+        (Some(report), _) => {
+            format!("Its report, in an agent's words that nothing checked:\n\n{report}")
+        }
+        (None, Some(Report::NoLongerKept)) => String::from("Its report is no longer kept."),
+        (None, Some(Report::CouldNotBeRead)) => String::from("Its report could not be read."),
+        (None, Some(_)) => String::from("No report of it was seen."),
+        (None, None) => String::from("It has no report."),
+    });
+    let as_json = serde_json::json!({
+        "session": session.id,
+        "subagent": subagent,
+        "whole_report_in_its_own_words": whole_report,
+    });
+    hand.show(&lines.join("\n"), &as_json)?;
     Ok(ExitCode::SUCCESS)
 }
 

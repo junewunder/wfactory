@@ -13,14 +13,19 @@ use crate::exchanges::{
     Exchanges, OfferedOption, Part, Question, RefusedCall, Reply, WithThePerson,
 };
 use crate::recap::{
-    ChangedSince, Check, Commit, Cut, File, MOST_CHECKS, MOST_COMMITS, MOST_FILES, MOST_RUNNING,
-    MOST_TYPED, MOST_UNCOMMITTED, Made, Open, Recap, Typed, Uncommitted, counted, on_one_line,
+    ChangedSince, Check, Commit, Cut, File, MOST_CHECKS, MOST_COMMITS, MOST_FILES,
+    MOST_FILES_OF_A_SUBAGENT, MOST_RUNNING, MOST_SUBAGENTS, MOST_TYPED, MOST_UNCOMMITTED, Made,
+    Open, Recap, Report, Stands, Subagent, Typed, Uncommitted, counted, cut_to, on_one_line,
 };
+use crate::subagents::{Reported, Seen};
 use crate::work::{Changes, Commits, commits, settled, trees, uncommitted};
 
 const LONGEST_MESSAGE: usize = 240;
 const CUT_HERE: &str = "… (+";
 const LONGEST_NAME: usize = 160;
+const LONGEST_DESCRIPTION: usize = 80;
+const LONGEST_FILE_OF_A_SUBAGENT: usize = 60;
+const LONGEST_START_OF_A_REPORT: usize = 100;
 const LETTERS_OF_A_COMMIT: usize = 10;
 const KNOWN_TO_CHECK: [&str; 16] = [
     "cargo test",
@@ -302,6 +307,103 @@ fn uncommitted_of(
     }
 }
 
+fn text_for(evidence: &Evidence, trees: &[WorkTree]) -> Text {
+    let near = evidence
+        .folders
+        .iter()
+        .chain(&evidence.exchanges.folders_of_subagents)
+        .map(PathBuf::as_path)
+        .filter(|folder| folder.is_dir());
+    Text::near(near.chain(trees.iter().map(|tree| tree.folder())))
+}
+
+fn report_of(reported: Reported, text: &Text) -> Report {
+    match reported {
+        Reported::Whole(report) => {
+            let start = cut_to(&text.on_one_line(&report), LONGEST_START_OF_A_REPORT);
+            Report::BeginsInItsOwnWords(start)
+        }
+        Reported::NoLongerKept => Report::NoLongerKept,
+        Reported::CouldNotBeRead => Report::CouldNotBeRead,
+        Reported::NoneSeen => Report::NoneSeen,
+    }
+}
+
+fn subagent(seen: Seen, most_files: usize, folder: Option<&Path>, text: &Text) -> Subagent {
+    let mut files: Vec<String> = Vec::new();
+    for file in &seen.edited {
+        let file = text.path(&settled(file), folder);
+        let file = cut_to(&file, LONGEST_FILE_OF_A_SUBAGENT);
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    Subagent {
+        n: seen.n,
+        depth: seen.depth,
+        agent: seen.agent,
+        description: cut_to(&text.on_one_line(&seen.description), LONGEST_DESCRIPTION),
+        began: seen.began,
+        ended: seen.ended,
+        stands: seen.stands,
+        files: Cut::to(files, most_files),
+        more_files_may_have_changed: seen.may_have_changed_more,
+        report: seen.report.map(|report| report_of(report, text)),
+    }
+}
+
+pub struct WithItsReport {
+    pub subagent: Subagent,
+    pub whole_report: Option<String>,
+    without_its_file: Option<Report>,
+    last_told_running: Option<Timestamp>,
+}
+
+impl WithItsReport {
+    pub fn only_kept(kept: &Subagent, without_its_file: Report) -> WithItsReport {
+        let mut subagent = kept.clone();
+        subagent.report = subagent.report.map(|_| without_its_file.clone());
+        WithItsReport {
+            subagent,
+            whole_report: None,
+            without_its_file: Some(without_its_file),
+            last_told_running: None,
+        }
+    }
+
+    pub fn or_as_kept(self, kept: &Subagent) -> WithItsReport {
+        let had_ended = kept.stands != Stands::StillRunning;
+        let was_sent_on_since = self.last_told_running > kept.ended;
+        let ended_otherwise = ![Stands::StillRunning, kept.stands].contains(&self.subagent.stands);
+        match &self.without_its_file {
+            Some(why) if had_ended && !was_sent_on_since && !ended_otherwise => {
+                WithItsReport::only_kept(kept, why.clone())
+            }
+            _ => self,
+        }
+    }
+}
+
+pub fn subagents_of(evidence: &Evidence, note: Option<&Note>) -> Vec<WithItsReport> {
+    let trees = trees(evidence, &Changes::of(evidence, note));
+    let text = text_for(evidence, &trees);
+    let folder = evidence.folders.first().map(|folder| settled(folder));
+    let each = evidence.subagents.each().into_iter();
+    each.map(|seen| WithItsReport {
+        whole_report: match &seen.report {
+            Some(Reported::Whole(report)) => Some(text.on_its_lines(report)),
+            _ => None,
+        },
+        without_its_file: seen
+            .without_its_file
+            .clone()
+            .map(|why| report_of(why, &text)),
+        last_told_running: seen.last_told_running,
+        subagent: subagent(seen, usize::MAX, folder.as_deref(), &text),
+    })
+    .collect()
+}
+
 pub struct Gathered {
     pub text: Text,
     folder: Option<PathBuf>,
@@ -316,13 +418,7 @@ impl Gathered {
         let changes = Changes::of(evidence, note);
         let trees = trees(evidence, &changes);
         let folder = evidence.folders.first().map(|folder| settled(folder));
-        let near = evidence
-            .folders
-            .iter()
-            .chain(&evidence.exchanges.folders_of_subagents)
-            .map(PathBuf::as_path)
-            .filter(|folder| folder.is_dir());
-        let text = Text::near(near.chain(trees.iter().map(|tree| tree.folder())));
+        let text = text_for(evidence, &trees);
         let commits = commits(evidence, &trees);
         let checks = checks(evidence, &changes, folder.as_deref(), &text);
         Gathered {
@@ -370,6 +466,8 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
         at: typed.at,
         text: text.short(&typed.text, LONGEST_MESSAGE),
     });
+    let each = evidence.subagents.each().into_iter();
+    let subagents = each.map(|seen| subagent(seen, MOST_FILES_OF_A_SUBAGENT, folder, text));
     let left_running = evidence.left_running.iter().map(|left| {
         let ran_in = settled_in(&left.ran_in, folder);
         named(&left.what, &ran_in, folder, text)
@@ -409,6 +507,8 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
         commits: Cut::to(gathered.commits_newest_first().collect(), MOST_COMMITS),
         some_commits_unread: gathered.some_commits_unread(),
         checks: Cut::to(gathered.checks, MOST_CHECKS),
+        subagents: Cut::to(subagents.collect(), MOST_SUBAGENTS),
         open,
     }
+    .fitted()
 }

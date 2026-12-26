@@ -1,6 +1,6 @@
 use std::fmt;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::evidence::Verdict;
@@ -14,6 +14,9 @@ pub(crate) const MOST_COMMITS: usize = 5;
 pub(crate) const MOST_CHECKS: usize = 8;
 pub(crate) const MOST_UNCOMMITTED: usize = 4;
 pub(crate) const MOST_RUNNING: usize = 3;
+pub(crate) const MOST_SUBAGENTS: usize = 20;
+pub(crate) const MOST_FILES_OF_A_SUBAGENT: usize = 2;
+const CATEGORIES_THAT_GIVE_WAY: usize = 6;
 const ITEM: &str = "- ";
 const HEADER_LINES: usize = 3;
 const HEADING_AND_CUT: usize = 2;
@@ -45,6 +48,16 @@ const LONGEST_RECAP: usize = HEADER_LINES
 const _: () = assert!(
     LONGEST_RECAP <= MOST_LINES,
     "Lower one of the MOST_ limits: a recap may not be longer than MOST_LINES"
+);
+const ITEMS_THAT_GIVE_WAY: usize =
+    MOST_TYPED + MOST_FILES + MOST_COMMITS + MOST_CHECKS + MOST_UNCOMMITTED + MOST_RUNNING;
+const _: () = assert!(
+    LONGEST_RECAP - ITEMS_THAT_GIVE_WAY
+        + CATEGORIES_THAT_GIVE_WAY
+        + MOST_SUBAGENTS
+        + HEADING_AND_CUT
+        <= MOST_LINES,
+    "Lower MOST_SUBAGENTS: with one item of everything else, a recap may not be longer than MOST_LINES"
 );
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +132,38 @@ pub struct Open {
     pub question_put_at: Option<Timestamp>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stands {
+    StillRunning,
+    Finished,
+    Failed,
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Report {
+    BeginsInItsOwnWords(String),
+    NoLongerKept,
+    CouldNotBeRead,
+    NoneSeen,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subagent {
+    pub n: u64,
+    pub depth: u64,
+    pub agent: Option<String>,
+    pub description: String,
+    pub began: Option<Timestamp>,
+    pub ended: Option<Timestamp>,
+    pub stands: Stands,
+    pub files: Cut<String>,
+    pub more_files_may_have_changed: bool,
+    pub report: Option<Report>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recap {
     pub app: String,
@@ -136,10 +181,16 @@ pub struct Recap {
     pub commits: Cut<Commit>,
     pub some_commits_unread: bool,
     pub checks: Cut<Check>,
+    #[serde(default = "Cut::nothing")]
+    pub subagents: Cut<Subagent>,
     pub open: Open,
 }
 
 impl<T> Cut<T> {
+    fn nothing() -> Cut<T> {
+        Cut::to(Vec::new(), 0)
+    }
+
     pub fn to(every: Vec<T>, at_most: usize) -> Cut<T> {
         let left_out = every.len().saturating_sub(at_most) as u64;
         let mut shown = every;
@@ -283,6 +334,66 @@ fn listed<T: fmt::Display>(lines: &mut Vec<String>, heading: &str, cut: &Cut<T>)
     }
 }
 
+fn lasted(took: SignedDuration) -> String {
+    let seconds = took.as_secs().max(0);
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (0, 0, seconds) => format!("{seconds}s"),
+        (0, minutes, seconds) => format!("{minutes}m {seconds}s"),
+        (hours, minutes, _) => format!("{hours}h {minutes}m"),
+    }
+}
+
+impl Subagent {
+    pub fn how_it_ended(&self) -> String {
+        let how = match self.stands {
+            Stands::StillRunning => return String::from("was still running when last seen"),
+            Stands::Finished => "finished",
+            Stands::Failed => "failed",
+            Stands::Stopped => "was stopped",
+        };
+        match self.began.zip(self.ended) {
+            Some((began, ended)) => format!("{how} after {}", lasted(ended.duration_since(began))),
+            None => how.to_owned(),
+        }
+    }
+
+    pub fn what_it_changed(&self) -> String {
+        let more = self.more_files_may_have_changed;
+        if self.files.shown.is_empty() {
+            return String::from(match more {
+                true => "changed files not known",
+                false => "changed no file",
+            });
+        }
+        let at_least = if more { "at least " } else { "" };
+        let shown = self.files.shown.join(", ");
+        match self.files.left_out {
+            0 => format!("changed {at_least}{shown}"),
+            left_out => {
+                let left_out = counted(left_out, "more file");
+                format!("changed {at_least}{shown} and {left_out}")
+            }
+        }
+    }
+}
+
+impl fmt::Display for Subagent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let how = self.how_it_ended();
+        let changed = self.what_it_changed();
+        write!(f, "{}. {}: {how}, {changed}, ", self.n, self.description)?;
+        match &self.report {
+            None => write!(f, "no report"),
+            Some(Report::BeginsInItsOwnWords(start)) => {
+                write!(f, "reported in its words: \"{start}\"")
+            }
+            Some(Report::NoLongerKept) => write!(f, "its report is no longer kept"),
+            Some(Report::CouldNotBeRead) => write!(f, "its report could not be read"),
+            Some(Report::NoneSeen) => write!(f, "no report was seen"),
+        }
+    }
+}
+
 pub(crate) fn letters_in(lines: &[String]) -> usize {
     lines.iter().map(|line| line.chars().count() + 1).sum()
 }
@@ -303,6 +414,20 @@ pub(crate) fn cut_to(line: &str, longest: usize) -> String {
 }
 
 impl Recap {
+    pub(crate) fn fitted(self) -> Recap {
+        let mut fitted = self.clone();
+        for items in (1..MOST_TYPED).rev() {
+            if fitted.lines_around(Vec::new()).len() <= MOST_LINES {
+                break;
+            }
+            fitted = Recap {
+                subagents: self.subagents.clone(),
+                ..self.with_at_most(items)
+            };
+        }
+        fitted
+    }
+
     pub fn within(&self, letters: usize) -> Vec<String> {
         let whole = self.lines();
         if letters_in(&whole) <= letters {
@@ -347,6 +472,7 @@ impl Recap {
             files: self.files.fewer(items, Cut::to),
             commits: self.commits.fewer(items, Cut::to),
             checks: self.checks.fewer(items, Cut::to),
+            subagents: self.subagents.fewer(items, Cut::to),
             open: Open {
                 uncommitted: open.uncommitted.as_ref().map(|uncommitted| Uncommitted {
                     its: uncommitted.its.fewer(items, Cut::to),
@@ -369,6 +495,7 @@ impl Recap {
         lines.extend(exchanges);
         self.say_what_changed(&mut lines);
         self.say_what_was_checked(&mut lines);
+        self.say_what_subagents_did(&mut lines);
         self.say_what_is_open(&mut lines);
         lines
     }
@@ -438,6 +565,24 @@ impl Recap {
             lines.push(String::from("Checks: no run of a known check was seen"));
         } else {
             listed(lines, "Checks", &self.checks);
+        }
+    }
+
+    fn say_what_subagents_did(&self, lines: &mut Vec<String>) {
+        if self.subagents.shown.is_empty() {
+            return;
+        }
+        let count = self.subagents.count();
+        lines.push(format!(
+            "Subagents ({count}), a report in quotes being an agent's words that nothing checked"
+        ));
+        for subagent in &self.subagents.shown {
+            let indent = "  ".repeat(usize::try_from(subagent.depth).unwrap_or(0));
+            lines.push(format!("{indent}{ITEM}{subagent}"));
+        }
+        if self.subagents.left_out > 0 {
+            let left_out = self.subagents.left_out;
+            lines.push(format!("{ITEM}and {left_out} more not shown"));
         }
     }
 

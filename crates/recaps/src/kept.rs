@@ -21,7 +21,7 @@ const OWNER_ONLY_FOLDER: u32 = 0o700;
 pub const RECAPS: Place = Place {
     name: "recaps",
     path: FOLDER,
-    holds: "a short recap of each session: what a person typed, shortened, the questions put to them with their answers and the calls they refused with their reasons, whole, the files and commits it made, its checks and what it left open; and of which sessions each session was already told, with a SHA-256 of what it was told; and which uncommitted files, stashes and unpushed commits of its own it was told that it leaves",
+    holds: "a short recap of each session: what a person typed, shortened, the questions put to them with their answers and the calls they refused with their reasons, whole, the files and commits it made, its checks and what it left open, and of each subagent its description, how it ended, the files it changed and the start of its report; and of which sessions each session was already told, with a SHA-256 of what it was told; and which uncommitted files, stashes and unpushed commits of its own it was told that it leaves",
     typed_by_a_person: true,
     count,
     remove,

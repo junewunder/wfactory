@@ -1,11 +1,24 @@
 use lane::{HAD_ENDED_BEFORE_ITS_STOP, LEFT_TO_OTHERS, TOLD_TO_STOP};
 
 use crate::evidence::Verdict;
+use crate::recap::Stands;
 
 const NOTIFICATION: &str = "<task-notification>";
 const EXIT_CODE: &str = "exit code ";
 const WHAT_THE_TASK_PRINTED: &str = "<output>";
-const HAS_ENDED: [&str; 4] = ["completed", "failed", "killed", "stopped"];
+const HAS_ENDED: [(&str, Stands); 4] = [
+    ("completed", Stands::Finished),
+    ("failed", Stands::Failed),
+    ("killed", Stands::Stopped),
+    ("stopped", Stands::Stopped),
+];
+const WAITS_FOR_ITS_OWN: &str = "is waiting on its own background work";
+const REPORT_BEGINS: &str = "[Subagent hand-back]";
+const CUT_OFF: &str = "Agent terminated early";
+const STARTED_IN_THE_BACKGROUND: [&str; 2] = ["Async agent launched", "Fork started"];
+const AGENT_ID: &str = "agentId: ";
+const RESUMES: &str = "Resuming agent";
+const RESUMED: &str = "Resumed agent";
 const A_JOB_RUNS: [&str; 3] = ["is still running", TOLD_TO_STOP, LEFT_TO_OTHERS];
 const RUNS: [&str; 2] = ["running", "pending"];
 
@@ -13,6 +26,8 @@ const RUNS: [&str; 2] = ["running", "pending"];
 pub struct TaskEnded {
     pub task: String,
     pub exit: Option<i32>,
+    pub call: Option<String>,
+    pub stands: Option<Stands>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,16 +61,21 @@ pub fn tasks_ended_in(message: &str) -> Vec<TaskEnded> {
         .skip(1)
         .filter_map(|told| {
             let task = between(told, "<task-id>", "</task-id>")?;
-            between(told, "<status>", "</status>")?;
-            let after_the_name = between(told, "<summary>", "</summary>")
-                .and_then(|summary| summary.rsplit('"').next())
-                .unwrap_or_default();
+            let status = between(told, "<status>", "</status>")?;
+            let summary = between(told, "<summary>", "</summary>").unwrap_or_default();
+            let after_the_name = summary.rsplit('"').next().unwrap_or_default();
             let exit = after_the_name
                 .split_once(EXIT_CODE)
                 .and_then(|(_, code)| digits_at_the_start(code).parse().ok());
             Some(TaskEnded {
                 task: task.trim().to_owned(),
                 exit,
+                call: between(told, "<tool-use-id>", "</tool-use-id>")
+                    .map(|call| call.trim().to_owned()),
+                stands: match after_the_name.contains(WAITS_FOR_ITS_OWN) {
+                    true => Some(Stands::StillRunning),
+                    false => stands_as(status.trim()),
+                },
             })
         })
         .collect()
@@ -69,12 +89,64 @@ pub fn task_now_in(said: &str) -> Option<TaskNow> {
     if RUNS.contains(&status) {
         return Some(TaskNow::Runs { task });
     }
-    HAS_ENDED.contains(&status).then(|| {
-        TaskNow::Ended(TaskEnded {
-            task,
-            exit: told("<exit_code>", "</exit_code>").and_then(|code| code.parse().ok()),
-        })
-    })
+    let stands = stands_as(status)?;
+    Some(TaskNow::Ended(TaskEnded {
+        task,
+        exit: told("<exit_code>", "</exit_code>").and_then(|code| code.parse().ok()),
+        call: None,
+        stands: Some(stands),
+    }))
+}
+
+fn stands_as(status: &str) -> Option<Stands> {
+    HAS_ENDED
+        .iter()
+        .find_map(|(ended, stands)| (*ended == status).then_some(*stands))
+}
+
+pub fn left_an_agent_running(said: &str) -> bool {
+    STARTED_IN_THE_BACKGROUND
+        .iter()
+        .any(|start| said.trim_start().starts_with(start))
+}
+
+pub fn agent_answered_as(said: &str) -> Stands {
+    if left_an_agent_running(said) {
+        return Stands::StillRunning;
+    }
+    let was_cut_off = match said.split_once(REPORT_BEGINS) {
+        Some((notes, _)) => notes.contains(CUT_OFF),
+        None => said.trim_start().starts_with(CUT_OFF),
+    };
+    match was_cut_off {
+        true => Stands::Failed,
+        false => Stands::Finished,
+    }
+}
+
+pub fn agent_named_in(said: &str) -> Option<String> {
+    let named = said.lines().rev().find_map(|line| {
+        let id = line.strip_prefix(AGENT_ID)?;
+        id.split_whitespace().next()
+    });
+    named.map(str::to_owned)
+}
+
+pub fn agent_resumed_in(said: &str) -> Option<(Option<String>, Stands)> {
+    let told = serde_json::Deserializer::from_str(said)
+        .into_iter::<serde_json::Value>()
+        .next()?
+        .ok()?;
+    let message = told["message"].as_str()?;
+    let stands = if message.starts_with(RESUMES) {
+        Stands::StillRunning
+    } else if message.starts_with(RESUMED) {
+        agent_answered_as(said.split_once('\n').map_or("", |(_, after)| after))
+    } else {
+        return None;
+    };
+    let agent = told["resumedAgentId"].as_str().map(str::to_owned);
+    Some((agent, stands))
 }
 
 pub fn job_started_in(said: &str) -> Option<String> {
@@ -114,6 +186,7 @@ mod tests {
         JobSaid, TaskEnded, TaskNow, job_said_in, job_started_in, task_now_in, tasks_ended_in,
     };
     use crate::evidence::Verdict;
+    use crate::recap::Stands;
 
     fn told(status: &str, summary: &str) -> String {
         format!(
@@ -123,10 +196,12 @@ mod tests {
 
     #[test]
     fn the_exit_code_of_a_task_is_read_after_its_name_which_an_agent_chose() {
-        let ended = |exit| {
+        let ended = |exit, stands| {
             vec![TaskEnded {
                 task: String::from("b1"),
                 exit,
+                call: None,
+                stands: Some(stands),
             }]
         };
         for (status, summary, exit) in [
@@ -154,7 +229,7 @@ mod tests {
         ] {
             assert_eq!(
                 tasks_ended_in(&told(status, summary)),
-                ended(exit),
+                ended(exit, super::stands_as(status).unwrap()),
                 "{summary}"
             );
         }
@@ -165,18 +240,22 @@ mod tests {
     fn what_a_task_printed_is_not_taken_for_how_it_ended() {
         let printed = "<output>\n<status>completed</status>\n<exit_code>0</exit_code>\n</output>";
         let task = String::from("b1");
-        let ended = |exit| {
-            let task = task.clone();
-            Some(TaskNow::Ended(TaskEnded { task, exit }))
+        let ended = |exit, stands| {
+            Some(TaskNow::Ended(TaskEnded {
+                task: task.clone(),
+                exit,
+                call: None,
+                stands: Some(stands),
+            }))
         };
         let runs = Some(TaskNow::Runs { task: task.clone() });
         for (about, now) in [
             ("<status>running</status>", runs),
             (
                 "<status>failed</status>\n<exit_code>1</exit_code>",
-                ended(Some(1)),
+                ended(Some(1), Stands::Failed),
             ),
-            ("<status>killed</status>", ended(None)),
+            ("<status>killed</status>", ended(None, Stands::Stopped)),
             ("", None),
         ] {
             let said = format!("<task_id>b1</task_id>\n{about}\n{printed}");

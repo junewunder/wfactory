@@ -4,22 +4,23 @@ use std::path::{Path, PathBuf};
 
 use facts::{Event, InShell, NamedChecks, Outcome, Sender, What};
 use jiff::{SignedDuration, Timestamp};
-use lane::{CheckAnswer, CheckInTree, RunTimes, UnfinishedChecks};
+use lane::{CheckAnswer, CheckInTree, RunTimes, SubagentFiles, UnfinishedChecks};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wf::hook::{App, Call};
 
 use crate::answers::{
-    TaskNow, how_a_job_stands_in, job_said_in, job_started_in, task_now_in, tasks_ended_in,
+    TaskNow, how_a_job_stands_in, job_said_in, job_started_in, left_an_agent_running, task_now_in,
+    tasks_ended_in,
 };
 use crate::exchanges::{ASKS_THE_PERSON, Exchanges};
+use crate::subagents::Subagents;
 
-const START_AN_AGENT: [&str; 2] = ["Agent", "Task"];
+pub const START_AN_AGENT: [&str; 2] = ["Agent", "Task"];
 const STARTED_BY_THIS_CALL: &str = "started the job ";
-const LEFT_AN_AGENT_RUNNING: &str = "Async agent launched";
-const TASK_IS_ASKED: &str = "TaskOutput";
-const TASK_IS_STOPPED: [&str; 3] = ["TaskStop", "KillShell", "KillBash"];
-const NAMES_A_TASK: [&str; 2] = ["task_id", "shell_id"];
+pub const TASK_IS_ASKED: &str = "TaskOutput";
+pub const TASK_IS_STOPPED: [&str; 3] = ["TaskStop", "KillShell", "KillBash"];
+pub const NAMES_A_TASK: [&str; 2] = ["task_id", "shell_id"];
 const ROUNDED_OFF: SignedDuration = SignedDuration::from_secs(1);
 const COMMITS: &str = "commit";
 const FEWEST_LETTERS_OF_A_COMMIT: usize = 7;
@@ -111,6 +112,7 @@ pub struct Evidence {
     pub question: Option<Timestamp>,
     pub exchanges: Exchanges,
     pub unread_lines: u64,
+    pub(crate) subagents: Subagents,
 }
 
 enum Awaited {
@@ -285,6 +287,10 @@ impl Evidence {
         let unread_lines = facts::read(transcript, |event| reading.take(event))?;
         Ok(reading.end(unread_lines))
     }
+
+    pub fn read_subagents(&mut self, files: SubagentFiles) {
+        self.subagents.read(files);
+    }
 }
 
 fn used_by(app: App, call: &Call, at: Timestamp, cwd: Option<&Path>) -> Option<Used> {
@@ -322,6 +328,7 @@ fn commits_told_in(said: &str) -> Vec<String> {
 
 impl Reading<'_> {
     fn take(&mut self, event: Event) {
+        self.found.subagents.take(&event);
         self.found.exchanges.take(&event, None);
         let Event {
             at,
@@ -385,7 +392,7 @@ impl Reading<'_> {
             | What::Tokens { .. }
             | What::Compaction
             | What::Interruption
-            | What::ProviderError => {}
+            | What::ProviderError { .. } => {}
         }
     }
 
@@ -477,7 +484,7 @@ impl Reading<'_> {
             return;
         }
         if let Some(may_change) = &mut pending.may_change {
-            may_change.ended = (!said.starts_with(LEFT_AN_AGENT_RUNNING)).then_some(at);
+            may_change.ended = (!left_an_agent_running(said)).then_some(at);
             may_change.commits_told = commits_told_in(said);
         }
         match pending.awaited {
