@@ -440,6 +440,65 @@ fn asked_on_day_three(world: &World) -> Factory {
 }
 
 #[test]
+fn taking_over_a_silent_claim_clears_remark_refs_only_on_its_branch() {
+    let world = World::new();
+    let second = asked_on_day_three(&world);
+    let origin = &world.harness.origin;
+    let refs = format!("{}{}", lane::REMARKS_HEARD_REFS, branch());
+    let other = format!("{refs}0/listens");
+    let tag = format!("refs/tags/archive/{refs}/listens");
+    for name in [
+        &format!("{refs}/listens"),
+        &format!("{refs}/0a1b2c3d4e5f"),
+        &other,
+        &tag,
+    ] {
+        support::git(origin, &["update-ref", name, "main"]);
+    }
+    world.hours_pass(24);
+    world.takes(&second).unwrap();
+    assert_eq!(world.fake.on_branch(&branch()), [1]);
+    assert_eq!(
+        support::git(origin, &["rev-parse", "--verify", &tag]),
+        support::git(origin, &["rev-parse", "main"])
+    );
+    assert_eq!(
+        support::git(
+            origin,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                lane::REMARKS_HEARD_REFS
+            ]
+        ),
+        other,
+        "clear the previous holder's listener and heard marks when pushing the new claim"
+    );
+}
+
+#[test]
+fn refusing_to_clear_the_listener_keeps_the_silent_holder_in_place() {
+    let world = World::new();
+    let second = asked_on_day_three(&world);
+    let before = world.tip();
+    let origin = &world.harness.origin;
+    let listener = format!("{}{}/listens", lane::REMARKS_HEARD_REFS, branch());
+    support::git(origin, &["update-ref", &listener, "main"]);
+    os::write_program(
+        origin.join("hooks/update"),
+        format!("#!/bin/sh\ntest \"$1\" != '{listener}'\n"),
+    )
+    .unwrap();
+    world.hours_pass(24);
+    world.takes(&second).unwrap_err();
+    assert_eq!(
+        world.tip(),
+        before,
+        "push the new claim and remove the listener atomically"
+    );
+}
+
+#[test]
 fn a_comment_by_the_holder_during_the_wait_ends_the_request() {
     let world = World::new();
     let second = asked_on_day_three(&world);

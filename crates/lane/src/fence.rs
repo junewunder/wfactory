@@ -10,7 +10,9 @@ use crate::ending::EndedBy;
 use crate::fork::Head;
 use crate::git::{AUTHOR, Git};
 use crate::pull_request::{LISTED_FOR_A_BRANCH, Listed, is_ancestor, open_for};
-use crate::remarks_heard::{forget_remarks_heard_or_warn, written_by_wf};
+use crate::remarks_heard::{
+    forget_remarks_heard_or_warn, refspecs_to_forget_remarks, written_by_wf,
+};
 use crate::words::{Account, BOT_SUFFIX};
 use crate::{AccountRole, Error, Gh, May, Repo, Roles};
 
@@ -1086,11 +1088,39 @@ impl Site<'_> {
         Ok(false)
     }
 
-    pub(crate) fn push(
+    pub(crate) fn push_claim(
         &self,
         claim: &str,
         branch: &str,
         lease_on: Option<&str>,
+        refused: &mut String,
+    ) -> Result<bool, Error> {
+        let deletions = refspecs_to_forget_remarks(&self.git, self.repo, branch)?;
+        self.push_with(claim, branch, lease_on, &deletions, refused)
+    }
+
+    pub(crate) fn restore_tip(
+        &self,
+        branch: &str,
+        claim: &str,
+        previous: Option<&str>,
+        refused: &mut String,
+    ) -> Result<bool, Error> {
+        self.push_with(
+            previous.unwrap_or_default(),
+            branch,
+            Some(claim),
+            &[],
+            refused,
+        )
+    }
+
+    fn push_with(
+        &self,
+        claim: &str,
+        branch: &str,
+        lease_on: Option<&str>,
+        deletions: &[String],
         refused: &mut String,
     ) -> Result<bool, Error> {
         let lease = format!(
@@ -1098,7 +1128,12 @@ impl Site<'_> {
             lease_on.unwrap_or_default()
         );
         let refspec = format!("{claim}:refs/heads/{branch}");
-        let args = ["push", "-q", &lease, self.pushes_to(), &refspec];
+        let mut args = vec!["push", "-q", &lease];
+        if !deletions.is_empty() {
+            args.push("--atomic");
+        }
+        args.extend([self.pushes_to(), refspec.as_str()]);
+        args.extend(deletions.iter().map(String::as_str));
         let ran = self.git.ran(self.dir(), &args)?;
         if ran.code != Some(0) {
             tracing::info!(
@@ -1130,7 +1165,7 @@ impl Site<'_> {
         let mut refused = String::new();
         for _ in 0..FENCE_ROUNDS {
             let Some(tip) = self.remote_tip(branch)? else {
-                if self.push(&fence.claim, branch, None, &mut refused)? {
+                if self.push_claim(&fence.claim, branch, None, &mut refused)? {
                     self.fetch_tip(branch)?;
                     return Ok(Hold::Held);
                 }
@@ -1144,7 +1179,7 @@ impl Site<'_> {
                 return Ok(Hold::Held);
             }
             if is_ancestor(&self.git, self.dir(), &tip, &fence.claim)? {
-                if self.push(&fence.claim, branch, Some(&tip), &mut refused)? {
+                if self.push_claim(&fence.claim, branch, Some(&tip), &mut refused)? {
                     self.fetch_tip(branch)?;
                     tracing::info!(
                         name: "fence.extended",
@@ -1187,7 +1222,7 @@ impl Site<'_> {
                 );
                 fence.claim = redated;
             }
-            if self.push(&fence.claim, branch, Some(&tip), &mut refused)? {
+            if self.push_claim(&fence.claim, branch, Some(&tip), &mut refused)? {
                 self.fetch_tip(branch)?;
                 tracing::info!(
                     name: "fence.taken_over",
