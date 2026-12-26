@@ -160,7 +160,7 @@ pub(super) fn explain_local(
 fn private(text: &str, secrets: &Secrets) -> Option<&'static str> {
     let normalized = text.replace('\\', "/").to_ascii_lowercase();
     let home = std::env::var("HOME").ok();
-    if lane::holds_home_path(text, home.as_deref(), |_| true)
+    if lane::holds_home_path_in_question(text, home.as_deref())
         || ["$home/", "${home}/"]
             .iter()
             .any(|path| normalized.contains(path))

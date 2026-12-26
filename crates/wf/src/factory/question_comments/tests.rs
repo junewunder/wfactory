@@ -427,7 +427,7 @@ fn a_rate_limited_settlement_is_retried_after_the_wait() {
 }
 
 #[test]
-fn web_routes_and_files_can_be_posted_but_a_home_in_a_project_folder_cannot() {
+fn web_routes_and_files_can_be_posted_but_root_and_home_project_folders_stay_local() {
     let world = World::new();
     let mut store = world.store("state");
     let by = claim(&mut store, "github:o/r#4");
@@ -435,7 +435,7 @@ fn web_routes_and_files_can_be_posted_but_a_home_in_a_project_folder_cannot() {
         &mut store,
         Some(by),
         "Should GET /users/search return 404?",
-        "Move web/home/page.tsx",
+        "Move web/home/page.tsx to web/root/page.tsx",
     );
     ask(
         &mut store,
@@ -443,6 +443,7 @@ fn web_routes_and_files_can_be_posted_but_a_home_in_a_project_folder_cannot() {
         "Read projects/-home-ann-repo",
         "Migrate",
     );
+    ask(&mut store, Some(by), "Read /root/x", "Migrate");
     world.sync(&mut store).unwrap();
     let comments = world.held("comments");
     assert_eq!(comments.len(), 1);
@@ -450,10 +451,9 @@ fn web_routes_and_files_can_be_posted_but_a_home_in_a_project_folder_cannot() {
     let status = shown(&mut store, &world);
     let questions = status.needs_the_owner.questions;
     assert_eq!(questions[0].kept_local, None);
-    assert_eq!(
-        questions[1].kept_local,
-        Some("contains a home directory path")
-    );
+    for question in [&questions[1], &questions[2]] {
+        assert_eq!(question.kept_local, Some("contains a home directory path"));
+    }
     let url = "https://a.example/home/page";
     cli(&store, &["answer", "1", "old", "--note", url]);
     world.sync(&mut store).unwrap();

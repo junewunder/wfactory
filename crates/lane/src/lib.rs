@@ -382,7 +382,7 @@ pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_hold::{HeldByHand, go_on, hold_by_hand};
 pub use crate::hand_off::HandedOff;
 pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
-pub use crate::home_paths::holds_home_path;
+pub use crate::home_paths::{holds_home_path, holds_home_path_in_question};
 pub use crate::how_it_goes::{HowItGoes, LastPrinted, ProcessorTime};
 pub use crate::in_flight_sessions::{
     RunsAt, SessionInFlight, count_sessions_running, sessions_in_flight,

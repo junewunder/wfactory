@@ -3,15 +3,26 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+const PATH_START: &str = r"(?:^|[^\w./~-]|://|(?:^|[^\w./~-])-[A-Za-z])";
+
 static HOME: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?:(?:^|[^\w./~-]|://|(?:^|[^\w./~-])-[A-Za-z])",
-        r"(?:/var)?(?:/home|/Users|/root|(?i:[a-z]:[\\/]+Users))[\\/]+",
-        r"|\bprojects/-(?:var-)?(?:home|Users)-)",
-        r"([\w.-]*\w)",
+    Regex::new(&format!(
+        r"{PATH_START}(?:/var)?(?:/home|/Users|(?i:[a-z]:[\\/]+Users))[\\/]+([\w.-]*\w)"
     ))
     .ok()
 });
+
+static ROOT_OR_PROJECT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?:{PATH_START}(?:/var)?/root[\\/]+|\bprojects/-(?:var-)?(?:home|Users)-)[\w.-]*\w"
+    ))
+    .ok()
+});
+
+pub fn holds_home_path_in_question(text: &str, home: Option<&str>) -> bool {
+    holds_home_path(text, home, |_| true)
+        || ROOT_OR_PROJECT.iter().any(|pattern| pattern.is_match(text))
+}
 
 pub fn holds_home_path(text: &str, home: Option<&str>, counts: impl Fn(&str) -> bool) -> bool {
     let named = HOME

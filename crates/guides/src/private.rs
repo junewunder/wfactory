@@ -204,8 +204,6 @@ mod tests {
             (r"C:\Users\ann\x", vec![IN_A_HOME]),
             ("in /data/people/ann/x", vec![IN_A_HOME]),
             ("projects/-data-people-ann-repo", vec![IN_A_HOME]),
-            (".claude/projects/-home-ann-repo", vec![IN_A_HOME]),
-            ("/root/.config", vec![IN_A_HOME]),
             ("web/root/page.tsx", vec![]),
             ("cc -L/home/ann/lib", vec![IN_A_HOME]),
             ("`-I/Users/ann/include`", vec![IN_A_HOME]),
@@ -245,6 +243,24 @@ mod tests {
             ("web/root/x", vec![]),
         ] {
             assert_eq!(held_in(line, Some(&root), StandIns::Count), found, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_guide_may_show_a_container_path_and_a_project_folder_with_a_stand_in() {
+        let file = Path::new("guides/build.md");
+        let machine = here();
+        for line in [
+            "docker run -v ~/.cache:/root/.cache",
+            "~/.claude/projects/-home-user-repo",
+        ] {
+            for here in [None, Some(&machine)] {
+                assert_eq!(
+                    in_a_guide(file, line, here),
+                    [""; 0],
+                    "keep the extra home path checks for issue questions out of guides: {line}"
+                );
+            }
         }
     }
 
