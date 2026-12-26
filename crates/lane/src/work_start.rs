@@ -470,7 +470,7 @@ impl Start<'_> {
                 claimed: None,
             });
         }
-        if site.was_merged_with(branch, &claim.commit)? {
+        if site.holds_only_what_was_merged(branch, &claim.commit, tip)? {
             return Ok(Found::Free {
                 lapsed: Some(tip.to_owned()),
             });

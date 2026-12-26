@@ -501,6 +501,62 @@ fn work_that_was_merged_is_started_anew_from_the_base_though_the_remote_kept_its
 }
 
 #[test]
+fn a_follow_up_pushed_to_a_merged_branch_stays_on_it_and_gets_a_draft() {
+    for (session, how) in [
+        (Some(FIRST), "--merge"),
+        (Some(FIRST), "--squash"),
+        (None, "--merge"),
+        (None, "--squash"),
+    ] {
+        let world = World::new();
+        let clone = world.clone_of("one", session);
+        let titled = json!({"title": TITLE});
+        world.called(&clone, titled.clone()).unwrap();
+        clone.commits("work.txt");
+        git(&clone.root, &["push", "-q", "origin", "HEAD"]);
+        world.fake.run(&["pr", "ready", "1"]);
+        world.fake.owner_merges(1, how);
+        world.passes(60);
+        clone.commits("follow-up.txt");
+        let (branch, follow_up) = (clone.branch(), clone.head());
+
+        let refused = world.called(&clone, titled.clone()).unwrap_err();
+        assert!(refused.contains("push, rename or delete"), "{refused}");
+        git(&clone.root, &["push", "-q", "origin", "HEAD"]);
+
+        let said = world.called(&clone, titled).unwrap();
+        assert!(said.contains("before"), "{how}: {said}");
+        assert_eq!((clone.branch(), clone.head()), (branch.clone(), follow_up));
+        assert_eq!(
+            git(&world.fake.origin, &["rev-parse", &branch]),
+            clone.head(),
+            "{how}"
+        );
+        assert_eq!(world.fake.on_branch(&branch), [1, 2]);
+        assert_eq!(world.fake.head_of(2), clone.head());
+    }
+}
+
+#[test]
+fn a_merged_branch_that_only_caught_up_with_the_base_is_started_anew() {
+    let world = World::new();
+    let clone = world.clone_of("one", Some(FIRST));
+    let titled = json!({"title": TITLE});
+    world.called(&clone, titled.clone()).unwrap();
+    clone.commits("work.txt");
+    git(&clone.root, &["push", "-q", "origin", "HEAD"]);
+    world.fake.run(&["pr", "ready", "1"]);
+    world.fake.owner_merges(1, "--merge");
+    git(&clone.root, &["pull", "-q", "--ff-only", "origin", "main"]);
+    git(&clone.root, &["push", "-q", "origin", "HEAD"]);
+    let base = clone.head();
+    let said = world.called(&clone, titled).unwrap();
+    assert!(!said.contains("before"), "{said}");
+    assert_eq!(git(&clone.root, &["rev-parse", "HEAD^"]), base);
+    assert_eq!(world.fake.head_of(2), clone.head());
+}
+
+#[test]
 fn a_session_goes_on_in_the_checkout_when_the_folder_of_its_work_tree_is_gone() {
     let world = World::new();
     let clone = world.clone_of("one", Some(FIRST));

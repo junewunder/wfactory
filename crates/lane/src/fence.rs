@@ -921,13 +921,23 @@ impl Site<'_> {
         Ok(closed)
     }
 
-    pub(crate) fn was_merged_with(&self, branch: &str, claim: &str) -> Result<bool, Error> {
+    pub(crate) fn holds_only_what_was_merged(
+        &self,
+        branch: &str,
+        claim: &str,
+        tip: &str,
+    ) -> Result<bool, Error> {
         for listed in self.closed_from(branch)? {
             let head = &listed.head_ref_oid;
-            if listed.state.eq_ignore_ascii_case("MERGED")
-                && self.has_commit(head)?
-                && is_ancestor(&self.git, self.dir(), claim, head)?
+            if !listed.state.eq_ignore_ascii_case("MERGED")
+                || !self.has_commit(head)?
+                || !is_ancestor(&self.git, self.dir(), claim, head)?
             {
+                continue;
+            }
+            let base = self.base()?;
+            let beyond = ["rev-list", "-n1", tip, "--not", head, &base];
+            if self.git.run(self.dir(), &beyond)?.is_empty() {
                 return Ok(true);
             }
         }
