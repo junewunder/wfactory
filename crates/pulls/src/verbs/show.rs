@@ -33,7 +33,7 @@ impl Verb for Show {
     fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
         let shown = shown(checkout, self.number)?;
         Ok(Said {
-            human: shown.human(),
+            answer: shown.human().into(),
             json: serde_json::to_value(&shown)?,
             exit: 0,
         })

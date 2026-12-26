@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+issue-reading.workspace = true
 lane.workspace = true
 machines.workspace = true
 pulldown-cmark.workspace = true

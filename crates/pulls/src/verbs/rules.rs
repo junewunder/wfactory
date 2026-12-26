@@ -27,7 +27,7 @@ impl Verb for OfRepository {
     fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
         let rules = rules(checkout, self.base.as_deref())?;
         Ok(Said {
-            human: rules.human(),
+            answer: rules.human().into(),
             json: serde_json::to_value(&rules)?,
             exit: 0,
         })

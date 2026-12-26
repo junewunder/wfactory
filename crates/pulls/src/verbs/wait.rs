@@ -71,7 +71,7 @@ impl Verb for UntilItNeedsYou {
             .collect();
         waited.next = next(&typed, self.number.is_some(), &waited);
         Ok(Said {
-            human: waited.human(),
+            answer: waited.human().into(),
             json: serde_json::to_value(&waited)?,
             exit: match waited.ended {
                 Ended::Woken => 0,

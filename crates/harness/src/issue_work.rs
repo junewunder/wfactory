@@ -10,10 +10,7 @@ use wf::{
 use crate::approach::{self, After};
 use crate::arm::{self, Arm, Session, Task};
 use crate::chosen_tests::{self, BESIDE, CheckedBy, ChosenTests, Gate, RunAs};
-use crate::intake::{
-    ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
-    readiness,
-};
+use crate::intake::{Assignment, marked, readiness};
 use crate::observed::Observed;
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
@@ -224,45 +221,7 @@ pub fn assignment(
 }
 
 pub fn read_issue(gh: &Gh, root: &Path, at: &IssueRef) -> Result<Assignment, String> {
-    let answer = gh
-        .run(
-            root,
-            &[
-                "issue",
-                "view",
-                &at.number.to_string(),
-                "--repo",
-                &at.repo,
-                "--json",
-                RAW_FIELDS,
-            ],
-        )
-        .map_err(|error| error.to_string())?;
-    let asking = gh.asking_about("issue", [at.number]);
-    Assignment::from_raw(
-        &answer,
-        at.number,
-        |parent| read_parent(gh, root, parent),
-        |ids| asking.trusted(root, ids).map_err(|error| error.to_string()),
-        |id| {
-            let id = format!("id={id}");
-            let args = ["api", "graphql", "-f", ASSOCIATION_QUERY, "-f", &id];
-            asking.run(root, &args).map_err(|error| error.to_string())
-        },
-    )
-}
-
-fn read_parent(gh: &Gh, root: &Path, parent: &LinkedIssue) -> Result<ParentAnswer, String> {
-    match gh.run(
-        root,
-        &["issue", "view", &parent.url, "--json", PARENT_FIELDS],
-    ) {
-        Ok(answer) => Ok(ParentAnswer::Answered(answer)),
-        Err(refused) if refused.says_nothing_about_the_work() => Err(refused.to_string()),
-        Err(error) => Ok(ParentAnswer::Unread {
-            why: error.to_string(),
-        }),
-    }
+    issue_reading::seen(gh, root, at).and_then(|seen| Assignment::of_a_unit(seen, at.number))
 }
 
 pub struct Given {

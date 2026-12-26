@@ -16,6 +16,7 @@ goals.workspace = true
 guards.workspace = true
 guides.workspace = true
 improve.workspace = true
+issue-reading.workspace = true
 jiff.workspace = true
 jobs.workspace = true
 lane.workspace = true

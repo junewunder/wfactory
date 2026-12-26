@@ -485,7 +485,7 @@ fn the_tool_names_the_command_and_does_not_hold_a_session_with_a_wait() {
     let world = World::new();
     let tool = pulls::tool();
     assert!(tool.description.contains("pr wait"), "{}", tool.description);
-    let wf::ToolFn::Anywhere(call) = tool.call else {
+    let wf::ToolFn::InParts(wf::InParts::Anywhere(call)) = tool.call else {
         panic!("the tool needs no unit");
     };
     let checkout = Checkout {

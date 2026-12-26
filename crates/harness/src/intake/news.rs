@@ -2,8 +2,8 @@ use serde::Serialize;
 use wf::Answer;
 
 use super::Assignment;
-use super::assignment::{Comment, LinkedIssue};
 use super::voice::Voice;
+use issue_reading::{Comment, LinkedIssue};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(

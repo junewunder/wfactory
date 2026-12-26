@@ -74,8 +74,6 @@ use wf::{
 };
 
 use crate::chosen_tests::ChosenTests;
-#[cfg(test)]
-use crate::intake::RAW_FIELDS;
 use crate::intake::readiness;
 #[cfg(test)]
 use crate::issue_work::rounds::work_of;
@@ -89,6 +87,8 @@ use crate::providers::CodexShare;
 use crate::red_base::RedBase;
 use crate::second_arm::SecondArm;
 use crate::trial::Trial;
+#[cfg(test)]
+use issue_reading::RAW_FIELDS;
 
 const MANIFEST: &str = "crates/harness/Cargo.toml";
 const BUILT: &str = "target";
