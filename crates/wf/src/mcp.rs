@@ -17,6 +17,7 @@ mod served;
 mod start_job;
 mod submit;
 mod told;
+mod tool_lines;
 mod tool_panics;
 mod unguarded;
 mod without_tools;
@@ -268,7 +269,7 @@ impl Server<'_> {
             "protocolVersion": protocol_version(params),
             "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": self.factory, "version": env!("CARGO_PKG_VERSION") },
-            "instructions": self.instructions(),
+            "instructions": self.instructions().text,
         })
     }
 
@@ -277,7 +278,9 @@ impl Server<'_> {
         let names: Value = tools.iter().map(|tool| tool["name"].clone()).collect();
         let tools = Value::from(tools);
         let tool_bytes = tools.to_string().len();
-        let instruction_bytes = self.instructions().len();
+        let told = self.instructions();
+        let instruction_bytes = told.text.len();
+        let factory_tools_bytes = told.factory_tools_bytes;
         let (build, build_unread) = match os::Build::running() {
             Ok(build) => (Some(build.hex().to_owned()), None),
             Err(error) => (None, Some(error.to_string())),
@@ -292,6 +295,7 @@ impl Server<'_> {
                 tools = %names,
                 tool_bytes,
                 instruction_bytes,
+                factory_tools_bytes,
                 build,
                 build_unread,
                 "tools.offered"
@@ -303,6 +307,7 @@ impl Server<'_> {
                 tools = %names,
                 tool_bytes,
                 instruction_bytes,
+                factory_tools_bytes,
                 build,
                 build_unread,
                 "tools.offered"
@@ -413,7 +418,7 @@ impl Server<'_> {
         }
         let mut content = vec![json!({ "type": "text", "text": answer.text })];
         if std::mem::take(&mut self.instructions_unheard) {
-            content.push(json!({ "type": "text", "text": unheard(&self.instructions()) }));
+            content.push(json!({ "type": "text", "text": unheard(&self.instructions().text) }));
         }
         if another.is_none()
             && let Some(notice) = self.unguarded_notice(params)

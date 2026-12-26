@@ -311,7 +311,8 @@ fn a_tool_with_a_blank_description_is_refused_by_name_when_mcp_or_a_lane_starts(
 }
 
 #[test]
-fn an_owners_session_is_told_what_to_use_then_the_factorys_ground_rules_then_wfs_advice() {
+fn an_owners_session_is_told_what_to_use_then_the_factorys_tools_and_ground_rules_then_wfs_advice()
+{
     let checkout = Checkout::new();
     let mcp = checkout.mcp();
     let state_dir = checkout.state_dir();
@@ -330,6 +331,11 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_ground_rules_then_wfs
             "Read GitHub with `github_read`: issues and pull requests, lists of both, a pull request's changes and failed checks, and job logs. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.",
             "The jobs: count_notes, count_slowly, count_too_long.",
             "The checks: has_notes. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked.",
+            "",
+            "The factory's own tools:",
+            "count_lines: Count the lines of one file in this unit's work tree, and name the unit",
+            "count_words: Count the words of one file in this checkout",
+            "show_file: Return the whole text of one file in this checkout",
             "",
             GROUND_RULES,
             "",
@@ -747,6 +753,12 @@ fn an_owners_session_logs_the_tools_it_was_offered_under_its_own_id() {
         .map(|tool| &tool["name"])
         .collect();
     let instruction_bytes = mcp.instructions.len();
+    let factory_tools_bytes = mcp
+        .instructions
+        .split("\n\n")
+        .find(|part| part.starts_with("The factory's own tools:"))
+        .unwrap()
+        .len();
     mcp.end_session();
     let logged = |name: &str| {
         let logged = checkout.factory(&["--json", "log", "--name", name]);
@@ -765,6 +777,7 @@ fn an_owners_session_logs_the_tools_it_was_offered_under_its_own_id() {
             "tools": json!(names).to_string(),
             "tool_bytes": tools.to_string().len(),
             "instruction_bytes": instruction_bytes,
+            "factory_tools_bytes": factory_tools_bytes,
             "build": os::Build::of_file(Path::new(FACTORY)).unwrap().hex(),
         })
     );
