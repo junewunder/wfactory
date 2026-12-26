@@ -117,14 +117,14 @@ pub struct Reading {
     pub ran_known: bool,
 }
 
-pub fn read(texts: &[String], directory: &str, known: &dyn Known) -> Reading {
+pub fn read(texts: &[String], directory: Option<&str>, known: &dyn Known) -> Reading {
     let mut reader = Reader {
         known,
         reading: Reading::default(),
         is_a_dry_run: false,
     };
     for text in texts {
-        reader.text(text, Some(directory), 0);
+        reader.text(text, directory, 0);
     }
     reader.reading
 }

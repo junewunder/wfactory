@@ -39,6 +39,34 @@ fn plain_wf_lists_a_repositorys_checks_as_text_and_json_and_leaves_nothing_behin
         "verify:\n\tcd web && npm run lint\nother:\n\t./x\n",
     );
     write("justfile", "what is this\n");
+    std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+    write(
+        ".github/workflows/ci.yml",
+        "\
+name: CI
+on:
+  pull_request:
+    paths: [web/**]
+jobs:
+  lint:
+    name: Lint it
+    if: github.actor != 'x'
+    runs-on: some-runner
+    strategy:
+      matrix:
+        node: [18, 20]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          echo hi
+          npm run lint
+        working-directory: web
+        env:
+          TOKEN: ${{ secrets.NPM }}
+  shared:
+    uses: example/shared/.github/workflows/x.yml@v1
+",
+    );
 
     let json: Value = serde_json::from_slice(&listed(&repo, temp.path(), &["--json"])).unwrap();
     let lint = json!([{"command": "npm run lint", "directory": "web"}]);
@@ -54,6 +82,14 @@ fn plain_wf_lists_a_repositorys_checks_as_text_and_json_and_leaves_nothing_behin
         json["not_checks"],
         json!([{"command": "npm run check:deploy", "directory": "web", "file": "web/package.json", "calls": lint, "does": "publishes", "from": {"by": "tools", "words": ["git push"]}}])
     );
+    assert_eq!(
+        json["ci"][0]["steps"][1],
+        json!({
+            "name": null, "command": "echo hi\nnpm run lint", "directory": "web", "calls": lint, "if": null, "runs_here": "no",
+            "because": [{"why": "cannot_tell_the_system", "runners": ["some-runner"]}, {"why": "reads_a_secret", "names": ["NPM"]}],
+        })
+    );
+    assert_eq!(json["ci"][0]["if"], json!(["github.actor != 'x'"]));
     assert_eq!(json["not_read"][0]["file"], "justfile");
 
     let text = String::from_utf8(listed(&repo, temp.path(), &["web"])).unwrap();
@@ -69,6 +105,23 @@ make other    .          cannot tell  -                    Makefile          -
 Not checks:
 COMMAND               DIRECTORY  DOES       FROM             FILE              CALLS
 npm run check:deploy  web        publishes  tools: git push  web/package.json  npm run lint
+
+CI job Lint it (${{ matrix.node }}):
+workflow: CI
+file: .github/workflows/ci.yml
+on: pull_request; paths: web/**
+if: github.actor != 'x'
+runs on: some-runner
+matrix: {\"node\":[18,20]}
+COMMAND                   DIRECTORY  RUNS HERE                                      IF  CALLS
+uses actions/checkout@v4  -          no: uses an action; runs on some-runner        -   -
+echo hi ⏎ npm run lint    web        no: runs on some-runner; reads the secret NPM  -   npm run lint
+
+CI job shared:
+workflow: CI
+file: .github/workflows/ci.yml
+on: pull_request; paths: web/**
+not followed: example/shared/.github/workflows/x.yml@v1, because it is in another repository
 
 Not read:
 justfile: line 1: neither a recipe, a setting nor an assignment

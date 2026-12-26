@@ -1,0 +1,2 @@
+What changed: `repo-checks` also lists what a repository's GitHub workflows run on a pull request: each job under the name GitHub shows, with its triggers and path filters, runners and matrix, and each step with its working directory, the scripts it calls, and whether it can run here and why not. --json has it as `ci`. A workflow file that is not valid YAML is named among those not read. It asks GitHub nothing and runs none of it.
+What to do: Nothing.
