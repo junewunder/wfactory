@@ -13,6 +13,7 @@ use crate::describe::{
 use crate::guard::Answer;
 use crate::guard::packs::{InForce, Way};
 use crate::guard::ways::Ways;
+use crate::mcp::TakesATarget;
 use crate::schedule::Runs;
 
 const LANE_OF_ITS_OWN_TAKE: &str = "what its own function claims";
@@ -141,12 +142,14 @@ impl Factory {
             }),
             pass_holds_by_its_packages_files: check.pass_holds_by_its_packages_files(),
             on_a_copy: check.runs_on_a_copy(),
-            target: check
-                .target()
-                .map(|target| unprinted.first_sentence(&target.description)),
+            target: match (check.listed_targets(), check.target()) {
+                (Some(listed), _) => Some(unprinted.prose(&listed.rule_in_words())),
+                (None, Some(target)) => Some(unprinted.first_sentence(&target.description)),
+                (None, None) => None,
+            },
             new_tests_target: self
                 .proves_new_tests
-                .then(|| self.target_shown(&check.run.name, unprinted))
+                .then(|| self.target_shown(&check.run.name, &check.run.command, unprinted))
                 .flatten(),
             fix: check.fix().map(|fix| FixShown {
                 job: unprinted.prose(&fix.run.name),
@@ -210,11 +213,19 @@ impl Factory {
             .collect()
     }
 
-    fn target_shown(&self, name: &str, unprinted: &Unprinted) -> Option<Printable> {
-        self.job_targets
-            .iter()
-            .find(|target| target.job == name)
-            .map(|target| unprinted.first_sentence(&target.description))
+    fn target_shown(
+        &self,
+        name: &str,
+        command: &[String],
+        unprinted: &Unprinted,
+    ) -> Option<Printable> {
+        TakesATarget::of(&self.job_targets, name, command).map(|takes| {
+            let rule = takes.rule_in_words();
+            match takes.fills_a_place() {
+                true => unprinted.prose(&rule),
+                false => unprinted.first_sentence(&rule),
+            }
+        })
     }
 
     fn variables_shown(
@@ -237,7 +248,7 @@ impl Factory {
             job: unprinted.prose(&run.name),
             command: Some(unprinted.command(&run.command)),
             time_limit: Some(Time::from(run.time_limit)),
-            target: self.target_shown(&run.name, unprinted),
+            target: self.target_shown(&run.name, &run.command, unprinted),
             belongs_to_the_checkout: self.checkout_jobs.contains(&run.name),
             needs_variables: self.variables_shown(&run.name, |of| &of.needs),
             takes_variables: self.variables_shown(&run.name, |of| &of.takes),
@@ -251,7 +262,7 @@ impl Factory {
                 job: unprinted.prose(&target.job),
                 command: None,
                 time_limit: None,
-                target: self.target_shown(&target.job, unprinted),
+                target: self.target_shown(&target.job, &[], unprinted),
                 belongs_to_the_checkout: false,
                 needs_variables: Vec::new(),
                 takes_variables: Vec::new(),

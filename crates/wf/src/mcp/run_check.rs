@@ -459,12 +459,15 @@ fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
         .may_run
         .iter()
         .filter_map(|check| {
+            let name = check.name_to_ask_for();
+            if let Some(listed) = check.listed_targets() {
+                let takes = listed.in_words(&scope.checkout);
+                return Some(format!(
+                    "{name} runs only on one, so {ALL_NEEDED} leaves it out: {takes}."
+                ));
+            }
             let target = check.target()?;
-            Some(format!(
-                "{} can: {}.",
-                check.name_to_ask_for(),
-                target.description
-            ))
+            Some(format!("{name} can: {}.", target.description))
         })
         .collect();
     if !take_one.is_empty() {

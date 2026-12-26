@@ -13,6 +13,11 @@ command = \"make | tee log\"
 time = \"1h 30m\"
 memory = \"2G\"
 env = { CI = \"1\" }
+
+[job.unit]
+command = [\"make\", \"{target}\"]
+time = \"5m\"
+targets = { command = [\"ls\", \"packages\"] }
 ";
 
 fn told(text: &str) -> Vec<String> {
@@ -55,7 +60,7 @@ retries = 3
         [
             "wf.toml:5: check.lint.time: 10 has no unit; write a number with its unit, such as time = \"90s\", \"10m\" or \"1h 30m\"",
             "wf.toml:7: check.Lint: only upper and lower case tell this name from check.lint on line 3; rename one of the two",
-            "wf.toml:10: check.Lint.retries: there is no such key; the keys here are command, time, memory, slots, env",
+            "wf.toml:10: check.Lint.retries: there is no such key; the keys here are command, time, memory, slots, env, targets",
         ]
     );
 }
@@ -587,5 +592,92 @@ fn a_good_file_with_any_one_character_gone_or_cut_short_names_only_lines_it_has(
                 "{text}\ngave {mistakes:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_place_for_a_target_without_targets_and_targets_without_a_place_are_told() {
+    let without_targets = "command = [\"make\", \"{target}\"]\ntime = \"1m\"";
+    assert_told(
+        &check(without_targets),
+        &[
+            "wf.toml:2: check.lint.targets: this is missing; the command holds {target}, so say which there are: write a glob",
+        ],
+    );
+    assert_told(
+        &check(&format!("{without_targets}\ntarget = \"a/*\"")),
+        &["wf.toml:5: check.lint.target: there is no such key; write targets"],
+    );
+    assert_told(
+        &check("command = [\"make\"]\ntime = \"1m\"\ntargets = \"a/*\""),
+        &[
+            "wf.toml:5: check.lint.targets: the command has no {target} to put one of these in; write \"{target}\" where",
+        ],
+    );
+}
+
+#[test]
+fn a_place_for_a_target_where_its_characters_would_be_read_as_a_script_is_told() {
+    let in_a_script = "wf.toml:3: check.lint.command: {target} inside a script is not one argument";
+    for (command, told) in [
+        ("\"make {target}\"", in_a_script),
+        ("[\"sh\", \"-c\", \"make {target}\"]", in_a_script),
+        ("[\"sh\", \"-c\", \"{target}\"]", in_a_script),
+        (
+            "[\"nice\", \"/bin/bash\", \"-ec\", \"X={target}\"]",
+            in_a_script,
+        ),
+        ("[\"bash\", \"-c\", \"-e\", \"{target}\"]", in_a_script),
+        ("[\"python3\", \"-c\", \"open('{target}')\"]", in_a_script),
+        (
+            "[\"{target}\"]",
+            "wf.toml:3: check.lint.command: {target} stands where the program belongs",
+        ),
+    ] {
+        assert_told(
+            &check(&format!(
+                "command = {command}\ntime = \"1m\"\ntargets = \"a/*\""
+            )),
+            &[told],
+        );
+    }
+    for command in [
+        "[\"sh\", \"-c\", \"make \\\"$1\\\"\", \"sh\", \"{target}\"]",
+        "[\"sh\", \"{target}\"]",
+        "[\"eslint\", \"-c\", \"{target}\"]",
+    ] {
+        assert_told(
+            &check(&format!(
+                "command = {command}\ntime = \"1m\"\ntargets = \"a/*\""
+            )),
+            &[],
+        );
+    }
+}
+
+#[test]
+fn targets_that_name_none_are_told_with_what_to_write() {
+    for (targets, wrong) in [
+        ("\"\"", "targets: this names no folder or file"),
+        ("\"../*\"", "targets: this matches no path as git lists it"),
+        ("\"/srv/*\"", "targets: this matches no path"),
+        ("\"./a/*\"", "targets: this matches no path"),
+        ("\"a/*/\"", "targets: this matches no path"),
+        ("\"a/[\"", "targets: this is not a glob, "),
+        ("3", "targets: this is neither a glob nor a command"),
+        ("[\"a/*\"]", "targets: this is neither a glob nor a command"),
+        ("{}", "targets.command: this is missing"),
+        ("{ command = [] }", "targets.command: this names no program"),
+        (
+            "{ command = \"ls\", time = \"1m\" }",
+            "targets.time: there is no such key",
+        ),
+    ] {
+        assert_told(
+            &check(&format!(
+                "command = [\"make\", \"{{target}}\"]\ntime = \"1m\"\ntargets = {targets}"
+            )),
+            &[&format!("wf.toml:5: check.lint.{wrong}")],
+        );
     }
 }

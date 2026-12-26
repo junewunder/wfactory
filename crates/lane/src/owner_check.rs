@@ -413,7 +413,7 @@ pub enum OwnerCheckRun {
         target: Option<String>,
         not_ready: NotReady,
     },
-    NotCopied {
+    DidNotRun {
         check: String,
         target: Option<String>,
         why: String,
@@ -519,7 +519,7 @@ impl OwnerCheckRun {
                 check_and_target(check, target.as_deref()),
                 not_ready.in_words()
             ),
-            OwnerCheckRun::NotCopied { check, target, why } => format!(
+            OwnerCheckRun::DidNotRun { check, target, why } => format!(
                 "the check {} gave no verdict and did not run: {why}.",
                 check_and_target(check, target.as_deref())
             ),
@@ -532,7 +532,7 @@ impl OwnerCheckRun {
             OwnerCheckRun::Ended(finished) => finished.judged.name(),
             OwnerCheckRun::Running { .. } => "running",
             OwnerCheckRun::WaitingForRoom { .. } => "waiting_for_room",
-            OwnerCheckRun::NotReady { .. } | OwnerCheckRun::NotCopied { .. } => "no_verdict",
+            OwnerCheckRun::NotReady { .. } | OwnerCheckRun::DidNotRun { .. } => "no_verdict",
         }
     }
 
@@ -550,7 +550,7 @@ impl OwnerCheckRun {
             OwnerCheckRun::Running { job, .. } => Some(*job),
             OwnerCheckRun::WaitingForRoom { .. }
             | OwnerCheckRun::NotReady { .. }
-            | OwnerCheckRun::NotCopied { .. } => None,
+            | OwnerCheckRun::DidNotRun { .. } => None,
         }
     }
 }
@@ -693,23 +693,35 @@ impl OwnerScope {
             target
         );
         let _entered = span.enter();
-        let asked = Asked {
-            to_run: ToRun::of(check, target, &self.checkout)?,
-            pass_holds_for: check.pass_holds_for(),
-            fix: check.fix(),
-            readiness: check.readiness(),
-            copied_as: self
-                .may_run
-                .get(index)
-                .filter(|_| check.runs_on_a_copy())
-                .map(|declared| declared.run.name.as_str()),
-            offered: self.offer_of_check(index),
-            budget: Budget::start(runner.clock, ask.wait),
-            started,
+        let answer = match ToRun::of(check, target, &self.checkout) {
+            Err(Error::CheckTargetsUnread { name, why }) => OwnerCheckAnswer {
+                run: OwnerCheckRun::DidNotRun {
+                    check: name,
+                    target: target.map(String::from),
+                    why,
+                },
+                on_earlier_files: None,
+            },
+            to_run => {
+                let asked = Asked {
+                    to_run: to_run?,
+                    pass_holds_for: check.pass_holds_for(),
+                    fix: check.fix(),
+                    readiness: check.readiness(),
+                    copied_as: self
+                        .may_run
+                        .get(index)
+                        .filter(|_| check.runs_on_a_copy())
+                        .map(|declared| declared.run.name.as_str()),
+                    offered: self.offer_of_check(index),
+                    budget: Budget::start(runner.clock, ask.wait),
+                    started,
+                };
+                unless_begun_meanwhile(|| {
+                    self.answer_check(runner, &asked, ask.restart, checks, unanswered)
+                })?
+            }
         };
-        let answer = unless_begun_meanwhile(|| {
-            self.answer_check(runner, &asked, ask.restart, checks, unanswered)
-        })?;
         tracing::info!(
             name: "check.tried_by_owner_session",
             owner_session = self.server,
@@ -885,7 +897,7 @@ impl OwnerScope {
             match self.copy_for_a_check(runner, name, here)? {
                 Ok(held) => copy = Some(held),
                 Err(why) => {
-                    return Ok(OwnerCheckRun::NotCopied {
+                    return Ok(OwnerCheckRun::DidNotRun {
                         check: check.name.clone(),
                         target: asked.to_run.target(),
                         why,

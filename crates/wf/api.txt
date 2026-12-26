@@ -149,6 +149,7 @@ enum lane::clean::InTheWay, unnamed
 enum lane::closed_issues::ClosedBy, unnamed
 enum lane::error::Error, unnamed
 enum lane::forge::Forge, unnamed
+enum lane::listed_targets::NoTarget, unnamed
 enum lane::session::ProviderLink, unnamed
 enum lane::sign_in::HeldSignIn, unnamed
 enum lane::submit::Submitted, unnamed
@@ -435,7 +436,7 @@ field IssueQueue::repository: fn(&std::path::Path) -> Result<String, String>
 field IssueRef::number: u64
 field IssueRef::repo: String
 field JobId::0: i64
-field JobTarget::args: fn(&std::path::Path, &str) -> Result<Vec<String>, String>
+field JobTarget::args: Args
 field JobTarget::description: String
 field JobTarget::job: String
 field Judged::Fail::exit: Option<i32>
@@ -1251,6 +1252,8 @@ field lane::error::Error::BadResolverPattern::resolver: String
 field lane::error::Error::BadResolverPattern::why: String
 field lane::error::Error::BadScopeName::name: String
 field lane::error::Error::BadSeenPath::path: String
+field lane::error::Error::BadTargetPattern::pattern: String
+field lane::error::Error::BadTargetPattern::why: String
 field lane::error::Error::BadTouchesEverythingPattern::pattern: String
 field lane::error::Error::BadTouchesEverythingPattern::why: String
 field lane::error::Error::BringsBack::why: String
@@ -1269,11 +1272,15 @@ field lane::error::Error::CheckByEyeLacks::needs: &'static str
 field lane::error::Error::CheckByEyeNotCalledFor::check: String
 field lane::error::Error::CheckByEyeNotCalledFor::checkout: std::path::PathBuf
 field lane::error::Error::CheckByEyeNotCalledFor::covers: String
+field lane::error::Error::CheckNeedsATarget::name: String
+field lane::error::Error::CheckNeedsATarget::takes: String
 field lane::error::Error::CheckTakesNoTarget::name: String
 field lane::error::Error::CheckTargetIsTheWhole::name: String
 field lane::error::Error::CheckTargetIsTheWhole::target: String
 field lane::error::Error::CheckTargetRefused::name: String
 field lane::error::Error::CheckTargetRefused::why: String
+field lane::error::Error::CheckTargetsUnread::name: String
+field lane::error::Error::CheckTargetsUnread::why: String
 field lane::error::Error::ClaimHoldIllegal::0: machines::Illegal
 field lane::error::Error::Corrupt::column: &'static str
 field lane::error::Error::Corrupt::effect: i64
@@ -1474,6 +1481,8 @@ field lane::lander::Entry::checks: Vec<Check>
 field lane::lander::Entry::commit: String
 field lane::lander::Entry::scope: Option<String>
 field lane::lander::Entry::unit: Unit
+field lane::listed_targets::NoTarget::Refused::0: String
+field lane::listed_targets::NoTarget::Unread::0: String
 field lane::missing_check_program::MissingCheckProgram::check: String
 field lane::missing_check_program::MissingCheckProgram::program: String
 field lane::owner_calls::UnitsSpan::from: jiff::Timestamp
@@ -2792,7 +2801,7 @@ fn Factory::hook_limits(self, hook::Limits) -> Factory, in impl Factory
 fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
 fn Factory::job_outputs_at_most(self, u64) -> Factory, in impl Factory
 fn Factory::job_outputs_whole_for(self, jiff::SignedDuration) -> Factory, in impl Factory
-fn Factory::job_target(self, JobTarget) -> Factory, in impl Factory
+fn Factory::job_target<Args>(self, JobTarget<Args>) -> Factory where Args: Fn(&std::path::Path, &str) -> Result<Vec<String>, String> + Send + Sync + 'static, in impl Factory
 fn Factory::job_variables(self, JobVariables) -> Factory, in impl Factory
 fn Factory::keeps_its_build_current(self, KeepsCurrent) -> Factory, in impl Factory
 fn Factory::keeps_the_choice_of_worker(self, &str) -> Factory, in impl Factory
@@ -3054,8 +3063,10 @@ fn OwnerCheck::fix(&self) -> Option<&CheckFix>, in impl OwnerCheck
 fn OwnerCheck::fixed_by(self, impl Into<CheckFix>) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::for_each_package(self, EachPackage) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::is_asked_for_by(&self, &str) -> bool, in impl OwnerCheck
+fn OwnerCheck::listed_targets(&self) -> Option<&lane::listed_targets::ListedTargets>, in impl OwnerCheck
 fn OwnerCheck::name_to_ask_for(&self) -> String, in impl OwnerCheck
 fn OwnerCheck::on_a_copy(self) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::on_a_listed_target(self, lane::listed_targets::ListedTargets) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::only_when_ready(self, Readiness) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::pass_holds_by_its_packages_files(&self) -> bool, in impl OwnerCheck
@@ -3064,6 +3075,7 @@ fn OwnerCheck::readiness(&self) -> Option<&Readiness>, in impl OwnerCheck
 fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::runs_in(&self, &std::path::Path, &str) -> Result<Vec<OwnerCheck>, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::runs_on_a_copy(&self) -> bool, in impl OwnerCheck
+fn OwnerCheck::runs_whole(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
@@ -3505,6 +3517,9 @@ fn lane::error::Error::unanswered(&self) -> Option<String>, in impl lane::error:
 fn lane::github::Backoff::file(&self) -> Option<&std::path::Path>, in impl lane::github::Backoff
 fn lane::lander::Desk::land<T>(&mut self, &lane::lander::Entry, impl FnOnce(&mut Cx<'_>) -> Result<T, Stop>) -> Result<T, Stop>, in impl lane::lander::Desk<'_, '_>
 fn lane::lander::Entry::as_candidate(&self) -> Candidate, in impl lane::lander::Entry
+fn lane::listed_targets::ListedTargets::in_words(&self, &std::path::Path) -> String, in impl lane::listed_targets::ListedTargets
+fn lane::listed_targets::ListedTargets::pick(&self, &std::path::Path, &str) -> Result<String, lane::listed_targets::NoTarget>, in impl lane::listed_targets::ListedTargets
+fn lane::listed_targets::ListedTargets::rule_in_words(&self) -> String, in impl lane::listed_targets::ListedTargets
 fn lane::owner_calls::UnitsSpans::copied_until(&self, jiff::Timestamp), in impl lane::owner_calls::UnitsSpans
 fn lane::owner_calls::UnitsSpans::never_copied(&self), in impl lane::owner_calls::UnitsSpans
 fn lane::owner_calls::UnitsSpans::prompted(&self, jiff::Timestamp), in impl lane::owner_calls::UnitsSpans
@@ -4062,6 +4077,8 @@ impl Clone for lane::issues::Assignee
 impl Clone for lane::issues::IssueLabel
 impl Clone for lane::issues::Listing
 impl Clone for lane::lander::Entry
+impl Clone for lane::listed_targets::ListedTargets
+impl Clone for lane::listed_targets::NoTarget
 impl Clone for lane::missing_check_program::MissingCheckProgram
 impl Clone for lane::owner_calls::UnitsSpan
 impl Clone for lane::pictures::Download
@@ -4724,6 +4741,8 @@ impl Eq for lane::issues::Assignee
 impl Eq for lane::issues::IssueLabel
 impl Eq for lane::issues::Listing
 impl Eq for lane::lander::Entry
+impl Eq for lane::listed_targets::ListedTargets
+impl Eq for lane::listed_targets::NoTarget
 impl Eq for lane::missing_check_program::MissingCheckProgram
 impl Eq for lane::owner_calls::UnitsSpan
 impl Eq for lane::pictures::Download
@@ -5265,6 +5284,8 @@ impl PartialEq for lane::issues::Assignee
 impl PartialEq for lane::issues::IssueLabel
 impl PartialEq for lane::issues::Listing
 impl PartialEq for lane::lander::Entry
+impl PartialEq for lane::listed_targets::ListedTargets
+impl PartialEq for lane::listed_targets::NoTarget
 impl PartialEq for lane::missing_check_program::MissingCheckProgram
 impl PartialEq for lane::owner_calls::UnitsSpan
 impl PartialEq for lane::pictures::Download
@@ -6156,6 +6177,8 @@ impl std::fmt::Debug for lane::issues::Assignee
 impl std::fmt::Debug for lane::issues::IssueLabel
 impl std::fmt::Debug for lane::issues::Listing
 impl std::fmt::Debug for lane::lander::Entry
+impl std::fmt::Debug for lane::listed_targets::ListedTargets
+impl std::fmt::Debug for lane::listed_targets::NoTarget
 impl std::fmt::Debug for lane::missing_check_program::MissingCheckProgram
 impl std::fmt::Debug for lane::owner_calls::UnitsSpan
 impl std::fmt::Debug for lane::owner_calls::UnitsSpans
@@ -6681,7 +6704,7 @@ struct IssueQueue, open
 struct IssueRef, open
 struct Issues
 struct JobId, open
-struct JobTarget, open
+struct JobTarget<Args = fn(&std::path::Path, &str) -> Result<Vec<String>, String>> where Args: Fn(&std::path::Path, &str) -> Result<Vec<String>, String>, open
 struct JobVariables
 struct Keeps
 struct KeepsCurrent, open
@@ -6831,6 +6854,7 @@ struct lane::issues::IssueLabel, unnamed
 struct lane::issues::Listing, unnamed
 struct lane::lander::Desk<'s, 'a>, unnamed
 struct lane::lander::Entry, unnamed
+struct lane::listed_targets::ListedTargets, unnamed
 struct lane::missing_check_program::MissingCheckProgram, unnamed
 struct lane::owner_calls::UnitsSpan, unnamed
 struct lane::owner_calls::UnitsSpans, unnamed
@@ -7509,6 +7533,7 @@ variant lane::error::Error::BadReadiness {}
 variant lane::error::Error::BadResolverPattern {}
 variant lane::error::Error::BadScopeName {}
 variant lane::error::Error::BadSeenPath {}
+variant lane::error::Error::BadTargetPattern {}
 variant lane::error::Error::BadTouchesEverythingPattern {}
 variant lane::error::Error::BegunMeanwhile
 variant lane::error::Error::BlankFinding
@@ -7521,9 +7546,11 @@ variant lane::error::Error::Cache()
 variant lane::error::Error::CannotFence {}
 variant lane::error::Error::CheckByEyeLacks {}
 variant lane::error::Error::CheckByEyeNotCalledFor {}
+variant lane::error::Error::CheckNeedsATarget {}
 variant lane::error::Error::CheckTakesNoTarget {}
 variant lane::error::Error::CheckTargetIsTheWhole {}
 variant lane::error::Error::CheckTargetRefused {}
+variant lane::error::Error::CheckTargetsUnread {}
 variant lane::error::Error::ClaimHoldIllegal()
 variant lane::error::Error::ClaimsAlreadyHeld
 variant lane::error::Error::Corrupt {}
@@ -7640,6 +7667,8 @@ variant lane::error::Error::WritesOutsideTree {}
 variant lane::forge::Forge::Another
 variant lane::forge::Forge::NoHostNamed
 variant lane::forge::Forge::ServedByGh
+variant lane::listed_targets::NoTarget::Refused()
+variant lane::listed_targets::NoTarget::Unread()
 variant lane::session::ProviderLink::Reconnecting()
 variant lane::session::ProviderLink::Working
 variant lane::sign_in::HeldSignIn::Missing

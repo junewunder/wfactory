@@ -4,8 +4,8 @@ mod support;
 
 use jiff::SignedDuration;
 use lane::{
-    AllNeededAsk, CheckTarget, FollowedWith, Judged, MustRunTests, NO_TEST_RAN, OnTheseFiles,
-    OwnerCheck, OwnerCheckRun, Repo, RunAsk, TESTS_NOT_COUNTED,
+    AllNeededAsk, CheckTarget, FollowedWith, Judged, ListedTargets, MustRunTests, NO_TEST_RAN,
+    OnTheseFiles, OwnerCheck, OwnerCheckRun, Repo, RunAsk, TESTS_NOT_COUNTED,
 };
 use os::{JobSpec, Observed};
 use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING, passed, reused};
@@ -367,4 +367,36 @@ fn a_pass_kept_before_the_check_had_to_run_tests_does_not_answer_once_it_must() 
     says_of_tests(&mut session, MustRunTests::Always);
     assert_eq!(session.needs(), OnTheseFiles::NeverRan);
     assert_eq!(session.runs().verdict(), "no_verdict");
+}
+
+#[test]
+fn a_check_that_runs_only_on_a_target_is_called_for_by_no_change_and_never_runs_whole() {
+    let harness = Harness::new();
+    harness.check_does(&format!("{GATE} notes.txt"), |_| vec![exited(0)]);
+    let mut session = session(&harness);
+    let mut check = run_check(GATE, GATE);
+    check.command.push(String::from(lane::TARGET_PLACE));
+    check.must_run_tests = MustRunTests::Never;
+    let on_files = OwnerCheck::from(check).on_a_listed_target(ListedTargets::matching("*.txt"));
+    session.scope = session.scope.clone().with_checks([on_files]);
+    session.writes("notes.txt", "changed\n");
+    let repo = Repo::new(&harness.root);
+    let needed = session.with_runner(|scope, runner, checks, _| {
+        let now = runner.clock.now();
+        scope
+            .needed_checks(runner.store, runner.os, now, &repo, checks)
+            .unwrap()
+    });
+    assert!(needed.checks.is_empty(), "{needed:?}");
+    assert!(
+        needed
+            .covered_by_no_check
+            .contains(&String::from("notes.txt")),
+        "{needed:?}"
+    );
+    let why = tries(&mut session, None, LONG, false).unwrap_err();
+    assert!(why.contains("needs a target"), "{why}");
+    assert_eq!(session.started(), 0);
+    let (job, _) = passed(&on(&mut session, "notes.txt"));
+    assert_eq!(reused(&on(&mut session, "notes.txt")), job);
 }

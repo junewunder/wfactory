@@ -119,7 +119,7 @@ pub(crate) fn run_the_checks(
             },
             notes: Vec::new(),
         }),
-        OwnerCheckRun::NotReady { .. } | OwnerCheckRun::NotCopied { .. } => Ok(judged(&ran)),
+        OwnerCheckRun::NotReady { .. } | OwnerCheckRun::DidNotRun { .. } => Ok(judged(&ran)),
         _ => {
             let ran = needed(scope, runner, repo, left(runner), (checks, unanswered))?;
             Ok(judged(&ran))

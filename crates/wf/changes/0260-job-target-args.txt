@@ -1,0 +1,2 @@
+What changed: JobTarget::args may be a closure that holds data read at run time, so JobTarget has a type parameter for it, and Factory::job_target takes a JobTarget with any such closure. The parameter defaults to the plain function it was before.
+What to do: nothing where a JobTarget is written in place or returned by a function. A list or a field of type JobTarget still holds plain functions only: give a JobTarget with a closure straight to Factory::job_target.

@@ -5,13 +5,14 @@ use toml::de::DeValue;
 
 use crate::mistake::Found;
 use crate::table::{Entry, Table};
+use crate::targets::{self, Targets};
 
-const COMMAND: &str = "command";
+pub(crate) const COMMAND: &str = "command";
 const TIME: &str = "time";
 const MEMORY: &str = "memory";
 const SLOTS: &str = "slots";
 const ENV: &str = "env";
-pub(crate) const KEYS: &[&str] = &[COMMAND, TIME, MEMORY, SLOTS, ENV];
+pub(crate) const KEYS: &[&str] = &[COMMAND, TIME, MEMORY, SLOTS, ENV, targets::KEY];
 
 const WRITE_COMMAND: &str = "write command = [\"make\", \"test\"], or one text for sh -c such as command = \"make lint && make test\"";
 const WRITE_TIME: &str =
@@ -29,6 +30,7 @@ pub struct Runs {
     pub memory_max: Option<u64>,
     pub slots: Vec<String>,
     pub env: BTreeMap<String, String>,
+    pub targets: Option<Targets>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,17 +58,19 @@ impl Runs {
             .and_then(|entry| memory_max(entry, found));
         let slots = table.entry(SLOTS).map(|entry| slots(entry, found));
         let env = table.entry(ENV).map(|entry| env(entry, found));
+        let targets = targets::read(table, command.as_ref(), found);
         Some(Runs {
             command: command?,
             time_limit: time_limit?,
             memory_max,
             slots: slots.unwrap_or_default(),
             env: env.unwrap_or_default(),
+            targets,
         })
     }
 }
 
-fn needed<T>(
+pub(crate) fn needed<T>(
     table: &Table<'_>,
     key: &str,
     fix: &str,
@@ -80,7 +84,7 @@ fn needed<T>(
     read(entry, found)
 }
 
-fn command(entry: &Entry<'_>, found: &mut Found<'_>) -> Option<Command> {
+pub(crate) fn command(entry: &Entry<'_>, found: &mut Found<'_>) -> Option<Command> {
     let command = match entry.value {
         DeValue::String(line) => Command::Shell(line.to_string()),
         _ => Command::Words(texts(entry, WRITE_COMMAND, found)?),

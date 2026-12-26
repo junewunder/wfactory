@@ -65,7 +65,7 @@ impl OwnerScope {
                 }
                 OwnerCheckRun::AlreadyPassed { .. }
                 | OwnerCheckRun::NotReady { .. }
-                | OwnerCheckRun::NotCopied { .. } => {}
+                | OwnerCheckRun::DidNotRun { .. } => {}
             }
         }
         Ok(match followed.is_empty() {

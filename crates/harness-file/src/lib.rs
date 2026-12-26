@@ -8,6 +8,7 @@ mod mistake;
 mod open_value;
 mod runs;
 mod table;
+mod targets;
 
 use toml::de::DeTable;
 
@@ -16,6 +17,7 @@ pub use crate::format::NEWEST_FORMAT;
 pub use crate::job::Job;
 pub use crate::mistake::{FILE, Mistake, Mistakes};
 pub use crate::runs::{Command, Runs};
+pub use crate::targets::Targets;
 
 use crate::format::Format;
 use crate::mended::Mended;

@@ -386,7 +386,7 @@ mod tests {
                     what_to_do: WhatToDo::StartJob(String::from("install")),
                 },
             },
-            OwnerCheckRun::NotCopied {
+            OwnerCheckRun::DidNotRun {
                 check: check(),
                 target: target(),
                 why: String::from("its copy could not be prepared"),

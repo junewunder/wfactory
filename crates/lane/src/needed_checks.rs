@@ -19,6 +19,7 @@ use crate::each_package::{
 use crate::files_here::{files_as_they_stand, git_tree_of, submodules_of};
 use crate::git::Git;
 use crate::left_to_ci::OfCi;
+use crate::listed_targets::ListedTargets;
 use crate::owner::OwnerScope;
 use crate::owner_check::{AskedFiles, CheckTarget, EarlierRun, OwnerChecks, files_of};
 use crate::ready_first::Readiness;
@@ -31,6 +32,7 @@ pub struct OwnerCheck {
     pub run: RunCheck,
     covers: Option<Globs>,
     target: Option<CheckTarget>,
+    listed: Option<ListedTargets>,
     packages: Option<ForPackages>,
     pass_holds_for: Option<OnePackage>,
     fix: Option<CheckFix>,
@@ -44,6 +46,7 @@ impl From<RunCheck> for OwnerCheck {
             run,
             covers: None,
             target: None,
+            listed: None,
             packages: None,
             pass_holds_for: None,
             fix: None,
@@ -75,6 +78,21 @@ impl OwnerCheck {
             target: Some(target),
             ..self
         }
+    }
+
+    pub fn on_a_listed_target(self, targets: ListedTargets) -> OwnerCheck {
+        OwnerCheck {
+            listed: Some(targets),
+            ..self
+        }
+    }
+
+    pub fn listed_targets(&self) -> Option<&ListedTargets> {
+        self.listed.as_ref()
+    }
+
+    pub fn runs_whole(&self) -> bool {
+        self.listed.is_none()
     }
 
     pub fn fixed_by(self, fix: impl Into<CheckFix>) -> OwnerCheck {
@@ -199,9 +217,11 @@ impl OwnerCheck {
     }
 
     pub(crate) fn is_called_for_by(&self, path: &str) -> bool {
-        self.covers
-            .as_ref()
-            .is_none_or(|covers| covers.matches(path))
+        self.runs_whole()
+            && self
+                .covers
+                .as_ref()
+                .is_none_or(|covers| covers.matches(path))
     }
 
     pub(crate) fn called_for_by(&self, changed: &[String]) -> Vec<String> {

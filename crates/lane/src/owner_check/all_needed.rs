@@ -354,7 +354,7 @@ impl OwnerScope {
                 OwnerCheckRun::Ended(finished) => ended.push(finished),
                 OwnerCheckRun::AlreadyPassed { .. } => {}
                 did_not_run
-                @ (OwnerCheckRun::NotReady { .. } | OwnerCheckRun::NotCopied { .. }) => {
+                @ (OwnerCheckRun::NotReady { .. } | OwnerCheckRun::DidNotRun { .. }) => {
                     not_ready.push(did_not_run);
                 }
                 waits @ (OwnerCheckRun::Running { .. } | OwnerCheckRun::WaitingForRoom { .. }) => {

@@ -672,3 +672,162 @@ fn remove_takes_out_what_was_accepted() {
     assert_eq!(checkout.kept(), 0);
     assert!(checkout.root.join("wf.toml").exists());
 }
+
+const ON_TARGETS: &str = r#"format = 1
+
+[check.unit]
+command = ["sh", "-c", "echo \"judged $1\" >> ../ran; test ! -e \"$1/broken\"", "sh", "{target}"]
+time = "1m"
+targets = "packages/*"
+
+[check.printed]
+command = ["sh", "-c", "echo \"judged $1\" >> ../ran", "sh", "{target}"]
+time = "1m"
+targets = { command = "cat ../targets" }
+
+[check.whole]
+command = "true"
+time = "1m"
+
+[job.sweep]
+command = ["sh", "-c", "echo \"$#: $1\" >> ../ran", "sh", "{target}"]
+time = "1m"
+targets = "packages/*"
+
+[job.printed]
+command = ["sh", "-c", "echo \"$#: $1\" >> ../ran", "sh", "{target}"]
+time = "1m"
+targets = { command = "cat ../targets" }
+"#;
+
+impl Checkout {
+    fn with_packages(names: &[&str]) -> Checkout {
+        let checkout = Checkout::accepted(ON_TARGETS);
+        for name in names.iter().chain(&["../outside"]) {
+            let folder = checkout.root.join("packages").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("code"), "").unwrap();
+        }
+        checkout
+    }
+
+    fn ran(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("ran")).unwrap_or_default()
+    }
+}
+
+impl Mcp {
+    fn refusal(&mut self, tool: &str, arguments: &Value) -> String {
+        let result = self.request("tools/call", &json!({"name": tool, "arguments": arguments}));
+        assert_eq!(result["isError"], true, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+}
+
+fn about_the_target(tools: &[Value], tool: &str) -> String {
+    let found = tools
+        .iter()
+        .find(|offered| offered["name"] == tool)
+        .unwrap();
+    let target = &found["inputSchema"]["properties"]["target"];
+    target["description"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_job_runs_on_the_target_the_session_named_and_on_no_other() {
+    let odd = "$(touch x); 'b' \"c\"";
+    let checkout = Checkout::with_packages(&["api", "web", odd]);
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    for (target, closest) in [
+        ("../outside", "\"packages/"),
+        ("-rf", "reads as an option"),
+        ("packages/wbe", "the closest are \"packages/web\""),
+        ("packages/*", "\"packages/"),
+    ] {
+        for (tool, named) in [("start_job", "name"), ("run_check", "check")] {
+            let name = if tool == "start_job" { "sweep" } else { "unit" };
+            let why = mcp.refusal(tool, &json!({named: name, "target": target}));
+            assert!(why.contains(closest), "{why}");
+        }
+    }
+    let why = mcp.refusal("start_job", &json!({"name": "sweep"}));
+    assert!(why.contains("the job sweep needs a target"), "{why}");
+    assert_eq!(checkout.ran(), "", "a refused target starts nothing");
+
+    let odd = format!("packages/{odd}");
+    let started = mcp.call("start_job", &json!({"name": "sweep", "target": odd}));
+    assert!(started.contains("the job sweep 'packages/"), "{started}");
+    let judged = mcp.call("run_check", &json!({"check": "unit", "target": odd}));
+    assert!(judged.contains("alone passed"), "{judged}");
+    let expected = [format!("1: {odd}"), format!("judged {odd}")];
+    test_services::until("both to run", || {
+        checkout.ran().lines().count() == expected.len()
+    });
+    let mut ran: Vec<String> = checkout.ran().lines().map(String::from).collect();
+    ran.sort();
+    assert_eq!(ran, expected);
+    assert!(!checkout.root.join("x").exists());
+}
+
+#[test]
+fn a_check_on_targets_judges_the_one_named_and_never_runs_whole() {
+    let checkout = Checkout::with_packages(&["api", "web"]);
+    std::fs::write(checkout.root.join("packages/web/broken"), "").unwrap();
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let on_web = json!({"check": "unit", "target": "packages/web"});
+    let failed = mcp.call("run_check", &on_web);
+    assert!(
+        failed.contains("on `packages/web` alone failed"),
+        "{failed}"
+    );
+    let why = mcp.refusal("run_check", &json!({"check": "unit"}));
+    assert!(
+        why.contains("the check unit needs a target") && why.contains("\"packages/api\""),
+        "{why}"
+    );
+    assert_eq!(checkout.ran(), "judged packages/web\n");
+    let by_a_person = checkout.wf(&["run-check", "unit"]);
+    assert!(said(&by_a_person).contains("the check unit needs a target"));
+}
+
+#[test]
+fn targets_that_cannot_be_listed_give_no_verdict_and_the_error() {
+    let checkout = Checkout::with_packages(&[]);
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let on = json!({"check": "printed", "target": "a b"});
+    let unread = mcp.call("run_check", &on);
+    assert!(
+        unread.contains("gave no verdict and did not run"),
+        "{unread}"
+    );
+    let job = json!({"name": "printed", "target": "a b"});
+    let refused = mcp.refusal("start_job", &job);
+    for said in [&unread, &refused] {
+        assert!(
+            said.contains("no verdict")
+                && said.contains("cat ../targets")
+                && said.contains("No such file"),
+            "{said}"
+        );
+    }
+    assert_eq!(checkout.ran(), "");
+}
+
+#[test]
+fn of_many_targets_a_tool_tells_the_rule_and_three_examples() {
+    let names: Vec<String> = (0..300).map(|n| format!("p{n:03}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let checkout = Checkout::with_packages(&names);
+    let targets: Vec<String> = (0..300).map(|n| format!("line{n:03}\n")).collect();
+    std::fs::write(checkout.dir.path().join("targets"), targets.concat()).unwrap();
+    let tools = checkout.mcp_in(&checkout.root).tools();
+    for tool in ["start_job", "run_check"] {
+        let said = about_the_target(&tools, tool);
+        assert!(
+            said.contains("`packages/*`") && said.contains("cat ../targets"),
+            "{said}"
+        );
+        assert_eq!(said.matches("\"packages/p").count(), 3, "{said}");
+        assert_eq!(said.matches("\"line").count(), 3, "{said}");
+    }
+}

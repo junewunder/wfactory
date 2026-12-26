@@ -55,7 +55,7 @@ pub(crate) use self::instructions::holds_line;
 pub use self::instructions::{
     Fitted, OwnerRules, OwnerText, Takes, owner_text, some_variables_missing, unheard,
 };
-pub use self::job_target::JobTarget;
+pub use self::job_target::{JobTarget, TakesATarget};
 pub(crate) use self::job_target::{TargetOf, target_args};
 use self::moved::newer_build_failed_answer;
 pub use self::moved::{CallAfterTheMove, CallForTheNewerBuild, Ended, unanswered};
@@ -110,7 +110,7 @@ pub struct Server<'a> {
     pub clock: &'a (dyn Clock + Sync),
     pub harness_tools: &'a [HarnessTool],
     pub tools: &'a [SessionTool],
-    pub job_targets: &'a [JobTarget],
+    pub job_targets: &'a [TakesATarget],
     pub job_variables: &'a [crate::JobVariables],
     pub dev_servers: &'a [lane::DevServer],
     pub passed_env: BTreeMap<String, String>,

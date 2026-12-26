@@ -18,6 +18,7 @@ use crate::deciding_files::DecidingFiles;
 use crate::early_failure::AnswersAt;
 use crate::files_copy::FilesCopy;
 use crate::left_to_ci::LeftToCi;
+use crate::listed_targets::more_in;
 use crate::needed_checks::OwnerCheck;
 use crate::own_jobs::StartedAs;
 use crate::session::WF_STATE_DIR;
@@ -344,7 +345,7 @@ impl OwnerScope {
         } else {
             at_its_offer(&the_same)
                 .or_else(|| offers.iter().position(the_same))
-                .or_else(|| at_its_offer(&|run| command.starts_with(&run.command)))?
+                .or_else(|| at_its_offer(&|run| more_in(&run.command, command).is_some()))?
         };
         Some((offered, offers.get(offered)?.as_started(command)))
     }

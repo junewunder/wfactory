@@ -459,8 +459,9 @@ impl Factory {
     pub(super) fn offers_as_a_job_or_check(&self) -> Offered {
         let mut offered = Offered::by(&self.name);
         for run in &self.owner_jobs {
-            let takes_a_target = self.job_targets.iter().any(|target| target.job == run.name);
-            offered.add(&run.name, &run.command, takes_a_target);
+            let takes = crate::mcp::TakesATarget::of(&self.job_targets, &run.name, &run.command);
+            let adds_words = takes.is_some_and(|takes| !takes.fills_a_place());
+            offered.add(&run.name, &run.command, adds_words);
         }
         for check in &self.owner_checks {
             offered.add(
