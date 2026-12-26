@@ -17,6 +17,7 @@ instructions.workspace = true
 jiff.workspace = true
 lane.workspace = true
 logdb.workspace = true
+proof.workspace = true
 pulldown-cmark.workspace = true
 secrets.workspace = true
 serde.workspace = true

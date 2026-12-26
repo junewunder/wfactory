@@ -7,6 +7,7 @@ use crate::cues::failed::{self, Failed};
 use crate::cues::finished::{self, Finished};
 use crate::cues::{KINDS, paths, words};
 use crate::document::Named;
+use crate::quotes::{self, Quote};
 
 pub const BODY_MAX_WORDS: usize = 200;
 pub const INSTRUCTIONS: &str = "Instructions kept beside the code they are about.";
@@ -28,6 +29,8 @@ pub struct Guide {
     pub failed: Option<Failed>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<Quote>,
     pub body: String,
     #[serde(skip)]
     file: PathBuf,
@@ -41,6 +44,7 @@ struct Front {
     failed: Option<toml::Value>,
     from: Option<String>,
     areas: Option<Vec<Area>>,
+    quotes: Option<toml::Value>,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, toml::Value>,
 }
@@ -179,6 +183,9 @@ impl Guide {
         let failed = front
             .failed
             .and_then(|written| failed::read(written, &mut faults));
+        let quotes = front
+            .quotes
+            .map_or_else(Vec::new, |written| quotes::read(written, &mut faults));
         let written = match front.areas {
             None => vec![Written {
                 called_for_by,
@@ -198,6 +205,7 @@ impl Guide {
                 finished,
                 failed,
                 from: None,
+                quotes,
                 body,
                 file: file.to_path_buf(),
             };
@@ -216,6 +224,7 @@ impl Guide {
             finished: None,
             failed: None,
             from: None,
+            quotes: Vec::new(),
             body,
             file: PathBuf::from(path),
         }
@@ -286,7 +295,8 @@ fn called_for_by(
     for (key, value) in written {
         let Some(kind) = KINDS.iter().find(|kind| kind.key == key) else {
             faults.push(format!(
-                "its front matter has {key:?}, which means nothing: it takes cue, reason, from, areas, {}",
+                "its front matter has {key:?}, which means nothing: it takes cue, reason, from, areas, {}, {}",
+                quotes::KEY,
                 every_key()
             ));
             continue;
@@ -417,6 +427,18 @@ mod tests {
                 "cue = \"a\"\nfailed = { output = \"b\\nc\" }",
                 "a",
                 "output of failed is not one line",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nquotes = [{{ file = \"a.rs\", words = \" \" }}]"),
+                "a",
+                "its quotes is not a list",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nquotes = [{{ file = \"../a.rs\", words = \"b\" }}]"),
+                "a",
+                "in quotes, ",
             ),
             (FILE, FRONT, " ", "has 0 words"),
             (FILE, FRONT, &too_long, "has 201 words"),

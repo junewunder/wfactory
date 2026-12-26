@@ -248,16 +248,19 @@ fn a_guide_only_the_log_names_is_shown_without_a_cue_and_from_any_folder() {
 #[test]
 fn this_repos_guides_are_listed_and_checked() {
     let state = tempfile::tempdir().unwrap();
-    let asked = |verb: &str| {
+    let asked = |args: &[&str]| {
         let mut command = wfactory(state.path());
         command
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .env("WF_STATE_DIR", state.path())
-            .args(["guides", verb, "--json"]);
+            .arg("guides")
+            .args(args)
+            .arg("--json");
         answers(command)
     };
-    let listed = asked("list");
+    let listed = asked(&["list"]);
     assert_eq!(listed["guides"][0]["file"], "guides/machine-first.md");
     assert_eq!(listed["guides"][0]["guide"]["cue"], CUE);
-    assert_eq!(asked("check")["guides"], 1);
+    let checked = asked(&["check", "--instructions"]);
+    assert_eq!(checked["guides"], 1, "{checked}");
 }
