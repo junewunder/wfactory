@@ -18,6 +18,7 @@ mod pointed;
 mod recap;
 mod subagents;
 mod told_whole;
+mod why;
 mod work;
 
 pub use crate::after_compaction::{

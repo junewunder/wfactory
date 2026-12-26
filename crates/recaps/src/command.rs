@@ -22,6 +22,7 @@ use crate::listed;
 use crate::make::{Asked, WithItsReport, checks_to_know, recap_of, subagents_of};
 use crate::of_commit;
 use crate::recap::{Made, Recap, Report, counted};
+use crate::why::tells_of_lines;
 
 pub const SESSIONS: &str = "sessions";
 pub const WRITE: &str = "write";
@@ -74,19 +75,21 @@ pub fn register(factory: Factory) -> Factory {
         .about("Write the recap of a session that has just stopped")
         .hide(true)
         .arg(id().help("The session's id"));
-    factory.command_with_subcommands(
-        listed::declare(),
-        FAILED,
-        WithoutStore(listed::list),
-        [
-            (show, WithoutStore(print_recap)),
-            (left, WithoutStore(print_left)),
-            (of_commit::declare(), WithoutStore(of_commit::print_of)),
-            (hand_over, WithoutStore(print_hand_over)),
-            (write, WithoutStore(write_recap)),
-            together::move_out_command(),
-        ],
-    )
+    factory
+        .why_tells_of_lines(tells_of_lines)
+        .command_with_subcommands(
+            listed::declare(),
+            FAILED,
+            WithoutStore(listed::list),
+            [
+                (show, WithoutStore(print_recap)),
+                (left, WithoutStore(print_left)),
+                (of_commit::declare(), WithoutStore(of_commit::print_of)),
+                (hand_over, WithoutStore(print_hand_over)),
+                (write, WithoutStore(write_recap)),
+                together::move_out_command(),
+            ],
+        )
 }
 
 fn named(matches: &ArgMatches) -> Session {

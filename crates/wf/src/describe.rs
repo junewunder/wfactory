@@ -315,6 +315,7 @@ pub struct Setup {
     pub explains_failures: bool,
     pub tells_of_named_issues: bool,
     pub searches_sessions: bool,
+    pub tells_of_lines: bool,
     pub fetches_the_branch_every: Option<Time>,
     pub refuses_commits_left_unchecked: bool,
     pub news_moved: Vec<NewsMoved>,
@@ -1010,6 +1011,12 @@ impl Setup {
             rows.push(fact(
                 "past answers",
                 "past_answers also finds, for a session a person opened, what was answered and refused in such sessions",
+            ));
+        }
+        if self.tells_of_lines {
+            rows.push(fact(
+                "lines of files",
+                "why FILE:LINE tells which session wrote a line and what the person had asked for",
             ));
         }
         if let Some(every) = &self.fetches_the_branch_every {

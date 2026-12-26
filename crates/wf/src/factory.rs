@@ -104,6 +104,7 @@ pub struct Factory {
     script_folders: Vec<std::path::PathBuf>,
     explains_failures: Vec<ExplainsFailures>,
     searches_sessions: Option<crate::mcp::SearchesSessions>,
+    tells_of_lines: Option<crate::TellsOfLines>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
     checkout_jobs: BTreeSet<String>,
@@ -200,6 +201,7 @@ impl Factory {
             script_folders: Vec::new(),
             explains_failures: Vec::new(),
             searches_sessions: None,
+            tells_of_lines: None,
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
             checkout_jobs: BTreeSet::new(),
@@ -808,6 +810,11 @@ A declaration that cannot be used is named as the server starts, and the other t
         searches: crate::mcp::SearchesSessions,
     ) -> Factory {
         self.searches_sessions = Some(searches);
+        self
+    }
+
+    pub fn why_tells_of_lines(mut self, tells: crate::TellsOfLines) -> Factory {
+        self.tells_of_lines = Some(tells);
         self
     }
 

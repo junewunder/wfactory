@@ -59,6 +59,7 @@ pub struct Stash {
     pub files: Vec<FileLeft>,
 }
 
+#[derive(Clone)]
 pub struct Commit {
     pub id: String,
     pub at: Timestamp,
@@ -67,6 +68,20 @@ pub struct Commit {
     pub parents: Vec<String>,
     pub written: String,
     pub files: Vec<FileLeft>,
+}
+
+impl Commit {
+    pub fn no_longer_here(id: &str) -> Commit {
+        Commit {
+            id: id.to_owned(),
+            at: Timestamp::UNIX_EPOCH,
+            subject: String::new(),
+            branch: None,
+            parents: Vec::new(),
+            written: String::new(),
+            files: Vec::new(),
+        }
+    }
 }
 
 pub fn path_of(bytes: &[u8]) -> PathBuf {

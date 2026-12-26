@@ -13,7 +13,7 @@ use wf::Hand;
 use wf::first_look::WorkTree;
 
 use crate::left::noted::{Its, Noted};
-use crate::left::reading::{commit_at, commit_named};
+use crate::left::reading::{Commit, commit_at, commit_named};
 use crate::recap::minute;
 
 pub const OF: &str = "of";
@@ -35,47 +35,47 @@ pub fn declare() -> Command {
 }
 
 #[derive(Debug, Serialize)]
-struct OfUnit {
-    id: UnitId,
-    title: String,
-    key: Option<String>,
+pub struct OfUnit {
+    pub id: UnitId,
+    pub title: String,
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
-struct Maker {
+pub struct Maker {
     #[serde(flatten)]
-    session: Session,
-    perhaps: bool,
-    or: Vec<Session>,
+    pub session: Session,
+    pub perhaps: bool,
+    pub or: Vec<Session>,
 }
 
 #[derive(Debug, Serialize)]
-struct Replaced {
+pub struct Replaced {
     commit: String,
-    made_by: Vec<Session>,
+    pub made_by: Vec<Session>,
 }
 
 #[derive(Debug, Serialize)]
-struct Holds {
+pub struct Holds {
     #[serde(flatten)]
-    session: Session,
-    perhaps: bool,
-    files: Vec<String>,
+    pub session: Session,
+    pub perhaps: bool,
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
-struct Told {
+pub struct Told {
     commit: String,
-    subject: String,
-    at: Timestamp,
+    pub subject: String,
+    pub at: Timestamp,
     known: bool,
-    units: Vec<OfUnit>,
-    claimed_elsewhere: BTreeSet<String>,
-    made_by: Vec<Maker>,
+    pub units: Vec<OfUnit>,
+    pub claimed_elsewhere: BTreeSet<String>,
+    pub made_by: Vec<Maker>,
     wrote_a_file_as_it_holds_it: Vec<Session>,
-    replaces: Vec<Replaced>,
+    pub replaces: Vec<Replaced>,
     rebased_by: Vec<Session>,
-    holds_changes_of: Vec<Holds>,
+    pub holds_changes_of: Vec<Holds>,
 }
 
 impl Maker {
@@ -103,7 +103,7 @@ fn asked_in(hand: &Hand<'_, ()>) -> anyhow::Result<WorkTree> {
     Ok(here.unwrap_or(factorys))
 }
 
-fn units_of(
+pub fn units_of(
     hand: &Hand<'_, ()>,
     here: &WorkTree,
     commits: &[&str],
@@ -144,7 +144,15 @@ fn told(revision: &str, hand: &Hand<'_, ()>) -> anyhow::Result<Told> {
         .with_context(|| format!("git knows no commit {revision:?} in {}", here.top))?;
     let commit = commit_named(&here, &id)?;
     let notes = Notes::in_state(hand.state_dir()).all()?;
-    let noted = Noted::of(&notes);
+    told_of(commit, &here, &Noted::of(&notes), hand)
+}
+
+pub fn told_of(
+    commit: Commit,
+    here: &WorkTree,
+    noted: &Noted<'_>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Told> {
     let mut made = noted.made(&commit);
     let mut came_from = noted.came_from(&commit);
     let mut asked_about = vec![commit.id.as_str()];
@@ -152,7 +160,7 @@ fn told(revision: &str, hand: &Hand<'_, ()>) -> anyhow::Result<Told> {
         let replaced = came_from.iter().flat_map(|(_, from)| &from.replaced);
         asked_about.extend(replaced.map(String::as_str));
     }
-    let (units, claimed_elsewhere) = units_of(hand, &here, &asked_about)?;
+    let (units, claimed_elsewhere) = units_of(hand, here, &asked_about)?;
     let is_a_units = !(units.is_empty() && claimed_elsewhere.is_empty());
     if is_a_units {
         came_from.retain(|(_, from)| from.its_call_was_in_that_tree);
@@ -182,7 +190,7 @@ fn told(revision: &str, hand: &Hand<'_, ()>) -> anyhow::Result<Told> {
     }
     let wrote = match made.is_empty() && !is_a_units {
         true => noted
-            .makers_of_commits(&here, std::slice::from_ref(&commit))?
+            .makers_of_commits(here, std::slice::from_ref(&commit))?
             .into_iter()
             .flatten()
             .map(|its| its.session.clone())
@@ -224,19 +232,19 @@ pub fn print_of(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Exi
     Ok(ExitCode::SUCCESS)
 }
 
-fn short(commit: &str) -> String {
+pub fn short(commit: &str) -> String {
     commit.chars().take(LETTERS_OF_A_COMMIT).collect()
 }
 
-fn on_one_line(text: &str) -> String {
+pub fn on_one_line(text: &str) -> String {
     text.replace(char::is_control, " ")
 }
 
-fn named(session: &Session) -> String {
+pub fn named(session: &Session) -> String {
     format!("session {} ({})", session.id, session.app)
 }
 
-fn all_named(sessions: &[Session], between: &str) -> String {
+pub fn all_named(sessions: &[Session], between: &str) -> String {
     let named: Vec<String> = sessions.iter().map(named).collect();
     named.join(between)
 }

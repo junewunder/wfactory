@@ -121,6 +121,7 @@ impl Factory {
             "explains_failures" => !self.explains_failures.is_empty(),
             "fetches_the_branch_every" => by_factory(&self.fetches_the_branch_every),
             "past_answers_search_sessions" => self.searches_sessions.is_some(),
+            "why_tells_of_lines" => self.tells_of_lines.is_some(),
             "guard_pack" => self.guards.has_a_pack(),
             "holds_messages_in" => self.quiet_hours.is_some(),
             "job_outputs_at_most" => by_factory(&self.job_outputs_at_most),
@@ -301,6 +302,9 @@ mod tests {
         }),
         ("past_answers_search_sessions", |f| {
             f.past_answers_search_sessions(|_, _| Ok(Vec::new()))
+        }),
+        ("why_tells_of_lines", |f| {
+            f.why_tells_of_lines(|_, _| Ok(()))
         }),
         ("fetches_the_branch_every", |f| {
             f.fetches_the_branch_every(SignedDuration::from_hours(1))

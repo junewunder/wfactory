@@ -98,8 +98,8 @@ pub struct UnapprovedArgs {
 #[derive(Debug, Args)]
 pub struct WhyArgs {
     #[arg(
-        value_name = VALUE_NAME,
-        help = "The unit by its id or key, or the issue, which needs no unit yet, as OWNER/REPO#N or issue:N"
+        value_name = "UNIT|FILE:LINE",
+        help = "The unit by its id or key, or the issue, which needs no unit yet, as OWNER/REPO#N or issue:N; or a line of a file as it is now, or a range such as src/main.rs:3-9"
     )]
     pub which: UnitName,
 }

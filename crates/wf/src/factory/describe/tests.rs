@@ -54,6 +54,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("searches_sessions", |f| {
         f.past_answers_search_sessions(|_, _| Ok(Vec::new()))
     }),
+    ("tells_of_lines", |f| f.why_tells_of_lines(|_, _| Ok(()))),
     ("ground_rules", |f| f.ground_rules("Fold by hand.")),
     ("hooks", |f| f.on_hook("greets", greets())),
     ("guards", |f| f.guard(guard("no-fold"))),
