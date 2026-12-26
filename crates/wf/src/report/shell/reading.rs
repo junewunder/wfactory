@@ -214,6 +214,7 @@ pub fn everything_ran(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> 
 #[derive(Clone, Copy)]
 pub(crate) struct Sight<'s> {
     pub(crate) is_there: IsThere,
+    pub(crate) substitutions_before_pipeline: bool,
     pub(crate) keeps_variables_in_folders: bool,
     pub(crate) files_run: FilesRun<'s>,
     pub(crate) up_to: Option<UpTo>,
@@ -228,6 +229,7 @@ impl Sight<'_> {
     fn with(is_there: IsThere) -> Self {
         Sight {
             is_there,
+            substitutions_before_pipeline: false,
             keeps_variables_in_folders: false,
             files_run: FilesRun::NotOpened,
             up_to: None,
@@ -467,6 +469,15 @@ impl InputLeft {
 }
 
 impl Walked {
+    fn doubt_since(&mut self, found_before: usize, opened_before: usize) {
+        for found in &mut self.found[found_before..] {
+            found.is_sure = false;
+        }
+        for opened in &mut self.opened[opened_before..] {
+            opened.is_sure = false;
+        }
+    }
+
     fn reading(self) -> Reading {
         let mut ran: Vec<RanIn> = self.found.into_iter().map(|found| found.ran_in).collect();
         for opened in self.opened {
@@ -660,6 +671,16 @@ impl<'s> Walk<'s> {
                     around_it.stands_in(folder.as_deref(), stand.folder_is_in_doubt_around_it);
                     openings.insert(redirect, opening(around_it, folder.as_deref(), walked));
                 }
+                if at == 0 && self.sight.substitutions_before_pipeline {
+                    for command in step.commands {
+                        let (found_before, opened_before) =
+                            (walked.found.len(), walked.opened.len());
+                        self.substitutions(command, &scope, folder.as_ref(), walked);
+                        if !sure.is_sure_of(command) {
+                            walked.doubt_since(found_before, opened_before);
+                        }
+                    }
+                }
                 if !simple.redirects.is_empty() {
                     let opened = openings
                         .remove(&spot)
@@ -709,12 +730,7 @@ impl<'s> Walk<'s> {
                     fed_by.push(feeds_the_next);
                 }
                 if !sure.is_sure_of(simple) {
-                    for found in &mut walked.found[found_before..] {
-                        found.is_sure = false;
-                    }
-                    for opened in &mut walked.opened[opened_before..] {
-                        opened.is_sure = false;
-                    }
+                    walked.doubt_since(found_before, opened_before);
                 }
                 if step.can_move_the_shell {
                     folder = next;
@@ -782,6 +798,24 @@ impl<'s> Walk<'s> {
         });
     }
 
+    fn substitutions(
+        &self,
+        simple: &Simple,
+        scope: &Scope,
+        folder: Option<&Folder>,
+        walked: &mut Walked,
+    ) {
+        for substitution in simple.substitutions_it_runs() {
+            if !self.substituted_before.contains(substitution) {
+                let before = walked.found.len();
+                self.text(substitution, scope.inside(), folder.cloned(), walked);
+                for found in &mut walked.found[before..] {
+                    found.ran_in.within_substitutions.push(substitution.clone());
+                }
+            }
+        }
+    }
+
     fn simple(
         &self,
         simple: &Simple,
@@ -840,14 +874,8 @@ impl<'s> Walk<'s> {
                 is_sure: true,
             });
         }
-        for substitution in simple.substitutions_it_runs() {
-            if !self.substituted_before.contains(substitution) {
-                let before = walked.found.len();
-                self.text(substitution, scope.inside(), folder.cloned(), walked);
-                for found in &mut walked.found[before..] {
-                    found.ran_in.within_substitutions.push(substitution.clone());
-                }
-            }
+        if !self.sight.substitutions_before_pipeline {
+            self.substitutions(simple, scope, folder, walked);
         }
         let Some(ran) = read.ran else {
             return folder.cloned();
