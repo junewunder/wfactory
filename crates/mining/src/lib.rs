@@ -35,6 +35,7 @@ mod past;
 mod phrases;
 mod picked;
 mod queued;
+mod read_together;
 mod review_findings;
 mod sample;
 mod script_work;
@@ -94,6 +95,10 @@ pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
 pub use crate::opened::{ByGroup, CallResult, InGroup, Opened, Picked};
 pub use crate::owners::{OwnerJobUse, OwnerSessions, OwnerToolUse};
 pub use crate::past::Past;
+pub use crate::read_together::{
+    FEWEST_SESSIONS_FOR_ANY_GROUP, FEWEST_SESSIONS_OF_A_GROUP, FileOfAGroup, Group, ReadIn,
+    ReadTogether, read_together,
+};
 pub use crate::review_findings::{
     MIN_SHARE_OF_WORDS_IN_COMMON, MIN_UNITS_TO_RECUR, ReviewFinding, ReviewFindings,
     review_findings,

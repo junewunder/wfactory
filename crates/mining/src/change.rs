@@ -73,7 +73,7 @@ fn is_unlikely(chance: f64) -> bool {
     chance <= UNLIKELY * (1.0 + ROUNDING)
 }
 
-fn chance_of_so_few(before: HadIt, after: HadIt) -> f64 {
+pub(crate) fn chance_of_so_few(before: HadIt, after: HadIt) -> f64 {
     let with_it = before.sessions + after.sessions;
     let without_it = before.without_it() + after.without_it();
     let judged_after = after.sessions + after.without_it();
