@@ -1,0 +1,2 @@
+What changed: When a check with red_at_base fails and runs on the base too, that run has the commit of the change in WF_BASE_OF. A command that names a test file the change adds can leave it out there, so that the base is not called broken for lacking it. A Keyed check does not get the variable, since its verdict is kept by its key alone.
+What to do: Nothing. If a check's command names test files, have it leave out on the base those that only the commit in WF_BASE_OF has.

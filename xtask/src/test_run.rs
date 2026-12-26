@@ -100,12 +100,31 @@ struct Kept {
     before_the_build: Option<Checkout>,
 }
 
+struct Named<'a> {
+    words: &'a [String],
+    on_the_base_of: Option<&'a str>,
+}
+
+#[cfg(test)]
+impl Named<'_> {
+    fn on_no_base(words: &[String]) -> Named<'_> {
+        Named {
+            words,
+            on_the_base_of: None,
+        }
+    }
+}
+
 pub fn run_targets(root: &Path, words: &[String]) -> anyhow::Result<()> {
+    let change = std::env::var(at_base::SET_AT_THE_BASE_OF_A_CHANGE).ok();
     let refused_in = || RefusedIn::this_check(root);
     let cores = std::thread::available_parallelism()?.get();
     run_targets_in(
         root,
-        words,
+        &Named {
+            words,
+            on_the_base_of: change.as_deref(),
+        },
         cores,
         refused_in,
         now(),
@@ -116,20 +135,43 @@ pub fn run_targets(root: &Path, words: &[String]) -> anyhow::Result<()> {
 
 fn run_targets_in(
     root: &Path,
-    words: &[String],
+    named: &Named<'_>,
     cores: usize,
     refused_in: impl FnOnce() -> anyhow::Result<RefusedIn>,
     now: Timestamp,
     managers: impl FnOnce() -> Managers,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
-    let Some(asked) = targets::asked_for(words) else {
-        bail!("{:?} names no targets: {NAME_TARGETS}", words.join(" "));
+    let Some(asked) = targets::asked_for(named.words) else {
+        bail!(
+            "{:?} names no targets: {NAME_TARGETS}",
+            named.words.join(" ")
+        );
     };
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
     let budgets = Budgets::of(root, refused_in()?)?;
-    let (targets, which) = Targets::of(&workspace, &asked, Shape::of(cores));
+    let (mut targets, which) = Targets::of(&workspace, &asked, Shape::of(cores));
+    if let Some(change) = named.on_the_base_of
+        && !targets.lacking.is_empty()
+    {
+        let changed =
+            at_base::workspace_at(root, &workspace.target_folder, change).map_err(|error| {
+                crate::Failed {
+                    a_lint: false,
+                    says_nothing_of_the_change: true,
+                    every_message: format!("cannot tell which targets {change} adds: {error:#}"),
+                }
+            })?;
+        for added in targets.leave_out_what_is_in(&changed, &asked) {
+            say(&format!(
+                "no target {added} here, at the base of {change}, which adds it, so nothing of it runs\n"
+            ));
+        }
+        if which.is_empty() && targets.lacking.is_empty() {
+            return Ok(());
+        }
+    }
     let before_the_build = Checkout::read(root, &mut Digests::default()).ok();
     let mut built = if which.is_empty() {
         Built::default()
@@ -2097,12 +2139,23 @@ mod tests {
         }
 
         fn targets(&self, words: &str) -> (Result<(), String>, Vec<String>, String) {
+            self.targets_on_the_base_of(None, words)
+        }
+
+        fn targets_on_the_base_of(
+            &self,
+            change: Option<&str>,
+            words: &str,
+        ) -> (Result<(), String>, Vec<String>, String) {
             let words: Vec<String> = words.split(' ').map(String::from).collect();
             let mut said = String::new();
             let refused_in = || Ok(RefusedIn::NoPackage);
             let judged = run_targets_in(
                 self.0.path(),
-                &words,
+                &Named {
+                    words: &words,
+                    on_the_base_of: change,
+                },
                 4,
                 refused_in,
                 NOON,
@@ -2259,6 +2312,81 @@ mod tests {
         assert!(
             ran.is_empty(),
             "the whole check ran them all, also for a word: {said}"
+        );
+    }
+
+    #[test]
+    fn a_base_leaves_out_the_targets_its_change_adds_and_fails_only_for_what_neither_has() {
+        let checkout = Checkout::of_packages_that_depend_on_each_other(&["alone"]);
+        let git = |args: &[&str]| crate::files::tests::git(checkout.0.path(), args).unwrap();
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        let commits = || {
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", "work"]);
+        };
+        commits();
+        git(&["branch", "base"]);
+        checkout.write("alone/tests/new.rs", "#[test]\nfn new() { panic!() }\n");
+        commits();
+        let head = crate::files::read_git(checkout.0.path(), &["rev-parse", "HEAD"]).unwrap();
+        let change = String::from_utf8(head).unwrap().trim().to_owned();
+        const ADDED: &str = "-p alone --test new";
+        let (judged, _, said) = checkout.targets(ADDED);
+        assert!(
+            judged
+                .unwrap_err()
+                .contains("failed test: alone/tests/new.rs: new"),
+            "{said}"
+        );
+
+        git(&["checkout", "-q", "base"]);
+        let at_the_base = |words: &str| checkout.targets_on_the_base_of(Some(&change), words);
+        let told = format!("no target {ADDED} here");
+        let (judged, ran, said) = at_the_base(ADDED);
+        judged.unwrap();
+        assert!(ran.is_empty(), "{said}");
+        assert!(said.starts_with(&told), "{said}");
+        assert_eq!(said.lines().count(), 1, "nothing is started: {said}");
+
+        let (judged, ran, said) = at_the_base(&format!("{ADDED} -p alone --lib"));
+        judged.unwrap();
+        assert_eq!(ran, ["alone/src/lib.rs"], "{said}");
+        assert!(said.contains(&told), "{said}");
+
+        let mistyped = "-p alone --test nwe";
+        let (judged, _, said) = at_the_base(&format!("{ADDED} {mistyped}"));
+        let why = judged.unwrap_err();
+        assert!(
+            why.starts_with("1 failed:\n") && why.ends_with(&format!("has no target {mistyped}")),
+            "{why}"
+        );
+        assert!(said.contains(&told), "{said}");
+
+        let (judged, _, _) = checkout.targets(ADDED);
+        assert!(
+            judged
+                .unwrap_err()
+                .ends_with(&format!("has no target {ADDED}")),
+            "only a checkout said to be the base of a change leaves out what the change adds"
+        );
+        let unreadable = run_targets_in(
+            checkout.0.path(),
+            &Named {
+                words: &ADDED.split(' ').map(String::from).collect::<Vec<_>>(),
+                on_the_base_of: Some("no-such-commit"),
+            },
+            4,
+            || Ok(RefusedIn::NoPackage),
+            NOON,
+            no_managers,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(
+            crate::error_exit(&unreadable),
+            std::process::ExitCode::from(75),
+            "a base that cannot be compared is not called broken: {unreadable:?}"
         );
     }
 

@@ -150,7 +150,10 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         by: &[only(HARNESS, "flaky_tests::"), only(HARNESS, "red_base::")],
     },
     Judged {
-        files: &["xtask/src/test_run/services.rs"],
+        files: &[
+            "xtask/src/test_run/at_base.rs",
+            "xtask/src/test_run/services.rs",
+        ],
         by: &[only(HARNESS, "red_base::")],
     },
     Judged {

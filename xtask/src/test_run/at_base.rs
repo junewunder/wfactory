@@ -11,6 +11,7 @@ use crate::files::read_git;
 use crate::machine_first::commits_this_work_started_from;
 
 pub const OVER_AT_THE_BASE: &str = "over its budget at the base: ";
+pub const SET_AT_THE_BASE_OF_A_CHANGE: &str = "WF_BASE_OF";
 const TREE: &str = "base-of-a-refused-file";
 const SHOWN_OF_A_COMMIT: usize = 12;
 const PARTS_OF_ITS_COST: u32 = 5;
@@ -59,6 +60,13 @@ impl AtBase {
             None
         }
     }
+}
+
+pub fn workspace_at(root: &Path, target_folder: &Path, commit: &str) -> anyhow::Result<Workspace> {
+    std::fs::create_dir_all(target_folder)?;
+    let tree = tempfile::tempdir_in(target_folder)?;
+    check_out(root, commit, tree.path())?;
+    Workspace::of(tree.path())
 }
 
 pub struct Base {
@@ -180,6 +188,7 @@ fn check_out(root: &Path, commit: &str, tree: &Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::files::tests::Checkout;
+    use crate::test_run::Named;
     use crate::test_run::managers::Managers;
     use crate::test_run::pool::{self, Shape};
 
@@ -276,7 +285,7 @@ mod tests {
         let mut said = String::new();
         let judged = crate::test_run::run_targets_in(
             checkout.root(),
-            &words,
+            &Named::on_no_base(&words),
             2,
             refused_in,
             jiff::Timestamp::UNIX_EPOCH,

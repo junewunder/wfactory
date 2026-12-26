@@ -1025,6 +1025,7 @@ pub fn prompt_with_footer(prompt: &str, submit_command: &[String]) -> String {
 pub const WF_STATE_DIR: &str = "WF_STATE_DIR";
 pub const WF_UNIT: &str = "WF_UNIT";
 pub const WF_ATTEMPT: &str = "WF_ATTEMPT";
+pub const WF_BASE_OF: &str = "WF_BASE_OF";
 pub const WF_STARTED_OUTSIDE_A_UNIT: &str = "WF_STARTED_OUTSIDE_A_UNIT";
 pub const WF_EFFECT: &str = "WF_EFFECT";
 pub const WF_PROMPT_FILE: &str = "WF_PROMPT_FILE";

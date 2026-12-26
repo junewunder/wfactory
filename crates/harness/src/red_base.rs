@@ -158,6 +158,18 @@ mod tests {
     }
 
     #[test]
+    fn xtask_reads_the_change_a_base_is_run_for_where_the_lane_names_it() {
+        let read = format!(
+            "SET_AT_THE_BASE_OF_A_CHANGE: &str = \"{}\";",
+            lane::WF_BASE_OF
+        );
+        assert!(
+            include_str!("../../../xtask/src/test_run/at_base.rs").contains(&read),
+            "write in at_base.rs {read}, or a test file a change adds fails at its base and calls the branch broken"
+        );
+    }
+
+    #[test]
     fn a_failure_that_is_no_named_test_leaves_nothing_named_so_it_stays_strict()
     -> wf::anyhow::Result<()> {
         for output in [
