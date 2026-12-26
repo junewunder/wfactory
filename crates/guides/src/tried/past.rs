@@ -19,7 +19,7 @@ use wf::report::shell::files_written;
 use super::ignored::{Ignored, Named};
 use super::{SOMETHING_IS_WRONG, named, shown, with};
 use crate::checkout::{InCheckout, in_checkout, tree_around};
-use crate::cues::ran::{Below, by_a_past_command, real};
+use crate::cues::ran::{Below, by_a_past_command};
 use crate::cues::{self, Files, Heard, Judged, Read, Started, Typed};
 use crate::guide::Guide;
 
@@ -376,7 +376,7 @@ fn done_at(
         ))
     };
     let in_a_tree_then = |place: PathBuf| {
-        let place = real(place);
+        let place = os::where_it_is_or_would_be(&place);
         let top = checkouts.around(&place)?.to_path_buf();
         let below = place.strip_prefix(&top).ok()?.to_path_buf();
         Some(Below {

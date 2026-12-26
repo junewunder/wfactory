@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use wf::guard::where_it_is_or_would_be;
+use os::{LetterCase, where_it_is_even_if_a_link, where_it_is_or_would_be};
 
 use super::Kind;
 use crate::patterns::without_dots;
@@ -86,7 +86,7 @@ impl PersonsPlaces {
         places.extend(named("GIT_CONFIG_GLOBAL").map(|file| (file, Kind::Git)));
         let through_links: Vec<(PathBuf, Kind)> = places
             .iter()
-            .map(|(place, kind)| (in_its_real_folder(place), *kind))
+            .map(|(place, kind)| (where_it_is_even_if_a_link(place), *kind))
             .collect();
         places.extend(through_links);
         PersonsPlaces {
@@ -96,17 +96,18 @@ impl PersonsPlaces {
     }
 
     pub fn holds(&self, file: &Path) -> Option<(PathBuf, Kind)> {
+        let case = LetterCase::around(file);
         along_its_links(file).into_iter().find_map(|spelled| {
             let (_, kind) = self
                 .places
                 .iter()
-                .find(|(place, _)| spelled.starts_with(place))?;
+                .find(|(place, _)| case.below(place, &spelled).is_some())?;
             (!self.is_in_the_own_checkout(&spelled)).then_some((spelled, *kind))
         })
     }
 
     pub fn holds_it_or_what_is_below(&self, folder: &Path) -> Option<(PathBuf, Kind)> {
-        let spelled = [without_dots(folder), in_its_real_folder(folder)];
+        let spelled = [without_dots(folder), where_it_is_even_if_a_link(folder)];
         let below = || {
             self.places
                 .iter()
@@ -122,14 +123,7 @@ impl PersonsPlaces {
     fn is_in_the_own_checkout(&self, file: &Path) -> bool {
         self.own_checkout
             .as_ref()
-            .is_some_and(|top| in_its_real_folder(file).starts_with(top))
-    }
-}
-
-fn in_its_real_folder(file: &Path) -> PathBuf {
-    match (file.parent(), file.file_name()) {
-        (Some(folder), Some(name)) => where_it_is_or_would_be(folder).join(name),
-        _ => file.to_path_buf(),
+            .is_some_and(|top| where_it_is_even_if_a_link(file).starts_with(top))
     }
 }
 

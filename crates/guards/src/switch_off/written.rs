@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use wf::guard::{Asked, where_it_is_or_would_be};
+use os::{where_it_is_even_if_a_link, where_it_is_or_would_be};
+use wf::guard::Asked;
 use wf::report::shell::{self, RanIn};
 
 use crate::patterns::{READ_AS_A_PATTERN, matching};
@@ -96,15 +97,18 @@ fn places_of(named: &Path) -> Vec<PathBuf> {
     let mut places = Vec::new();
     let mut next = named.to_path_buf();
     for _ in 0..LINKS_FOLLOWED {
-        let (Some(folder), Some(name)) = (next.parent(), next.file_name()) else {
+        if next.file_name().is_none() {
             break;
-        };
-        let folder = where_it_is_or_would_be(folder);
-        let place = folder.join(name);
+        }
+        let place = where_it_is_even_if_a_link(&next);
         let leads_to = place.read_link();
+        next.clone_from(&place);
         places.push(place);
         match leads_to {
-            Ok(target) => next = folder.join(target),
+            Ok(target) => {
+                next.pop();
+                next.push(target);
+            }
             Err(_) => return places,
         }
     }

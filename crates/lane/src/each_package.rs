@@ -98,10 +98,7 @@ impl PackageFiles<'_> {
 
 impl ForPackages {
     pub(crate) fn of(check: &RunCheck, each: EachPackage) -> Result<ForPackages, Error> {
-        let has_a_place = [PACKAGE_PLACE, DIRECTORY_PLACE]
-            .iter()
-            .any(|place| check.command.iter().any(|word| word.contains(place)));
-        if !has_a_place {
+        if !has_a_place(&check.command) {
             return Err(Error::NoPlaceForAPackage {
                 check: check.name.clone(),
             });
@@ -162,6 +159,30 @@ fn has_a_place_for_the_name(check: &RunCheck) -> bool {
 pub(crate) fn package_asked_for<'n>(check: &RunCheck, name: &'n str) -> Option<&'n str> {
     name.strip_prefix(&check.name)?
         .strip_prefix(BEFORE_ITS_PACKAGE)
+}
+
+pub fn has_a_place(command: &[String]) -> bool {
+    [PACKAGE_PLACE, DIRECTORY_PLACE]
+        .iter()
+        .any(|place| command.iter().any(|word| word.contains(place)))
+}
+
+pub fn is_the_word_with_its_places_filled(word: &str, typed: &str) -> bool {
+    let one_place = word.replace(PACKAGE_PLACE, DIRECTORY_PLACE);
+    let mut between: Vec<&str> = one_place.split(DIRECTORY_PLACE).collect();
+    let after = between.pop().unwrap_or_default();
+    let Some((before, between)) = between.split_first() else {
+        return typed == word;
+    };
+    let mut left = typed.strip_prefix(before);
+    for text in between {
+        left = left.and_then(|left| {
+            let filled = left.chars().next()?.len_utf8();
+            Some(left[filled..].split_once(text)?.1)
+        });
+    }
+    left.and_then(|left| left.strip_suffix(after))
+        .is_some_and(|filled| !filled.is_empty())
 }
 
 fn in_places(word: &str, package: &str, directory: &str) -> String {

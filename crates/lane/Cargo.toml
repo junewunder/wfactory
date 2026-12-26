@@ -33,6 +33,7 @@ tracing.workspace = true
 tracker.workspace = true
 uuid.workspace = true
 wait-timeout.workspace = true
+yaml_serde.workspace = true
 
 [dev-dependencies]
 logdb.workspace = true

@@ -239,4 +239,37 @@ mod tests {
             "- `cargo xtask check`: passed in an earlier run on the same files, job 7, which ended at 1970-01-01T00:00:00Z, so it was not run again"
         );
     }
+
+    #[test]
+    fn an_output_cut_to_its_end_is_not_read_as_a_whole_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("7.out");
+        let ran = CheckRan {
+            check: String::from("xtask_check"),
+            command: ["cargo", "xtask", "check"].map(String::from).into(),
+            passed: true,
+            run: Some(RanAs {
+                job: 7,
+                ended_at: None,
+                earlier: false,
+                output: output.clone(),
+            }),
+        };
+        let whole = "test works ... ok\n";
+        std::fs::write(&output, whole).unwrap();
+        assert_eq!(output_of(&ran).unwrap(), whole);
+        let cut = format!(
+            "wf took 90 bytes out of the start of this output at 2026-12-01T00:00:00Z, and its last 4000 bytes follow\n{whole}"
+        );
+        std::fs::write(&output, cut).unwrap();
+        let why = output_of(&ran).unwrap_err().to_string();
+        assert!(why.contains("job 7, was cut to its end"), "{why}");
+        let nothing_known = tests_of(
+            dir.path(),
+            Ok(String::from("base")),
+            "commit",
+            &Ok(vec![ran]),
+        );
+        assert_eq!(nothing_known.unwrap_err().to_string(), why);
+    }
 }

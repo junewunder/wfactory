@@ -161,7 +161,7 @@ impl Parts {
         Ok(named)
     }
 
-    pub(super) fn of(&self, path: &str) -> Option<&Part> {
+    pub(crate) fn of(&self, path: &str) -> Option<&Part> {
         let mut found = self.found.borrow_mut();
         let at = match found.get(path) {
             Some(known) => *known,

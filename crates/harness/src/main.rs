@@ -216,6 +216,7 @@ impl facts::Keeping for Keeping {
         recaps::WORDS,
         together::CHANGED_FILES,
     ];
+    const FIGURES: &'static [facts::Figures] = &[mining::FIGURES];
 }
 
 fn parts(mut factory: Factory) -> Factory {

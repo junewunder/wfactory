@@ -414,6 +414,31 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_tools_and_ground_rule
 }
 
 #[test]
+fn a_factory_with_programs_off_github_loses_the_line_about_github_read_and_no_other() {
+    let checkout = Checkout::new();
+    let before = checkout.mcp().instructions.clone();
+    let added = Command::new("git")
+        .args([
+            "remote",
+            "add",
+            "origin",
+            "https://forge.example.test/o/r.git",
+        ])
+        .current_dir(&checkout.root)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let mut mcp = checkout.mcp();
+    let expected: Vec<&str> = before
+        .lines()
+        .filter(|line| !line.contains("github_read"))
+        .collect();
+    assert_eq!(mcp.instructions.lines().collect::<Vec<_>>(), expected);
+    assert_eq!(before.lines().count(), expected.len() + 1);
+    assert!(!names(&mut mcp).contains(&String::from("github_read")));
+}
+
+#[test]
 fn a_tool_server_that_starts_tidies_scratch_and_leaves_a_folder_in_use() {
     let checkout = Checkout::new();
     let made = checkout.factory(&["scratch", "new", "data"]);
@@ -828,6 +853,8 @@ fn an_owners_session_logs_the_tools_it_was_offered_under_its_own_id() {
             "owner_session": started[0]["fields"]["owner_session"],
             "kind": "session",
             "tools": json!(names).to_string(),
+            "checks": json!(["has_notes"]).to_string(),
+            "jobs": json!(["count_notes", "count_slowly", "count_too_long"]).to_string(),
             "tool_bytes": tools.to_string().len(),
             "instruction_bytes": instruction_bytes,
             "factory_tools_bytes": factory_tools_bytes,
@@ -1758,6 +1785,21 @@ fn mcp_with_a_fix(checkout: &Checkout) -> Mcp {
     let mut command = command_in_world(FACTORY, &checkout.root);
     command.arg("mcp").env("TOOL_FACTORY_FIXES_A_CHECK", "1");
     mcp_from(command, &checkout.root, None)
+}
+
+#[test]
+fn the_fix_of_a_check_is_logged_among_the_jobs_an_owners_session_was_offered() {
+    let checkout = Checkout::new();
+    let mut mcp = mcp_with_a_fix(&checkout);
+    mcp.request("tools/list", json!({}));
+    mcp.end_session();
+    let logged = checkout.factory(&["--json", "log", "--name", "tools.offered"]);
+    let offered: Vec<Value> = serde_json::from_slice(&logged.stdout).unwrap();
+    let names = |field: &str| -> Vec<String> {
+        serde_json::from_str(offered[0]["fields"][field].as_str().unwrap()).unwrap()
+    };
+    assert!(names("checks").contains(&String::from("no_trailing_spaces")));
+    assert!(names("jobs").contains(&String::from("cut_trailing_spaces")));
 }
 
 fn names_the_fix_for(tree: &Path, answer: &str) -> bool {

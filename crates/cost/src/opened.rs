@@ -1,86 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::File;
-use std::io::BufReader;
 use std::ops::AddAssign;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use anyhow::Context;
-use facts::{Event, OpenedTranscripts, Told, What};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 use serde::Serialize;
 use wf::Hand;
 
-use crate::figures::grouped;
+use crate::replies::{AppsOwnTotal, OpenedIn, Reading, Tokens};
 
 const NOTHING_TO_SHOW: &str = "-";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum OpenedIn {
-    ClaudeCode,
-    Codex,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct Tokens {
-    pub input_tokens: u64,
-    pub cached_input_tokens: u64,
-    pub output_tokens: u64,
-    pub at_least: bool,
-}
-
-impl Tokens {
-    fn known(used: &facts::Usage) -> Option<Tokens> {
-        Some(Tokens {
-            input_tokens: used
-                .input_tokens?
-                .saturating_add(used.cache_creation_input_tokens?),
-            cached_input_tokens: used.cache_read_input_tokens?,
-            output_tokens: used.output_tokens?,
-            at_least: false,
-        })
-    }
-
-    fn at_least(used: &facts::Usage) -> Tokens {
-        Tokens {
-            input_tokens: used
-                .input_tokens
-                .unwrap_or_default()
-                .saturating_add(used.cache_creation_input_tokens.unwrap_or_default()),
-            cached_input_tokens: used.cache_read_input_tokens.unwrap_or_default(),
-            output_tokens: used.output_tokens.unwrap_or_default(),
-            at_least: true,
-        }
-    }
-
-    fn each(&self) -> [u64; 3] {
-        [
-            self.input_tokens,
-            self.cached_input_tokens,
-            self.output_tokens,
-        ]
-    }
-
-    fn in_words(&self) -> [String; 3] {
-        self.each().map(|tokens| match self.at_least {
-            true => format!("at least {}", grouped(tokens)),
-            false => grouped(tokens),
-        })
-    }
-}
-
-impl AddAssign for Tokens {
-    fn add_assign(&mut self, other: Tokens) {
-        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
-        self.cached_input_tokens = self
-            .cached_input_tokens
-            .saturating_add(other.cached_input_tokens);
-        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
-        self.at_least = self.at_least || other.at_least;
-    }
-}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Shares {
@@ -113,41 +43,6 @@ impl AddAssign for Shares {
         self.own += other.own;
         self.subagents += other.subagents;
         self.total += other.total;
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct AppsOwnTotal {
-    pub input_tokens: u64,
-    pub cached_input_tokens: u64,
-    pub output_tokens: u64,
-    pub is_older_than_the_last_reply: bool,
-}
-
-impl AppsOwnTotal {
-    fn beside(&self, counted: &Tokens) -> String {
-        if self.is_older_than_the_last_reply {
-            return String::from("older than the last reply");
-        }
-        let apps = [
-            self.input_tokens,
-            self.cached_input_tokens,
-            self.output_tokens,
-        ];
-        let differs: Vec<String> = apps
-            .into_iter()
-            .zip(counted.each())
-            .zip(["in", "cached", "out"])
-            .filter(|((apps, counted), _)| apps != counted)
-            .map(|((apps, counted), name)| {
-                let more = if apps > counted { "more" } else { "fewer" };
-                format!("{} {more} {name}", grouped(apps.abs_diff(counted)))
-            })
-            .collect();
-        match differs.is_empty() {
-            true => String::from("the same"),
-            false => differs.join(", "),
-        }
     }
 }
 
@@ -184,158 +79,6 @@ pub struct OpenedSessions {
     pub left_out_on_request: usize,
 }
 
-struct Reply {
-    id: Option<String>,
-    at: Timestamp,
-    by_subagent: bool,
-    used: Option<facts::Usage>,
-    has_its_last_count: bool,
-}
-
-impl Reply {
-    fn tokens(&self) -> Tokens {
-        let used = self.used.clone().unwrap_or_default();
-        Tokens::known(&used)
-            .filter(|_| self.has_its_last_count)
-            .unwrap_or_else(|| Tokens::at_least(&used))
-    }
-}
-
-struct Reading {
-    session: String,
-    app: OpenedIn,
-    began: Option<Timestamp>,
-    branches: Vec<String>,
-    models: Vec<String>,
-    replies: Vec<Reply>,
-    by_id: HashMap<String, usize>,
-    apps_own_total: Option<AppsOwnTotal>,
-    own_misses_some: bool,
-    subagents_miss_some: bool,
-}
-
-fn add_new(known: &mut Vec<String>, name: Option<String>) {
-    if let Some(name) = name.filter(|name| !known.contains(name)) {
-        known.push(name);
-    }
-}
-
-impl Reading {
-    fn of(found: &OpenedTranscripts, app: OpenedIn) -> anyhow::Result<Reading> {
-        let mut reading = Reading {
-            session: found.session.clone(),
-            app,
-            began: None,
-            branches: Vec::new(),
-            models: Vec::new(),
-            replies: Vec::new(),
-            by_id: HashMap::new(),
-            apps_own_total: None,
-            own_misses_some: false,
-            subagents_miss_some: false,
-        };
-        for path in found.files() {
-            reading
-                .add(path, path != found.own)
-                .with_context(|| format!("cannot read the transcript {}", path.display()))?;
-        }
-        Ok(reading)
-    }
-
-    fn add(&mut self, path: &Path, of_a_subagent: bool) -> anyhow::Result<()> {
-        let lines = BufReader::new(File::open(path)?);
-        let broken_lines = match self.app {
-            OpenedIn::ClaudeCode => facts::read_with_the_apps_totals(lines, |told| match told {
-                Told::Event(event) => self.take(*event, of_a_subagent),
-                Told::AppsOwnTotal(used) if !of_a_subagent => {
-                    self.apps_own_total = Tokens::known(&used).map(|total| AppsOwnTotal {
-                        input_tokens: total.input_tokens,
-                        cached_input_tokens: total.cached_input_tokens,
-                        output_tokens: total.output_tokens,
-                        is_older_than_the_last_reply: false,
-                    });
-                }
-                Told::AppsOwnTotal(_) => {}
-            })?,
-            OpenedIn::Codex => {
-                facts::codex::read(lines, |event| self.take(event, of_a_subagent))?.broken_lines
-            }
-        };
-        if broken_lines > 0 {
-            self.misses_some(of_a_subagent);
-        }
-        Ok(())
-    }
-
-    fn last_reply(&self) -> Option<Timestamp> {
-        self.replies.iter().map(|reply| reply.at).max()
-    }
-
-    fn sorts_the_maker_of_a_reply_before_its_copies(
-        &self,
-    ) -> (Option<Timestamp>, Option<Timestamp>, usize) {
-        (self.began, self.last_reply(), self.replies.len())
-    }
-
-    fn misses_some(&mut self, by_subagent: bool) {
-        match by_subagent {
-            true => self.subagents_miss_some = true,
-            false => self.own_misses_some = true,
-        }
-    }
-
-    fn take(&mut self, event: Event, of_a_subagent: bool) {
-        let by_subagent = of_a_subagent || event.by_subagent;
-        self.began = Some(self.began.map_or(event.at, |began| began.min(event.at)));
-        if event.is_copied_from_another_session {
-            return;
-        }
-        match event.what {
-            What::Tokens {
-                reply,
-                model,
-                used,
-                is_its_last_count,
-            } => {
-                add_new(&mut self.models, model);
-                if !by_subagent {
-                    add_new(&mut self.branches, event.branch);
-                }
-                if let Some(total) = self.apps_own_total.as_mut().filter(|_| !of_a_subagent) {
-                    total.is_older_than_the_last_reply = true;
-                }
-                self.count(Reply {
-                    id: reply,
-                    at: event.at,
-                    by_subagent,
-                    used,
-                    has_its_last_count: is_its_last_count,
-                });
-            }
-            What::Interruption if self.app == OpenedIn::Codex => self.misses_some(by_subagent),
-            _ => {}
-        }
-    }
-
-    fn count(&mut self, reply: Reply) {
-        let known = reply
-            .id
-            .as_ref()
-            .and_then(|id| self.by_id.get(id))
-            .and_then(|at| self.replies.get_mut(*at));
-        if let Some(known) = known {
-            known.at = reply.at;
-            known.used = reply.used.or(known.used.take());
-            known.has_its_last_count |= reply.has_its_last_count;
-            return;
-        }
-        if let Some(id) = &reply.id {
-            self.by_id.insert(id.clone(), self.replies.len());
-        }
-        self.replies.push(reply);
-    }
-}
-
 fn monday_of(at: Timestamp) -> anyhow::Result<Date> {
     let day = TimeZone::UTC.to_datetime(at).date();
     let since_monday = i64::from(day.weekday().to_monday_zero_offset());
@@ -363,12 +106,7 @@ impl Counting<'_> {
                 .extend(reading.replies.into_iter().filter_map(|reply| reply.id));
             return Ok(());
         }
-        reading.replies.retain(|reply| {
-            reply
-                .id
-                .as_ref()
-                .is_none_or(|id| self.counted.insert(id.clone()))
-        });
+        reading.keep_only_replies_not_yet_in(&mut self.counted);
         let Some(last_reply) = reading.last_reply() else {
             self.only_replies_of_others += 1;
             return Ok(());

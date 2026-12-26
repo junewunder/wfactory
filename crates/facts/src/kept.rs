@@ -20,9 +20,11 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use logdb::Reader;
 
+use crate::export::Figures;
 use crate::harness::Part;
 use crate::kept_facts::SESSION_FACTS;
 use crate::search::SEARCH_INDEX;
+use crate::week::Section;
 
 pub use self::copied::{COPIED_CALLS, COPIED_EVENTS};
 pub(crate) use self::forget::{Forgot, FromPlace, Which, forget};
@@ -104,7 +106,9 @@ const OWN: &[Place] = &[
 pub trait Keeping {
     const HARNESS: &'static [Part] = &[];
     const ADDED: &'static [Place] = &[];
+    const FIGURES: &'static [Figures] = &[];
     const FORGET_AFTER: Option<SignedDuration> = None;
+    const WEEK: &'static [Section] = &[];
 }
 
 pub(crate) fn places<K: Keeping>() -> impl Iterator<Item = &'static Place> + Clone {

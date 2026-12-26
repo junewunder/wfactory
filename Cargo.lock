@@ -411,9 +411,12 @@ dependencies = [
 name = "facts-factory"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "facts",
+ "jiff",
  "lane",
  "logdb",
+ "mining",
  "recaps",
  "rusqlite",
  "same-features",
@@ -421,6 +424,7 @@ dependencies = [
  "store",
  "tempfile",
  "test-services",
+ "uuid",
  "wf",
 ]
 
@@ -921,6 +925,7 @@ dependencies = [
  "tracker",
  "uuid",
  "wait-timeout",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -1035,6 +1040,7 @@ dependencies = [
  "follow-ups",
  "globset",
  "guides",
+ "instructions",
  "jiff",
  "jobs",
  "lane",

@@ -1,13 +1,19 @@
+mod changes;
+mod compactions;
+mod export;
 mod find;
 mod forget;
 mod formats;
+mod guards;
 mod harness;
 mod kept;
 mod list;
 mod picked_up;
 mod rework;
 mod show;
+mod start;
 mod time;
+mod week;
 
 use std::path::PathBuf;
 
@@ -22,18 +28,24 @@ use crate::view::View;
 
 pub use self::forget::forget_the_old;
 
-pub const fn views<K: Keeping>() -> [View; 10] {
+pub const fn views<K: Keeping>() -> [View; 16] {
     [
         list::view::<K>(),
         show::view::<K>(),
+        week::view::<K>(),
         time::view(),
+        start::view(),
+        compactions::view(),
         find::view(),
         harness::view::<K>(),
         formats::view(),
         picked_up::view(),
+        guards::view(),
         rework::view(),
+        changes::view(),
         kept::view::<K>(),
         forget::view::<K>(),
+        export::view::<K>(),
     ]
 }
 
@@ -66,9 +78,21 @@ fn refuse_the_forgotten(sessions: &Sessions, session: &str) -> anyhow::Result<()
     Ok(())
 }
 
+pub fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut shown = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            shown.push(',');
+        }
+        shown.push(digit);
+    }
+    shown
+}
+
 const LIMIT: &str = "limit";
 
-fn limit_arg(help: &'static str) -> Arg {
+pub fn limit_arg(help: &'static str) -> Arg {
     Arg::new(LIMIT)
         .long(LIMIT)
         .value_name("COUNT")
@@ -77,7 +101,12 @@ fn limit_arg(help: &'static str) -> Arg {
         .help(help)
 }
 
-fn and_more(all: usize, limit: usize) -> String {
+pub fn limit(asked: &ArgMatches) -> anyhow::Result<usize> {
+    let limit = asked.get_one::<u32>(LIMIT).copied().unwrap_or_default();
+    Ok(usize::try_from(limit)?)
+}
+
+pub fn and_more(all: usize, limit: usize) -> String {
     match all.saturating_sub(limit) {
         0 => String::new(),
         more => format!("\nand {more} more: --limit {all} prints them"),
@@ -102,6 +131,17 @@ fn derived_another_way(sessions: usize) -> Option<String> {
             counted(sessions)
         )
     })
+}
+
+fn day(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%d").to_string()
+}
+
+fn how_many_changes(count: usize) -> String {
+    match count {
+        1 => String::from("1 change"),
+        count => format!("{count} changes"),
+    }
 }
 
 fn counted(sessions: usize) -> String {

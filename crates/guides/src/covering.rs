@@ -199,12 +199,11 @@ fn document_of(guide: &Guide) -> Option<PathBuf> {
 }
 
 fn files_named(file: &Path, tree: &WorkTree, here: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
-    let named = std::path::absolute(file)?;
-    let real = named.canonicalize().unwrap_or(named);
+    let real = os::where_it_is_or_would_be(file);
     if real.is_dir()
-        && let Ok(folder) = real.strip_prefix(tree.folder())
+        && let Some(folder) = os::place_in(tree.folder(), &real)
     {
-        let below = here.iter().filter(|file| file.starts_with(folder));
+        let below = here.iter().filter(|file| file.starts_with(&folder));
         return Ok(below.cloned().collect());
     }
     work_tree_holding(&real)

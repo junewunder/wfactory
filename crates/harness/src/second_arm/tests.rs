@@ -8,6 +8,7 @@ use wf::{SignedDuration, Timestamp, Tracker, Value, json};
 use super::share::{ENOUGH, LATEST, Record, Records, Share, now, takes};
 use super::*;
 use crate::handed_over::FINDINGS_STEP;
+use crate::providers::tests::support::seeded;
 use crate::{cargo_jobs, check};
 
 const MINUTE_MS: i64 = 60_000;
@@ -24,6 +25,7 @@ pub type Step = (&'static str, Value, Value);
 impl Journal {
     pub fn new() -> Journal {
         let made = tempfile::tempdir().unwrap();
+        seeded::store_at(&made.path().join(wf::DATABASE_FILE));
         let now = Timestamp::from_second(1_800_000_000).unwrap();
         let kept = Journal::kept_in(made.path(), now);
         Journal {

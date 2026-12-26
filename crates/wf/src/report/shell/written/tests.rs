@@ -1,7 +1,9 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::super::{SCRIPT_WRITES, writes_file};
-use super::{FilesWritten, files_written, files_written_around};
+use super::{
+    FilesWritten, everything_ran_with_the_files_it_wrote, files_written, files_written_around,
+};
 
 const FOLDER: &str = "/w/-t";
 
@@ -782,4 +784,41 @@ fn a_file_removed_and_then_written_on_one_side_of_a_check_is_named_once_and_not_
         assert_eq!(side.only_removed, only_removed, "{command}");
     }
     assert_eq!(files_written("rm a; > a", Path::new(FOLDER)).named, a());
+}
+
+#[test]
+fn what_a_command_shows_and_writes_is_told_in_the_order_it_ran() {
+    for (command, expected) in [
+        ("cat a && echo x >> a", "cat shows a; echo writes a"),
+        ("sed -i s/x/y/ a; cat a", "sed writes a; cat shows a"),
+        ("> a; cat a", "writes a; cat shows a"),
+        ("cat a; > a", "cat shows a; writes a"),
+        ("cat a | tee b", "cat shows a; tee writes b"),
+        ("cd src && cat a $b *.c", "cd; cat shows src/a"),
+        ("cd - && cat a; rm b", "cd; cat; rm"),
+        ("cat \"$PWD/a\"", "cat shows a"),
+        ("ssh there cat a", "ssh; cat"),
+        ("bash -c 'cat a; rm a'", "bash; cat shows a; rm writes a"),
+    ] {
+        let below = |files: &[PathBuf]| {
+            let files = files.iter().map(|file| file.strip_prefix(FOLDER).unwrap());
+            let files: Vec<String> = files.map(|file| file.display().to_string()).collect();
+            files.join(" ")
+        };
+        let steps = everything_ran_with_the_files_it_wrote(command, Path::new(FOLDER));
+        let steps: Vec<String> = steps
+            .iter()
+            .map(|step| {
+                let mut words: Vec<String> = Vec::new();
+                words.extend(step.ran.as_ref().map(|ran| ran.ran.program.clone()));
+                for (does, files) in [("shows", &step.shows), ("writes", &step.wrote.named)] {
+                    if !files.is_empty() {
+                        words.push(format!("{does} {}", below(files)));
+                    }
+                }
+                words.join(" ")
+            })
+            .collect();
+        assert_eq!(steps.join("; "), expected, "{command}");
+    }
 }

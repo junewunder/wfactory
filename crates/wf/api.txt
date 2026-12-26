@@ -20,6 +20,7 @@ const GITHUB_KEY_PREFIX: &str
 const KEPT_DIR: &str
 const KEPT_REFS: &str
 const LARGEST_END_VALUE_BYTES: usize
+const MCP_SERVER: &str
 const MOVED_BASE_ROUNDS: u32
 const NOT_THE_FACTORYS_WORDS: &str
 const NewsKind::ALL: [NewsKind; _], in impl NewsKind
@@ -53,6 +54,7 @@ const report::UNKNOWN_KIND: &str
 const report::shell::OPEN_WRITE_MODES: [&str; _]
 const report::shell::SCRIPT_WRITES: [&str; _]
 const report::shell::SEARCHES: [&str; _]
+const report::shell::UV_TAKES_A_VALUE: &[&str]
 const report::shell::WHERE_THE_CHECKOUT_BEGINS: &str
 const start::BRANCH: start::StartLine
 const start::DEFAULT_START_TEXT_BYTES: usize
@@ -146,6 +148,7 @@ enum lane::allowance::AllowanceUsedUp, unnamed
 enum lane::clean::InTheWay, unnamed
 enum lane::closed_issues::ClosedBy, unnamed
 enum lane::error::Error, unnamed
+enum lane::forge::Forge, unnamed
 enum lane::session::ProviderLink, unnamed
 enum lane::sign_in::HeldSignIn, unnamed
 enum lane::submit::Submitted, unnamed
@@ -330,6 +333,9 @@ field Codex::runs_hooks: bool
 field Codex::sessions: Option<std::path::PathBuf>
 field CommitTree::commit: &'c str
 field CommitTree::tree: &'c str
+field DeclaredNames::checks: std::collections::BTreeSet<String>
+field DeclaredNames::jobs: std::collections::BTreeSet<String>
+field DeclaredNames::tools: std::collections::BTreeSet<String>
 field DefaultBranch::fork: Option<String>
 field DefaultBranch::name: String
 field DefaultBranch::remote: String
@@ -1885,6 +1891,9 @@ field report::shell::Ran::code: Option<report::shell::InlineScript>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
+field report::shell::RanAndWrote::ran: Option<report::shell::RanIn>
+field report::shell::RanAndWrote::shows: Vec<std::path::PathBuf>
+field report::shell::RanAndWrote::wrote: report::shell::FilesWritten
 field report::shell::RanIn::filled_in_later: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::given_on_its_input: Option<String>
@@ -1916,6 +1925,9 @@ field report::shell::Unread::text: String
 field report::shell::WrittenAround::after: report::shell::FilesWritten
 field report::shell::WrittenAround::before: report::shell::FilesWritten
 field report::shell::WrittenAround::by_what_it_printed: report::shell::FilesWritten
+field report::shell::WrittenInAFile::file: std::path::PathBuf
+field report::shell::WrittenInAFile::replaces_what_was_there: bool
+field report::shell::WrittenInAFile::text: Option<String>
 field report::shell::git::Act::Commits::files: Vec<std::path::PathBuf>
 field report::shell::git::Act::Commits::only_as_staged: Vec<std::path::PathBuf>
 field report::shell::git::Act::DeletesRefs::refs: Vec<String>
@@ -2877,6 +2889,7 @@ fn Gathered::is_picture(&self) -> bool, in impl Gathered
 fn Gathered::name(&self) -> &str, in impl Gathered
 fn Gathered::relative_path(&self) -> std::path::PathBuf, in impl Gathered
 fn Gh::asking_about(&self, &str, impl IntoIterator<Item = impl std::fmt::Display>) -> Gh, in impl Gh
+fn Gh::forge_of(&self, &std::path::Path) -> Result<lane::forge::Forge, ToolError>, in impl Gh
 fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
 fn Gh::impatient(&self) -> Gh, in impl Gh
 fn Gh::is_private(&self, &std::path::Path, &str, std::time::Duration) -> Option<bool>, in impl Gh
@@ -2898,6 +2911,7 @@ fn Hand::gh(&self) -> &Gh, in impl<S> Hand<'_, S>
 fn Hand::guards(&self) -> &[guard::Guard], in impl<S> Hand<'_, S>
 fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>, in impl Hand<'_>
 fn Hand::memory_reserve(&self) -> u64, in impl<S> Hand<'_, S>
+fn Hand::names_declared_in(&self, &std::collections::BTreeSet<String>, impl FnOnce(&str) -> anyhow::Result<String>) -> anyhow::Result<DeclaredNames>, in impl<S> Hand<'_, S>
 fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
 fn Hand::on_a_copy(&self, &str) -> anyhow::Result<OnACopy>, in impl Hand<'_>
 fn Hand::opened_session(&mut self, &hook::Event) -> anyhow::Result<Option<tracker::opened_sessions::OpenedSessionId>>, in impl Hand<'_>
@@ -3385,10 +3399,12 @@ fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
 fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
+fn first_look::WorkTree::added_at(&self, &std::path::Path) -> anyhow::Result<Option<jiff::Timestamp>>, in impl first_look::WorkTree
 fn first_look::WorkTree::around(&std::path::Path) -> Option<first_look::WorkTree>, in impl first_look::WorkTree
 fn first_look::WorkTree::folder(&self) -> &std::path::Path, in impl first_look::WorkTree
 fn first_look::WorkTree::git(&self, &[&str], Option<&std::path::Path>, Option<std::fs::File>) -> anyhow::Result<Vec<u8>>, in impl first_look::WorkTree
 fn first_look::WorkTree::git_folder(&self) -> anyhow::Result<std::path::PathBuf>, in impl first_look::WorkTree
+fn first_look::WorkTree::tracked(&self) -> anyhow::Result<std::collections::BTreeSet<std::path::PathBuf>>, in impl first_look::WorkTree
 fn first_look::anything_was_changed_before<S>(&Hand<'_, S>, hook::App, &str) -> anyhow::Result<bool>
 fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path) -> anyhow::Result<first_look::ChangedBefore>
 fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<first_look::ChangedBefore>>
@@ -3424,6 +3440,7 @@ fn guard::RefSent::each_in(&str) -> anyhow::Result<Vec<guard::RefSent>>, in impl
 fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn guard::forget_refusals(&std::path::Path, impl Fn(&guard::KeptRefusals) -> anyhow::Result<bool>) -> anyhow::Result<()>
 fn guard::kept_refusals(&std::path::Path) -> anyhow::Result<Vec<guard::KeptRefusals>>
+fn guard::subcommands_that_make_git_ask(&str) -> Option<&'static [&'static str]>
 fn guard::where_it_is_or_would_be(&std::path::Path) -> std::path::PathBuf
 fn harness_tools() -> impl Iterator<Item = &'static str>
 fn hook::App::edited_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
@@ -3583,6 +3600,7 @@ fn os::memory::Memory::known(&self) -> Option<u64>, in impl os::memory::Memory
 fn os::name::JobName::as_str(&self) -> &str, in impl os::name::JobName
 fn os::name::JobName::systemd_unit(&self) -> String, in impl os::name::JobName
 fn os::process::Process::ancestors(&self) -> Vec<os::process::Process>, in impl os::process::Process
+fn os::process::Process::began_with_variable(&self, &str) -> bool, in impl os::process::Process
 fn os::process::Process::still_runs(&self) -> bool, in impl os::process::Process
 fn os::promised::Admission::clear(&self, &os::name::JobName) -> Result<(), os::Unreachable>, in impl os::promised::Admission
 fn os::promised::Admission::end_place(&self, &os::name::JobName) -> Result<(), os::Unreachable>, in impl os::promised::Admission
@@ -3659,8 +3677,10 @@ fn report::shell::assigned_by(&str) -> Option<(&str, &str)>
 fn report::shell::command_only_reads(&str) -> bool
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::shell::RanIn>
+fn report::shell::everything_ran_in_the_past_through_scripts_the_call_wrote(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_in_the_past_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
+fn report::shell::everything_ran_with_the_files_it_wrote(&str, &std::path::Path) -> Vec<report::shell::RanAndWrote>
 fn report::shell::files_written(&str, &std::path::Path) -> report::shell::FilesWritten
 fn report::shell::files_written_around(&str, &std::path::Path, impl Fn(&report::shell::Ran) -> bool) -> report::shell::WrittenAround
 fn report::shell::git::GitWords::folder_acted_in(&self, &std::path::Path) -> std::path::PathBuf, in impl report::shell::git::GitWords<'_>
@@ -3668,7 +3688,10 @@ fn report::shell::git::GitWords::of(&[String]) -> report::shell::git::GitWords<'
 fn report::shell::git::GitWords::paths_named(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::searches_files(&self) -> bool, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::without_text_it_only_handles(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
+fn report::shell::git::configures_the_hooks_path(&report::shell::git::GitWords<'_>) -> bool
 fn report::shell::git::is_read_only(&[String]) -> bool
+fn report::shell::git::sets_the_hooks_path_for_one_command(&[String]) -> bool
+fn report::shell::git::skips_the_hooks(&str, &[String]) -> bool
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::git::what_git_would_do_asking(report::shell::git::AsksGit, &report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::git::with_home(&[String], Option<&std::path::Path>) -> Vec<String>
@@ -3682,6 +3705,7 @@ fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
 fn report::shell::placed(&[report::shell::Pipeline], &std::path::Path, report::shell::Variables) -> Vec<report::shell::Placed>
 fn report::shell::program_named(&str) -> String
 fn report::shell::read_command(&str, &std::path::Path) -> report::shell::Reading
+fn report::shell::texts_written_in_the_past(&str, &std::path::Path) -> Vec<report::shell::WrittenInAFile>
 fn report::shell::told_by_exit(&str, Option<&std::path::Path>) -> Vec<report::shell::ToldByExit>
 fn report::shell::with_escapes_undone(&str) -> String
 fn report::shell::words_that_run(&[String]) -> Vec<String>
@@ -3807,6 +3831,7 @@ impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
 impl Clone for DecidingFiles
+impl Clone for DeclaredNames
 impl Clone for DefaultBranch
 impl Clone for DevServer
 impl Clone for EachPackage
@@ -4032,6 +4057,7 @@ impl Clone for lane::clean::InTheWay
 impl Clone for lane::clock::SharedClock
 impl Clone for lane::closed_issues::ClosedBy
 impl Clone for lane::closed_issues::FoundClosed
+impl Clone for lane::forge::Forge
 impl Clone for lane::github::Backoff
 impl Clone for lane::issues::Assignee
 impl Clone for lane::issues::IssueLabel
@@ -4163,6 +4189,7 @@ impl Clone for report::shell::Placed
 impl Clone for report::shell::PublicCommand
 impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
+impl Clone for report::shell::RanAndWrote
 impl Clone for report::shell::RanIn
 impl Clone for report::shell::Reading
 impl Clone for report::shell::Scope
@@ -4173,6 +4200,7 @@ impl Clone for report::shell::ToldByExit
 impl Clone for report::shell::Unread
 impl Clone for report::shell::WhyUnread
 impl Clone for report::shell::WrittenAround
+impl Clone for report::shell::WrittenInAFile
 impl Clone for report::shell::git::Act
 impl Clone for report::shell::git::Checkout
 impl Clone for report::shell::git::Does
@@ -4350,6 +4378,7 @@ impl Copy for jobs::old_outputs::OutputsKept
 impl Copy for lane::allowance::AllowanceUsedUp
 impl Copy for lane::allowance::MaxTokens
 impl Copy for lane::allowance::SessionsUsedUp
+impl Copy for lane::forge::Forge
 impl Copy for lane::owner_calls::UnitsSpan
 impl Copy for lane::sign_in::HeldSignIn
 impl Copy for lane::sign_in::WorkerSignIn
@@ -4414,6 +4443,7 @@ impl Copy for wf::install::asks::ShownBy
 impl Default for AlreadyOpen
 impl Default for BaseMoved
 impl Default for Cause
+impl Default for DeclaredNames
 impl Default for DefaultBranch
 impl Default for EarlierText
 impl Default for LabelFilter
@@ -4495,6 +4525,7 @@ impl Eq for Child
 impl Eq for ClaudeCode
 impl Eq for CommitTree
 impl Eq for DecidingFiles
+impl Eq for DeclaredNames
 impl Eq for DevServer
 impl Eq for EachPackage
 impl Eq for EarlierText
@@ -4688,6 +4719,7 @@ impl Eq for lane::clean::InTheWay
 impl Eq for lane::clock::SharedClock
 impl Eq for lane::closed_issues::ClosedBy
 impl Eq for lane::closed_issues::FoundClosed
+impl Eq for lane::forge::Forge
 impl Eq for lane::github::Backoff
 impl Eq for lane::issues::Assignee
 impl Eq for lane::issues::IssueLabel
@@ -4804,6 +4836,7 @@ impl Eq for report::shell::Place
 impl Eq for report::shell::Placed
 impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
+impl Eq for report::shell::RanAndWrote
 impl Eq for report::shell::RanIn
 impl Eq for report::shell::Reading
 impl Eq for report::shell::Set
@@ -4813,6 +4846,7 @@ impl Eq for report::shell::ToldByExit
 impl Eq for report::shell::Unread
 impl Eq for report::shell::WhyUnread
 impl Eq for report::shell::WrittenAround
+impl Eq for report::shell::WrittenInAFile
 impl Eq for report::shell::git::Act
 impl Eq for report::shell::git::Checkout
 impl Eq for report::shell::git::Does
@@ -5027,6 +5061,7 @@ impl PartialEq for Child
 impl PartialEq for ClaudeCode
 impl PartialEq for CommitTree
 impl PartialEq for DecidingFiles
+impl PartialEq for DeclaredNames
 impl PartialEq for DevServer
 impl PartialEq for EachPackage
 impl PartialEq for EarlierText
@@ -5225,6 +5260,7 @@ impl PartialEq for lane::clean::InTheWay
 impl PartialEq for lane::clock::SharedClock
 impl PartialEq for lane::closed_issues::ClosedBy
 impl PartialEq for lane::closed_issues::FoundClosed
+impl PartialEq for lane::forge::Forge
 impl PartialEq for lane::github::Backoff
 impl PartialEq for lane::issues::Assignee
 impl PartialEq for lane::issues::IssueLabel
@@ -5351,6 +5387,7 @@ impl PartialEq for report::shell::Place
 impl PartialEq for report::shell::Placed
 impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
+impl PartialEq for report::shell::RanAndWrote
 impl PartialEq for report::shell::RanIn
 impl PartialEq for report::shell::Reading
 impl PartialEq for report::shell::Set
@@ -5360,6 +5397,7 @@ impl PartialEq for report::shell::ToldByExit
 impl PartialEq for report::shell::Unread
 impl PartialEq for report::shell::WhyUnread
 impl PartialEq for report::shell::WrittenAround
+impl PartialEq for report::shell::WrittenInAFile
 impl PartialEq for report::shell::git::Act
 impl PartialEq for report::shell::git::Checkout
 impl PartialEq for report::shell::git::Does
@@ -5882,6 +5920,7 @@ impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
 impl std::fmt::Debug for DecidingFiles
+impl std::fmt::Debug for DeclaredNames
 impl std::fmt::Debug for DefaultBranch
 impl std::fmt::Debug for DevServer
 impl std::fmt::Debug for EachPackage
@@ -6112,6 +6151,7 @@ impl std::fmt::Debug for lane::clock::SharedClock
 impl std::fmt::Debug for lane::closed_issues::ClosedBy
 impl std::fmt::Debug for lane::closed_issues::FoundClosed
 impl std::fmt::Debug for lane::error::Error
+impl std::fmt::Debug for lane::forge::Forge
 impl std::fmt::Debug for lane::github::Backoff
 impl std::fmt::Debug for lane::issues::Assignee
 impl std::fmt::Debug for lane::issues::IssueLabel
@@ -6250,6 +6290,7 @@ impl std::fmt::Debug for report::shell::Placed
 impl std::fmt::Debug for report::shell::PublicCommand
 impl std::fmt::Debug for report::shell::PublicShell
 impl std::fmt::Debug for report::shell::Ran
+impl std::fmt::Debug for report::shell::RanAndWrote
 impl std::fmt::Debug for report::shell::RanIn
 impl std::fmt::Debug for report::shell::Reading
 impl std::fmt::Debug for report::shell::Scope
@@ -6260,6 +6301,7 @@ impl std::fmt::Debug for report::shell::ToldByExit
 impl std::fmt::Debug for report::shell::Unread
 impl std::fmt::Debug for report::shell::WhyUnread
 impl std::fmt::Debug for report::shell::WrittenAround
+impl std::fmt::Debug for report::shell::WrittenInAFile
 impl std::fmt::Debug for report::shell::git::Act
 impl std::fmt::Debug for report::shell::git::Checkout
 impl std::fmt::Debug for report::shell::git::Does
@@ -6606,6 +6648,7 @@ struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
 struct DecidingFiles
+struct DeclaredNames, open
 struct DefaultBranch, open
 struct DevServer
 struct EachPackage
@@ -6881,6 +6924,7 @@ struct report::shell::Placed, open
 struct report::shell::PublicCommand, open
 struct report::shell::PublicShell
 struct report::shell::Ran, open
+struct report::shell::RanAndWrote
 struct report::shell::RanIn
 struct report::shell::Reading
 struct report::shell::Scope
@@ -6890,6 +6934,7 @@ struct report::shell::SubmitCommand
 struct report::shell::ToldByExit, open
 struct report::shell::Unread
 struct report::shell::WrittenAround
+struct report::shell::WrittenInAFile
 struct report::shell::git::Checkout
 struct report::shell::git::GitCall
 struct report::shell::git::GitWords<'a>, open
@@ -7593,6 +7638,9 @@ variant lane::error::Error::WorkUnderTheOldSpelling {}
 variant lane::error::Error::Worker()
 variant lane::error::Error::WriterUnknown {}
 variant lane::error::Error::WritesOutsideTree {}
+variant lane::forge::Forge::Another
+variant lane::forge::Forge::NoHostNamed
+variant lane::forge::Forge::ServedByGh
 variant lane::session::ProviderLink::Reconnecting()
 variant lane::session::ProviderLink::Working
 variant lane::sign_in::HeldSignIn::Missing

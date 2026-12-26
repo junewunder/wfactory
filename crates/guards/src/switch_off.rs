@@ -4,6 +4,7 @@ mod written;
 
 use std::path::Path;
 
+use os::LetterCase;
 use wf::Hand;
 use wf::guard::{
     Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, REFUSALS_DIR,
@@ -173,7 +174,9 @@ fn may_switch_something_off(asked: &Asked<'_>) -> bool {
 }
 
 fn keeps_what_a_person_allowed(file: &Path) -> bool {
-    file.iter()
+    LetterCase::around(file)
+        .as_compared(file)
+        .iter()
         .any(|part| KEEP_WHAT_A_PERSON_ALLOWED.iter().any(|kept| part == *kept))
 }
 
@@ -186,7 +189,11 @@ fn names_what_it_changes(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Resu
         .map(|kept| where_it_is_or_would_be(&hand.state_dir().join(kept)));
     let person = PersonsFolders::here();
     for file in &files {
-        if allowed.iter().any(|allowed| file.starts_with(allowed)) {
+        let case = LetterCase::around(file);
+        if allowed
+            .iter()
+            .any(|allowed| case.below(allowed, file).is_some())
+        {
             return Ok(Some(changes(
                 file,
                 "is where wf keeps what a person allowed",

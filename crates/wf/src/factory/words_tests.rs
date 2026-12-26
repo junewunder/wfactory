@@ -148,6 +148,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         prepare: None,
         starting: lane::Starting::of(lane::Repo::new("/repo")),
         instructions_unheard: false,
+        reads_github: true,
         copies: lane::FilesCopies::new(),
         moves: None,
         proving: crate::new_tests::Proving::default(),

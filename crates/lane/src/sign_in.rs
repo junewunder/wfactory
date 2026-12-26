@@ -79,7 +79,7 @@ impl Gh {
             None => return Ok(GITHUB_HOST.to_owned()),
             Some(RemoteHost::Named(host)) => host.to_owned(),
             Some(RemoteHost::OverSsh(alias)) => self
-                .ssh_host(dir, alias)
+                .ssh_host(dir, alias, &[])
                 .unwrap_or_else(|| alias.to_owned()),
         }
         .to_lowercase();
@@ -90,8 +90,8 @@ impl Gh {
         })
     }
 
-    fn ssh_host(&self, dir: &Path, alias: &str) -> Option<String> {
-        let args = ["-G", "--", alias];
+    pub(crate) fn ssh_host(&self, dir: &Path, alias: &str, options: &[&str]) -> Option<String> {
+        let args = [options, &["-G", "--", alias]].concat();
         let ran = ran_with_limit(
             Tool::given_no_words(Path::new("ssh")),
             dir,
@@ -108,12 +108,12 @@ impl Gh {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum RemoteHost<'u> {
+pub(crate) enum RemoteHost<'u> {
     Named(&'u str),
     OverSsh(&'u str),
 }
 
-fn remote_host(url: &str) -> Option<RemoteHost<'_>> {
+pub(crate) fn remote_host(url: &str) -> Option<RemoteHost<'_>> {
     if let Some((scheme, rest)) = url.split_once("://") {
         let host = without_user(rest.split('/').next().unwrap_or_default());
         let host = host.split(':').next().unwrap_or_default();

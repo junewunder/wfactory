@@ -1,6 +1,6 @@
 mod worktrees;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind};
@@ -13,14 +13,18 @@ use serde::Serialize;
 use serde_json::Value;
 use wf::Hand;
 use wf::guard::CheckoutsThen;
+use wf::hook::App;
 use wf::report::checkout::{CheckoutFolders, folders_of};
 
 use self::worktrees::Worktrees;
 use crate::by_session::Folder;
 use crate::check::NamedChecks;
+use crate::checkouts::Checkouts;
 use crate::codex;
+use crate::compactions::{self, Compactions};
+use crate::event::{Event, What};
 use crate::facts::{DerivedAs, Facts};
-use crate::harness::{Around, Checkout, Harness, History, Parts};
+use crate::harness::{Around, Checkout, Harness, History, Parts, Sought};
 use crate::kept::Keeping;
 use crate::kept_facts::{KeptFacts, bring_up_to_date, is_gone};
 use crate::logged::Log;
@@ -86,6 +90,56 @@ fn files_if_any(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
         }
         found => found,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundSession {
+    pub transcripts: OpenedTranscripts,
+    pub is_of_codex: bool,
+    pub ran_in_a_lane: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnTime {
+    pub last_event: Option<Timestamp>,
+    pub seconds_without_long_gaps: u64,
+    pub is_unsure: bool,
+}
+
+impl FoundSession {
+    pub fn own_time(
+        &self,
+        named: &NamedChecks,
+        replies_of_others: &HashSet<String>,
+    ) -> anyhow::Result<OwnTime> {
+        let SessionTime {
+            last_event, time, ..
+        } = match self.is_of_codex {
+            true => time_in_codex(named, &self.transcripts.session, &self.transcripts.own)?,
+            false => time_in(
+                named,
+                &self.transcripts,
+                Counts::OnlyItsOwn(replies_of_others),
+            )?,
+        };
+        Ok(OwnTime {
+            last_event,
+            seconds_without_long_gaps: u64::try_from(time.seconds_without_long_gaps)?,
+            is_unsure: time.events_without_a_time > 0 || time.broken_lines > 0,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct NotRead {
+    pub opened: usize,
+    pub of_lanes: usize,
+}
+
+pub(crate) struct Written {
+    pub session: String,
+    pub files: Vec<PathBuf>,
+    pub is_of_codex: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -175,7 +229,7 @@ impl Sessions {
         Ok(found)
     }
 
-    pub fn with_harness<K: Keeping>(self, hand: &Hand<'_, ()>) -> anyhow::Result<Sessions> {
+    pub fn with_harness<K: Keeping>(self, hand: &Hand<'_, impl Sized>) -> anyhow::Result<Sessions> {
         let parts = Parts::with(K::HARNESS)?;
         let checkout = Checkout::of(hand.root()?, parts, self.log.commits_started_at())?;
         Ok(Sessions {
@@ -202,7 +256,7 @@ impl Sessions {
         })
     }
 
-    fn landed_on(&self, hand: &Hand<'_, ()>) -> anyhow::Result<(&Checkout, Tip)> {
+    fn landed_on(&self, hand: &Hand<'_, impl Sized>) -> anyhow::Result<(&Checkout, Tip)> {
         let checkout = self
             .checkout
             .as_ref()
@@ -213,16 +267,15 @@ impl Sessions {
 
     pub fn around(
         &self,
-        hand: &Hand<'_, ()>,
-        since: Timestamp,
-        piece: &str,
+        hand: &Hand<'_, impl Sized>,
+        sought: Sought<'_>,
     ) -> anyhow::Result<Around> {
         let (checkout, tip) = self.landed_on(hand)?;
-        let seen = self.since(Some(since))?;
+        let seen = self.since(Some(sought.since))?;
         let tip = (tip.reference.as_str(), tip.shown_as);
         Ok(Around {
             sessions_derived_another_way: seen.derived_another_way,
-            ..Around::of(checkout, tip, since, piece, seen.sessions)?
+            ..Around::of(checkout, tip, sought, seen.sessions)?
         })
     }
 
@@ -314,6 +367,17 @@ impl Sessions {
         session
     }
 
+    fn files_of_codex_subagents(&self) -> BTreeMap<&str, Vec<PathBuf>> {
+        let mut of_subagents: BTreeMap<&str, Vec<PathBuf>> = BTreeMap::new();
+        for subagent in self.codex_subagents.values() {
+            of_subagents
+                .entry(self.codex_session_of(subagent))
+                .or_default()
+                .push(subagent.path.clone());
+        }
+        of_subagents
+    }
+
     fn add_folder(&mut self, folder: &Path) -> anyhow::Result<()> {
         self.add_files(folder, lane::transcript_files(folder)?)
     }
@@ -362,6 +426,10 @@ impl Sessions {
             return Ok(());
         };
         add_the_newer(&mut self.transcripts, session.into_owned(), path)
+    }
+
+    pub(crate) fn that_wf_started(&self) -> impl Iterator<Item = (&str, Timestamp)> {
+        self.log.lane_sessions_of_claude_code()
     }
 
     pub(crate) fn whose(&self, session: &str) -> Of {
@@ -438,30 +506,165 @@ impl Sessions {
         )
     }
 
-    pub fn opened_in_codex(
-        &self,
-        since: Option<Timestamp>,
-    ) -> anyhow::Result<Vec<OpenedTranscripts>> {
-        let mut of_subagents: BTreeMap<&str, Vec<PathBuf>> = BTreeMap::new();
-        for subagent in self.codex_subagents.values() {
-            of_subagents
-                .entry(self.codex_session_of(subagent))
-                .or_default()
-                .push(subagent.path.clone());
-        }
-        let found = self
-            .codex_histories
+    fn found_in_codex(&self, of: impl Fn(&str) -> bool) -> Vec<OpenedTranscripts> {
+        let mut of_subagents = self.files_of_codex_subagents();
+        self.codex_histories
             .iter()
-            .filter(|(session, _)| {
-                !self.forgotten.has(session) && !self.log.has_a_lane_session(session)
-            })
+            .filter(|(session, _)| !self.forgotten.has(session) && of(session))
             .map(|(session, history)| OpenedTranscripts {
                 session: session.clone(),
                 own: history.path.clone(),
                 of_its_subagents: of_subagents.remove(session.as_str()).unwrap_or_default(),
             })
+            .collect()
+    }
+
+    pub fn opened_in_codex(
+        &self,
+        since: Option<Timestamp>,
+    ) -> anyhow::Result<Vec<OpenedTranscripts>> {
+        written_since(
+            self.found_in_codex(|session| !self.log.has_a_lane_session(session)),
+            since,
+        )
+    }
+
+    pub(crate) fn compactions_since(&self, since: Timestamp) -> anyhow::Result<Compactions> {
+        let of_claude_code = written_since(self.found(|_| true)?, Some(since))?;
+        let of_codex = self.found_in_codex(|session| !self.transcripts.contains_key(session));
+        let of_codex = written_since(of_codex, Some(since))?;
+        let checkouts = Checkouts::new(self.work_trees());
+        let mut compactions = Compactions::default();
+        for (app, found) in [(App::ClaudeCode, of_claude_code), (App::Codex, of_codex)] {
+            for session in &found {
+                let read = compactions::read(app, session, since, &self.named, &checkouts)?;
+                compactions.add(read);
+            }
+        }
+        Ok(compactions.in_order())
+    }
+
+    pub(crate) fn written_since(&self, since: Timestamp) -> anyhow::Result<Vec<Written>> {
+        let of_claude_code = self.found(|_| true)?.into_iter().map(|found| Written {
+            files: found.files().map(Path::to_path_buf).collect(),
+            session: found.session,
+            is_of_codex: false,
+        });
+        let mut of_subagents = self.files_of_codex_subagents();
+        let of_codex = self
+            .codex_histories
+            .iter()
+            .filter(|(session, _)| !self.forgotten.has(session))
+            .map(|(session, own)| {
+                let of_its_subagents = of_subagents.remove(session.as_str()).unwrap_or_default();
+                Written {
+                    session: session.clone(),
+                    files: [vec![own.path.clone()], of_its_subagents].concat(),
+                    is_of_codex: true,
+                }
+            });
+        let mut written = Vec::new();
+        for session in of_claude_code.chain(of_codex) {
+            for path in &session.files {
+                if written_at(path)? >= since {
+                    written.push(session);
+                    break;
+                }
+            }
+        }
+        Ok(written)
+    }
+
+    pub(crate) fn that_edited_and_are_gone(&self, since: Timestamp) -> anyhow::Result<usize> {
+        let folder = Folder::<KeptFacts>::open(&self.state_dir)?;
+        let mut gone = 0;
+        for (session, kept) in folder.every()? {
+            let edited = kept.facts.edits.is_none_or(|edits| edits > 0);
+            let is_in_the_period = kept.facts.last_event.is_none_or(|last| last >= since);
+            let is_asked_for = edited && is_in_the_period && !self.forgotten.has(&session);
+            if is_asked_for && self.transcript_now(&session, Some(&kept))?.is_none() {
+                gone += 1;
+            }
+        }
+        Ok(gone)
+    }
+
+    fn known_only_from_kept_facts(&self, since: Timestamp) -> anyhow::Result<Vec<String>> {
+        let folder = Folder::<KeptFacts>::open(&self.state_dir)?;
+        let mut known = Vec::new();
+        for (session, kept) in folder.every()? {
+            if self.forgotten.has(&session) || self.transcript_of(&session).is_some() {
+                continue;
+            }
+            let mut last_event = kept.facts.last_event;
+            if let Some(elsewhere) = self.transcript_now(&session, Some(&kept))? {
+                if elsewhere.written < since {
+                    continue;
+                }
+                let now = bring_up_to_date(Some(kept), &session, &elsewhere.path, &self.named)?;
+                last_event = now.map_or(last_event, |now| now.kept.facts.last_event);
+            }
+            if last_event.is_none_or(|last| last >= since) {
+                known.push(session);
+            }
+        }
+        Ok(known)
+    }
+
+    pub fn not_read_since(&self, since: Timestamp) -> anyhow::Result<NotRead> {
+        let known = self.known_only_from_kept_facts(since)?;
+        let mut not_read: BTreeSet<&str> = known.iter().map(String::as_str).collect();
+        let of_lanes = self.log.lane_sessions_since(since);
+        not_read.extend(of_lanes.filter(|session| self.transcript_of(session).is_none()));
+        for session in self.forgotten.sessions() {
+            if let Some(path) = self.transcript_of(session)
+                && written_at(path)? >= since
+            {
+                not_read.insert(session);
+            }
+        }
+        let (of_lanes, opened): (Vec<&str>, Vec<&str>) = not_read
+            .into_iter()
+            .partition(|session| self.log.has_a_lane_session(session));
+        Ok(NotRead {
+            opened: opened.len(),
+            of_lanes: of_lanes.len() + self.log.lane_sessions_without_an_id_since(since),
+        })
+    }
+
+    pub fn written_since_or_among(
+        &self,
+        since: Timestamp,
+        among: &BTreeSet<&str>,
+    ) -> anyhow::Result<Vec<FoundSession>> {
+        let mut of_subagents = self.files_of_codex_subagents();
+        let of_codex = self
+            .codex_histories
+            .iter()
+            .filter(|(session, _)| {
+                !self.forgotten.has(session) && !self.transcripts.contains_key(*session)
+            })
+            .map(|(session, own)| OpenedTranscripts {
+                session: session.clone(),
+                own: own.path.clone(),
+                of_its_subagents: of_subagents.remove(session.as_str()).unwrap_or_default(),
+            })
             .collect();
-        written_since(found, since)
+        let mut found = Vec::new();
+        for (every, is_of_codex) in [(self.found(|_| true)?, false), (of_codex, true)] {
+            for transcripts in every {
+                if among.contains(transcripts.session.as_str())
+                    || last_written(&transcripts)? >= since
+                {
+                    found.push(FoundSession {
+                        ran_in_a_lane: self.log.has_a_lane_session(&transcripts.session),
+                        transcripts,
+                        is_of_codex,
+                    });
+                }
+            }
+        }
+        Ok(found)
     }
 
     pub fn lane_sessions_without_an_id(&self) -> usize {
@@ -639,18 +842,18 @@ impl Sessions {
             return Ok(None);
         }
         if let Some(found) = self.found(|id| id == session)?.first() {
-            return self.time_in(found).map(Some);
+            return time_in(&self.named, found, Counts::All).map(Some);
         }
         let history = self.codex_histories.get(session);
         history
-            .map(|history| self.time_in_codex(session, &history.path))
+            .map(|history| time_in_codex(&self.named, session, &history.path))
             .transpose()
     }
 
     pub(crate) fn times_of_opened(&self, since: Timestamp) -> anyhow::Result<Vec<SessionTime>> {
         let mut times = Vec::new();
         for found in self.opened(Some(since))? {
-            times.push(self.time_in(&found)?);
+            times.push(time_in(&self.named, &found, Counts::All)?);
         }
         for (session, history) in &self.codex_histories {
             let is_asked_for = history.written >= since
@@ -658,35 +861,102 @@ impl Sessions {
                 && !self.log.has_a_lane_session(session)
                 && !self.transcripts.contains_key(session);
             if is_asked_for {
-                times.push(self.time_in_codex(session, &history.path)?);
+                times.push(time_in_codex(&self.named, session, &history.path)?);
             }
         }
         times.retain(|time| time.last_event.is_none_or(|last| last >= since));
         times.sort_by_key(|time| std::cmp::Reverse(time.last_event));
         Ok(times)
     }
+}
 
-    fn time_in(&self, found: &OpenedTranscripts) -> anyhow::Result<SessionTime> {
-        let mut timing = Timing::new(&self.named);
-        for path in found.files() {
-            let cannot_read = || format!("cannot read the transcript {}", path.display());
-            let lines = BufReader::new(File::open(path).with_context(cannot_read)?);
-            let lacks = read::read_also_without_a_time(lines, |at, event| timing.take(at, event))
-                .with_context(cannot_read)?;
-            timing.has_read_a_file(lacks);
-        }
-        Ok(timing.divided(&found.session))
+#[derive(Clone, Copy)]
+enum Counts<'a> {
+    All,
+    OnlyItsOwn(&'a HashSet<String>),
+}
+
+fn events_up_to_the_last_copied(
+    path: &Path,
+    replies_of_others: &HashSet<String>,
+) -> anyhow::Result<usize> {
+    if replies_of_others.is_empty() {
+        return Ok(0);
     }
+    let mut seen = 0;
+    let mut up_to = 0;
+    let mut in_a_copied_reply = false;
+    let mut copied_calls = HashSet::new();
+    read::read_also_without_a_time(BufReader::new(File::open(path)?), |_, event| {
+        seen += 1;
+        let is_copied = match event.what {
+            What::Tokens { reply, .. } => {
+                in_a_copied_reply = reply.is_some_and(|reply| replies_of_others.contains(&reply));
+                in_a_copied_reply
+            }
+            What::Call { id, .. } if in_a_copied_reply => {
+                copied_calls.extend(id);
+                true
+            }
+            What::Answer { .. } => in_a_copied_reply,
+            What::Result { call, .. } => call.is_some_and(|call| copied_calls.contains(&call)),
+            _ => false,
+        };
+        if is_copied {
+            up_to = seen;
+        }
+    })?;
+    Ok(up_to)
+}
 
-    fn time_in_codex(&self, session: &str, path: &Path) -> anyhow::Result<SessionTime> {
+fn time_in(
+    named: &NamedChecks,
+    found: &OpenedTranscripts,
+    counts: Counts<'_>,
+) -> anyhow::Result<SessionTime> {
+    let mut timing = Timing::new(named);
+    for path in found.files() {
         let cannot_read = || format!("cannot read the transcript {}", path.display());
         let lines = BufReader::new(File::open(path).with_context(cannot_read)?);
-        let mut timing = Timing::new(&self.named);
-        let lacks = codex::read_also_without_a_time(lines, |at, event| timing.take(at, event))
-            .with_context(cannot_read)?;
+        let copied = match counts {
+            Counts::All => 0,
+            Counts::OnlyItsOwn(replies_of_others) => {
+                events_up_to_the_last_copied(path, replies_of_others).with_context(cannot_read)?
+            }
+        };
+        let mut seen = 0;
+        let counts = |event: &Event| match counts {
+            Counts::All => true,
+            Counts::OnlyItsOwn(_) => !event.is_copied_from_another_session,
+        };
+        let lacks = read::read_also_without_a_time(lines, |at, event| {
+            seen += 1;
+            if seen > copied && counts(&event) {
+                timing.take(at, event);
+            }
+        })
+        .with_context(cannot_read)?;
         timing.has_read_a_file(lacks);
-        Ok(timing.divided(session))
     }
+    Ok(timing.divided(&found.session))
+}
+
+fn time_in_codex(named: &NamedChecks, session: &str, path: &Path) -> anyhow::Result<SessionTime> {
+    let cannot_read = || format!("cannot read the transcript {}", path.display());
+    let lines = BufReader::new(File::open(path).with_context(cannot_read)?);
+    let mut timing = Timing::new(named);
+    let lacks = codex::read_also_without_a_time(lines, |at, event| timing.take(at, event))
+        .with_context(cannot_read)?;
+    timing.has_read_a_file(lacks);
+    Ok(timing.divided(session))
+}
+
+fn last_written(found: &OpenedTranscripts) -> anyhow::Result<Timestamp> {
+    let mut last = written_at(&found.own)?;
+    for path in &found.of_its_subagents {
+        last = last.max(written_at(path)?);
+    }
+    Ok(last)
 }
 
 fn written_since(
@@ -695,11 +965,8 @@ fn written_since(
 ) -> anyhow::Result<Vec<OpenedTranscripts>> {
     let mut kept = Vec::new();
     for found in found {
-        let mut last_written = written_at(&found.own)?;
-        for path in &found.of_its_subagents {
-            last_written = last_written.max(written_at(path)?);
-        }
-        if since.is_none_or(|since| last_written >= since) {
+        let last = last_written(&found)?;
+        if since.is_none_or(|since| last >= since) {
             kept.push(found);
         }
     }

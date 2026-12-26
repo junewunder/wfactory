@@ -94,6 +94,7 @@ mod tests {
     use wf::json;
 
     use super::*;
+    use crate::providers::tests::support::seeded;
 
     struct Queue {
         dir: tempfile::TempDir,
@@ -106,8 +107,10 @@ mod tests {
 
     impl Queue {
         fn new() -> Queue {
+            let dir = tempfile::tempdir().unwrap();
+            seeded::store_at(&dir.path().join("state.db"));
             let mut queue = Queue {
-                dir: tempfile::tempdir().unwrap(),
+                dir,
                 unit: UnitId(0),
             };
             queue.unit = queue.with(|tracker| tracker.add("fetch", "", "issue", at(0)).unwrap());

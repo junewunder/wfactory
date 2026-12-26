@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+facts.workspace = true
 guides.workspace = true
 jiff.workspace = true
 lane.workspace = true
@@ -25,7 +26,6 @@ tracing.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
-facts.workspace = true
 jobs.workspace = true
 logdb.workspace = true
 rusqlite.workspace = true

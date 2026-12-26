@@ -1,0 +1,740 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use jiff::{SignedDuration, Timestamp};
+use support::{answers, git, succeeds, wfactory};
+use wf::{Value, json};
+
+const GONE: &str = "0123456789012345678901234567890123456789";
+
+struct Checkout {
+    dir: tempfile::TempDir,
+    now: Timestamp,
+}
+
+#[derive(Default)]
+struct Session {
+    lines: Vec<Value>,
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the binary counts --since back from its own clock, so the test dates its fixtures by it too"
+)]
+fn now() -> Timestamp {
+    Timestamp::now()
+}
+
+fn hours_before(now: Timestamp, hours: i64) -> Timestamp {
+    now.checked_sub(SignedDuration::from_hours(hours)).unwrap()
+}
+
+impl Session {
+    fn calls(self, at: Timestamp, tool: &str, input: &Value, said: &str) -> Session {
+        self.gets(at, tool, input, (said, false))
+    }
+
+    fn gets(
+        mut self,
+        at: Timestamp,
+        tool: &str,
+        input: &Value,
+        (said, failed): (&str, bool),
+    ) -> Session {
+        let id = format!("call-{}", self.lines.len());
+        self.lines
+            .push(json!({"type": "assistant", "timestamp": at, "message": {
+                "id": format!("reply-{id}"), "model": "a-model", "stop_reason": "tool_use",
+                "content": [{"type": "tool_use", "id": id, "name": tool, "input": input}],
+            }}));
+        self.lines.push(
+            json!({"type": "user", "timestamp": at, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "is_error": failed, "content": said},
+            ]}}),
+        );
+        self
+    }
+
+    fn edits(self, at: Timestamp, file: &Path) -> Session {
+        self.calls(at, "Edit", &json!({ "file_path": file }), "edited")
+    }
+
+    fn runs(self, at: Timestamp, command: &str, said: &str) -> Session {
+        self.calls(at, "Bash", &json!({ "command": command }), said)
+    }
+
+    fn fails(self, at: Timestamp, command: &str, said: &str) -> Session {
+        self.gets(at, "Bash", &json!({ "command": command }), (said, true))
+    }
+
+    fn opens(self, at: Timestamp, number: u64) -> Session {
+        let said = format!("https://github.com/o/r/pull/{number}");
+        self.runs(at, "gh pr create --fill", &said).names(number)
+    }
+
+    fn names(mut self, number: u64) -> Session {
+        self.lines.push(json!({
+            "type": "pr-link", "prNumber": number, "prRepository": "o/r",
+            "prUrl": format!("https://github.com/o/r/pull/{number}"),
+        }));
+        self
+    }
+}
+
+impl Checkout {
+    fn new() -> Checkout {
+        let checkout = Checkout {
+            dir: tempfile::tempdir().unwrap(),
+            now: now(),
+        };
+        for folder in ["repo", "bin", "config"] {
+            std::fs::create_dir(checkout.at(folder)).unwrap();
+        }
+        let root = checkout.root();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(
+            &root,
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        checkout.commits(400, "Seed", &["seed.txt"]);
+        checkout.fetches();
+        checkout.gh("echo 'gh: you are not signed in' >&2; exit 1");
+        checkout
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join(name)
+    }
+
+    fn root(&self) -> PathBuf {
+        self.at("repo")
+    }
+
+    fn ago(&self, hours: i64) -> Timestamp {
+        hours_before(self.now, hours)
+    }
+
+    fn gh(&self, script: &str) {
+        os::write_program(self.at("bin/gh"), format!("#!/bin/sh\n{script}\n")).unwrap();
+    }
+
+    fn github_has(&self, pages: &[&[Value]]) {
+        for (nth, nodes) in pages.iter().enumerate() {
+            let goes_on = nth + 1 < pages.len();
+            let page = json!({"data": {"repository": {"nameWithOwner": "o/r", "pullRequests": {
+                "pageInfo": {"hasNextPage": goes_on, "endCursor": goes_on.then(|| format!("page{}", nth + 1))},
+                "nodes": nodes,
+            }}}});
+            std::fs::write(self.at(&format!("page{nth}")), page.to_string()).unwrap();
+        }
+        let here = self.dir.path().display();
+        self.gh(&format!(
+            "echo call >> '{here}/calls'\nfor word in \"$@\"; do case \"$word\" in after=*) exec cat \"{here}/${{word#after=}}\";; esac; done\nexec cat '{here}/page0'"
+        ));
+    }
+
+    fn git_at(&self, hours: i64, args: &[&str]) {
+        let at = self.ago(hours).to_string();
+        let mut command = Command::new("git");
+        command
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_AUTHOR_DATE", &at)
+            .env("GIT_COMMITTER_DATE", &at)
+            .current_dir(self.root());
+        succeeds(command);
+    }
+
+    fn commits(&self, hours: i64, subject: &str, files: &[&str]) -> String {
+        for file in files {
+            std::fs::write(self.root().join(file), subject).unwrap();
+        }
+        self.git_at(hours, &["add", "--all"]);
+        self.git_at(hours, &["commit", "-q", "-m", subject]);
+        git(&self.root(), &["rev-parse", "HEAD"])
+    }
+
+    fn fetches(&self) {
+        git(
+            &self.root(),
+            &["update-ref", "refs/remotes/origin/main", "main"],
+        );
+    }
+
+    fn pull(&self, number: u64, hours: i64, branch: &str, merge: &str, commit: &str) -> Value {
+        json!({
+            "number": number, "updatedAt": self.now, "mergedAt": self.ago(hours),
+            "headRefName": branch, "headRepository": {"nameWithOwner": "o/r"},
+            "mergeCommit": {"oid": merge},
+            "commits": {"nodes": [{"commit": {
+                "oid": commit, "authoredDate": self.ago(hours + 1), "message": "Work",
+            }}]},
+        })
+    }
+
+    fn has_a_session(&self, session: &str, branch: &str, wrote: Session) {
+        self.writes(&format!("{session}.jsonl"), session, branch, wrote);
+    }
+
+    fn writes(&self, file: &str, session: &str, branch: &str, wrote: Session) {
+        let path = self
+            .at("config")
+            .join(lane::PROJECTS_DIR)
+            .join(lane::project_dir_name(&self.root()))
+            .join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lines = wrote.lines.into_iter().enumerate().map(|(nth, mut line)| {
+            line["sessionId"] = json!(session);
+            if line["type"] == "assistant" {
+                let reply = line["message"]["id"].as_str().unwrap();
+                line["message"]["id"] = json!(format!("{session}-{reply}"));
+            }
+            if line["type"] != "pr-link" {
+                line["uuid"] = json!(format!("line-{nth}"));
+                line["cwd"] = json!(self.root());
+                line["gitBranch"] = json!(branch);
+                line["entrypoint"] = json!("cli");
+            }
+            format!("{line}\n")
+        });
+        std::fs::write(path, lines.collect::<String>()).unwrap();
+    }
+
+    fn codex_item(&self, hours: i64, item: &Value) -> Value {
+        json!({"timestamp": self.ago(hours), "type": "event_msg", "payload": {
+            "type": "item_completed", "item": item,
+        }})
+    }
+
+    fn changed_by_codex(&self, hours: i64, file: &str) -> Value {
+        let file = self.root().join(file).display().to_string();
+        let item = json!({
+            "type": "FileChange", "id": format!("change-{hours}"), "status": "completed",
+            "changes": {file: {"type": "update"}},
+        });
+        self.codex_item(hours, &item)
+    }
+
+    fn run_by_codex(&self, hours: i64, command: &str, said: &str) -> Value {
+        let item = json!({
+            "type": "CommandExecution", "id": format!("run-{hours}"), "status": "completed",
+            "command": ["bash", "-lc", command], "cwd": self.root(), "exit_code": 0,
+            "aggregated_output": said,
+        });
+        self.codex_item(hours, &item)
+    }
+
+    fn codex_wrote(&self, file: &str, (id, branch): (&str, &str), lines: &[Value]) {
+        let codex = self.at("codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let session = if file == "subagent" { "of-codex" } else { id };
+        let meta = json!({"timestamp": self.ago(23), "type": "session_meta", "payload": {
+            "id": id, "session_id": session, "cwd": self.root(), "source": "cli",
+            "git": {"branch": branch},
+        }});
+        let lines = std::iter::once(&meta).chain(lines);
+        let lines: String = lines.map(|line| format!("{line}\n")).collect();
+        std::fs::write(codex.join(format!("{file}.jsonl")), lines).unwrap();
+    }
+
+    fn asked(&self, args: &[&str]) -> Command {
+        let mut command = wfactory(self.dir.path());
+        let path = std::env::var("PATH").unwrap();
+        command
+            .args(["facts", "changes", "--since", "7d"])
+            .args(args)
+            .current_dir(self.root())
+            .env("PATH", format!("{}:{path}", self.at("bin").display()))
+            .env("WF_GITHUB_FILE", self.at("github.json"))
+            .env(lane::CONFIG_DIR_VAR, self.at("config"));
+        command
+    }
+
+    fn shown(&self) -> Value {
+        answers(self.asked(&["--json"]))
+    }
+}
+
+type Linked<'a> = (Option<u64>, Vec<(&'a str, &'a str)>);
+
+fn sessions_of(shown: &Value) -> Vec<Linked<'_>> {
+    let changes = shown["changes"].as_array().unwrap().iter();
+    changes
+        .map(|change| {
+            let links = change["sessions"].as_array().unwrap().iter();
+            let links = links.map(|link| {
+                let text = |name: &str| link[name].as_str().unwrap();
+                (text("session"), text("linked_by"))
+            });
+            (change["pull_request"].as_u64(), links.collect())
+        })
+        .collect()
+}
+
+fn unlinked(shown: &Value) -> Vec<(&str, Option<&str>)> {
+    let sessions = shown["sessions_linked_to_nothing"].as_array().unwrap();
+    sessions
+        .iter()
+        .map(|one| (one["session"].as_str().unwrap(), one["branch"].as_str()))
+        .collect()
+}
+
+#[test]
+fn who_opened_or_worked_on_a_pull_request_is_linked_and_who_read_or_commented_on_it_is_not() {
+    let checkout = Checkout::new();
+    let squash = checkout.commits(20, "Greet (#7)", &["greeting.txt"]);
+    checkout.fetches();
+    checkout.github_has(&[&[checkout.pull(7, 20, "greet", &squash, GONE)]]);
+    let greeting = checkout.root().join("greeting.txt");
+    checkout.has_a_session(
+        "opened-it",
+        "greet",
+        Session::default()
+            .edits(checkout.ago(22), &greeting)
+            .opens(checkout.ago(21), 7),
+    );
+    checkout.has_a_session(
+        "fixed-it",
+        "greet",
+        Session::default().edits(checkout.ago(21), &greeting),
+    );
+    let address = "https://github.com/o/r/pull/7";
+    checkout.has_a_session(
+        "commented",
+        "greet",
+        Session::default()
+            .runs(checkout.ago(21), "gh pr view 7", address)
+            .runs(checkout.ago(21), "gh pr comment 7 --body fine", address)
+            .names(7),
+    );
+    std::fs::write(checkout.root().join(".gitignore"), "private/\n").unwrap();
+    let review = checkout.root().join("private/review.md");
+    let comments = "gh pr comment 7 --body-file private/review.md";
+    let reviews = || {
+        Session::default().edits(checkout.ago(21), &review).runs(
+            checkout.ago(21),
+            comments,
+            address,
+        )
+    };
+    checkout.has_a_session("wrote-a-review", "greet", reviews().names(7));
+    checkout.has_a_session("wrote-a-review-unnamed", "greet", reviews());
+    checkout.has_a_session(
+        "commented-beside-its-own-work",
+        "main",
+        Session::default()
+            .edits(checkout.ago(21), &checkout.root().join("other.txt"))
+            .runs(checkout.ago(21), "gh pr comment 7 --body fine", address)
+            .names(7),
+    );
+    let shown = checkout.shown();
+    assert_eq!(
+        sessions_of(&shown),
+        [(
+            Some(7),
+            vec![("opened-it", "pull_request"), ("fixed-it", "branch")]
+        )],
+        "the squash commit is no session's, and its pull request's commit is not in this checkout"
+    );
+    assert_eq!(shown["changes"][0]["title"], "Greet (#7)");
+    assert_eq!(unlinked(&shown), [("commented-beside-its-own-work", None)]);
+}
+
+#[test]
+fn one_session_has_all_its_pull_requests_though_they_are_on_several_pages() {
+    let checkout = Checkout::new();
+    let merges = [(7, 22), (8, 21), (9, 20)].map(|(number, hours)| {
+        let subject = format!("Step {number} (#{number})");
+        let merge = checkout.commits(hours, &subject, &[&format!("{number}.txt")]);
+        checkout.pull(number, hours, &format!("step-{number}"), &merge, GONE)
+    });
+    checkout.fetches();
+    let [first, second, third] = merges;
+    checkout.github_has(&[&[third, second], &[first]]);
+    let opens = Session::default()
+        .opens(checkout.ago(23), 7)
+        .opens(checkout.ago(22), 8)
+        .opens(checkout.ago(21), 9);
+    checkout.has_a_session("one", "main", opens);
+    let its = || vec![("one", "pull_request")];
+    assert_eq!(
+        sessions_of(&checkout.shown()),
+        [(Some(9), its()), (Some(8), its()), (Some(7), its())]
+    );
+    let calls = std::fs::read_to_string(checkout.at("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 2, "one call for each page");
+}
+
+#[test]
+fn a_push_without_a_pull_request_goes_to_the_session_that_edited_what_was_committed() {
+    let checkout = Checkout::new();
+    let told = checkout.commits(21, "Say more", &["more.txt"]);
+    checkout.commits(20, "Say hello", &["hello.txt"]);
+    checkout.fetches();
+    checkout.github_has(&[&[]]);
+    let said = format!("[main {}] Say more\n 1 file changed", &told[..7]);
+    checkout.has_a_session(
+        "was-told",
+        "main",
+        Session::default().runs(checkout.ago(21), "git commit -am 'Say more'", &said),
+    );
+    let hello = checkout.root().join("hello.txt");
+    checkout.has_a_session(
+        "edited-it",
+        "main",
+        Session::default().edits(checkout.ago(21), &hello).runs(
+            checkout.ago(19),
+            "git commit -qam 'Say hello'",
+            "",
+        ),
+    );
+    assert_eq!(
+        sessions_of(&checkout.shown()),
+        [
+            (None, vec![("edited-it", "commits")]),
+            (None, vec![("was-told", "commits")])
+        ]
+    );
+}
+
+#[test]
+fn a_session_that_led_to_nothing_has_its_branch_only_while_that_exists() {
+    let checkout = Checkout::new();
+    git(&checkout.root(), &["branch", "kept"]);
+    checkout.github_has(&[&[]]);
+    let file = checkout.root().join("draft.txt");
+    for (session, branch, hours) in [
+        ("on-a-branch", "kept", 5),
+        ("on-a-deleted-one", "deleted", 6),
+        ("before-the-period", "kept", 300),
+    ] {
+        let edits = Session::default().edits(checkout.ago(hours), &file);
+        checkout.has_a_session(session, branch, edits);
+    }
+    std::fs::write(checkout.root().join(".gitignore"), "private/\n").unwrap();
+    let ignored = checkout.root().join("private/notes.txt");
+    for (session, file) in [
+        ("only-outside", checkout.at("notes.txt")),
+        ("only-what-git-ignores", ignored),
+    ] {
+        let edits = Session::default().edits(checkout.ago(5), &file);
+        checkout.has_a_session(session, "kept", edits);
+    }
+    let first = Session::default().edits(checkout.ago(9), &file);
+    checkout.has_a_session("ended-on-a-deleted-one", "kept", first);
+    let last = Session::default().edits(checkout.ago(8), &file);
+    checkout.writes(
+        "ended-on-a-deleted-one/subagents/agent-1.jsonl",
+        "ended-on-a-deleted-one",
+        "deleted",
+        last,
+    );
+    let shown = checkout.shown();
+    assert_eq!(
+        unlinked(&shown),
+        [
+            ("on-a-branch", Some("kept")),
+            ("on-a-deleted-one", None),
+            ("ended-on-a-deleted-one", None)
+        ]
+    );
+}
+
+#[test]
+fn the_last_branch_is_that_of_the_last_work_in_any_checkout_of_this_repository_and_in_no_other() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    git(&root, &["branch", "beside"]);
+    git(&root, &["worktree", "add", "-q", "-b", "kept", "../wt"]);
+    checkout.github_has(&[&[]]);
+    let here = root.join("draft.txt");
+    let in_the_worktree = checkout.at("wt/draft.txt");
+    let edits = |hours: i64, file: &Path| Session::default().edits(checkout.ago(hours), file);
+    let commits_elsewhere = "cd ../other && git commit -m x";
+    let commits_in_the_worktree = "cd ../wt && git commit -m x";
+    let commits_somewhere = "cd \"$THERE\" && git commit -m x";
+    let (on_main, on_kept) = ("[main 1a2b3c4] x", "[kept 1a2b3c4] x");
+    for (session, branch, wrote) in [
+        (
+            "then-committed-elsewhere",
+            "kept",
+            edits(3, &here).runs(checkout.ago(2), commits_elsewhere, on_main),
+        ),
+        (
+            "then-committed-somewhere",
+            "kept",
+            edits(4, &here).runs(checkout.ago(2), commits_somewhere, on_main),
+        ),
+        (
+            "edited-a-worktree-from-here",
+            "beside",
+            Session::default()
+                .runs(checkout.ago(6), commits_in_the_worktree, on_kept)
+                .edits(checkout.ago(5), &in_the_worktree),
+        ),
+        (
+            "edited-a-worktree-of-an-untold-branch",
+            "beside",
+            edits(7, &here).edits(checkout.ago(6), &in_the_worktree),
+        ),
+    ] {
+        checkout.has_a_session(session, branch, wrote);
+    }
+    assert_eq!(
+        unlinked(&checkout.shown()),
+        [
+            ("then-committed-elsewhere", Some("kept")),
+            ("then-committed-somewhere", None),
+            ("edited-a-worktree-from-here", Some("kept")),
+            ("edited-a-worktree-of-an-untold-branch", None)
+        ]
+    );
+}
+
+#[test]
+fn without_github_merges_are_read_from_git_and_the_output_says_what_may_be_missing() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    git(&root, &["switch", "-q", "-c", "greet"]);
+    checkout.commits(22, "Work", &["greeting.txt"]);
+    git(&root, &["switch", "-q", "main"]);
+    let merge = "Merge pull request #7 from o/greet";
+    checkout.git_at(
+        21,
+        &[
+            "merge", "-q", "--no-ff", "-m", merge, "-m", "Greet", "greet",
+        ],
+    );
+    checkout.commits(20, "Part (#8)", &["part.txt"]);
+    checkout.fetches();
+    let edits = |file: &str| Session::default().edits(checkout.ago(23), &root.join(file));
+    checkout.has_a_session("merged", "greet", edits("greeting.txt"));
+    checkout.has_a_session("squashed", "part", edits("part.txt").names(8));
+    let shown = checkout.shown();
+    assert_eq!(
+        sessions_of(&shown),
+        [
+            (Some(8), vec![("squashed", "pull_request")]),
+            (Some(7), vec![("merged", "branch")])
+        ]
+    );
+    assert_eq!(shown["changes"][1]["title"], "Greet (#7)");
+    let why = shown["github_not_read"].as_str().unwrap();
+    assert!(why.contains("not signed in"), "{why}");
+    let words = String::from_utf8(succeeds(checkout.asked(&[])).stdout).unwrap();
+    assert!(words.contains("What may be missing: "), "{words}");
+}
+
+#[test]
+fn what_a_subagent_did_belongs_to_the_session_that_started_it() {
+    let checkout = Checkout::new();
+    let squash = checkout.commits(20, "Greet (#7)", &["greeting.txt"]);
+    checkout.fetches();
+    checkout.github_has(&[&[checkout.pull(7, 20, "greet", &squash, GONE)]]);
+    let asks = Session::default().runs(checkout.ago(23), "ls", "");
+    checkout.has_a_session("asked", "main", asks);
+    let greeting = checkout.root().join("greeting.txt");
+    checkout.writes(
+        "asked/subagents/agent-1.jsonl",
+        "asked",
+        "greet",
+        Session::default().edits(checkout.ago(21), &greeting),
+    );
+    let codex = checkout.at("codex");
+    checkout.codex_wrote("own", ("of-codex", "main"), &[]);
+    let changed = checkout.changed_by_codex(21, "greeting.txt");
+    checkout.codex_wrote("subagent", ("its-subagent", "greet"), &[changed]);
+    let folder = codex.display().to_string();
+    let shown = answers(checkout.asked(&["--json", "--transcripts", &folder]));
+    assert_eq!(
+        sessions_of(&shown),
+        [(Some(7), vec![("asked", "branch"), ("of-codex", "branch")])]
+    );
+    assert_eq!(unlinked(&shown), []);
+}
+
+#[test]
+fn a_file_edited_through_a_link_or_in_a_submodule_does_not_end_the_command() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let submodule = format!("160000,{head},vendored");
+    git(&root, &["update-index", "--add", "--cacheinfo", &submodule]);
+    std::fs::write(root.join(".gitignore"), "private/\n").unwrap();
+    for folder in ["skills", "private", "vendored"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+    }
+    std::fs::create_dir(checkout.at("outside")).unwrap();
+    for (link, to) in [
+        ("linked", "skills"),
+        ("linked-to-private", "private"),
+        ("linked-out", "../outside"),
+        ("leads-nowhere", "gone"),
+    ] {
+        std::os::unix::fs::symlink(to, root.join(link)).unwrap();
+    }
+    checkout.github_has(&[&[]]);
+    for (hours, session, file) in [
+        (3, "through-a-link", "linked/greet/skill.md"),
+        (4, "to-what-git-ignores", "linked-to-private/notes.md"),
+        (5, "to-the-outside", "linked-out/notes.md"),
+        (6, "to-nowhere", "leads-nowhere/notes.md"),
+        (7, "in-a-submodule", "vendored/a.txt"),
+    ] {
+        let edits = Session::default().edits(checkout.ago(hours), &root.join(file));
+        checkout.has_a_session(session, "main", edits);
+    }
+    assert_eq!(
+        unlinked(&checkout.shown()),
+        [
+            ("through-a-link", None),
+            ("to-the-outside", None),
+            ("to-nowhere", None),
+            ("in-a-submodule", None)
+        ]
+    );
+}
+
+#[test]
+fn a_pull_request_merged_by_rebase_is_one_change_though_a_subject_is_long() {
+    let checkout = Checkout::new();
+    let long =
+        "Say hello to everyone who opens the door, in the language that they last spoke here";
+    checkout.commits(21, long, &["hello.txt"]);
+    let last = checkout.commits(20, "Say goodbye", &["goodbye.txt"]);
+    checkout.fetches();
+    let mut pull = checkout.pull(7, 19, "greet", &last, GONE);
+    let commit = |id: &str, hours: i64, message: &str| {
+        let cut: String = message.chars().take(69).collect();
+        json!({"commit": {
+            "oid": id, "authoredDate": checkout.ago(hours), "message": message,
+            "messageHeadline": if cut == message { cut } else { format!("{cut}…") },
+        }})
+    };
+    pull["commits"]["nodes"] = json!([
+        commit(GONE, 21, &format!("{long}\n\nThey asked for it.")),
+        commit(&GONE.replace('0', "f"), 20, "Say goodbye"),
+    ]);
+    checkout.github_has(&[&[pull]]);
+    assert_eq!(sessions_of(&checkout.shown()), [(Some(7), vec![])]);
+}
+
+#[test]
+fn a_commit_in_another_repository_is_no_work_on_a_branch_of_the_same_name_here() {
+    let checkout = Checkout::new();
+    let squash = checkout.commits(20, "Greet (#7)", &["greeting.txt"]);
+    checkout.fetches();
+    checkout.github_has(&[&[checkout.pull(7, 20, "greet", &squash, GONE)]]);
+    let commits = |command: &str| {
+        Session::default().runs(
+            checkout.ago(21),
+            command,
+            "[greet 1a2b3c4] x\n 1 file changed",
+        )
+    };
+    checkout.has_a_session(
+        "elsewhere",
+        "main",
+        commits("cd ../other && git commit -m x"),
+    );
+    checkout.has_a_session(
+        "elsewhere-too",
+        "main",
+        commits("git -C ../other commit -m x"),
+    );
+    checkout.has_a_session("here", "main", commits("cd ../repo && git commit -m x"));
+    assert_eq!(
+        sessions_of(&checkout.shown()),
+        [(Some(7), vec![("here", "branch")])]
+    );
+}
+
+#[test]
+fn what_a_command_wrote_before_its_last_part_failed_counts_as_edited() {
+    let checkout = Checkout::new();
+    checkout.github_has(&[&[]]);
+    for (hours, session, command, said) in [
+        (
+            3,
+            "wrote-then-tested",
+            "cat > a.rs <<'EOF'\nfn a() {}\nEOF\ncargo test",
+            "Exit code 101",
+        ),
+        (
+            4,
+            "edited-then-tested",
+            "sed -i s/a/b/ a.rs && cargo test",
+            "Exit code 101",
+        ),
+        (5, "failed-to-edit", "sed -i s/a/b/ a.rs", "Exit code 2"),
+        (
+            6,
+            "never-got-to-it",
+            "cargo test && sed -i s/a/b/ a.rs",
+            "Exit code 101",
+        ),
+    ] {
+        let fails = Session::default().fails(checkout.ago(hours), command, said);
+        checkout.has_a_session(session, "main", fails);
+    }
+    assert_eq!(
+        unlinked(&checkout.shown()),
+        [("wrote-then-tested", None), ("edited-then-tested", None)]
+    );
+}
+
+#[test]
+fn a_codex_session_is_on_the_branch_it_switched_to_and_no_longer_on_that_of_its_start() {
+    let checkout = Checkout::new();
+    git(&checkout.root(), &["branch", "mine"]);
+    let squash = checkout.commits(10, "Greet (#7)", &["greeting.txt"]);
+    checkout.fetches();
+    checkout.github_has(&[&[checkout.pull(7, 10, "greet", &squash, GONE)]]);
+    let edits = |hours: i64| checkout.changed_by_codex(hours, "other.txt");
+    let switches = "git switch -c mine";
+    let told = "Switched to a new branch 'mine'";
+    for (session, lines) in [
+        ("stayed", vec![edits(15)]),
+        (
+            "switched",
+            vec![checkout.run_by_codex(20, switches, told), edits(14)],
+        ),
+        (
+            "switched-silently",
+            vec![
+                checkout.run_by_codex(20, "git switch -qc mine", ""),
+                edits(13),
+            ],
+        ),
+        (
+            "told-by-a-commit",
+            vec![
+                checkout.run_by_codex(20, "git commit -m x", "[mine 1a2b3c4] x"),
+                edits(12),
+            ],
+        ),
+        (
+            "wrote-as-it-switched",
+            vec![checkout.run_by_codex(11, "git switch -c mine && echo x > other.txt", told)],
+        ),
+    ] {
+        checkout.codex_wrote(session, (session, "greet"), &lines);
+    }
+    let folder = checkout.at("codex").display().to_string();
+    let shown = answers(checkout.asked(&["--json", "--transcripts", &folder]));
+    assert_eq!(sessions_of(&shown), [(Some(7), vec![("stayed", "branch")])]);
+    assert_eq!(
+        unlinked(&shown),
+        [
+            ("wrote-as-it-switched", Some("mine")),
+            ("told-by-a-commit", Some("mine")),
+            ("switched-silently", None),
+            ("switched", Some("mine"))
+        ]
+    );
+}

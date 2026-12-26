@@ -62,6 +62,9 @@ impl Factory {
         {
             return crate::exit_code(self.answer_dev(sub));
         }
+        if self.is_trust_command(&matches) {
+            return crate::exit_code(self.answer_trust(&matches));
+        }
         if let Some((name, sub)) = matches.subcommand()
             && let Some(own) = self
                 .commands
@@ -468,6 +471,9 @@ impl Factory {
                 offered.add(&fix.run.name, &fix.run.command, fix.takes_files());
             }
         }
+        for (name, command) in self.held_back_commands() {
+            offered.add(name, &command, false);
+        }
         for server in &self.dev_servers {
             offered.add(server.name(), server.command(), false);
         }
@@ -548,6 +554,7 @@ impl Factory {
 
     pub(super) fn is_its_own_command(&self, matches: &clap::ArgMatches) -> bool {
         self.is_dev_command(matches)
+            || self.is_trust_command(matches)
             || matches.subcommand_name().is_some_and(|name| {
                 self.commands
                     .iter()
@@ -558,6 +565,7 @@ impl Factory {
     fn with_own_commands(&self, command: clap::Command) -> clap::Command {
         command
             .subcommands(self.dev_command())
+            .subcommands(self.trust_command())
             .subcommands(self.commands.iter().map(|own| own.command.clone()))
     }
 

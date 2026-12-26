@@ -106,8 +106,7 @@ impl ScriptTools {
             .iter()
             .filter_map(|folder| files_in(&checkout.join(folder)).ok())
             .flatten()
-            .filter(|file| is_a_declaration(file))
-            .map(|file| name_of(&file))
+            .filter_map(|file| tool_declared_in(&file))
             .collect()
     }
 }
@@ -144,6 +143,10 @@ fn files_in(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
 
 fn is_a_declaration(file: &Path) -> bool {
     file.extension() == Some(OsStr::new(DECLARATION))
+}
+
+pub(crate) fn tool_declared_in(file: &Path) -> Option<String> {
+    is_a_declaration(file).then(|| name_of(file))
 }
 
 fn name_of(declared_in: &Path) -> String {

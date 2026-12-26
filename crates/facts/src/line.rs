@@ -1,17 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use wf::hook::sent_by_a_program;
 use wf::report::BASH_TOOL;
 
+use crate::event::What;
+
 const PERSON: &str = "human";
 const HEADLESS: &str = "sdk-cli";
 const PROMPT: &str = "prompt";
-const WRITTEN_BY_CLAUDE_CODE: &str = "<synthetic>";
+pub(crate) const WRITTEN_BY_CLAUDE_CODE: &str = "<synthetic>";
 pub const INTERRUPTED: [&str; 2] = [
     "[Request interrupted by user]",
     "[Request interrupted by user for tool use]",
@@ -37,7 +39,10 @@ const STOPPED_WHILE_IT_RAN: &str = "this call was stopped while running, not ref
 const ADDED_BESIDE_A_MESSAGE: &[&str] =
     &["<system-reminder>", "<user-prompt-submit-hook>", "<ide_"];
 const KEPT_BY_THE_APP: [&str; 3] = ["<local-command-", "<command-name>", "<bash-"];
+const COMMAND_TAG: &str = "<command-";
+const COMMAND_NAME: &str = "<command-name>";
 const COMPACTED: &str = "compact_boundary";
+const BEFORE_A_CALL: &str = "PreToolUse";
 const PROVIDER_FAILED: &str = "api_error";
 const STOPPED_FOR_A_CALL: &str = "tool_use";
 const GOES_ON: [&str; 2] = [STOPPED_FOR_A_CALL, "pause_turn"];
@@ -220,10 +225,19 @@ struct ShellRan {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct System {
     #[serde(flatten)]
     pub head: Head,
     subtype: Option<String>,
+    compact_metadata: Option<AboutCompaction>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AboutCompaction {
+    pre_tokens: Option<u64>,
+    post_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -274,8 +288,55 @@ pub struct Attached {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Attachment {
     QueuedCommand(Queued),
+    SkillListing(SkillsListed),
+    #[serde(rename_all = "camelCase")]
+    AgentListingDelta {
+        #[serde(default)]
+        added_types: Value,
+    },
+    HookSuccess(HookRan),
     #[serde(other)]
     Other,
+}
+
+#[derive(Deserialize)]
+struct SkillsListed {
+    #[serde(default)]
+    names: Value,
+    #[serde(default)]
+    content: Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToldOf {
+    pub skills: BTreeSet<String>,
+    pub agents: BTreeSet<String>,
+}
+
+fn texts_in(list: &Value) -> Option<BTreeSet<String>> {
+    let texts = list.as_array()?.iter().filter_map(Value::as_str);
+    Some(texts.map(str::to_owned).collect())
+}
+
+impl SkillsListed {
+    fn skills(&self) -> BTreeSet<String> {
+        texts_in(&self.names).unwrap_or_else(|| {
+            let lines = self.content.as_str().unwrap_or_default().lines();
+            lines
+                .filter_map(|line| Some(line.strip_prefix("- ")?.split(": ").next()?.to_owned()))
+                .collect()
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HookRan {
+    hook_event: Option<String>,
+    #[serde(rename = "toolUseID")]
+    call: Option<String>,
+    command: Option<String>,
+    duration_ms: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -560,12 +621,46 @@ impl System {
         self.subtype.as_deref() == Some(COMPACTED)
     }
 
+    pub fn tokens_before_it_compacted(&self) -> Option<u64> {
+        self.compact_metadata.as_ref()?.pre_tokens
+    }
+
+    pub fn tokens_after_it_compacted(&self) -> Option<u64> {
+        self.compact_metadata.as_ref()?.post_tokens
+    }
+
     pub fn tells_of_a_provider_error(&self) -> bool {
         self.subtype.as_deref() == Some(PROVIDER_FAILED)
     }
 }
 
 impl Attached {
+    pub(crate) fn told_of(&self) -> Option<ToldOf> {
+        match &self.attachment {
+            Attachment::SkillListing(listed) => Some(ToldOf {
+                skills: listed.skills(),
+                ..ToldOf::default()
+            }),
+            Attachment::AgentListingDelta { added_types } => Some(ToldOf {
+                agents: texts_in(added_types).unwrap_or_default(),
+                ..ToldOf::default()
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn hook_before_a_call(&self) -> Option<What> {
+        let Attachment::HookSuccess(ran) = &self.attachment else {
+            return None;
+        };
+        (ran.hook_event.as_deref() == Some(BEFORE_A_CALL)).then_some(())?;
+        Some(What::HookAnswered {
+            call: ran.call.clone(),
+            command: ran.command.clone()?,
+            took: SignedDuration::try_from_secs_f64(ran.duration_ms? / 1000.0).ok()?,
+        })
+    }
+
     pub fn sender(&self) -> Option<Sender> {
         let Attachment::QueuedCommand(queued) = &self.attachment else {
             return None;
@@ -584,7 +679,7 @@ impl Attached {
             Attachment::QueuedCommand(queued) => {
                 self.typed().unwrap_or_else(|| queued.prompt.message())
             }
-            Attachment::Other => String::new(),
+            _ => String::new(),
         }
     }
 
@@ -601,6 +696,20 @@ impl Attached {
         }
         queued.prompt.typed()
     }
+}
+
+pub fn skill_called_for_in(message: &str) -> Option<&str> {
+    let message = message.trim_start();
+    let named_by_the_app = message
+        .split_once(COMMAND_NAME)
+        .filter(|_| message.starts_with(COMMAND_TAG));
+    let called = named_by_the_app
+        .map_or(message, |(_, after)| after)
+        .strip_prefix('/')?;
+    called
+        .split(|letter: char| letter.is_whitespace() || letter == '<')
+        .next()
+        .filter(|name| !name.is_empty())
 }
 
 pub enum Said {

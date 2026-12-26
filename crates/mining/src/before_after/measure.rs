@@ -1,16 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::str::FromStr;
 
-use anyhow::Context;
-use facts::{Ended, Facts, Sessions, Worked};
+use anyhow::{Context, bail};
+use facts::{Ended, Facts, Sessions, StartedBy, Worked};
 use recaps::LeftWork;
 use wf::Hand;
 
 use super::weigh::{Counts, Measured};
+use crate::assignment::AssignmentFiles;
 use crate::calls::{Calls, Session, StateLog};
 use crate::comparison::parse_friction;
 use crate::count::FrictionName;
-use crate::offers::once_each;
+use crate::figures::ids_of;
 use crate::opened::Picked;
 
 const UNCHECKED_LAST_EDITS: &str = "unchecked-last-edits";
@@ -23,6 +24,13 @@ pub enum Measure {
     CallsBeforeFirstEdit,
     Tokens,
     Friction(FrictionName),
+    InUnits { name: String, had_it: BTreeSet<i64> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfNoneHasIt {
+    SayWhereNamesAre,
+    CountNone,
 }
 
 pub struct Known<'a> {
@@ -56,12 +64,15 @@ impl Measure {
             Measure::CallsBeforeFirstEdit => CALLS_BEFORE_FIRST_EDIT,
             Measure::Tokens => TOKENS,
             Measure::Friction(name) => name.as_str(),
+            Measure::InUnits { name, .. } => name,
         }
     }
 
     pub fn counts(&self) -> Counts {
         match self {
-            Measure::UncheckedLastEdits | Measure::Friction(_) => Counts::SessionsWithIt,
+            Measure::UncheckedLastEdits | Measure::Friction(_) | Measure::InUnits { .. } => {
+                Counts::SessionsWithIt
+            }
             Measure::CallsBeforeFirstEdit | Measure::Tokens => Counts::MedianOfASession,
         }
     }
@@ -99,11 +110,11 @@ fn tokens(facts: &Facts, worked: &Worked) -> Measured {
 
 impl<'a> Known<'a> {
     pub fn of(
-        hand: &Hand<'_, ()>,
+        hand: &Hand<'_, impl Sized>,
         sessions: &Sessions,
-        every: &'a [Facts],
-        left: &'a BTreeMap<String, LeftWork>,
+        (every, left): (&'a [Facts], &'a BTreeMap<String, LeftWork>),
         measures: &[Measure],
+        files: AssignmentFiles,
     ) -> anyhow::Result<Known<'a>> {
         let mut known = Known {
             every,
@@ -125,28 +136,24 @@ impl<'a> Known<'a> {
                 .iter()
                 .map(|job| job.name.clone())
                 .collect();
-            let calls = StateLog::open(hand.state_dir())?.calls_picked(
-                Picked::Both,
-                &sessions.opened(None)?,
-                None,
-                &owner_jobs,
-            )?;
-            known.ids = once_each(&calls.sessions)
-                .filter_map(|logged| {
-                    let session = logged.session;
-                    let opened = calls.opened.get(&session).map(|opened| opened.id.as_str());
-                    let id = opened.or_else(|| sessions.session_of_job(session.key.job()?))?;
-                    Some((session, id.to_owned()))
-                })
-                .collect();
+            let calls = StateLog::open(hand.state_dir())?
+                .with_assignment_in(files)
+                .calls_picked(Picked::Both, &sessions.opened(None)?, None, &owner_jobs)?;
+            known.ids = ids_of(&calls, sessions);
             known.calls = Some(calls);
         }
         Ok(known)
     }
 
-    pub fn by_session(&self, measure: &Measure) -> anyhow::Result<BTreeMap<String, Measured>> {
-        if let Measure::Friction(name) = measure {
-            return self.had(name);
+    pub fn by_session(
+        &self,
+        measure: &Measure,
+        if_none_has_it: IfNoneHasIt,
+    ) -> anyhow::Result<BTreeMap<String, Measured>> {
+        match measure {
+            Measure::Friction(name) => return self.had(name, if_none_has_it),
+            Measure::InUnits { had_it, .. } => return Ok(self.units_that_had(had_it)),
+            _ => {}
         }
         Ok(self
             .every
@@ -175,18 +182,45 @@ impl<'a> Known<'a> {
         }
     }
 
-    fn had(&self, name: &FrictionName) -> anyhow::Result<BTreeMap<String, Measured>> {
+    fn units_that_had(&self, had_it: &BTreeSet<i64>) -> BTreeMap<String, Measured> {
+        let mut in_order: Vec<&Facts> = self.every.iter().collect();
+        in_order.sort_by_key(|facts| facts.first_event);
+        let mut units = BTreeSet::new();
+        in_order
+            .into_iter()
+            .map(|facts| {
+                let measured = match facts.started_by {
+                    Some(StartedBy::Lane { unit, .. }) if units.insert(unit) => {
+                        Ok(as_a_value(had_it.contains(&unit)))
+                    }
+                    Some(StartedBy::Lane { .. }) => {
+                        Err(String::from("its unit counts by an earlier session"))
+                    }
+                    _ => Err(String::from("no lane started it for a unit")),
+                };
+                (facts.session.clone(), measured)
+            })
+            .collect()
+    }
+
+    fn had(
+        &self,
+        name: &FrictionName,
+        if_none_has_it: IfNoneHasIt,
+    ) -> anyhow::Result<BTreeMap<String, Measured>> {
         let calls = self
             .calls
             .as_ref()
             .context("a friction is measured in the calls of sessions")?;
         let found = name.findings(calls);
-        let (_, behind) = name.shape_in(&found).with_context(|| {
-            format!(
+        let behind = match (name.shape_in(&found), if_none_has_it) {
+            (Some((_, behind)), _) => behind,
+            (None, IfNoneHasIt::CountNone) => &[],
+            (None, IfNoneHasIt::SayWhereNamesAre) => bail!(
                 "no session has {}: friction list shows every name",
                 name.as_str()
-            )
-        })?;
+            ),
+        };
         let with_it: BTreeSet<Session> = behind.iter().map(|call| call.session).collect();
         let not_judged = found.not_judged(&with_it);
         let mut had: BTreeMap<String, Measured> = self
@@ -215,5 +249,49 @@ impl<'a> Known<'a> {
             }
         }
         Ok(had)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    use facts::Facts;
+    use serde_json::json;
+
+    use super::{IfNoneHasIt, Known, Measure};
+
+    #[test]
+    fn a_unit_counts_once_by_its_first_session_and_a_session_of_no_unit_does_not() {
+        let ran = |session: &str, day: u8, unit: Option<i64>| -> Facts {
+            let by = unit.map(|unit| json!({"lane": {"unit": unit, "attempt": 1}}));
+            serde_json::from_value(json!({
+                "session": session, "started_by": by, "app": "an-app",
+                "first_event": format!("2026-01-{day:02}T00:00:00Z"), "read_from": "log",
+                "derived_as": {"derivation": 1, "named_checks": "none"},
+            }))
+            .unwrap()
+        };
+        let every = [
+            ran("later", 5, Some(1)),
+            ran("first", 2, Some(1)),
+            ran("other", 3, Some(2)),
+            ran("opened", 4, None),
+        ];
+        let known = Known {
+            every: &every,
+            left: &BTreeMap::new(),
+            worked: BTreeMap::new(),
+            calls: None,
+            ids: HashMap::new(),
+        };
+        let measure = Measure::InUnits {
+            name: String::from("gate-failure:00000001"),
+            had_it: BTreeSet::from([1]),
+        };
+        let found = known.by_session(&measure, IfNoneHasIt::CountNone).unwrap();
+        assert_eq!(found["first"], Ok(1.0));
+        assert_eq!(found["other"], Ok(0.0));
+        assert!(found["later"].is_err() && found["opened"].is_err());
     }
 }

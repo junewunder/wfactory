@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{BufRead, Read as _, Seek, SeekFrom};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
@@ -7,8 +8,9 @@ use serde_json::{Value, json};
 
 use crate::event::{Event, events_of};
 use crate::formats::NotUnderstood;
-use crate::line::{Line, Usage};
+use crate::line::{Line, ToldOf, Usage};
 
+const MOST_READERS: usize = 4;
 pub const LINE_LIMIT_BYTES: usize = 64 << 20;
 const TIMESTAMP: &str = "timestamp";
 const NO_TIME: Timestamp = Timestamp::MIN;
@@ -37,11 +39,22 @@ pub(crate) struct Lacks {
     pub(crate) events_without_a_time: u64,
 }
 
-pub fn read(lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result<u64> {
-    read_lines(lines, |seen| {
-        if let Seen::Line(line) = seen {
-            events_of(*line).into_iter().for_each(&mut take);
-        }
+pub fn read(lines: impl BufRead, take: impl FnMut(Event)) -> std::io::Result<u64> {
+    read_with_what_it_was_told_of(lines, take, |_| {})
+}
+
+pub(crate) fn read_seeing_each_line(
+    lines: impl BufRead,
+    mut see: impl FnMut(&[u8]),
+    mut take: impl FnMut(Event),
+) -> std::io::Result<u64> {
+    each_line(lines, |line| {
+        see(line);
+        let Ok(line) = serde_json::from_slice::<Line>(line) else {
+            return false;
+        };
+        events_of(line).into_iter().for_each(&mut take);
+        true
     })
 }
 
@@ -61,6 +74,21 @@ pub fn read_with_the_apps_totals(
             line => events_of(line)
                 .into_iter()
                 .for_each(|event| take(Told::Event(Box::new(event)))),
+        }
+    })
+}
+
+pub fn read_with_what_it_was_told_of(
+    lines: impl BufRead,
+    mut take: impl FnMut(Event),
+    mut hear: impl FnMut(ToldOf),
+) -> std::io::Result<u64> {
+    read_lines(lines, |seen| {
+        if let Seen::Line(line) = seen {
+            if let Line::Attachment(attached) = &*line {
+                attached.told_of().into_iter().for_each(&mut hear);
+            }
+            events_of(*line).into_iter().for_each(&mut take);
         }
     })
 }
@@ -202,6 +230,34 @@ pub(crate) fn next_line(
             });
         }
     }
+}
+
+pub fn read_side_by_side<T: Sync, R: Send>(
+    each: &[T],
+    read: impl Fn(&T) -> anyhow::Result<R> + Sync,
+) -> anyhow::Result<Vec<R>> {
+    let readers = std::thread::available_parallelism().map_or(1, usize::from);
+    let next = AtomicUsize::new(0);
+    let read_some = || {
+        let mut found = Vec::new();
+        while let Some(one) = each.get(next.fetch_add(1, Ordering::Relaxed)) {
+            found.push(read(one)?);
+        }
+        anyhow::Ok(found)
+    };
+    std::thread::scope(|scope| {
+        let reading: Vec<_> = (0..readers.min(MOST_READERS))
+            .map(|_| scope.spawn(read_some))
+            .collect();
+        let mut found = Vec::new();
+        for read in reading {
+            let read = read
+                .join()
+                .map_err(|_| anyhow::anyhow!("a reader of transcripts panicked"))?;
+            found.extend(read?);
+        }
+        Ok(found)
+    })
 }
 
 #[cfg(test)]

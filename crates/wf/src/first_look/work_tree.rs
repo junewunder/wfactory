@@ -106,17 +106,7 @@ pub(super) fn has_linked_trees(repository: &str) -> bool {
 
 pub fn holding(path: &Path) -> Option<(WorkTree, PathBuf)> {
     let real = match path.components().next_back()? {
-        Component::Normal(name) => {
-            let (parent, below) = path.ancestors().skip(1).find_map(|folder| {
-                let below = path.parent()?.strip_prefix(folder).ok()?;
-                Some((folder.canonicalize().ok()?, below))
-            })?;
-            let climbs = below.components().any(|part| part == Component::ParentDir);
-            if climbs {
-                return None;
-            }
-            parent.join(below).join(name)
-        }
+        Component::Normal(_) => os::where_it_is_even_if_a_link(path),
         _ => path.canonicalize().ok()?,
     };
     let tree = tree_that_lists(&real)?;
@@ -255,6 +245,35 @@ impl WorkTree {
             );
         }
         Ok(output.stdout)
+    }
+
+    pub fn tracked(&self) -> anyhow::Result<BTreeSet<PathBuf>> {
+        let listed = self.git(&["ls-files", "-z", "--cached"], None, None)?;
+        Ok(listed
+            .split(|byte| *byte == 0)
+            .filter(|file| !file.is_empty())
+            .map(path_of)
+            .collect())
+    }
+
+    pub fn added_at(&self, file: &Path) -> anyhow::Result<Option<Timestamp>> {
+        if self.head()?.is_none() {
+            return Ok(None);
+        }
+        let asked = [
+            "log",
+            "-1",
+            "--diff-filter=A",
+            "--no-renames",
+            "--format=%ct",
+            "HEAD",
+        ];
+        let answer = self.git(&asked, Some(file), None)?;
+        let line = answer.trim_ascii();
+        if line.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Timestamp::from_second(second_in(line)?)?))
     }
 
     pub(crate) fn head(&self) -> anyhow::Result<Option<String>> {

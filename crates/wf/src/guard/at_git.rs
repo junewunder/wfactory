@@ -14,6 +14,8 @@ const FIELDS_IN_A_LINE: usize = 4;
 const LENGTHS_OF_AN_ID: [usize; 2] = [40, 64];
 const MAY_COMMIT: [&str; 4] = ["commit", "merge", "cherry-pick", "revert"];
 const PUSHES: &str = "push";
+pub(crate) const ASKED_AT_A_COMMIT: &str = "git's pre-commit hook";
+pub(crate) const ASKED_AT_A_PUSH: &str = "git's pre-push hook";
 
 pub type LooksAtGit = fn(&InGit) -> anyhow::Result<Option<Found>>;
 
@@ -81,6 +83,16 @@ impl ActIn {
         let checkout = call.ok()??.checkout?;
         let top = checkout.work_tree.unwrap_or(checkout.git_dir);
         Some(ActIn::new(kind, &top))
+    }
+}
+
+pub fn subcommands_that_make_git_ask(logged_call: &str) -> Option<&'static [&'static str]> {
+    if logged_call.starts_with(ASKED_AT_A_COMMIT) {
+        Some(&MAY_COMMIT)
+    } else {
+        logged_call
+            .starts_with(ASKED_AT_A_PUSH)
+            .then_some(&[PUSHES])
     }
 }
 

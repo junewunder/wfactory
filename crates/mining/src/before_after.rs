@@ -1,4 +1,5 @@
 mod chance;
+mod effect;
 mod measure;
 mod weigh;
 mod words;
@@ -9,15 +10,17 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use facts::harness::{Around, Change, Side};
+use facts::harness::{Around, Change, Side, Sought, Turned, Which};
 use facts::{Facts, Keeping, Kind, Sessions, StartedBy, View, folders, since_arg, transcripts_arg};
 use jiff::Timestamp;
 use recaps::LeftWork;
 use serde::Serialize;
 use wf::Hand;
 
-use self::measure::{Known, Measure};
-use self::weigh::{Ran, Weighed, weigh};
+pub use self::effect::{Effect, Effected, effect};
+use self::measure::{IfNoneHasIt, Known, Measure};
+use self::weigh::{Measured, Ran, Weighed, weigh};
+use crate::assignment::AssignmentFiles;
 
 const PIECE: &str = "piece";
 const MEASURE: &str = "measure";
@@ -31,6 +34,13 @@ struct Looked {
     measure: String,
     #[serde(flatten)]
     weighed: Weighed,
+}
+
+struct Compared {
+    ran: Vec<Ran>,
+    looked: Vec<Looked>,
+    values: Vec<BTreeMap<String, Measured>>,
+    measures_looked_at: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -156,48 +166,74 @@ fn on_neither_side(around: &Around) -> BTreeMap<String, usize> {
     counted
 }
 
-fn run<K: Keeping>(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
-    let piece = asked
-        .get_one::<String>(PIECE)
-        .context("facts before-after needs a PIECE")?;
-    let since = facts::since(asked, hand)?;
-    let sessions = Sessions::find(hand, &folders(asked))?.with_harness::<K>(hand)?;
-    let around = sessions.around(hand, since, piece)?;
+fn compare(
+    hand: &Hand<'_, impl Sized>,
+    sessions: &Sessions,
+    around: &Around,
+    measures: &[Measure],
+    (files, if_none_has_it): (AssignmentFiles, IfNoneHasIt),
+) -> anyhow::Result<Compared> {
     let sided: Vec<(&Facts, Side)> = around
         .sessions
         .iter()
         .filter_map(|(facts, side)| Some((facts, side.ok()?)))
         .collect();
     let every: Vec<Facts> = sided.iter().map(|(facts, _)| (*facts).clone()).collect();
-    let left = recaps::left_by(&sessions, every.clone())?;
+    let left = recaps::left_by(sessions, every.clone())?;
     let ran: Vec<Ran> = sided
         .iter()
         .map(|(facts, side)| ran(facts, *side, &left))
         .collect();
-    let measures = asked_measures(asked);
-    let known = Known::of(hand, &sessions, &every, &left, &measures)?;
+    let known = Known::of(hand, sessions, (&every, &left), measures, files)?;
+    let values = measures
+        .iter()
+        .map(|measure| known.by_session(measure, if_none_has_it))
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let looked = measures
         .iter()
-        .map(|measure| {
-            Ok(Looked {
-                measure: measure.name().to_owned(),
-                weighed: weigh(&ran, &known.by_session(measure)?, measure.counts()),
-            })
+        .zip(&values)
+        .map(|(measure, values)| Looked {
+            measure: measure.name().to_owned(),
+            weighed: weigh(&ran, values, measure.counts()),
         })
-        .collect::<anyhow::Result<Vec<Looked>>>()?;
-    let mut in_all = looked_at_before(hand.state_dir(), piece, &around.commit)?;
-    for measure in &measures {
+        .collect();
+    let mut in_all = looked_at_before(hand.state_dir(), &around.piece, &around.commit)?;
+    for measure in measures {
         if in_all.insert(measure.name().to_owned()) {
             tracing::info!(
                 name: "harness_change.looked_at",
-                piece = piece.as_str(),
+                piece = around.piece.as_str(),
                 commit = around.commit.as_str(),
                 measure = measure.name(),
                 "harness_change.looked_at"
             );
         }
     }
-    let on = |wanted| ran.iter().filter(|one| one.side == wanted).count();
+    Ok(Compared {
+        ran,
+        looked,
+        values,
+        measures_looked_at: in_all.len(),
+    })
+}
+
+fn run<K: Keeping>(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
+    let piece = asked
+        .get_one::<String>(PIECE)
+        .context("facts before-after needs a PIECE")?;
+    let since = facts::since(asked, hand)?;
+    let sessions = Sessions::find(hand, &folders(asked))?.with_harness::<K>(hand)?;
+    let around = sessions.around(
+        hand,
+        Sought {
+            piece: Which::At(piece),
+            since,
+            turned: Turned::AtItsLastChange,
+        },
+    )?;
+    let how = (AssignmentFiles::default(), IfNoneHasIt::SayWhereNamesAre);
+    let compared = compare(hand, &sessions, &around, &asked_measures(asked), how)?;
+    let on = |wanted| compared.ran.iter().filter(|one| one.side == wanted).count();
     let report = Report {
         on_neither_side: on_neither_side(&around),
         sessions: around.sessions.len(),
@@ -212,8 +248,8 @@ fn run<K: Keeping>(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Ex
         since: around.since,
         history_is_cut_short: around.history_is_cut_short,
         sessions_derived_another_way: around.sessions_derived_another_way,
-        measures_looked_at: in_all.len(),
-        looked,
+        measures_looked_at: compared.measures_looked_at,
+        looked: compared.looked,
     };
     hand.show(&report.in_words(), &serde_json::to_value(&report)?)?;
     Ok(ExitCode::SUCCESS)

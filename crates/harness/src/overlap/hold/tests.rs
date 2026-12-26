@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
 use jiff::SignedDuration;
 use lane::{Clock, Issues, LaneKind, Mode, Programs};
 use tracker::{Claim, Cursor, HandOff, LanderTakes, NewUnit, NewsKind, On, Outside, Unit, UnitId};
@@ -49,18 +52,42 @@ fn names(number: u64, files: &[&str]) -> Listed {
     }
 }
 
+static SEEDED: LazyLock<Vec<(PathBuf, Vec<u8>)>> = LazyLock::new(|| {
+    let harness = Harness::new();
+    let root = &harness.root;
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    for number in 0..10 {
+        std::fs::write(root.join(format!("src/{number}.rs")), "seed\n").unwrap();
+    }
+    support::git(root, &["add", "-A"]);
+    support::git(root, &["commit", "-q", "-m", "seed"]);
+    support::git(root, &["push", "-q", "origin", "HEAD:main"]);
+    let mut files = Vec::new();
+    let mut folders = vec![root.clone(), harness.origin.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if !path.ends_with("config") {
+                let content = std::fs::read(&path).unwrap();
+                let file = path.strip_prefix(harness.dir.path()).unwrap();
+                files.push((file.to_owned(), content));
+            }
+        }
+    }
+    files
+});
+
 impl World {
     fn new(listed: &[Listed]) -> World {
         let harness = Harness::new();
-        let fake = FakeGh::new(&harness);
-        std::fs::create_dir_all(harness.root.join("src")).unwrap();
-        for number in 0..10 {
-            std::fs::write(harness.root.join(format!("src/{number}.rs")), "seed\n").unwrap();
+        for (file, content) in &*SEEDED {
+            let file = harness.dir.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, content).unwrap();
         }
-        support::git(&harness.root, &["add", "-A"]);
-        support::git(&harness.root, &["commit", "-q", "-m", "seed"]);
-        support::git(&harness.root, &["push", "-q", "origin", "HEAD:main"]);
-        support::git(&harness.root, &["fetch", "-q", "origin"]);
+        let fake = FakeGh::new(&harness);
         let world = World { harness, fake };
         world.lists(listed);
         set(&world.harness.state_dir, true).unwrap();
@@ -278,7 +305,7 @@ impl World {
 }
 
 #[test]
-fn an_exempted_issue_is_taken_while_another_with_the_same_files_stays_held() {
+fn an_exempted_issue_is_taken_while_another_stays_held_and_an_exemption_taken_back_holds_again() {
     let world = World::new(&[
         names(61, &["src/0.rs"]),
         names(62, &["src/0.rs"]),
@@ -288,6 +315,9 @@ fn an_exempted_issue_is_taken_while_another_with_the_same_files_stays_held() {
     assert!(world.held().keys().eq(&[61, 62]));
     world.exempts(62);
     assert!(world.held().keys().eq(&[61]));
+    world.unexempts(62);
+    assert!(world.held().keys().eq(&[61, 62]));
+    world.exempts(62);
     assert_eq!(
         [(); 3].map(|()| world.takes()),
         [Some(62), Some(63), Some(61)],
@@ -311,17 +341,6 @@ fn an_exempted_queued_unit_is_taken_by_its_priority_and_alone_keeps_the_rest_hel
         world.held().keys().eq(&[61]),
         "an exempted issue counts as one left to take"
     );
-    assert_eq!(world.takes(), Some(62));
-}
-
-#[test]
-fn an_exemption_taken_back_holds_the_issue_again() {
-    let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/1.rs"])]);
-    world.in_flight(50, &["src/0.rs"]);
-    world.exempts(61);
-    assert!(world.held().is_empty());
-    world.unexempts(61);
-    assert!(world.held().keys().eq(&[61]));
     assert_eq!(world.takes(), Some(62));
 }
 
@@ -396,32 +415,22 @@ fn a_unit_held_before_it_was_prioritized_is_told_at_the_next_look_with_the_time_
 }
 
 #[test]
-fn the_only_held_unit_is_told_after_an_hour_also_at_the_default_priority() {
-    let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/1.rs"])]);
-    world.in_flight(50, &["src/0.rs"]);
-    let unit = world.queued(61, &[crate::READY], 0);
-    assert!(world.looks_after(0).is_empty());
-    assert!(world.looks_after(60).is_empty());
-    let told = world.looks_after(5);
-    assert!(
-        matches!(told.as_slice(), [(only, says)] if *only == unit && says.contains("src/0.rs")),
-        "{told:?}"
-    );
-}
-
-#[test]
-fn a_look_whose_hold_could_not_be_read_neither_lifts_a_hold_nor_starts_its_hour_again() {
+fn the_only_held_unit_is_told_after_an_hour_that_no_unreadable_hold_starts_again() {
     let unreadable = IssueQueue {
         holds: Some(|_| Err(String::from("cannot read the checkout"))),
         ..QUEUE
     };
     let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/1.rs"])]);
     world.in_flight(50, &["src/0.rs"]);
-    world.queued(61, &[crate::READY], 0);
+    let unit = world.queued(61, &[crate::READY], 0);
     assert!(world.looks_after(0).is_empty());
     world.looks_under(&unreadable);
-    let told = world.looks_after(65);
-    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(world.looks_after(60).is_empty());
+    let told = world.looks_after(5);
+    assert!(
+        matches!(told.as_slice(), [(only, says)] if *only == unit && says.contains("src/0.rs")),
+        "{told:?}"
+    );
     world.looks_under(&unreadable);
     assert_eq!(world.looks_after(65), told);
 }

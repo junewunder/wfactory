@@ -13,12 +13,14 @@ mod checkout_files;
 mod checks;
 mod cli;
 mod commands;
+mod declared_names;
 mod describe;
 mod disk_usage;
 mod every_machine;
 mod factories_here;
 mod factory;
 mod failed_before;
+mod file_trust;
 pub mod first_look;
 pub mod guard;
 mod hand;
@@ -107,11 +109,12 @@ pub use crate::checked_tree::{TreeChecked, TreeToCheck, TreeVerdict};
 pub use crate::checks::{ChecksAt, LatestOwnerCheck, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};
+pub use crate::declared_names::DeclaredNames;
 pub use crate::factory::{
     DEFAULT_MODEL, Factory, Rehearsed, SET_BY_AN_AGENT_APP, Stage, SystemClock, set_by_an_agent_app,
 };
 pub use crate::hand::{DefaultBranch, Hand};
-pub use crate::install::{Install, without_a_sign_in};
+pub use crate::install::{Install, MCP_SERVER, without_a_sign_in};
 pub use crate::job_variables::JobVariables;
 pub use crate::kept_answers::KeptAnswers;
 pub use crate::lines_named::{LinesNamed, TellsOfLines};

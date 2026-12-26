@@ -2,10 +2,10 @@ use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use globset::{Glob, GlobBuilder, GlobSetBuilder};
-use jiff::{SignedDuration, Timestamp};
+use jiff::SignedDuration;
 use wf::Hand;
 
-use super::{LIMIT, and_more, limit_arg, since, since_arg};
+use super::{and_more, day, how_many_changes, limit, limit_arg, since, since_arg};
 use crate::harness::short;
 use crate::rework::{Asked, Counted, Judged, Rework, rework};
 use crate::view::View;
@@ -67,10 +67,6 @@ fn percent(counted: &Counted) -> String {
     }
 }
 
-fn day(at: Timestamp) -> String {
-    at.strftime("%Y-%m-%d").to_string()
-}
-
 fn period(seconds: i64) -> String {
     let period = SignedDuration::from_secs(seconds);
     let days = period.as_hours() / HOURS_IN_A_DAY;
@@ -80,13 +76,6 @@ fn period(seconds: i64) -> String {
             format!("{days} days")
         }
         _ => format!("{period:#}"),
-    }
-}
-
-fn changes(count: usize) -> String {
-    match count {
-        1 => String::from("1 change"),
-        count => format!("{count} changes"),
     }
 }
 
@@ -144,7 +133,7 @@ fn most_reworked(rework: &Rework, limit: usize) -> String {
         "Most reworked first\n{}{}\n{} had no line rewritten",
         wf::table(&table),
         and_more(rewritten.len(), limit),
-        changes(untouched)
+        how_many_changes(untouched)
     )
 }
 
@@ -199,7 +188,7 @@ fn in_words(rework: &Rework, limit: usize) -> String {
     let within = period(rework.within_seconds);
     let mut words = format!(
         "{} on {} since {}",
-        changes(rework.changes.len() + rework.too_early_to_say.len()),
+        how_many_changes(rework.changes.len() + rework.too_early_to_say.len()),
         rework.of,
         day(rework.since)
     );
@@ -218,9 +207,9 @@ fn in_words(rework: &Rework, limit: usize) -> String {
             "\n{} of the {} lines added by the {} old enough to judge were rewritten within {within}: {}\nmore than a fifth was rewritten of {}, more than half of {}",
             rework.all.tally.rewritten,
             rework.all.tally.added,
-            changes(rework.changes.len()),
+            how_many_changes(rework.changes.len()),
             percent(&rework.all),
-            changes(over(rework, 0.2)),
+            how_many_changes(over(rework, 0.2)),
             over(rework, 0.5),
         ));
     }
@@ -254,10 +243,7 @@ fn run(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
             left_out: left_out.build()?,
         },
     )?;
-    let limit = asked.get_one::<u32>(LIMIT).copied().unwrap_or_default();
-    hand.show(
-        &in_words(&shown, usize::try_from(limit)?),
-        &serde_json::to_value(&shown)?,
-    )?;
+    let limit = limit(asked)?;
+    hand.show(&in_words(&shown, limit), &serde_json::to_value(&shown)?)?;
     Ok(ExitCode::SUCCESS)
 }
