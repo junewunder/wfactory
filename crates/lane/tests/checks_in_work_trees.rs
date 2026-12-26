@@ -100,6 +100,7 @@ fn while_a_check_runs_on_one_tree_a_call_for_the_other_starts_its_own_and_each_h
     let harness = Harness::new();
     harness.check_ends(GATE, vec![RUNNING]);
     let second = another_work_tree(&harness, "second");
+    std::fs::write(second.join(NOTES), "changed there\n").unwrap();
     let mut session = OwnerSession::of(&harness);
     let root = harness.root.clone();
     let look = SignedDuration::ZERO;
@@ -119,6 +120,7 @@ fn a_run_an_older_build_tagged_with_no_tree_is_found_by_the_tree_it_runs_in() {
     let harness = Harness::new();
     harness.check_ends(GATE, vec![RUNNING]);
     let second = another_work_tree(&harness, "second");
+    std::fs::write(second.join(NOTES), "changed there\n").unwrap();
     let root = harness.root.clone();
     let look = SignedDuration::ZERO;
     let left = asks(&mut OwnerSession::of(&harness), &second, look)

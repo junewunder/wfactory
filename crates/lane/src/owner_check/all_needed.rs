@@ -8,15 +8,17 @@ use rusqlite::params;
 use store::Store;
 use tracker::{CheckVerdict, Tracker};
 
-use super::{OwnerCheckRun, OwnerChecks, files_of, whole_seconds};
+use super::{OwnerCheckRun, OwnerChecks, files_of, how_long_it_goes_on};
 use crate::check::{Judged, RunCheck};
 use crate::check_answer::NOT_COUNTED_STARTED_ON;
 use crate::check_by_eye::NeededByEye;
+use crate::check_wait::Leaves;
 use crate::each_package::PackagesUnread;
 use crate::finished_check::FinishedCheck;
 use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles, OwnerCheck};
 use crate::owner::OwnerScope;
 use crate::tools::{Budget, CheckRunner, RunAsk, SESSION_ACTOR, Unanswered};
+use crate::tree_asked::tree_mark;
 use crate::what_failed::failures_then_tail;
 use crate::{Error, Repo};
 
@@ -35,6 +37,7 @@ pub struct RunNotCounted {
     pub check: String,
     pub job: JobId,
     pub started_on: FilesOfRun,
+    pub left_to_others: bool,
 }
 
 impl RunNotCounted {
@@ -45,8 +48,13 @@ impl RunNotCounted {
             FilesOfRun::Unknown => "files that are not on record",
         };
         format!(
-            "job {} of the check {}{NOT_COUNTED_STARTED_ON}{files}: it does not count, and was stopped if it still ran.",
-            self.job, self.check
+            "job {} of the check {}{NOT_COUNTED_STARTED_ON}{files}: it does not count, and {}.",
+            self.job,
+            self.check,
+            match self.left_to_others {
+                true => "goes on for another session that waits for it",
+                false => "was stopped if it still ran",
+            }
         )
     }
 
@@ -155,10 +163,11 @@ impl AllNeededRun {
                 ran,
                 time_limit,
                 output,
+                shared,
                 ..
             })) => lines.push(format!(
-                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}, or when this session ends. Full output for job {job} is in {}.",
-                whole_seconds(*ran),
+                "the check {check} is still running: {}. Full output for job {job} is in {}.",
+                how_long_it_goes_on(*since, *ran, *time_limit, shared.as_deref()),
                 output.display()
             )),
             Some(NeededWait::For(OwnerCheckRun::WaitingForRoom { check, no_room, .. })) => {
@@ -356,23 +365,25 @@ impl OwnerScope {
         (checks, unanswered): (&mut OwnerChecks, &mut Unanswered),
         not_counted: &mut Vec<RunNotCounted>,
     ) -> Result<InTheWay, Error> {
+        let here = tree_mark(&self.checkout);
         let mut going = None;
         let mut cleared = false;
-        for (_, job) in self.started(&runner.jobs())? {
+        for (_, job) in self.started(runner.store.sql()?)? {
             let Some(check) = self.check_run_as(&job) else {
                 continue;
             };
-            let to_hear = checks.unreported.contains_key(&job.id);
+            let to_hear = checks.is_to_hear(job.id, &here);
             if job.state.is_final() && !to_hear {
                 continue;
             }
             let now = runner.clock.now();
             let job = runner.jobs().observe(job.id, now)?;
             runner.jobs().refuse_one_under_another_runner(&job)?;
-            let run = RunNotCounted {
+            let mut run = RunNotCounted {
                 check: check.name.clone(),
                 job: job.id,
                 started_on: files_of(runner.store, job.id, files)?,
+                left_to_others: false,
             };
             let live = OwnerScope::live(&job);
             let given_up = job.state == State::Stopping && !to_hear;
@@ -382,8 +393,11 @@ impl OwnerScope {
                 }
                 continue;
             }
-            if live {
-                let now = runner.clock.now();
+            let now = runner.clock.now();
+            let leaves = (Leaves::ThisCheckout, STARTED_ON_OTHER_FILES);
+            run.left_to_others =
+                self.leaves_it_to_others(runner.store, job.id, leaves, now)? && live;
+            if live && !run.left_to_others {
                 runner
                     .jobs()
                     .stop(job.id, SESSION_ACTOR, STARTED_ON_OTHER_FILES, now)?;
@@ -391,10 +405,10 @@ impl OwnerScope {
             if to_hear || live {
                 not_counted.push(run.clone());
             }
-            checks.unreported.remove(&job.id);
+            checks.hears_no_more_of(job.id, &here);
             unanswered.ran.remove(&job.id);
             cleared = true;
-            if !has_stopped(runner, job.id, budget)? {
+            if !run.left_to_others && !has_stopped(runner, job.id, budget)? {
                 return Ok(InTheWay::Stopping(run));
             }
         }

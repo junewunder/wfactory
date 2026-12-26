@@ -62,6 +62,7 @@ struct Started {
     job: Job,
     run: Run,
     followed_with: FollowedWith,
+    dir: PathBuf,
 }
 
 impl OwnerScope {
@@ -73,7 +74,7 @@ impl OwnerScope {
         was_told: impl Fn(&Job) -> bool,
         now: Timestamp,
     ) -> Result<JobsOfSession, Error> {
-        let mut started = self.started_in_any_state(store)?;
+        let mut started = self.started_in_any_state(store.sql()?)?;
         if let Some(held) = held {
             started.extend(started_for_the_prompt_of(store, held)?);
         }
@@ -82,6 +83,7 @@ impl OwnerScope {
             job,
             run,
             followed_with,
+            dir,
         } in started
         {
             let job = match job.state.is_final() {
@@ -94,7 +96,7 @@ impl OwnerScope {
                     job: job.id,
                     since: job.launched_at,
                     followed_with,
-                    dir: job.spec.dir,
+                    dir,
                 });
             } else if !was_told(&job) {
                 found.ended.extend(has_ended(store, &run, &job)?);
@@ -120,16 +122,16 @@ impl OwnerScope {
         Ok(found)
     }
 
-    fn started_in_any_state(&self, store: &Store) -> Result<Vec<Started>, Error> {
+    fn started_in_any_state(&self, sql: &Connection) -> Result<Vec<Started>, Error> {
         let mut started = Vec::new();
-        for job in jobs::jobs_tagged_from(store.sql()?, OwnerJobTag::PREFIX)? {
+        let waits = self.own_waits(sql)?;
+        for job in jobs::jobs_tagged_from(sql, OwnerJobTag::PREFIX)? {
             let Some(tag) = job.tag.as_deref().and_then(OwnerJobTag::parse) else {
                 continue;
             };
-            let by_its_server =
-                tag.server == self.server || self.took_over_from.contains(&tag.server);
-            let by_its_holder = self.holder.is_some() && tag.holder == self.holder;
-            if !(by_its_server || by_its_holder) || FilesCopy::of_an_owner_is_worked_by(&job) {
+            if !(self.started_with(&tag) || waits.hold(job.id))
+                || FilesCopy::of_an_owner_is_worked_by(&job)
+            {
                 continue;
             }
             let (run, followed_with) = match self.offer_of(&tag, &job) {
@@ -145,16 +147,18 @@ impl OwnerScope {
                     (run, followed_with)
                 }
                 Some((_, run)) => (run, FollowedWith::Job),
-                None => (run_as_recorded(store.sql()?, &job)?, FollowedWith::Job),
+                None => (run_as_recorded(sql, &job)?, FollowedWith::Job),
             };
-            started.push(Started {
-                run: Run {
-                    time_limit: tag.time_limit(),
-                    ..run
-                },
-                job,
+            let run = Run {
+                time_limit: tag.time_limit(),
+                ..run
+            };
+            started.extend(waits.places(&tag, &job).into_iter().map(|placed| Started {
+                run: run.clone(),
+                job: job.clone(),
                 followed_with,
-            });
+                dir: placed.checkout,
+            }));
         }
         Ok(started)
     }
@@ -225,6 +229,7 @@ fn started_for_the_prompt_of(store: &Store, held: &Claim) -> Result<Vec<Started>
     for job in jobs::jobs_tagged_from(sql, &SessionJobTag::of_session(unit, attempt, effect))? {
         started.push(Started {
             run: run_as_recorded(sql, &job)?,
+            dir: job.spec.dir.clone(),
             job,
             followed_with: FollowedWith::Job,
         });
@@ -232,6 +237,7 @@ fn started_for_the_prompt_of(store: &Store, held: &Claim) -> Result<Vec<Started>
     for job in jobs::jobs_tagged_from(sql, &CheckRunTag::of_session(unit, attempt, effect))? {
         started.push(Started {
             run: check_as_recorded(sql, &input, &job)?,
+            dir: job.spec.dir.clone(),
             job,
             followed_with: FollowedWith::RunUnitsCheck,
         });

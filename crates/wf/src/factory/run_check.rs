@@ -7,7 +7,8 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use lane::{
-    CheckRunner, Clock, Judged, OwnerCheckRun, OwnerChecks, OwnerScope, RunAsk, Unanswered,
+    CheckRunner, Clock, Judged, OwnerCheckRun, OwnerChecks, OwnerScope, RunAsk, SharedRun,
+    Unanswered,
 };
 use serde::Serialize;
 
@@ -106,6 +107,7 @@ impl Factory {
             out.show(&CalledOff {
                 check: args.check.clone(),
                 signal,
+                left: run.job().filter(|job| !stopped.contains(job)),
                 stopped,
             })?;
             return Ok(ended_by_signal(signal));
@@ -164,8 +166,9 @@ fn run_to_its_end(
             scope.run_check_telling(runner, &ask, &mut checks, &mut unanswered, &|started| {
                 shown.set(out.show(&Began {
                     check: args.check.clone(),
-                    job: started.id,
-                    output: started.spec.output.clone(),
+                    job: started.job.id,
+                    output: started.job.spec.output.clone(),
+                    started_by: started.shared.map(SharedRun::whose),
                 }));
             })?;
         shown.replace(Ok(()))?;
@@ -181,16 +184,20 @@ struct Began {
     check: String,
     job: JobId,
     output: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_by: Option<String>,
 }
 
 impl Render for Began {
     fn human(&self) -> String {
-        format!(
-            "started the check {} as job {}\noutput: {}",
-            self.check,
-            self.job,
-            self.output.display()
-        )
+        let began = match &self.started_by {
+            Some(whose) => format!(
+                "waiting for the check {} that {whose} runs on the same files as job {}",
+                self.check, self.job
+            ),
+            None => format!("started the check {} as job {}", self.check, self.job),
+        };
+        format!("{began}\noutput: {}", self.output.display())
     }
 }
 
@@ -199,13 +206,18 @@ struct CalledOff {
     check: String,
     signal: i32,
     stopped: Vec<JobId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<JobId>,
 }
 
 impl Render for CalledOff {
     fn human(&self) -> String {
-        let what = match self.stopped.first() {
-            Some(job) => format!("stopped it: job {job} ends with no verdict"),
-            None => String::from("ended its wait for room: nothing was started"),
+        let what = match (self.stopped.first(), self.left) {
+            (Some(job), _) => format!("stopped it: job {job} ends with no verdict"),
+            (None, Some(job)) => {
+                format!("ended its wait: job {job} goes on for another session")
+            }
+            (None, None) => String::from("ended its wait for room: nothing was started"),
         };
         format!("the check {}: signal {} {what}", self.check, self.signal)
     }

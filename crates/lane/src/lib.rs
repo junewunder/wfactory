@@ -20,6 +20,7 @@ mod check;
 mod check_again;
 mod check_answer;
 mod check_by_eye;
+mod check_wait;
 mod checks_ran;
 mod claim_hold;
 mod claude;
@@ -233,6 +234,7 @@ pub use crate::check_by_eye::{
     AnswerByEye, CheckByEye, NeededByEye, SAW_COMMAND, SaidByAPerson, SeenOnTheseFiles,
     WhatToLookAt,
 };
+pub use crate::check_wait::SharedRun;
 pub use crate::checks_ran::{CheckRan, RanAs, checks_ran};
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
@@ -358,7 +360,7 @@ pub use crate::owner::{OwnerJobTag, OwnerScope};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
     ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, NeededWait, OwnerCheckRun,
-    OwnerChecks, RunNotCounted,
+    OwnerChecks, RunNotCounted, RunToHear,
 };
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,

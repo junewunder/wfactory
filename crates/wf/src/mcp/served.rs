@@ -99,6 +99,7 @@ impl Server<'_> {
     }
 
     pub fn stop_jobs_left_by_owner_sessions(&mut self) {
+        self.goes_on_waiting();
         if let Served::Owner(_) = &self.session
             && let Err(error) = OwnerScope::stop_overrun(&mut self.runner())
         {
@@ -106,6 +107,20 @@ impl Server<'_> {
                 name: "mcp.left_jobs_not_stopped",
                 error = %error,
                 "mcp.left_jobs_not_stopped"
+            );
+        }
+    }
+
+    pub fn goes_on_waiting(&mut self) {
+        let Served::Owner(owner) = &self.session else {
+            return;
+        };
+        let scope = owner.scope.clone();
+        if let Err(error) = scope.goes_on_waiting(&mut self.runner()) {
+            tracing::warn!(
+                name: "mcp.waits_not_taken_over",
+                error = %error,
+                "mcp.waits_not_taken_over"
             );
         }
     }

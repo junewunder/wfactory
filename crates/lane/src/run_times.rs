@@ -95,6 +95,7 @@ mod tests {
                     what_failed: None,
                     output_tail: String::from("done. It ran 1s."),
                     reuse: None,
+                    shared: None,
                 }
                 .in_words()
             }),

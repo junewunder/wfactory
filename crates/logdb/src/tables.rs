@@ -254,6 +254,11 @@ const STATE: &[Line] = &[
         columns: "check_name commit_id tree_id verdict unit attempt ended_at:ms effect key reused_from reused_session_run",
     },
     Line {
+        name: "check_wait",
+        row: "one session's wait for a run of a check, which several sessions can share",
+        columns: "id job server holder checkout pid process_started began_at:ms state ended_at:ms",
+    },
+    Line {
         name: "child",
         row: "one unit that a step of another unit, its parent, filed",
         columns: "parent unit key attempt filed_at:ms effect",

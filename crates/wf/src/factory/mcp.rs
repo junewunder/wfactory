@@ -538,6 +538,7 @@ impl Factory {
             session_server::ServedAs::by(owner),
             server.clock.now(),
         );
+        server.goes_on_waiting();
         if let Err(error) = self.begin_to_hold(server, state_dir, span, true)
             && let Served::Owner(owner) = &mut server.session
             && let Some(taking) = &mut owner.taking

@@ -266,11 +266,21 @@ impl CheckRunner<'_> {
         budget: Budget,
         still_wanted: impl Fn(&Store) -> Result<(), Error>,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        let launched = self.launch_holding(request, budget, |runner| still_wanted(runner.store))?;
+        Ok(launched.map(|(job, ())| job))
+    }
+
+    pub(crate) fn launch_holding<Held>(
+        &mut self,
+        request: &Request,
+        budget: Budget,
+        mut ready: impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
+    ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
         if budget.of.is_zero() {
-            still_wanted(self.store)?;
+            let held = ready(self)?;
             let now = self.clock.now();
             return match self.admitting().launch(request, SESSION_ACTOR, now) {
-                Ok(job) => Ok(Ok(job)),
+                Ok(job) => Ok(Ok((job, held))),
                 Err(jobs::Error::NoRoom(no_room)) if !no_room.room.disk.refuses() => {
                     Ok(Err(no_room))
                 }
@@ -279,16 +289,19 @@ impl CheckRunner<'_> {
         }
         let mut wait = WaitForRoom::new();
         loop {
+            let held = match ready(self) {
+                Ok(held) => held,
+                Err(error) => {
+                    wait.leave(&error.to_string(), self.clock.now());
+                    return Err(error);
+                }
+            };
             let now = self.clock.now();
-            if let Err(error) = still_wanted(self.store) {
-                wait.leave(&error.to_string(), now);
-                return Err(error);
-            }
-            match self
+            let launched = self
                 .admitting()
-                .launch_or_wait(request, SESSION_ACTOR, &mut wait, now)
-            {
-                Ok(job) => return Ok(Ok(job)),
+                .launch_or_wait(request, SESSION_ACTOR, &mut wait, now);
+            match launched {
+                Ok(job) => return Ok(Ok((job, held))),
                 Err(jobs::Error::NoRoom(no_room)) => {
                     if no_room.room.disk.refuses() {
                         wait.leave(&no_room.to_string(), self.clock.now());
@@ -298,6 +311,7 @@ impl CheckRunner<'_> {
                         wait.leave(CALLED_OFF, self.clock.now());
                         return Ok(Err(no_room));
                     }
+                    drop(held);
                     let left = budget.left(self.clock);
                     if left.is_zero() {
                         wait.leave_until_its_caller_asks_again(
@@ -1077,6 +1091,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         output_tail: output_tail(&job.spec.output)?,
         tests_ran,
         reuse: Some(Reuse::AdvisoryOnly),
+        shared: None,
     }))
 }
 

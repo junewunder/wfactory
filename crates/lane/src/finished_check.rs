@@ -8,6 +8,7 @@ use jobs::JobId;
 
 use crate::check::Judged;
 use crate::check_answer::check_and_target;
+use crate::check_wait::SharedRun;
 use crate::owner_check::target;
 use crate::tests_ran::{self, TestsRan};
 use crate::what_failed::failures_then_tail;
@@ -16,7 +17,11 @@ pub use reuse::{GATE_TAKES_THIS_PASS, Reuse};
 
 type Note = fn(&FinishedCheck) -> Option<String>;
 
-const NOTES: &[Note] = &[target::note, tests_ran::note, reuse::note];
+const NOTES: &[Note] = &[target::note, whose_run, tests_ran::note, reuse::note];
+
+fn whose_run(finished: &FinishedCheck) -> Option<String> {
+    finished.shared.as_deref().map(SharedRun::note)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishedCheck {
@@ -30,6 +35,7 @@ pub struct FinishedCheck {
     pub output_tail: String,
     pub tests_ran: TestsRan,
     pub reuse: Option<Reuse>,
+    pub shared: Option<Box<SharedRun>>,
 }
 
 impl FinishedCheck {

@@ -1797,6 +1797,36 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "check_wait",
+        sql: "
+CREATE TABLE check_wait (
+  id INTEGER PRIMARY KEY,
+  job INTEGER NOT NULL REFERENCES job(id),
+  server TEXT NOT NULL CHECK (length(server) > 0),
+  holder TEXT CHECK (holder IS NULL OR length(holder) > 0),
+  checkout TEXT NOT NULL CHECK (length(checkout) > 0),
+  pid INTEGER,
+  process_started INTEGER CHECK ((process_started IS NULL) = (pid IS NULL)),
+  began_at INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('waiting', 'told', 'left')),
+  ended_at INTEGER CHECK ((ended_at IS NULL) = (state = 'waiting'))
+) STRICT;
+CREATE UNIQUE INDEX check_wait_once_at_a_time ON check_wait(job, server, checkout) WHERE state = 'waiting';
+CREATE INDEX check_wait_of_server ON check_wait(server);
+CREATE INDEX check_wait_of_holder ON check_wait(holder) WHERE holder IS NOT NULL;
+CREATE TRIGGER check_wait_keeps_who_waits BEFORE UPDATE OF id, job, server, holder, checkout, pid, process_started, began_at ON check_wait
+BEGIN
+  SELECT RAISE(ABORT, 'a wait for a check keeps who waits and for which run: another wait is a new row');
+END;
+CREATE TRIGGER check_wait_ends_once BEFORE UPDATE OF state, ended_at ON check_wait
+WHEN OLD.ended_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a wait for a check ends once: to wait again is a new row');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -4276,6 +4306,24 @@ mod tests {
         assert!(
             refused(&conn, "UPDATE owner_check_run SET verdict = 'pass'").contains("ends once")
         );
+    }
+
+    #[test]
+    fn a_wait_for_a_check_is_one_at_a_time_for_a_server_in_a_checkout_and_ends_once() {
+        let (_dir, conn) = fresh();
+        let begin = "INSERT INTO check_wait (job, server, checkout, began_at, state) VALUES (1, 's', '/repo', 0, 'waiting')";
+        conn.execute_batch(
+            "INSERT INTO job (name, state, spec, launched_at) VALUES ('check', 'running', '{}', 0)",
+        )
+        .unwrap();
+        conn.execute(begin, []).unwrap();
+        assert!(refused(&conn, begin).contains("UNIQUE"));
+        assert!(refused(&conn, "UPDATE check_wait SET server = 't'").contains("keeps who waits"));
+        assert!(refused(&conn, "UPDATE check_wait SET state = 'left'").contains("CHECK"));
+        conn.execute("UPDATE check_wait SET state = 'left', ended_at = 1", [])
+            .unwrap();
+        assert!(refused(&conn, "UPDATE check_wait SET state = 'told'").contains("ends once"));
+        conn.execute(begin, []).unwrap();
     }
 
     #[test]

@@ -691,7 +691,7 @@ impl OwnerScope {
         };
         let offered = self.offer_of_reviews();
         let last = self
-            .started(&runner.jobs())?
+            .started(runner.store.sql()?)?
             .iter()
             .filter(|(tag, _)| tag.server == self.server && tag.offered == offered)
             .map(|(tag, _)| tag.run)
