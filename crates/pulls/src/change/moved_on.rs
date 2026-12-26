@@ -90,7 +90,7 @@ impl MovedOn {
             lines.push(String::from("- it touches the same files in another way"));
         }
         lines.push(String::from(
-            "To describe it as it is now, call open with a title and sections.",
+            "To describe it as it is now, call open with a title and sections. It leaves a text someone else wrote or changed: where that one is right as it stands, give the same text for its section, or this will be said again.",
         ));
         lines.join("\n")
     }
@@ -173,6 +173,28 @@ impl Commits<'_> {
         count.parse().context("git rev-list gave no number")
     }
 
+    fn only_took_in_the_base(
+        &self,
+        before: &str,
+        commits_since: usize,
+        head: &str,
+    ) -> anyhow::Result<bool> {
+        if commits_since > 0 {
+            return Ok(false);
+        }
+        let args = ["merge-base", "--is-ancestor", before, head];
+        let ran = self.git.ran(self.root, &args)?;
+        match ran.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => anyhow::bail!(
+                "whether {} is still in the branch could not be told: {}",
+                short(before),
+                ran.stderr.trim()
+            ),
+        }
+    }
+
     fn is_the_same_change(
         &self,
         written: &WrittenFor,
@@ -222,7 +244,8 @@ fn compared(
     let now = commits.files(&fork_point, head)?;
     let commits_since = commits.since(&written.commit, base_commit, head)?;
     let is_as_described = before == now
-        && (commits_since == 0 || commits.is_the_same_change(written, &fork_point, head)?);
+        && (commits.only_took_in_the_base(&written.commit, commits_since, head)?
+            || commits.is_the_same_change(written, &fork_point, head)?);
     Ok((!is_as_described).then(|| MovedOn {
         written_for: written.commit.clone(),
         commits_since,

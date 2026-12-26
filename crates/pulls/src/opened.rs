@@ -416,20 +416,22 @@ fn with_new_texts(
         _ => existing.to_owned(),
     };
     let mut notes = form.notes;
-    let written = written_for(checkout.root, &rules.commit, &here.commit)
-        .map_err(|error| {
-            notes.push(format!(
-                "show will not tell when the change moves on from this description, since where the branch left {} could not be told ({})",
-                rules.base,
-                one_line(&format!("{error:#}"))
-            ));
-        })
-        .ok();
+    let written_now = || {
+        written_for(checkout.root, &rules.commit, &here.commit)
+            .map_err(|error| {
+                notes.push(format!(
+                    "show will not tell when the change moves on from this description, since where the branch left {} could not be told ({})",
+                    rules.base,
+                    one_line(&format!("{error:#}"))
+                ));
+            })
+            .ok()
+    };
     let mut merged = merged(
         &starts_from,
         &form.parts,
         &checked_block(&verified, &here.commit),
-        written.as_ref(),
+        written_now,
     )?;
     if let Some(issue) = draft.closes {
         let named = format!("#{issue}");
@@ -449,7 +451,7 @@ fn with_new_texts(
     } = merged;
     notes.extend(left_as_they_were.iter().map(|heading| {
         format!(
-            "the text under \"{}\" was left as it is, since someone else wrote or changed it, and yours is not in the description",
+            "the text under \"{}\" was left as it is, since someone else wrote or changed it, and yours is not in the description. So the description does not count as written for this commit: if the text there is right, call open again and give that same text for this section",
             one_line(heading)
         )
     }));

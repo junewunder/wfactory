@@ -207,6 +207,19 @@ fn says_only(text: &str, own: &str) -> bool {
     text.is_empty() || text == own.trim()
 }
 
+fn lines_a_reader_sees(text: &str) -> Vec<String> {
+    let mut text = text.to_owned();
+    for closing in CLOSING.found_in(&text).into_iter().rev() {
+        text.replace_range(closing.whole, "");
+    }
+    without_comments(&text)
+        .trim()
+        .lines()
+        .map(|line| line.trim_end().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
 impl Merged {
     fn set(&mut self, part: &Part, earlier: usize) -> anyhow::Result<()> {
         let body = &mut self.body;
@@ -231,11 +244,20 @@ impl Merged {
             return Ok(());
         };
         let starts = heading.at.end;
-        let next = page.get(at + 1).map(|next| next.at.start);
+        let after = &page[at + 1..];
         let of_wf = checked
             .map(|part| part.start)
             .filter(|start| *start >= starts);
-        let ends = next.into_iter().chain(of_wf).min().unwrap_or(body.len());
+        let ends_before = |next: Option<&Heading>| {
+            let next = next.map(|next| next.at.start);
+            next.into_iter().chain(of_wf).min().unwrap_or(body.len())
+        };
+        let ends = ends_before(after.first());
+        let ends_with_those_below =
+            ends_before(after.iter().find(|next| next.level <= heading.level));
+        let stands_in =
+            |place: Range<usize>| lines_a_reader_sees(&body[place]) == lines_a_reader_sees(text);
+        let stands_there = stands_in(starts..ends) || stands_in(starts..ends_with_those_below);
         let written = texts
             .iter()
             .find(|text| (starts..ends).contains(&text.whole.start));
@@ -244,7 +266,7 @@ impl Merged {
                 body.replace_range(written.whole.clone(), &TEXT.around(text));
             }
             Some(written) => {
-                if body[written.inner.clone()].trim() != text.trim() {
+                if !stands_there && !stands_in(written.inner.clone()) {
                     self.left_as_they_were.push(part.heading.clone());
                 }
             }
@@ -253,7 +275,7 @@ impl Merged {
                 put(body, starts, &TEXT.around(text));
             }
             None => {
-                if body[starts..ends].trim() != text.trim() {
+                if !stands_there {
                     self.left_as_they_were.push(part.heading.clone());
                 }
             }
@@ -288,7 +310,7 @@ pub fn merged(
     existing: &str,
     parts: &[Part],
     checked: &str,
-    written: Option<&WrittenFor>,
+    written_now: impl FnOnce() -> Option<WrittenFor>,
 ) -> anyhow::Result<Merged> {
     let mut merged = Merged {
         body: existing.replace("\r\n", "\n").trim().to_owned(),
@@ -302,7 +324,11 @@ pub fn merged(
             .count();
         merged.set(part, earlier)?;
     }
-    let block = checked_block(checked, written);
+    let written = match merged.left_as_they_were.is_empty() {
+        true => written_now(),
+        false => written_for(&merged.body),
+    };
+    let block = checked_block(checked, written.as_ref());
     match checked_part(&merged.body)? {
         Some(part) => merged.body.replace_range(part, &block),
         None => {
@@ -332,7 +358,7 @@ mod tests {
             "",
             &[part("What", "Old"), part("Why", "Since")],
             "red",
-            None,
+            || None,
         )
         .unwrap_or_else(|_| unreachable!());
         let touched = first
@@ -344,7 +370,7 @@ mod tests {
             &touched,
             &[part("What", "## New\n\nNew"), part("Why", "Now")],
             "green",
-            None,
+            || None,
         )
         .unwrap_or_else(|_| unreachable!());
         assert_eq!(again.left_as_they_were, ["Why"]);
@@ -354,7 +380,7 @@ mod tests {
         for gone in ["Old", "red", "Now", "\r"] {
             assert!(!again.body.contains(gone), "{gone}: {}", again.body);
         }
-        let third = merged(&again.body, &[part("What", "Last")], "green", None)
+        let third = merged(&again.body, &[part("What", "Last")], "green", || None)
             .unwrap_or_else(|_| unreachable!());
         assert!(!third.body.contains("New"), "{}", third.body);
         assert_eq!(third.body.matches("## What").count(), 1);
@@ -364,7 +390,7 @@ mod tests {
     fn an_unfilled_template_is_filled_and_a_filled_one_is_left() {
         let body = "## What\n\n<!-- say it -->\n\n## Why\n- [ ] tests\n\n## How\n\nBy hand";
         let parts = [part("What", "It"), part("Why", "So"), part("How", "No")];
-        let filled = merged(body, &parts, "green", None).unwrap_or_else(|_| unreachable!());
+        let filled = merged(body, &parts, "green", || None).unwrap_or_else(|_| unreachable!());
         assert_eq!(filled.left_as_they_were, ["How"]);
         let order: Vec<Option<usize>> = [
             "## What",
@@ -390,7 +416,7 @@ mod tests {
 
     #[test]
     fn a_description_with_half_of_the_markers_is_refused() {
-        let refused = merged(&format!("a\n{CHECKED_STARTS}\nb"), &[], "green", None);
+        let refused = merged(&format!("a\n{CHECKED_STARTS}\nb"), &[], "green", || None);
         assert!(refused.is_err_and(|why| why.to_string().contains("markers")));
     }
 }

@@ -859,6 +859,112 @@ fn bringing_in_the_base_or_rebasing_onto_it_leaves_the_description_as_true_as_it
 }
 
 #[test]
+fn a_described_commit_taken_out_is_said_though_no_commit_came_and_the_files_are_the_same() {
+    for lands_too in [false, true] {
+        let world = World::new();
+        world.changes("lamp", "brighter");
+        let body = world.described_once();
+        let written_for = world.head();
+        git(&world.root(), &["reset", "-q", "--hard", "HEAD~1"]);
+        if lands_too {
+            world.someone_lands("door");
+            git(&world.root(), &["fetch", "-q", "origin", "main"]);
+            git(&world.root(), &["rebase", "-q", "origin/main"]);
+        }
+        let shown = world.shown_with(&body);
+        let moved_on = MovedOn {
+            written_for,
+            commits_since: 0,
+            new_files: files(&[]),
+            files_no_longer_touched: files(&[]),
+        };
+        assert_eq!(shown.description, Some(OfDescription::MovedOn(moved_on)));
+        let human = shown.human();
+        assert!(human.contains("the same files in another way"), "{human}");
+    }
+}
+
+#[test]
+fn a_merge_of_the_base_with_a_conflict_someone_settled_is_not_another_change() {
+    let world = World::new();
+    let body = world.described_once();
+    world.someone_lands("lamp");
+    git(&world.root(), &["fetch", "-q", "origin", "main"]);
+    let merge = ["merge", "-q", "--no-edit", "-X", "ours", "origin/main"];
+    git(&world.root(), &merge);
+    assert_eq!(world.shown_with(&body).description, None);
+}
+
+#[test]
+fn a_text_left_as_a_person_changed_it_keeps_the_commit_the_description_was_written_for() {
+    let world = World::new();
+    let body = world.described_once();
+    let first = world.head();
+    let edited = body.replace("The lamp is on", "The lamp is on, says a person");
+    world.is_open(&edited, false);
+    world.changes("lamp", "brighter");
+    world.changes("shade", "new");
+    let speaks_of_the_shade = |body: &str| {
+        let shown = world.shown_with(body);
+        assert!(
+            matches!(&shown.description, Some(OfDescription::MovedOn(moved_on))
+                if moved_on.written_for == first && moved_on.new_files == files(&["shade"])),
+            "{shown:?}"
+        );
+        shown.human()
+    };
+    let human = speaks_of_the_shade(&edited);
+    assert!(human.contains("give the same text"), "{human}");
+
+    let opened = world.opens(&plain_saying("The lamp has a shade"));
+    let notes = opened.notes.join("\n");
+    assert!(notes.contains("give that same text"), "{notes}");
+    let body = world.sent("body");
+    assert!(!body.contains("The lamp has a shade"), "{body}");
+    speaks_of_the_shade(&body);
+
+    world.is_open(&body, false);
+    world.opens(&plain_saying("The lamp is on, says a person"));
+    let body = world.sent("body");
+    assert_eq!(world.shown_with(&body).description, None);
+    world.changes("wick", "new");
+    let human = world.shown_with(&body).human();
+    assert!(human.contains("- new to it since then: wick"), "{human}");
+}
+
+#[test]
+fn a_description_a_person_wrote_whole_is_not_said_to_be_written_for_a_commit() {
+    let world = World::new();
+    let by_a_person = "## What changed\n\nA lamp\n\n### Which\n\nThe tall one\n\n## Why\n\nDusk\n\n## How to try it\n\nSit";
+    world.is_open(by_a_person, false);
+    let closing = Draft {
+        closes: Some(12),
+        ..plain()
+    };
+    let opened = world.opens(&closing);
+    assert_eq!(opened.notes.len(), 4, "{opened:?}");
+    let body = world.sent("body");
+    assert!(body.starts_with(by_a_person), "{body}");
+    assert!(body.contains(CHECKED_STARTS), "{body}");
+    world.changes("shade", "new");
+    assert_eq!(world.shown_with(&body).description, None);
+
+    world.is_open(&body, false);
+    let kept = draft(&[
+        ("What changed", "A lamp\n\n### Which\n\nThe tall one"),
+        ("Why", "Dusk"),
+        ("How to try it", "Sit"),
+    ]);
+    let opened = world.opens(&kept);
+    assert!(!opened.human().contains("left as it is"), "{opened:?}");
+    let body = world.sent("body");
+    assert!(body.starts_with(by_a_person), "{body}");
+    world.changes("wick", "new");
+    let human = world.shown_with(&body).human();
+    assert!(human.contains("- new to it since then: wick"), "{human}");
+}
+
+#[test]
 fn a_commit_this_clone_lacks_is_fetched_and_one_nobody_has_is_said_to_be_missing() {
     let world = World::new();
     let body = world.described_once();
