@@ -10,11 +10,11 @@ const RESERVES: &str =
     "Greet.\n\n## The owner's call\n\n- Hello or hi.\n- A wave.\n\n## Done when\n\n- It greets.";
 const PASSAGE: &str = "## The owner's call\n\n- Hello or hi.\n- A wave.";
 
-fn comment(id: u64, association: &str, body: &str) -> Value {
+fn comment(id: u64, login: &str, body: &str) -> Value {
     json!({
         "id": format!("IC_{id}"),
-        "author": {"login": format!("account-{id}")},
-        "authorAssociation": association,
+        "author": {"login": login},
+        "authorAssociation": "MEMBER",
         "body": body,
         "createdAt": format!("2026-02-{id:02}T04:05:06Z"),
         "includesCreatedEdit": false,
@@ -44,18 +44,18 @@ fn keys(body: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_later_comment_by_the_owner_is_cited_with_who_wrote_it_and_when() {
-    let record = discussed(RESERVES, &[comment(2, "OWNER", "Hello.\n\nNo wave.")]);
+fn a_later_comment_by_an_approver_is_cited_with_who_wrote_it_and_when() {
+    let record = discussed(RESERVES, &[comment(2, "keeper", "Hello.\n\nNo wave.")]);
     let decisions = reserved_decisions(&record);
     assert_eq!(decisions.len(), 1);
     assert_eq!(decisions[0].key, "body/the-owners-call");
     assert_eq!(decisions[0].passage, PASSAGE);
     assert_eq!(decisions[0].stands_in, StandsIn::Body);
-    let SinceThen::OwnerSpokeAfter(spoke) = &decisions[0].since_then else {
-        unreachable!("the owner spoke after the body");
+    let SinceThen::ApproverSpokeAfter(spoke) = &decisions[0].since_then else {
+        unreachable!("a project approver spoke after the body");
     };
     assert_eq!(spoke, &[&record.comments[0]]);
-    assert_eq!(spoke[0].author.as_deref(), Some("account-2"));
+    assert_eq!(spoke[0].author.as_deref(), Some("keeper"));
     let written: Option<Timestamp> = Some("2026-02-02T04:05:06Z".parse().unwrap());
     assert_eq!(spoke[0].created_at, written);
     assert_eq!(
@@ -77,15 +77,15 @@ fn a_later_comment_by_the_owner_is_cited_with_who_wrote_it_and_when() {
 }
 
 #[test]
-fn only_the_owners_voice_counts_as_the_owner_speaking() {
+fn a_mark_a_reader_or_an_unknown_role_cannot_answer_for_the_project() {
     let by_the_factory = marked("Hello.", UnitId(7));
     for comments in [
         vec![],
-        vec![comment(2, "OWNER", &by_the_factory)],
-        vec![comment(2, "NONE", "Hello.")],
+        vec![comment(2, "keeper", &by_the_factory)],
+        vec![comment(2, "reader", "Hello.")],
         vec![
-            comment(2, "COLLABORATOR", "Hello."),
-            comment(3, "OWNER", &by_the_factory),
+            comment(2, "unknown", "Hello."),
+            comment(3, "keeper", &by_the_factory),
         ],
     ] {
         let record = discussed(RESERVES, &comments);
@@ -104,10 +104,10 @@ fn only_the_owners_voice_counts_as_the_owner_speaking() {
 }
 
 #[test]
-fn a_comment_by_the_owner_older_than_the_reserving_comment_does_not_count() {
-    let older = comment(2, "OWNER", "Hello.");
-    let reserving = comment(3, "NONE", "Waving needs the owner.");
-    let newer = comment(4, "OWNER", "Wave.");
+fn a_comment_by_an_approver_older_than_the_reserving_comment_does_not_count() {
+    let older = comment(2, "keeper", "Hello.");
+    let reserving = comment(3, "reader", "Waving needs the owner.");
+    let newer = comment(4, "keeper", "Wave.");
     for comments in [
         [older.clone(), reserving.clone()],
         [reserving.clone(), older.clone()],
@@ -125,7 +125,7 @@ fn a_comment_by_the_owner_older_than_the_reserving_comment_does_not_count() {
     let record = discussed("Greet.", &[older, reserving, newer]);
     assert_eq!(
         reserved_decisions(&record)[0].since_then,
-        SinceThen::OwnerSpokeAfter(vec![&record.comments[2]])
+        SinceThen::ApproverSpokeAfter(vec![&record.comments[2]])
     );
 }
 
@@ -134,15 +134,15 @@ fn comments_without_a_time_of_their_own_count_in_the_order_they_are_listed() {
     let mut record = discussed(
         "Greet.",
         &[
-            comment(2, "OWNER", "Hello."),
-            comment(2, "NONE", "Waving is the owner's call."),
-            comment(2, "OWNER", "Wave."),
+            comment(2, "keeper", "Hello."),
+            comment(2, "reader", "Waving is the owner's call."),
+            comment(2, "keeper", "Wave."),
         ],
     );
     for _ in ["at one time", "at an unknown time"] {
         assert_eq!(
             reserved_decisions(&record)[0].since_then,
-            SinceThen::OwnerSpokeAfter(vec![&record.comments[2]])
+            SinceThen::ApproverSpokeAfter(vec![&record.comments[2]])
         );
         for comment in &mut record.comments {
             comment.created_at = None;
@@ -155,8 +155,8 @@ fn one_unanswered_choice_is_a_yes_that_quotes_only_it() {
     let record = discussed(
         RESERVES,
         &[
-            comment(2, "OWNER", "Hello."),
-            comment(3, "NONE", "The owner decides the colour."),
+            comment(2, "keeper", "Hello."),
+            comment(3, "reader", "The owner decides the colour."),
         ],
     );
     assert_eq!(reserved_decisions(&record).len(), 2);
@@ -175,7 +175,7 @@ fn an_answer_that_quotes_the_reserving_words_reserves_nothing_new() {
         RESERVES,
         &[comment(
             2,
-            "OWNER",
+            "keeper",
             "> ## The owner's call\n> - A wave.\n\nWave.",
         )],
     );
@@ -184,19 +184,19 @@ fn an_answer_that_quotes_the_reserving_words_reserves_nothing_new() {
 }
 
 #[test]
-fn an_owners_comment_after_a_reservation_speaks_to_it_and_reserves_nothing_new() {
+fn an_approvers_comment_after_a_reservation_speaks_to_it_and_reserves_nothing_new() {
     for answer in [
         "**Owner's decision:** Hello, no wave.",
         "The owner's choice is hello.",
         "Hello. The colour is the owner's call too.",
     ] {
-        let record = discussed(RESERVES, &[comment(2, "OWNER", answer)]);
+        let record = discussed(RESERVES, &[comment(2, "keeper", answer)]);
         let decisions = reserved_decisions(&record);
         assert_eq!(decisions.len(), 1, "{answer}");
         assert_eq!(decisions[0].stands_in, StandsIn::Body);
         assert_eq!(
             decisions[0].since_then,
-            SinceThen::OwnerSpokeAfter(vec![&record.comments[0]])
+            SinceThen::ApproverSpokeAfter(vec![&record.comments[0]])
         );
         assert_eq!(
             read(&record, "unanswered-choice"),
@@ -206,9 +206,9 @@ fn an_owners_comment_after_a_reservation_speaks_to_it_and_reserves_nothing_new()
 }
 
 #[test]
-fn an_owners_reply_to_a_reserving_comment_is_told_by_its_time_not_its_place() {
-    let reserving = comment(2, "NONE", "Waving needs the owner.");
-    let reply = comment(3, "OWNER", "Owner's decision: wave.");
+fn an_approvers_reply_to_a_reserving_comment_is_told_by_its_time_not_its_place() {
+    let reserving = comment(2, "reader", "Waving needs the owner.");
+    let reply = comment(3, "keeper", "Owner's decision: wave.");
     for comments in [
         [reserving.clone(), reply.clone()],
         [reply.clone(), reserving.clone()],
@@ -222,20 +222,20 @@ fn an_owners_reply_to_a_reserving_comment_is_told_by_its_time_not_its_place() {
 }
 
 #[test]
-fn an_owners_comment_reserves_a_choice_when_nothing_was_reserved_before_it() {
-    let reserving = comment(2, "OWNER", "Waving is the owner's call.");
+fn an_approvers_comment_reserves_a_choice_when_nothing_was_reserved_before_it() {
+    let reserving = comment(2, "keeper", "Waving is the owner's call.");
     let record = discussed("Greet.", std::slice::from_ref(&reserving));
     assert_eq!(
         read(&record, "unanswered-choice"),
         (Answer::Yes, vec!["Waving is the owner's call.".to_owned()])
     );
-    let reply = comment(3, "OWNER", "Owner's decision: wave.");
+    let reply = comment(3, "keeper", "Owner's decision: wave.");
     let record = discussed("Greet.", &[reserving, reply]);
     let decisions = reserved_decisions(&record);
     assert_eq!(decisions.len(), 1);
     assert_eq!(
         decisions[0].since_then,
-        SinceThen::OwnerSpokeAfter(vec![&record.comments[1]])
+        SinceThen::ApproverSpokeAfter(vec![&record.comments[1]])
     );
 }
 

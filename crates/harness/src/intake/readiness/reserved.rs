@@ -15,7 +15,7 @@ pub struct ReservedDecision<'a> {
     pub passage: String,
     pub stands_in: StandsIn<'a>,
     pub since_then: SinceThen<'a>,
-    pub discussed_before_the_owner: Vec<&'a Comment>,
+    pub discussed_before_the_approver: Vec<&'a Comment>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,16 +27,16 @@ pub enum StandsIn<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SinceThen<'a> {
     Unanswered,
-    OwnerSpokeAfter(Vec<&'a Comment>),
+    ApproverSpokeAfter(Vec<&'a Comment>),
 }
 
 impl<'a> SinceThen<'a> {
-    fn of(record: &'a Assignment, owners_words: &[usize]) -> SinceThen<'a> {
-        if owners_words.is_empty() {
+    fn of(record: &'a Assignment, approvers_words: &[usize]) -> SinceThen<'a> {
+        if approvers_words.is_empty() {
             SinceThen::Unanswered
         } else {
-            SinceThen::OwnerSpokeAfter(
-                owners_words
+            SinceThen::ApproverSpokeAfter(
+                approvers_words
                     .iter()
                     .map(|at| &record.comments[*at])
                     .collect(),
@@ -45,10 +45,12 @@ impl<'a> SinceThen<'a> {
     }
 }
 
-fn owners_words_after(record: &Assignment, reserving: Option<usize>) -> Vec<usize> {
+fn approvers_words_after(record: &Assignment, reserving: Option<usize>) -> Vec<usize> {
     (0..record.comments.len())
         .filter(|at| {
-            record.comments[*at].voice == Some(Voice::Owner)
+            record.comments[*at]
+                .voice
+                .is_some_and(Voice::speaks_for_project)
                 && is_written_after(&record.comments, *at, reserving)
         })
         .collect()
@@ -56,7 +58,7 @@ fn owners_words_after(record: &Assignment, reserving: Option<usize>) -> Vec<usiz
 
 fn discussed_before<'a>(
     record: &'a Assignment,
-    owners_words: &[usize],
+    approvers_words: &[usize],
     reserving: Option<usize>,
 ) -> Vec<&'a Comment> {
     record
@@ -64,8 +66,8 @@ fn discussed_before<'a>(
         .iter()
         .enumerate()
         .filter(|(at, comment)| {
-            (comment.voice != Some(Voice::Owner) || reserving == Some(*at))
-                && owners_words
+            (!comment.voice.is_some_and(Voice::speaks_for_project) || reserving == Some(*at))
+                && approvers_words
                     .iter()
                     .any(|word| is_written_after(&record.comments, *word, Some(*at)))
         })
@@ -106,7 +108,7 @@ fn reserving_passages(text: &str, quotes: BlockQuotes) -> Vec<ReservingPassage> 
     .collect()
 }
 
-fn without_the_owners_replies<'a>(
+fn without_approvers_replies<'a>(
     record: &'a Assignment,
     mut reserving: Vec<Reserving<'a>>,
 ) -> Vec<Reserving<'a>> {
@@ -117,7 +119,9 @@ fn without_the_owners_replies<'a>(
     if let Some(first) = first {
         reserving.retain(|it| {
             it.at.is_none_or(|at| {
-                record.comments[at].voice != Some(Voice::Owner)
+                !record.comments[at]
+                    .voice
+                    .is_some_and(Voice::speaks_for_project)
                     || !is_written_after(&record.comments, at, first)
             })
         });
@@ -171,16 +175,16 @@ pub fn reserved_decisions(record: &Assignment) -> Vec<ReservedDecision<'_>> {
         .collect();
     let mut keys = BTreeSet::new();
     let mut decisions = Vec::new();
-    for from in without_the_owners_replies(record, reserving) {
-        let owners_words = owners_words_after(record, from.at);
+    for from in without_approvers_replies(record, reserving) {
+        let approvers_words = approvers_words_after(record, from.at);
         for passage in from.passages {
             let wanted = format!("{}/{}", from.place, passage.first_words);
             decisions.push(ReservedDecision {
                 key: unused_key(wanted, &mut keys),
                 passage: passage.text,
                 stands_in: from.stands_in,
-                since_then: SinceThen::of(record, &owners_words),
-                discussed_before_the_owner: discussed_before(record, &owners_words, from.at),
+                since_then: SinceThen::of(record, &approvers_words),
+                discussed_before_the_approver: discussed_before(record, &approvers_words, from.at),
             });
         }
     }
@@ -222,7 +226,7 @@ pub fn unanswered_choice(record: &Assignment) -> Reading {
 fn spoken(decision: &ReservedDecision<'_>, passage: Quote) -> Vec<Quote> {
     let comments = match &decision.since_then {
         SinceThen::Unanswered => &[][..],
-        SinceThen::OwnerSpokeAfter(comments) => comments,
+        SinceThen::ApproverSpokeAfter(comments) => comments,
     };
     std::iter::once(passage)
         .chain(comments.iter().map(|comment| {

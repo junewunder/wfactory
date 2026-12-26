@@ -243,6 +243,12 @@ exec '{fake}' "$@""#,
             ),
         );
         std::fs::write(state.join("viewer"), OWNER).unwrap();
+        std::fs::create_dir_all(state.join("accounts")).unwrap();
+        std::fs::write(
+            state.join("accounts/keeper"),
+            r#"{"permission":"write","role_name":"write"}"#,
+        )
+        .unwrap();
         self.last_edited_by("keeper");
         std::fs::write(state.join("notices-pushed-merges"), "").unwrap();
         self.shows_the_issue(asked, &[READY]);
@@ -254,9 +260,9 @@ exec '{fake}' "$@""#,
         let labels = labels.iter().map(|name| json!({ "name": name }));
         asked["id"] = json!("I_wf_42");
         asked["labels"].as_array_mut().unwrap().extend(labels);
+        asked["author"] = owner.clone();
         let mut record = asked.clone();
         record["labels"] = json!({"nodes": asked["labels"]});
-        record["author"] = owner.clone();
         record["editor"] = Value::Null;
         record["lastEditedAt"] = Value::Null;
         let mut listed = asked.clone();

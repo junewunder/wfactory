@@ -11,7 +11,7 @@ pub mod split;
 pub use assignment::Assignment;
 pub use issue_reading::voice::{self, marked};
 #[cfg(test)]
-pub use issue_reading::{ASSOCIATION_QUERY, ParentAnswer, voice::marked_by};
+pub use issue_reading::{ParentAnswer, voice::marked_by};
 
 #[cfg(test)]
 pub mod tests;
