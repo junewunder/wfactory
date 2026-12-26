@@ -305,8 +305,8 @@ pub use crate::keeper::{
     stack_named_tests_job_tag, unit_scopes_to_land,
 };
 pub use crate::kept_out::{
-    LIST_SETTING, ListedWords, hides_only_words_listed_in, listed_words,
-    listed_words_but_for_addresses, listed_words_of_each, without_listed_words,
+    LIST_SETTING, ListedWords, ToHide, hides_in_the_log_what_is_listed_in, listed_words,
+    listed_words_but_for_addresses, listed_words_of_each, to_hide_in_the_log, without_listed_words,
 };
 pub use crate::kept_texts::{KEPT_TEXTS_FILE, KeptText, KeptTexts};
 pub use crate::keyed::{

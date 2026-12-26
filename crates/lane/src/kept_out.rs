@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use secrets::{ReadList, Secrets, Words};
@@ -12,6 +12,7 @@ use crate::github_repository::github_repositories;
 pub const LIST_SETTING: &str = "wf.keptOutWords";
 const TIME_TO_NAME_THE_LISTS: Duration = Duration::from_secs(3);
 const HERE: &str = ".";
+const LEFT_OUT: &str = "(left out: a list that wf.keptOutWords names was not read)";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ListedWords {
@@ -48,52 +49,83 @@ impl ListedWords {
     }
 }
 
-#[derive(Default)]
-struct ListedSoFar {
-    folders: BTreeSet<PathBuf>,
-    hidden: Secrets,
+#[derive(Clone)]
+pub struct ToHide {
+    listed: Option<Secrets>,
+    words: usize,
 }
 
-static LISTED_SO_FAR: RwLock<Option<ListedSoFar>> = RwLock::new(None);
+impl ToHide {
+    fn listed_in(folders: &BTreeSet<PathBuf>) -> ToHide {
+        let here = Path::new(HERE);
+        let named = folders.iter().map(PathBuf::as_path);
+        let each = named.chain(folders.is_empty().then_some(here));
+        let mut words = Words::default();
+        for folder in each {
+            let listed = listed_words_but_for_addresses(folder);
+            if listed.lists_not_read > 0 {
+                return ToHide {
+                    listed: None,
+                    words: 0,
+                };
+            }
+            words = words.and(listed.words);
+        }
+        ToHide {
+            words: words.len(),
+            listed: Some(Secrets::of_words(words)),
+        }
+    }
 
-fn of_those_so_far<T>(tell: impl FnOnce(&ListedSoFar) -> T) -> Option<T> {
-    let so_far = LISTED_SO_FAR.read();
-    so_far
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .map(tell)
-}
+    pub fn words_listed(&self) -> usize {
+        self.words
+    }
 
-pub fn hides_only_words_listed_in<'a>(folders: impl IntoIterator<Item = &'a Path>) {
-    LISTED_SO_FAR
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_default()
-        .folders
-        .insert(PathBuf::from(HERE));
-    for folder in folders {
-        hides_words_listed_in(folder);
+    pub fn hide(&self, text: &str) -> String {
+        self.shown(|listed| listed.hide(text))
+    }
+
+    fn hide_listed(&self, text: &str) -> String {
+        self.shown(|listed| listed.hide_listed(text))
+    }
+
+    fn shown(&self, hide: impl FnOnce(&Secrets) -> String) -> String {
+        self.listed
+            .as_ref()
+            .map_or_else(|| LEFT_OUT.to_owned(), hide)
     }
 }
 
-fn hides_words_listed_in(folder: &Path) {
-    let is_known = of_those_so_far(|so_far| so_far.folders.contains(folder));
-    if is_known == Some(true) {
-        return;
-    }
-    let hidden = listed_words_but_for_addresses(folder).hidden();
-    let mut so_far = LISTED_SO_FAR
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
-    let so_far = so_far.get_or_insert_default();
-    if so_far.folders.insert(folder.to_path_buf()) {
-        so_far.hidden = std::mem::take(&mut so_far.hidden).and(&hidden);
-    }
+type TellsFolders = Box<dyn FnOnce() -> BTreeSet<PathBuf> + Send>;
+
+struct InTheLog {
+    folders: Option<TellsFolders>,
+    to_hide: Option<ToHide>,
+}
+
+static IN_THE_LOG: Mutex<InTheLog> = Mutex::new(InTheLog {
+    folders: None,
+    to_hide: None,
+});
+
+pub fn hides_in_the_log_what_is_listed_in(
+    folders: impl FnOnce() -> BTreeSet<PathBuf> + Send + 'static,
+) {
+    *IN_THE_LOG.lock().unwrap_or_else(PoisonError::into_inner) = InTheLog {
+        folders: Some(Box::new(folders)),
+        to_hide: None,
+    };
+}
+
+pub fn to_hide_in_the_log() -> ToHide {
+    let mut in_the_log = IN_THE_LOG.lock().unwrap_or_else(PoisonError::into_inner);
+    let InTheLog { folders, to_hide } = &mut *in_the_log;
+    let read = || ToHide::listed_in(&folders.take().map(|tell| tell()).unwrap_or_default());
+    to_hide.get_or_insert_with(read).clone()
 }
 
 pub fn without_listed_words(text: &str) -> String {
-    hides_words_listed_in(Path::new(HERE));
-    of_those_so_far(|so_far| so_far.hidden.hide_listed(text)).unwrap_or_else(|| text.to_owned())
+    to_hide_in_the_log().hide_listed(text)
 }
 
 pub(crate) fn git_unlogged(folder: &Path, args: &[&str]) -> Result<Ran, ToolError> {
@@ -152,5 +184,20 @@ fn lists_named(folder: &Path) -> Result<Vec<PathBuf>, ToolError> {
         Some(0) => Ok(ran.stdout.lines().map(PathBuf::from).collect()),
         Some(1) => Ok(Vec::new()),
         _ => Err(crate::git::failed(folder, &args, &ran)),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_is_left_out_where_a_list_was_not_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let gone = BTreeSet::from([folder.path().join("gone")]);
+        let to_hide = ToHide::listed_in(&gone);
+        assert_eq!(to_hide.hide("reset --hard marzipan~1"), LEFT_OUT);
+        assert_eq!(to_hide.hide_listed("reset --hard marzipan~1"), LEFT_OUT);
     }
 }

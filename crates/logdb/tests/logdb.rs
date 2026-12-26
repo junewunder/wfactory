@@ -51,15 +51,15 @@ fn what_is_to_be_hidden_is_not_written_where_an_event_quotes_a_call() {
     let (layer, guard) = logdb::open(&log.path, String::from("one"), |_| {}).unwrap();
     let layer = layer.hiding_in_calls(|text| text.replace("marzipan", "[hidden]"));
     test_log::captured_by(layer, || {
-        tracing::debug!(args = "push HEAD:marzipan", code = 1, "git.run");
-        tracing::warn!(error = "no marzipan", why = %"marzipan failed", "x");
+        tracing::debug!(args = "push HEAD:marzipan", dir = "/marzipan", "git.run");
+        tracing::warn!(error = "no marzipan", why = %"marzipan failed", dir = "/marzipan", "x");
     });
     drop(guard);
     assert_eq!(
         log.strings("SELECT fields FROM event ORDER BY name"),
         [
-            r#"{"args":"push HEAD:[hidden]","code":1}"#,
-            r#"{"error":"no [hidden]","why":"[hidden] failed"}"#,
+            r#"{"args":"push HEAD:[hidden]","dir":"/[hidden]"}"#,
+            r#"{"error":"no [hidden]","why":"[hidden] failed","dir":"/marzipan"}"#,
         ]
     );
 }

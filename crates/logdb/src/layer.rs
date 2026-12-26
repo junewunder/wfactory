@@ -15,7 +15,9 @@ use crate::clock::{monotonic, wall_micros};
 use crate::writer::{self, Message};
 use crate::{Error, schema};
 
-const QUOTE_A_CALL: [&str; 3] = ["args", "error", "why"];
+const QUOTE_A_CALL: [&str; 3] = [ARGS, "error", "why"];
+const ARGS: &str = "args";
+const WHERE_ARGS_RAN: &str = "dir";
 
 pub struct Layer {
     sender: Sender<Message>,
@@ -232,7 +234,8 @@ where
         let mut fields = Map::new();
         event.record(&mut Fields(&mut fields));
         if let Some(hide) = self.hides_in_calls {
-            for field in QUOTE_A_CALL {
+            let ran_in = fields.contains_key(ARGS).then_some(WHERE_ARGS_RAN);
+            for field in QUOTE_A_CALL.into_iter().chain(ran_in) {
                 if let Some(Value::String(text)) = fields.get_mut(field) {
                     *text = hide(text);
                 }

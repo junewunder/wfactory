@@ -42,6 +42,14 @@ impl World {
         self.dir.path().canonicalize().unwrap().join("a")
     }
 
+    fn lists_in_b(&self, words: &str) -> PathBuf {
+        let list = self.dir.path().join("a-list-of-mine-for-b");
+        std::fs::write(&list, words).unwrap();
+        let listed = ["config", "wf.keptOutWords", list.to_str().unwrap()];
+        git(&self.dir.path().join("b"), &listed);
+        list
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
         command
@@ -58,6 +66,10 @@ impl World {
     }
 
     fn hears(&self, command: &str) -> Value {
+        self.hears_beside("private-words", command)
+    }
+
+    fn hears_beside(&self, guards: &str, command: &str) -> Value {
         let input = json!({
             "session_id": "0193b3c4-words",
             "cwd": self.folder(),
@@ -67,6 +79,7 @@ impl World {
         });
         let mut hook = self
             .command(&["hook", "claude-code"])
+            .env("HOOK_PACKS", format!("guards={guards}"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -153,10 +166,7 @@ fn a_listed_word_in_the_path_of_a_script_or_listed_in_another_repository_is_hidd
     std::fs::write(scripts.join("binary.sh"), [0, 1, 0]).unwrap();
     world.hears("bash marzipan/binary.sh");
     git(world.dir.path(), &["init", "-q", "-b", "praline", "b"]);
-    let list = world.dir.path().join("a-list-of-mine-for-b");
-    std::fs::write(&list, "praline\n").unwrap();
-    let listed = ["config", "wf.keptOutWords", list.to_str().unwrap()];
-    git(&world.dir.path().join("b"), &listed);
+    world.lists_in_b("praline\n");
     for command in [
         "git -C ../b commit --allow-empty -m x",
         "cd ../b && git push ../a praline",
@@ -173,4 +183,66 @@ fn a_listed_word_in_the_path_of_a_script_or_listed_in_another_repository_is_hidd
     assert!(!log.contains("guard.broke"), "{log}");
     assert!(!log.contains("praline"), "{log}");
     shows_neither_the_list_nor_its_words(&log);
+}
+
+const BOTH: &str = "private-words+pushed-commits";
+
+impl World {
+    fn with_a_branch_named_by_each_list() -> World {
+        let world = World::new();
+        git(world.dir.path(), &["init", "-q", "-b", "main", "b"]);
+        for (folder, word) in [("a", WORD), ("b", "praline")] {
+            let folder = world.dir.path().join(folder);
+            for message in ["one", "two"] {
+                git(&folder, &["commit", "-q", "--allow-empty", "-m", message]);
+            }
+            git(&folder, &["branch", word]);
+        }
+        world
+    }
+
+    fn git_runs(&self) -> Vec<Value> {
+        let log = self.prints(&["log", "--json"]);
+        let log: Vec<Value> = serde_json::from_str(&log).unwrap();
+        log.into_iter()
+            .filter(|event| event["name"] == "git.run")
+            .map(|event| event["fields"].clone())
+            .collect()
+    }
+}
+
+#[test]
+fn a_listed_word_is_hidden_in_what_guards_ask_git_about_a_call_that_sends_nothing() {
+    for (command, word) in [
+        ("git reset --hard marzipan~1", WORD),
+        ("git -C ../b reset --hard praline~1", "praline"),
+    ] {
+        let world = World::with_a_branch_named_by_each_list();
+        world.lists_in_b("praline\n");
+        world.hears_beside(BOTH, command);
+        let runs = world.git_runs();
+        assert!(
+            runs.iter()
+                .any(|run| run["args"].as_str().unwrap().contains("(hidden)")),
+            "{command}: {runs:#?}"
+        );
+        let log = world.prints(&["log", "--json"]);
+        assert!(!log.contains(word), "{command}: {log}");
+        shows_neither_the_list_nor_its_words(&log);
+    }
+}
+
+#[test]
+fn what_guards_ask_git_is_left_out_of_the_log_where_a_list_cannot_be_read() {
+    let world = World::with_a_branch_named_by_each_list();
+    std::fs::remove_file(world.lists_in_b("praline\n")).unwrap();
+    world.hears_beside(BOTH, "git -C ../b reset --hard praline~1");
+    let runs = world.git_runs();
+    assert!(!runs.is_empty());
+    for run in &runs {
+        let args = run["args"].as_str().unwrap();
+        assert!(args.starts_with("(left out: "), "{run}");
+    }
+    let log = world.prints(&["log", "--json"]);
+    assert!(!log.contains("praline"), "{log}");
 }

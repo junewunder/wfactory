@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use globset::GlobBuilder;
 use jiff::Timestamp;
-use secrets::Secrets;
 
 use self::at_git::ActIn;
 use self::packs::{InForce, Way};
@@ -654,18 +653,12 @@ fn words_kept(event: &Event, state_dir: &Path) -> Option<String> {
     Asked::of(event, None)
         .and_then(|asked| asked.in_words())
         .filter(|_| lane::forgotten_on_request(state_dir, &event.session).is_none())
-        .map(|words| words_to_hide(event).hide(&words))
-}
-
-fn words_to_hide(event: &Event) -> Secrets {
-    folders_acted_in(event)
-        .iter()
-        .map(|folder| lane::listed_words_but_for_addresses(folder).hidden())
-        .fold(Secrets::default(), |all, listed| all.and(&listed))
+        .map(|words| lane::to_hide_in_the_log().hide(&words))
 }
 
 fn folders_acted_in(event: &Event) -> BTreeSet<PathBuf> {
-    let mut folders = BTreeSet::from([event.folder.clone()]);
+    let own = Some(event.folder.clone()).filter(|folder| folder.is_dir());
+    let mut folders = BTreeSet::from_iter(own);
     let Some(asked) = Asked::of(event, None) else {
         return folders;
     };
@@ -689,29 +682,9 @@ fn folders_acted_in(event: &Event) -> BTreeSet<PathBuf> {
     folders
 }
 
-pub(crate) fn hides_what_is_listed_where_it_sends(event: &Event) {
-    let folders = if may_send_something_out(event) {
-        folders_acted_in(event)
-    } else {
-        BTreeSet::new()
-    };
-    lane::hides_only_words_listed_in(folders.iter().map(PathBuf::as_path));
-}
-
-fn may_send_something_out(event: &Event) -> bool {
-    let Some(asked) = Asked::of(event, None) else {
-        return false;
-    };
-    let scripts = Scripts::default();
-    asked
-        .opening(&scripts)
-        .ran()
-        .iter()
-        .any(|ran| match ran.program.as_str() {
-            "git" => ["commit", "push"].contains(&GitWords::of(&ran.args).name),
-            "gh" => true,
-            _ => false,
-        })
+pub(crate) fn hides_what_is_listed_where_it_acts(event: &Arc<Event>) {
+    let event = Arc::clone(event);
+    lane::hides_in_the_log_what_is_listed_in(move || folders_acted_in(&event));
 }
 
 fn in_short(words: &str) -> String {
@@ -1176,13 +1149,9 @@ impl Judged<'_> {
         let is_told_of = !self.fired.is_empty() || !self.watching.is_empty();
         let call = is_told_of.then(|| words_kept(event, state_dir)).flatten();
         let listed_words = is_told_of
-            .then(|| {
-                let folders = folders_acted_in(event);
-                let folders = folders.iter().map(PathBuf::as_path);
-                lane::listed_words_of_each(folders).words.len()
-            })
+            .then(|| lane::to_hide_in_the_log().words_listed())
             .filter(|count| *count > 0);
-        let hidden = (keeps_words && !self.has_nothing_to_log()).then(|| words_to_hide(event));
+        let hidden = (keeps_words && !self.has_nothing_to_log()).then(lane::to_hide_in_the_log);
         let shown = |script: &dyn fmt::Display| {
             hidden
                 .as_ref()
