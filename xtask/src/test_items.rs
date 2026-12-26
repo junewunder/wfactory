@@ -28,6 +28,10 @@ impl Word<'_> {
         region.contains(&self.at.start)
     }
 
+    pub fn start(&self) -> usize {
+        self.at.start
+    }
+
     pub fn line_in(&self, source: &str) -> usize {
         source[..self.at.start].matches('\n').count() + 1
     }

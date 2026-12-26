@@ -1,0 +1,19 @@
+const KNOWN: &[&str] = &["flock", "journalctl", "loginctl", "setsid", "systemctl", "systemd-run"];
+const WITH_VERBS: &[(&str, &[&str])] = &[("systemctl", &["start", "stop"])];
+const NEVER_KEPT: [&str; 3] = ["/dev", "/proc", "/sys"];
+const WRAPPERS: &[Wrapper] = &[told("setsid", 0), told("systemd-run", 1)];
+const CASES: &[Case] = &[Case { command: "systemctl --user stop a", runs: &["flock 9"] }];
+const FLOCK: &str = "flock";
+const fn told(program: &'static str, operands: usize) -> Wrapper { Wrapper { program, operands } }
+fn describes(word: &str) -> bool {
+    match word {
+        "systemctl" | FLOCK => true,
+        _ => word == "setsid",
+    }
+}
+fn takes(lock: &Path) {
+    rustix::fs::flock(lock);
+    rustix::process::setsid();
+    let elsewhere = "https://example.com/proc/a and /home/a/sys and processes in /process";
+    let prose = "it waits for the flock and then goes on";
+}

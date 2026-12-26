@@ -1,0 +1,3 @@
+fn status() -> std::io::Result<String> {
+    std::fs::read_to_string("/proc/self/status")
+}

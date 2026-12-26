@@ -1,0 +1,20 @@
+use std::os::linux::fs::MetadataExt; // uses std::os::linux
+use std::os::{fd::OwnedFd, linux::net::SocketAddrExt}; // uses std::os::linux
+const STATUS: &str = "/proc/self/status"; // uses /proc
+const STARTER: &str = "systemd-run";
+const ADVICE: &str = "systemctl --user reset-failed 'made-up-*'"; // uses systemctl
+#[arg(help = "Needs lingering: loginctl enable-linger")] // uses loginctl
+struct Asked;
+fn uses(pid: u32) {
+    std::fs::read(format!("/proc/{pid}/stat")); // uses /proc
+    Path::new("/sys").join("devices"); // uses /sys
+    let shared = "/dev/shm"; // uses /dev/shm
+    std::env::var_os("XDG_RUNTIME_DIR"); // uses XDG_RUNTIME_DIR
+    Command::new(STARTER); // uses systemd-run
+    Command::new("/usr/bin/systemctl"); // uses systemctl
+    Command::new("systemd-inhibit"); // uses systemd-inhibit
+    Command::new("env").args(["setsid", "sleep", "60"]); // uses setsid
+    Command::new("sh").args(["-c", "cd a; exec flock \"$0\" true"]); // uses flock
+    folder.join("journalctl"); // uses journalctl
+    message.push_str("\nlook with journalctl --user -u made-up"); // uses journalctl
+}

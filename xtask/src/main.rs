@@ -17,6 +17,7 @@ mod feature_lint;
 mod files;
 mod job_runner_lint;
 mod ledger;
+mod linux_only_lint;
 mod mac_check;
 mod machine_diagrams;
 mod machine_first;
@@ -86,6 +87,7 @@ const STEPS: &[Step] = &[
     Step::reads("shared switch lint", shared_switch_lint::check),
     Step::reads("ending cause lint", ending_lint::check),
     Step::reads("job runner lint", job_runner_lint::check),
+    Step::reads("Linux-only names lint", linux_only_lint::check),
     Step::reads("query name lint", query_lint::check),
     Step::reads("checked-out commit lint", revision_lint::check),
     Step::reads("dependency features lint", feature_lint::check),
