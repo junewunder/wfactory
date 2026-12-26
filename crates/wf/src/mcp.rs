@@ -260,6 +260,8 @@ impl Server<'_> {
                 owner_session = owner.scope.server,
                 kind = Submitter::Session.kind(),
                 tools = %names,
+                checks = %json!(owner.scope.may_run.iter().map(|check| &check.run.name).collect::<Vec<_>>()),
+                jobs = %json!(owner.scope.names_to_start()),
                 tool_bytes,
                 instruction_bytes,
                 factory_tools_bytes,

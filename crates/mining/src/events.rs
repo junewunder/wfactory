@@ -33,6 +33,7 @@ const UNITS_TAKEN: &str =
     "units_sessions_took in crates/facts/src/kept/units.rs, for cost sessions";
 const LOOKS: &str = "StateLog::looked_in_on_while_running in crates/mining/src/looks.rs";
 const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owners.rs";
+const OFFERED_TO_OPENED: &str = "StateLog::tools_served in crates/mining/src/opened_offers.rs";
 const TAKINGS: &str = "StateLog::takings in crates/mining/src/opened.rs, which counts a session once though its transcript holds the same calls";
 
 const WORKER_SESSIONS_STARTED: &str =
@@ -160,6 +161,18 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         fields: &["unit", "attempt", "effect", "kind", "tools"],
         writer: HARNESS_TOOLS,
         reader: "StateLog::tool_offers in crates/mining/src/offered.rs",
+    },
+    ReadEvent {
+        name: "tools.offered",
+        fields: &["owner_session", "tools", "checks", "jobs"],
+        writer: HARNESS_TOOLS,
+        reader: OFFERED_TO_OPENED,
+    },
+    ReadEvent {
+        name: "mcp.owner_session_started",
+        fields: &["owner_session", "opened_session"],
+        writer: Writer::PrivateCodeIn(OWNER_SERVER),
+        reader: OFFERED_TO_OPENED,
     },
     ReadEvent {
         name: "tool.called",

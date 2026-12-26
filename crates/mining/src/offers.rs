@@ -66,6 +66,12 @@ pub(crate) struct StepRow {
     offer: Offer,
 }
 
+impl StepRow {
+    pub fn offer(&self) -> &Offer {
+        &self.offer
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Steps {
     pub by_effect: HashMap<i64, StepRow>,

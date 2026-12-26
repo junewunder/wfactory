@@ -828,6 +828,8 @@ fn an_owners_session_logs_the_tools_it_was_offered_under_its_own_id() {
             "owner_session": started[0]["fields"]["owner_session"],
             "kind": "session",
             "tools": json!(names).to_string(),
+            "checks": json!(["has_notes"]).to_string(),
+            "jobs": json!(["count_notes", "count_slowly", "count_too_long"]).to_string(),
             "tool_bytes": tools.to_string().len(),
             "instruction_bytes": instruction_bytes,
             "factory_tools_bytes": factory_tools_bytes,
@@ -1758,6 +1760,21 @@ fn mcp_with_a_fix(checkout: &Checkout) -> Mcp {
     let mut command = command_in_world(FACTORY, &checkout.root);
     command.arg("mcp").env("TOOL_FACTORY_FIXES_A_CHECK", "1");
     mcp_from(command, &checkout.root, None)
+}
+
+#[test]
+fn the_fix_of_a_check_is_logged_among_the_jobs_an_owners_session_was_offered() {
+    let checkout = Checkout::new();
+    let mut mcp = mcp_with_a_fix(&checkout);
+    mcp.request("tools/list", json!({}));
+    mcp.end_session();
+    let logged = checkout.factory(&["--json", "log", "--name", "tools.offered"]);
+    let offered: Vec<Value> = serde_json::from_slice(&logged.stdout).unwrap();
+    let names = |field: &str| -> Vec<String> {
+        serde_json::from_str(offered[0]["fields"][field].as_str().unwrap()).unwrap()
+    };
+    assert!(names("checks").contains(&String::from("no_trailing_spaces")));
+    assert!(names("jobs").contains(&String::from("cut_trailing_spaces")));
 }
 
 fn names_the_fix_for(tree: &Path, answer: &str) -> bool {

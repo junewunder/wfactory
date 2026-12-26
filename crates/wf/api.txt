@@ -3392,10 +3392,12 @@ fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
 fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
+fn first_look::WorkTree::added_at(&self, &std::path::Path) -> anyhow::Result<Option<jiff::Timestamp>>, in impl first_look::WorkTree
 fn first_look::WorkTree::around(&std::path::Path) -> Option<first_look::WorkTree>, in impl first_look::WorkTree
 fn first_look::WorkTree::folder(&self) -> &std::path::Path, in impl first_look::WorkTree
 fn first_look::WorkTree::git(&self, &[&str], Option<&std::path::Path>, Option<std::fs::File>) -> anyhow::Result<Vec<u8>>, in impl first_look::WorkTree
 fn first_look::WorkTree::git_folder(&self) -> anyhow::Result<std::path::PathBuf>, in impl first_look::WorkTree
+fn first_look::WorkTree::tracked(&self) -> anyhow::Result<std::collections::BTreeSet<std::path::PathBuf>>, in impl first_look::WorkTree
 fn first_look::anything_was_changed_before<S>(&Hand<'_, S>, hook::App, &str) -> anyhow::Result<bool>
 fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path) -> anyhow::Result<first_look::ChangedBefore>
 fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<first_look::ChangedBefore>>

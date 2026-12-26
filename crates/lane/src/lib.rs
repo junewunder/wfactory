@@ -327,7 +327,10 @@ pub use crate::dev_server::{
     RunningDevServer, StartedDevServer, StopAsked, StoppedDevServer, WaitsForTheEnd,
     dev_server_of_tag,
 };
-pub use crate::each_package::{DIRECTORY_PLACE, EachPackage, PACKAGE_PLACE, PackagesUnread};
+pub use crate::each_package::{
+    DIRECTORY_PLACE, EachPackage, PACKAGE_PLACE, PackagesUnread, has_a_place,
+    is_the_word_with_its_places_filled,
+};
 pub use crate::earlier_branch::{
     BranchStands, CommitSeen, EarlierBranch, ForcedPush, LocalBranch, NotPickedUp, PickedUp,
     UnitOfBranch, WhoseCommits,

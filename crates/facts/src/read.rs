@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::event::{Event, events_of};
 use crate::formats::NotUnderstood;
-use crate::line::{Line, Usage};
+use crate::line::{Line, ToldOf, Usage};
 
 pub const LINE_LIMIT_BYTES: usize = 64 << 20;
 const TIMESTAMP: &str = "timestamp";
@@ -37,12 +37,8 @@ pub(crate) struct Lacks {
     pub(crate) events_without_a_time: u64,
 }
 
-pub fn read(lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result<u64> {
-    read_lines(lines, |seen| {
-        if let Seen::Line(line) = seen {
-            events_of(*line).into_iter().for_each(&mut take);
-        }
-    })
+pub fn read(lines: impl BufRead, take: impl FnMut(Event)) -> std::io::Result<u64> {
+    read_with_what_it_was_told_of(lines, take, |_| {})
 }
 
 pub(crate) fn read_seeing_each_line(
@@ -76,6 +72,21 @@ pub fn read_with_the_apps_totals(
             line => events_of(line)
                 .into_iter()
                 .for_each(|event| take(Told::Event(Box::new(event)))),
+        }
+    })
+}
+
+pub fn read_with_what_it_was_told_of(
+    lines: impl BufRead,
+    mut take: impl FnMut(Event),
+    mut hear: impl FnMut(ToldOf),
+) -> std::io::Result<u64> {
+    read_lines(lines, |seen| {
+        if let Seen::Line(line) = seen {
+            if let Line::Attachment(attached) = &*line {
+                attached.told_of().into_iter().for_each(&mut hear);
+            }
+            events_of(*line).into_iter().for_each(&mut take);
         }
     })
 }

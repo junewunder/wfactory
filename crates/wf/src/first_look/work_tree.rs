@@ -247,6 +247,35 @@ impl WorkTree {
         Ok(output.stdout)
     }
 
+    pub fn tracked(&self) -> anyhow::Result<BTreeSet<PathBuf>> {
+        let listed = self.git(&["ls-files", "-z", "--cached"], None, None)?;
+        Ok(listed
+            .split(|byte| *byte == 0)
+            .filter(|file| !file.is_empty())
+            .map(path_of)
+            .collect())
+    }
+
+    pub fn added_at(&self, file: &Path) -> anyhow::Result<Option<Timestamp>> {
+        if self.head()?.is_none() {
+            return Ok(None);
+        }
+        let asked = [
+            "log",
+            "-1",
+            "--diff-filter=A",
+            "--no-renames",
+            "--format=%ct",
+            "HEAD",
+        ];
+        let answer = self.git(&asked, Some(file), None)?;
+        let line = answer.trim_ascii();
+        if line.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Timestamp::from_second(second_in(line)?)?))
+    }
+
     pub(crate) fn head(&self) -> anyhow::Result<Option<String>> {
         let output = changes_nothing_in(self.folder())
             .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])

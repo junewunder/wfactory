@@ -45,11 +45,14 @@ pub use crate::kept::{
 pub use crate::kept_facts::SESSION_FACTS;
 pub use crate::line::{
     ASKED_FOR_ANOTHER_ROUND, CLOSED_BY_A_CHAT_MESSAGE, FROM_THE_APP, PersonsAnswers,
-    RefusedByAPerson, Sender, Usage, WANTS_TO_CLARIFY, was_stopped_while_it_ran,
+    RefusedByAPerson, Sender, ToldOf, Usage, WANTS_TO_CLARIFY, skill_called_for_in,
+    was_stopped_while_it_ran,
 };
 pub use crate::logged::{GUIDES, GUIDES_AFTER_SHELL, GUIDES_NOTES_IN_A_LANE};
 pub use crate::mentions::{Mention, in_a_launched_chat, mentions_in};
-pub use crate::read::{LINE_LIMIT_BYTES, Told, read, read_with_the_apps_totals};
+pub use crate::read::{
+    LINE_LIMIT_BYTES, Told, read, read_with_the_apps_totals, read_with_what_it_was_told_of,
+};
 pub use crate::reading::{Reading, facts_of};
 pub use crate::search::{SEARCH_INDEX, find_tool};
 pub use crate::sessions::{Listed, OpenedTranscripts, Sessions, TranscriptsRead};

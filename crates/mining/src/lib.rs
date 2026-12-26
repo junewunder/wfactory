@@ -30,12 +30,14 @@ mod offered;
 mod offered_commands;
 mod offers;
 mod opened;
+mod opened_offers;
 mod owners;
 mod past;
 mod phrases;
 mod picked;
 mod queued;
 mod read_together;
+mod repo_pieces;
 mod review_findings;
 mod sample;
 mod script_work;
@@ -62,9 +64,7 @@ pub use crate::change::{Change, HadIt, Verdict};
 pub use crate::check_reruns::{
     After, CHECK_RERUN_UNCHANGED, CheckRerun, CheckReruns, RerunTotal, RunsNotJudged,
 };
-pub use crate::command::{
-    assignment_files, assignment_files_arg, register, register_with_assignment_in,
-};
+pub use crate::command::{assignment_files, assignment_files_arg, register, register_naming};
 pub use crate::comparison::{
     Asked, Comparison, Period, Side, SideOf, Sides, ToolName, ToolRead, ToolSide, ToolVerdict,
 };
@@ -93,12 +93,14 @@ pub use crate::offered::{OfferKind, OfferUse, OfferedReport};
 pub use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, OfferedCommandUse};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
 pub use crate::opened::{ByGroup, CallResult, InGroup, Opened, Picked};
+pub use crate::opened_offers::{OfferedToOpened, PieceUse, Standing};
 pub use crate::owners::{OwnerJobUse, OwnerSessions, OwnerToolUse};
 pub use crate::past::Past;
 pub use crate::read_together::{
     FEWEST_SESSIONS_FOR_ANY_GROUP, FEWEST_SESSIONS_OF_A_GROUP, FileOfAGroup, Group, ReadIn,
     ReadTogether, read_together,
 };
+pub use crate::repo_pieces::{Piece, PieceKind};
 pub use crate::review_findings::{
     MIN_SHARE_OF_WORDS_IN_COMMON, MIN_UNITS_TO_RECUR, ReviewFinding, ReviewFindings,
     review_findings,

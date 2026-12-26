@@ -1037,6 +1037,7 @@ dependencies = [
  "follow-ups",
  "globset",
  "guides",
+ "instructions",
  "jiff",
  "jobs",
  "lane",
