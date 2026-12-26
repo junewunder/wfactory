@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::check_reports::{A_RUN_LEFT_NOTHING, left_by_job};
 use crate::job_log::{in_the_log, whole_log_of};
 use crate::pull_request::may_be_read_later;
-use crate::{Error, Gh, ToolAnswer};
+use crate::{Error, Gh, ToolAnswer, ToolError};
 
 pub const NOT_THE_FACTORYS_WORDS: &str = "another account wrote its text or edited it last, and a label does not make that safe to read: copy it into an issue of your own and label that one";
 pub const LEFT_OUT: &str = "leftOut";
@@ -18,6 +18,7 @@ pub(crate) const GITHUBS_NAME_FOR_A_DELETED_ACCOUNT: &str = "ghost";
 pub(crate) const BOT_SUFFIX: &str = "[bot]";
 const ASKED_AT_ONCE: usize = 100;
 const END_OF_A_LOG_BYTES: usize = 24 * 1024;
+const NO_LOG_THERE: [&str; 2] = ["log not found", "HTTP 410"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WordsFrom {
@@ -127,6 +128,14 @@ impl Judge {
         Ok(self.trusts_account(written.author.as_ref())
             && (!edited || self.trusts_account(written.editor.as_ref())))
     }
+}
+
+fn says_there_is_no_log(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Tool(ToolError::Failed { stderr, .. })
+            if NO_LOG_THERE.iter().any(|words| stderr.contains(words))
+    )
 }
 
 impl WordsFrom {
@@ -258,6 +267,11 @@ impl Gh {
             Err(error) => Some(error),
         };
         match (left_by_job(self, dir, job), unread) {
+            (Ok(Some(left)), Some(unread)) if !says_there_is_no_log(&unread) => {
+                Ok(JobSaid::WithoutALog(format!(
+                    "The failed log of this job could not be read: {unread}\n\nThe job left this:\n\n{left}"
+                )))
+            }
             (Ok(Some(left)), _) => Ok(JobSaid::WithoutALog(format!(
                 "GitHub has no failed log of this job. The job left this:\n\n{left}"
             ))),
