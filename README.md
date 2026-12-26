@@ -154,6 +154,8 @@ in a Codex session there.
 With `tells_a_session_what_it_still_holds` a session whose conversation was
 compacted or resumed is told its unit, its running jobs and the jobs that
 ended unheard.
+With `tells_a_session_when_its_job_ended` a session is told once, with its next
+tool call, that a job it started has ended and how.
 With `tells_a_session_what_it_left_unchecked` a session that is about to stop
 goes on once if a check its own changes call for failed, still runs or never
 ran, and is told which and how to run it.
