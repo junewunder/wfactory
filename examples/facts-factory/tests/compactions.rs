@@ -245,6 +245,8 @@ fn a_file_read_before_and_after_a_compaction_is_read_again_unless_it_was_edited_
 fn a_command_that_shows_and_changes_a_file_does_so_in_the_order_it_names() {
     for (command, expected) in [
         ("cat a.rs && echo more >> a.rs", (1, 0)),
+        (r#"echo "$(tail -n +2 a.rs)" > a.rs"#, (1, 0)),
+        ("cat a.rs $(touch a.rs)", (1, 1)),
         ("cat a.rs; sed -i s/x/y/ a.rs", (1, 0)),
         ("cat a.rs | sed s/x/y/ | tee a.rs", (1, 0)),
         ("cd src && cat ../a.rs && rm ../a.rs", (1, 0)),

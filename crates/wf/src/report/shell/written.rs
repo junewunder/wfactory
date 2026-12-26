@@ -334,6 +334,7 @@ pub fn everything_ran_with_the_files_it_wrote(command: &str, folder: &Path) -> V
         folder,
         Sight {
             is_there: is_named_in_full,
+            substitutions_before_pipeline: true,
             ..Sight::of_the_call_alone()
         },
     );
