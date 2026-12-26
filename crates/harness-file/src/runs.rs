@@ -6,7 +6,7 @@ use toml::de::DeValue;
 use crate::mistake::Found;
 use crate::table::{Entry, Table};
 
-const COMMAND: &str = "command";
+pub(crate) const COMMAND: &str = "command";
 const TIME: &str = "time";
 const MEMORY: &str = "memory";
 const SLOTS: &str = "slots";
@@ -64,6 +64,11 @@ impl Runs {
             env: env.unwrap_or_default(),
         })
     }
+}
+
+pub(crate) fn read_command(table: &Table<'_>, found: &mut Found<'_>) -> Option<Command> {
+    table.is_misspelt(COMMAND, found);
+    needed(table, COMMAND, WRITE_COMMAND, found, command)
 }
 
 fn needed<T>(

@@ -323,3 +323,203 @@ fn without_the_file_plain_wf_is_no_factory() {
     checkout.write(CHECKS_AND_JOBS);
     assert_eq!(checkout.json(&["tracker", "list"]), without);
 }
+
+const DECLARED: &str = "description = \"Say a word\"\ntime = \"20s\"\n";
+const WORD: &str = "input.word]\ntype = \"string\"\ndescription = \"The word\"\n";
+const SAYS: &str = "#!/bin/sh\nprintf '%s|' \"$INPUT_WORD\"; cat; pwd\n";
+
+impl Checkout {
+    fn put(&self, path: &str, text: &str) {
+        let file = self.root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        if text.starts_with("#!") {
+            os::write_program(file, text).unwrap();
+        } else {
+            std::fs::write(file, text).unwrap();
+        }
+    }
+
+    fn with_tools(tools: &str) -> Checkout {
+        let checkout = Checkout::holding(&format!("format = 1\ntools = \"lookups\"\n{tools}"));
+        checkout.put("lookups/say.toml", &format!("{DECLARED}[{WORD}"));
+        checkout.put("lookups/say.sh", SAYS);
+        checkout
+    }
+
+    fn try_tools(&self, args: &[&str]) -> (Option<i32>, String) {
+        let ran = self.wf(&[&["try-tools"], args].concat());
+        let said = [ran.stdout, ran.stderr].concat();
+        (ran.status.code(), String::from_utf8(said).unwrap())
+    }
+}
+
+fn in_the_file(name: &str, command: &str, more: &str) -> String {
+    format!("\n[tool.{name}]\ncommand = {command}\n{DECLARED}{more}\n[tool.{name}.{WORD}")
+}
+
+fn names(tools: &[Value]) -> Vec<&str> {
+    let names = tools.iter().map(|tool| tool["name"].as_str().unwrap());
+    names.collect()
+}
+
+#[test]
+fn a_tool_of_the_file_is_the_tool_its_script_has_with_a_declaration_beside_it() {
+    let tools = [
+        in_the_file("words", "[\"lookups/say.sh\"]", ""),
+        in_the_file("by_a_program", "[\"sh\", \"lookups/say.sh\"]", ""),
+        in_the_file("by_a_shell", "\"cat | lookups/say.sh\"", ""),
+    ];
+    let checkout = Checkout::with_tools(&tools.concat());
+    let below = checkout.root.join("below");
+    std::fs::create_dir(&below).unwrap();
+    let mut mcp = checkout.mcp_in(&below);
+    let listed = mcp.tools();
+    let one = |name: &str| {
+        let mut tool = listed.iter().find(|tool| tool["name"] == name).cloned();
+        let tool = tool
+            .as_mut()
+            .unwrap_or_else(|| panic!("{name}: {listed:?}"));
+        tool.as_object_mut().unwrap().remove("name");
+        tool.take()
+    };
+    let word = "a \"b\" 'c'\n$(touch x) `touch x`; touch x";
+    let given = json!({ "word": word });
+    let beside = mcp.call("say", &given);
+    assert_eq!(
+        beside,
+        format!("{word}|{given}{}\n", checkout.root.display())
+    );
+    for name in ["words", "by_a_program", "by_a_shell"] {
+        assert_eq!(one(name), one("say"));
+        assert_eq!(mcp.call(name, &given), beside, "{name}");
+        let wrong = json!({"name": name, "arguments": {"word": 3}});
+        let refused = mcp.request("tools/call", &wrong);
+        assert_eq!(refused["isError"], true, "{refused}");
+    }
+    for folder in [&checkout.root, &below, &checkout.root.join("lookups")] {
+        assert!(!folder.join("x").exists());
+    }
+}
+
+#[test]
+fn a_mistake_in_a_tool_is_told_with_its_place_and_the_others_are_served() {
+    let tools = [
+        in_the_file("good", "\"lookups/say.sh\"", ""),
+        in_the_file("slow", "\"true\"", "").replace("20s", "20"),
+        in_the_file("unquoted", "\"true\"", "size = 4K\n"),
+        in_the_file("unknown", "\"true\"", "sise = \"4K\"\n"),
+        in_the_file("typed", "\"true\"", "").replace("\"string\"", "\"text\""),
+        String::from("\n[tool.mute]\ncommand = \"true\"\ntime = \"1s\"\n"),
+        in_the_file("submit", "\"true\"", ""),
+        in_the_file("say", "\"true\"", ""),
+    ];
+    let checkout = Checkout::with_tools(&tools.concat());
+    checkout.put("lookups/broken.toml", "description = \"a\"\ntime 1\n");
+    let file = std::fs::read_to_string(checkout.root.join("wf.toml")).unwrap();
+    let line = |header: &str, below: usize| {
+        let at = file.lines().position(|line| line == header).unwrap();
+        at + 1 + below
+    };
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let served = mcp.tools();
+    let served = names(&served);
+    assert!(served.contains(&"good"), "{served:?}");
+    for left_out in [
+        "slow", "unquoted", "unknown", "typed", "mute", "say", "broken",
+    ] {
+        assert!(!served.contains(&left_out), "{left_out}: {served:?}");
+    }
+    assert_eq!(
+        mcp.call("good", &json!({"word": "a"})).split('|').next(),
+        Some("a")
+    );
+    let (code, said) = checkout.try_tools(&[]);
+    assert_eq!(code, Some(1), "{said}");
+    for (line, wrong) in [
+        (
+            line("[tool.slow]", 3),
+            "tool.slow: time = \"20\" is no time limit",
+        ),
+        (line("[tool.unquoted]", 4), "tool.unquoted.size: "),
+        (
+            line("[tool.unknown]", 4),
+            "tool.unknown: unknown field `sise`",
+        ),
+        (
+            line("[tool.typed.input.word]", 1),
+            "tool.typed: unknown variant `text`",
+        ),
+        (line("[tool.mute]", 0), "tool.mute: it has no description"),
+        (
+            line("[tool.submit]", 0),
+            "tool.submit: the factory tool \"submit\" has the name of a harness tool",
+        ),
+        (
+            line("[tool.say]", 0),
+            "tool.say: lookups/say.toml declares a tool of this name too",
+        ),
+    ] {
+        let expected = format!("cannot be used: wf.toml:{line}: {wrong}");
+        assert!(said.contains(&expected), "no {expected} in\n{said}");
+    }
+    assert!(said.contains("lookups/broken.toml: line 2: "), "{said}");
+    let told = mcp.request("initialize", &json!({"protocolVersion": "2025-06-18"}));
+    let told = told["instructions"].as_str().unwrap();
+    assert!(
+        told.contains(&format!("wf.toml:{}: tool.slow: ", line("[tool.slow]", 3))),
+        "{told}"
+    );
+}
+
+#[test]
+fn an_example_of_a_tool_in_the_file_runs_with_its_script_in_a_copy_of_its_folder() {
+    let example = |name: &str| {
+        format!(
+            "\n[[tool.{name}.example]]\ninput = {{ word = \"a\" }}\ncontains = \"a lamp\"\nfolder = \"lamps\"\n"
+        )
+    };
+    let tools: String = [
+        ("words", "[\"sh\", \"bin/show\", \"notes\"]"),
+        ("by_a_shell", "\"true && 'bin/show' notes\""),
+    ]
+    .map(|(name, command)| in_the_file(name, command, "") + &example(name))
+    .concat();
+    let checkout = Checkout::with_tools(&tools);
+    checkout.put("bin/show", "#!/bin/sh\ncat \"$1\"\n");
+    checkout.put("notes", "a lamp\n");
+    checkout.put("lamps/other", "nothing\n");
+    let (code, said) = checkout.try_tools(&["words", "by_a_shell"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("0 passed, 2 failed"), "{said}");
+    checkout.put("lamps/notes", "a lamp\n");
+    checkout.put("notes", "a moth\n");
+    let (code, said) = checkout.try_tools(&["words", "by_a_shell"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("2 passed, 0 failed"), "{said}");
+}
+
+#[test]
+fn a_kept_answer_of_a_tool_in_the_file_is_made_again_once_its_script_changes() {
+    let checkout = Checkout::with_tools(&in_the_file(
+        "shows",
+        "[\"sh\", \"bin/show\"]",
+        "reads = [\"notes\"]\n",
+    ));
+    checkout.put("notes", "a lamp\n");
+    checkout.put("bin/show", "#!/bin/sh\necho one; cat notes\n");
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let mut call = || mcp.call("shows", &json!({"word": "a"}));
+    assert_eq!(call(), "one\na lamp\n");
+    let kept = call();
+    assert!(
+        kept.starts_with("one\na lamp\n") && kept.contains("wf answered from its cache"),
+        "{kept}"
+    );
+    checkout.put("bin/show", "#!/bin/sh\necho two; cat notes\n");
+    assert_eq!(call(), "two\na lamp\n");
+    let file = std::fs::read_to_string(checkout.root.join("wf.toml")).unwrap();
+    checkout.write(&file.replace("bin/show\"]", "bin/show\", \"more\"]"));
+    for _ in 0..2 {
+        assert_eq!(call(), "two\na lamp\n");
+    }
+}

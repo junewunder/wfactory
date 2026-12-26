@@ -7,7 +7,7 @@ use crate::mistake::Found;
 pub(crate) struct Table<'t> {
     pub(crate) name: &'t str,
     path: String,
-    at: usize,
+    pub(crate) at: usize,
     entries: Vec<Entry<'t>>,
 }
 
@@ -64,6 +64,17 @@ impl<'t> Table<'t> {
         let is_meant = |written: &str| meant(written, &[name]).is_some();
         if !self.entries.iter().any(|entry| is_meant(entry.name)) {
             found.add_missing(self.at, &below(&self.path, name), fix, is_meant);
+        }
+    }
+
+    pub(crate) fn is_misspelt(&self, name: &str, found: &mut Found<'_>) {
+        if self.entry(name).is_some() {
+            return;
+        }
+        let mut entries = self.entries.iter();
+        if let Some(entry) = entries.find(|entry| meant(entry.name, &[name]).is_some()) {
+            let fix = format!("write {name}");
+            found.add(entry.at, &entry.path, "there is no such key", fix);
         }
     }
 

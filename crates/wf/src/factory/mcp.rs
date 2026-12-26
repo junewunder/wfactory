@@ -21,7 +21,7 @@ use crate::opened::Opened;
 use crate::output::{Output, Render};
 use crate::own_build::{FailedBuild, Keeps, Moves};
 use crate::room_waits::RoomWaits;
-use crate::script_tools::{LeftOut, ScriptTools};
+use crate::script_tools::{ScriptTools, Sources};
 use crate::session_end::{CallsLeft, EndsAs, EndsOnce, SessionEnd};
 use crate::session_input::{Closed, Lines, SessionInput, UntilClosed};
 use crate::session_server;
@@ -189,11 +189,11 @@ impl Factory {
             (&mut store, &*os),
             settings.stop_timeout,
         );
-        for LeftOut { file, why } in &scripts.left_out {
+        for left in &scripts.left_out {
             tracing::warn!(
                 name: "mcp.script_tool_left_out",
-                file = %file.display(),
-                why,
+                file = left.place(),
+                why = left.why,
                 "mcp.script_tool_left_out"
             );
         }
@@ -674,14 +674,25 @@ impl Factory {
         Ok(ended_for_a_moved_store(call.moved))
     }
 
+    pub(super) fn script_sources(&self) -> Sources {
+        let mut sources = self.tools_of_the_file().cloned().unwrap_or_default();
+        let of_the_file = std::mem::take(&mut sources.folders);
+        sources.folders.clone_from(&self.script_folders);
+        let is_new = |folder: &std::path::PathBuf| !self.script_folders.contains(folder);
+        sources
+            .folders
+            .extend(of_the_file.into_iter().filter(is_new));
+        sources
+    }
+
     pub(super) fn script_tools_in(&self, checkout: &Path, runs: &os::RunsWithInput) -> ScriptTools {
-        ScriptTools::of(&self.script_folders, checkout, &self.tools, runs)
+        ScriptTools::of(&self.script_sources(), checkout, &self.tools, runs)
     }
 
     pub(super) fn try_tools(&self, args: &TryToolsArgs, out: Output) -> anyhow::Result<ExitCode> {
         anyhow::ensure!(
-            !self.script_folders.is_empty(),
-            "{} has no script tools: a factory names their folder with Factory::script_tools",
+            !self.script_sources().are_none(),
+            "{} has no script tools: a factory names their folder with Factory::script_tools, and a wf.toml with tools = \"FOLDER\" or [tool.NAME]",
             self.name
         );
         let checkout = crate::logging::toplevel_by_files_or_git()
@@ -693,11 +704,12 @@ impl Factory {
     }
 
     pub(super) fn script_tool_names(&self) -> Vec<String> {
-        if self.script_folders.is_empty() {
+        let sources = self.script_sources();
+        if sources.are_none() {
             return Vec::new();
         }
         crate::logging::toplevel_by_files_or_git()
-            .map(|top| ScriptTools::names_in(&self.script_folders, &top))
+            .map(|top| sources.names(&top))
             .unwrap_or_default()
     }
 

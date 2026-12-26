@@ -8,6 +8,7 @@ pub(super) use harness_file::FILE;
 
 use super::{Built, Factory};
 use crate::cli::{FactoryCli, FactoryCommand, McpArgs};
+use crate::script_tools::Sources;
 
 const PLAIN_WF: &str = "wf";
 
@@ -19,6 +20,7 @@ pub(super) enum Loaded {
 pub(super) struct OfTheFile {
     checks: Range<usize>,
     jobs: Range<usize>,
+    tools: Sources,
 }
 
 impl Factory {
@@ -60,7 +62,7 @@ impl Factory {
             Err(error) => Err(format!("cannot read {}: {error}", file.display())),
         };
         match read {
-            Ok(read) => self.with_the_checks_and_jobs_of(read),
+            Ok(read) => self.with_what_it_holds(read),
             Err(refused) => self.refusing_the_file(refused),
         }
     }
@@ -72,7 +74,7 @@ impl Factory {
         }
     }
 
-    fn with_the_checks_and_jobs_of(self, read: HarnessFile) -> Factory {
+    fn with_what_it_holds(self, read: HarnessFile) -> Factory {
         if let Some(taken) = read
             .checks
             .iter()
@@ -83,6 +85,11 @@ impl Factory {
                 taken.name
             ));
         }
+        let tools = Sources {
+            folders: read.tool_folder.into_iter().collect(),
+            in_the_file: read.tools,
+            mistaken: read.tool_mistakes,
+        };
         let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
         let with_checks = read.checks.into_iter().fold(self, |factory, check| {
             let command = command_with_its_env(&check.runs);
@@ -113,8 +120,16 @@ impl Factory {
             harness_file: Some(Loaded::Whole(OfTheFile {
                 checks: first_check..with_both.owner_checks.len(),
                 jobs: first_job..with_both.owner_jobs.len(),
+                tools,
             })),
             ..with_both
+        }
+    }
+
+    pub(super) fn tools_of_the_file(&self) -> Option<&Sources> {
+        match &self.harness_file {
+            Some(Loaded::Whole(of_the_file)) => Some(&of_the_file.tools),
+            Some(Loaded::Refused(_)) | None => None,
         }
     }
 
@@ -146,7 +161,7 @@ impl Factory {
     pub(super) fn tells_a_session_of_the_file(&self) -> Option<String> {
         let why = self.refused_file().err()?;
         Some(format!(
-            "The checks and jobs of this repository's {FILE} are left out of its harness, {}, because the file cannot be used. The rest of the harness, its guards included, works without the file. Mend it to have them back.\n{why}",
+            "The checks, jobs and tools of this repository's {FILE} are left out of its harness, {}, because the file cannot be used. The rest of the harness, its guards included, works without the file. Mend it to have them back.\n{why}",
             self.name
         ))
     }
@@ -162,7 +177,7 @@ impl Factory {
     pub(super) fn refuse_what_needs_a_crate(&self, command: &FactoryCommand) -> anyhow::Result<()> {
         match command.works_units_as() {
             Some(name) if self.is_plain_wf() => anyhow::bail!(
-                "{name} needs a program that works units, and a {FILE} holds only checks and jobs: a Rust crate is needed for it, with a factory that can keep this file through Factory::reads_wf_toml"
+                "{name} needs a program that works units, and a {FILE} holds only checks, jobs and tools: a Rust crate is needed for it, with a factory that can keep this file through Factory::reads_wf_toml"
             ),
             _ => Ok(()),
         }

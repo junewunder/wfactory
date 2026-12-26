@@ -242,7 +242,7 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     ),
     (
         "harness_file",
-        "the checks and jobs read from it are listed with the factory's own, and without it describe ends with what is wrong with the file",
+        "the checks, jobs and tools read from it are listed with the factory's own, and without it describe ends with what is wrong with the file",
     ),
 ];
 

@@ -18,6 +18,7 @@ const READ_AT_ONCE: usize = 16 * 1024;
 
 pub struct WithInput<'a> {
     pub program: &'a Path,
+    pub args: &'a [String],
     pub dir: &'a Path,
     pub env: &'a BTreeMap<String, Option<String>>,
     pub input: &'a [u8],
@@ -132,6 +133,7 @@ impl RunsWithInput {
             .map_err(|error| failed("keep the input of", error))?;
         let mut command = Command::new(asked.program);
         command
+            .args(asked.args)
             .current_dir(asked.dir)
             .stdin(input)
             .stdout(Stdio::piped())
@@ -270,6 +272,7 @@ mod tests {
         crate::write_program(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         runs.run(&WithInput {
             program: &program,
+            args: &[],
             dir,
             env: &BTreeMap::from([(String::from("GIVEN"), Some(String::from("$(a) 'b'")))]),
             input: b"{}",
@@ -364,6 +367,7 @@ mod tests {
         assert!(is_gone(&written(&began)));
         let refused = runs.run(&WithInput {
             program: Path::new("/bin/true"),
+            args: &[],
             dir: dir.path(),
             env: &BTreeMap::new(),
             input: b"",
