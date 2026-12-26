@@ -826,7 +826,7 @@ impl<'g> Judging<'g> {
         is_a_person: bool,
         limit: Duration,
     ) -> Judging<'g> {
-        Judging::asks(guards, limit, |guard, answer_by, _| {
+        Judging::asks(guards.iter().collect(), limit, |guard, answer_by, _| {
             let in_git = InGit {
                 answer_by: Some(answer_by),
                 ..InGit::clone(in_git)
