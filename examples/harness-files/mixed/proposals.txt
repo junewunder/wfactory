@@ -1,0 +1,19 @@
+# 1. From tools/pyproject.toml
+[check.ruff-check]
+command = "cd ./tools && ruff check ."
+time = "10m" # a guess
+
+# 2. From web/package.json
+[check.typecheck]
+command = "cd ./web && npm run typecheck"
+time = "10m" # a guess
+
+# 3. From api/go.mod
+[check.go-test]
+command = "cd ./api && go test ./..."
+time = "30m" # a guess
+
+# 4. From api/go.mod
+[check.go-vet]
+command = "cd ./api && go vet ./..."
+time = "10m" # a guess

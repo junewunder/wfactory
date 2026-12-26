@@ -20,6 +20,10 @@ struct Test {
 
 const JUDGED_ELSEWHERE: &[Judged] = &[
     Judged {
+        files: &["examples/harness-files/", "crates/repo-checks/src/"],
+        by: &[whole("-p wf --test harness_examples")],
+    },
+    Judged {
         files: &["README.md"],
         by: &[
             whole("-p toy --test readme"),

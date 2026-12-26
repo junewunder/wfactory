@@ -1,0 +1,9 @@
+# 1. From go.mod
+[check.go-vet]
+command = ["go", "vet", "./..."]
+time = "10m" # a guess
+
+# 2. From Makefile
+[check.test]
+command = ["make", "test"]
+time = "30m" # a guess

@@ -1,0 +1,9 @@
+format = 1
+
+[check.vet]
+command = ["go", "vet", "./..."]
+time = "1m"
+
+[check.race]
+command = ["make", "test"]
+time = "3m"
