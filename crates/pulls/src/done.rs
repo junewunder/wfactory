@@ -2,6 +2,7 @@ pub mod asked;
 pub mod found;
 pub mod here;
 mod named;
+mod notes;
 
 use lane::{BranchTree, Gh, Issues, TreeKept, TreesOnBranch};
 use serde::Serialize;
@@ -9,11 +10,13 @@ use tracker::BRANCH_PREFIX;
 
 use crate::done::asked::{Merged, Stands};
 use crate::done::here::{Here, LocalBranch, Remote, Side, quoted, short, some_of};
+use crate::left::LeftNotes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Part {
     Issue,
+    Note,
     WorkTree,
     LocalBranch,
     RemoteBranch,
@@ -117,6 +120,7 @@ pub struct Finishing<'f, 'h> {
     gh: &'f Gh,
     here: &'f mut Here<'h>,
     merged: &'f Merged,
+    left_notes: LeftNotes,
     doing: bool,
     lines: Vec<DoneLine>,
 }
@@ -126,12 +130,14 @@ impl<'f, 'h> Finishing<'f, 'h> {
         gh: &'f Gh,
         here: &'f mut Here<'h>,
         merged: &'f Merged,
+        left_notes: LeftNotes,
         doing: bool,
     ) -> Finishing<'f, 'h> {
         Finishing {
             gh,
             here,
             merged,
+            left_notes,
             doing,
             lines: Vec::new(),
         }
@@ -149,6 +155,7 @@ impl<'f, 'h> Finishing<'f, 'h> {
     pub fn all_but_the_base(&mut self) {
         for (part, result) in [
             (Part::Issue, self.issues()),
+            (Part::Note, self.notes()),
             (Part::LocalBranch, self.branches()),
         ] {
             if let Err(error) = result {

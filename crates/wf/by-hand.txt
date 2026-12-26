@@ -3,6 +3,7 @@
 - a small lookup that sessions keep writing as a script → that script in a folder given to `Factory::script_tools`, with an example, and the check of them that `<factory> try-tools --help` describes;
 - a slow lookup whose answer depends only on files → `reads` in its declaration, or `SessionTool::reads`;
 - several `gh` calls to learn why a pull request is not merged, what the repo asks of one or what stands behind an issue, or to take an issue before the first edit → `pulls::register` of `crates/pulls`;
+- issues filed by hand for what a change leaves for later → `later` and `done` of the same `pulls::register`, and `pulls::Choices` to have them filed;
 - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session (a formatter: `OwnerCheck::fixed_by`);
 - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session (one that must outlive the session: `Factory::checkout_job`; one that needs a token, a display or a virtual environment: `Factory::job_variables`);
 - one test file run in the shell → `Factory::job_target` with the function of `crates/test-targets` for Cargo, pytest, Vitest, Jest or a `go test` with no flag of its own;

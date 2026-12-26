@@ -3,6 +3,7 @@ pub mod base;
 pub mod change;
 pub mod done;
 pub mod issue;
+pub mod later;
 pub mod merge;
 pub mod open;
 pub mod remarks;
@@ -23,6 +24,7 @@ pub const VERBS: &[Entry] = &[
     Entry::of::<start::Start>(),
     Entry::of::<change::OfBranch>(),
     Entry::of::<open::Open>(),
+    Entry::of::<later::Later>(),
     Entry::of::<base::Base>(),
     Entry::of::<remarks::List>(),
     Entry::of::<answer::Settle>(),
@@ -50,6 +52,6 @@ pub fn title_property() -> Value {
     json!({
         "type": "string",
         "minLength": 1,
-        "description": format!("{}. For start: {}", open::TITLE, start::TITLE),
+        "description": format!("{}. For start: {}. {}", open::TITLE, start::TITLE, later::TITLE),
     })
 }

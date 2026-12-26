@@ -100,6 +100,10 @@ impl<'h> Here<'h> {
         self.trees.root
     }
 
+    pub fn state_dir(&self) -> &'h Path {
+        self.trees.state_dir
+    }
+
     fn git(&self, args: &[&str]) -> anyhow::Result<String> {
         Ok(GIT.run(self.root(), args)?)
     }

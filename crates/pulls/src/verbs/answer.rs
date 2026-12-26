@@ -1,6 +1,3 @@
-use std::fs::File;
-use std::path::Path;
-
 use anyhow::{Context, bail};
 use clap::Args;
 use jiff::Timestamp;
@@ -11,6 +8,7 @@ use wf::Checkout;
 
 use crate::branch::{NUMBER, pull_request_meant};
 use crate::discussion::{Discussion, How, Mark, Talk, Who};
+use crate::held::held;
 use crate::reading::changed;
 use crate::verb::{Chosen, Said, Verb};
 use crate::verbs::number_property;
@@ -191,20 +189,6 @@ struct Settling<'a> {
     pull_request: PullRequest,
 }
 
-fn holds_answers(state_dir: &Path) -> anyhow::Result<File> {
-    let path = state_dir.join(LOCK_FILE);
-    let held = std::fs::create_dir_all(state_dir).and_then(|()| {
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)?;
-        file.lock()?;
-        Ok(file)
-    });
-    held.with_context(|| format!("cannot lock {}", path.display()))
-}
-
 impl Settling<'_> {
     fn is_ours(&self, author: &RemarkAuthor) -> bool {
         self.pull_request.us.contains(&Who::from(author))
@@ -369,7 +353,7 @@ pub fn settled(checkout: &Checkout<'_>, asked: &Settle) -> anyhow::Result<Answer
     let settlement = asked.settlement()?;
     let number = pull_request_meant(checkout, asked.number)?;
     let gh = checkout.gh.asking_about(crate::NAME, [number]);
-    let _held = holds_answers(checkout.state_dir)?;
+    let _held = held(checkout.state_dir, LOCK_FILE)?;
     let settling = Settling {
         pull_request: PullRequest::read(&gh, checkout, number)?,
         gh,
