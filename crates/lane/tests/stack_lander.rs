@@ -4212,3 +4212,109 @@ fn those_that_passed_a_sort_land_before_one_handed_in_during_it_which_the_next_r
         assert_eq!(landings(&round), [[5]], "{round:?}");
     }
 }
+
+impl Stacks {
+    fn round_and_its_checks(&self, lander: &mut StackLander) -> (StackRound, Vec<StackGate>) {
+        let mut checks = Vec::new();
+        let round = lander
+            .round(&mut |asked: &ToGate<'_>| {
+                if asked.check != StackGate::Quick {
+                    checks.push(asked.check);
+                }
+                let gated = self.gate(asked);
+                std::fs::write(asked.tree.join("left-by-a-check.txt"), "left").unwrap();
+                Ok::<_, lane::Error>(gated)
+            })
+            .unwrap();
+        (round, checks)
+    }
+}
+
+const FULL_ON_IT_AND_THE_BRANCH: [StackGate; 2] = [StackGate::Full, StackGate::Full];
+
+#[test]
+fn one_that_failed_alone_on_a_named_test_goes_back_once_that_test_fails_again() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.finishes(BAD);
+    let mut lander = stacks.lander_that_sorts_by_tests();
+    let (round, checks) = stacks.round_and_its_checks(&mut lander);
+    assert_eq!(round.sent_back, [1], "{round:?}");
+    assert_eq!(checks[..2], FULL_ON_IT_AND_THE_BRANCH);
+    assert_eq!(checks[2..], [StackGate::NamedTests]);
+    assert_eq!(*stacks.ran_the_named_test_on.borrow(), [[1]]);
+    stacks.the_one_comment_says(&[GATE_SAYS, "exit code 101"]);
+    assert!(stacks.round_of(&mut lander).did_nothing());
+}
+
+#[test]
+fn one_that_failed_alone_lands_only_on_a_full_check_when_its_named_test_passes_this_time() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.flaky_gates.set(&[1]);
+    stacks.finishes("one.txt");
+    let mut lander = stacks.lander_that_sorts_by_tests();
+    let ((round, checks), capture) = captured(|| stacks.round_and_its_checks(&mut lander));
+    assert_eq!(landings(&round), [[1]], "{round:?}");
+    assert_eq!(checks[..2], FULL_ON_IT_AND_THE_BRANCH);
+    assert_eq!(checks[2..], [StackGate::NamedTests, StackGate::Full]);
+    assert_eq!(stacks.failures_posted(), 0);
+    let said = capture.named("stack_lander.tests_fail_only_sometimes");
+    assert_eq!(said.len(), 1, "{said:?}");
+}
+
+#[test]
+fn one_that_failed_alone_goes_back_when_its_named_test_passes_and_the_full_check_fails_again() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.flaky_gates.set(&[1, 3]);
+    stacks.finishes("one.txt");
+    let mut lander = stacks.lander_that_sorts_by_tests();
+    let (round, checks) = stacks.round_and_its_checks(&mut lander);
+    assert_eq!(round.sent_back, [1], "{round:?}");
+    assert_eq!(checks[2..], [StackGate::NamedTests, StackGate::Full]);
+}
+
+#[test]
+fn one_that_failed_alone_without_a_named_test_or_a_way_to_run_it_gets_the_full_check_again() {
+    for (names, runs_them) in [(false, true), (true, false)] {
+        let stacks = Stacks::new();
+        stacks.names_the_failed_test.set(names);
+        stacks.finishes(BAD);
+        let mut lander = stacks.quick_lander().sorts_by_named_tests(runs_them);
+        let (round, checks) = stacks.round_and_its_checks(&mut lander);
+        assert_eq!(round.sent_back, [1], "{round:?}");
+        assert_eq!(checks, [StackGate::Full; 3]);
+    }
+}
+
+#[test]
+fn one_whose_named_test_gives_no_verdict_alone_gets_the_full_check_again() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.finishes(BAD);
+    let mut lander = stacks.lander_that_sorts_by_tests();
+    let named = |asked: &ToGate<'_>| asked.check == StackGate::NamedTests;
+    let round = stacks.round_without_a_verdict_when(&mut lander, named);
+    assert_eq!(round.sent_back, [1], "{round:?}");
+    assert_eq!(stacks.gates(), 3);
+    stacks.the_one_comment_says(&[GATE_SAYS]);
+}
+
+#[test]
+fn one_whose_named_test_is_stopped_is_judged_in_the_next_round() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.finishes(BAD);
+    let mut lander = stacks.lander_that_sorts_by_tests();
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            Ok::<_, lane::Error>(if asked.check == StackGate::NamedTests {
+                Gated::Stopped {
+                    why: String::from("interrupted"),
+                }
+            } else {
+                stacks.gate(asked)
+            })
+        })
+        .unwrap();
+    assert_eq!(round.no_verdict.as_deref(), Some("interrupted"));
+    assert_eq!(stacks.failures_posted(), 0);
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.sent_back, [1], "{round:?}");
+}
