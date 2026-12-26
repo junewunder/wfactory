@@ -228,7 +228,15 @@ fn path_of(
             fix,
         );
     }
-    path.map(str::to_owned)
+    let path = path?;
+    if key == LOCK {
+        found.references.locks.push(crate::PathAt {
+            key: entry.path.clone(),
+            line: found.line_at(entry.at),
+            path: path.into(),
+        });
+    }
+    Some(path.to_owned())
 }
 
 fn is_in_the_repository(path: &str) -> bool {

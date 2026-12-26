@@ -31,15 +31,26 @@ impl<'a> Package<'a> {
     }
 }
 
-struct IncludingMissing<'a>(Index<'a>);
+struct IncludingMissing<'a> {
+    index: Index<'a>,
+    checkout: &'a References,
+}
 
 impl Known for IncludingMissing<'_> {
     fn has(&self, call: &Call) -> bool {
-        call.runner != Runner::Cargo || self.0.has(call)
+        call.runner != Runner::Cargo || self.index.has(call)
     }
 
     fn takes_arguments(&self, call: &Call) -> bool {
-        !self.0.has(call) || self.0.takes_arguments(call)
+        !self.index.has(call) || self.index.takes_arguments(call)
+    }
+
+    fn package(&self, manager: &str, from: &str, name: &str) -> Where {
+        match self.checkout.directory_of_package(name, manager, from) {
+            Package::At(directory) => Where::Here(directory.to_owned()),
+            Package::Ambiguous => Where::Everywhere,
+            Package::Missing => Where::Package(name.to_owned()),
+        }
     }
 }
 
@@ -66,6 +77,34 @@ impl References {
         self.tracked.iter().map(String::as_str)
     }
 
+    pub fn has_path(&self, path: &Path, folder: bool) -> Option<bool> {
+        let name = paths::joined(paths::TOP, path.to_str()?)?;
+        if name.contains('{')
+            || !name.is_empty() && !self.files.has(&name) && git::ignored(self.files.top(), &name)?
+        {
+            return None;
+        }
+        match self.files.top().join(&name).metadata() {
+            Ok(metadata) => {
+                self.files.real(&name)?;
+                Some(if folder {
+                    metadata.is_dir()
+                } else {
+                    metadata.is_file()
+                })
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Some(false)
+            }
+            Err(_) => None,
+        }
+    }
+
     pub fn verify(&self, words: &[String]) -> Option<Vec<String>> {
         if words.iter().any(|word| {
             word.contains([
@@ -74,7 +113,10 @@ impl References {
         }) {
             return None;
         }
-        let known = IncludingMissing(Index::of(&self.found.entries));
+        let known = IncludingMissing {
+            index: Index::of(&self.found.entries),
+            checkout: self,
+        };
         let reading = commands::read_words(words, Some(paths::TOP), &known);
         let [ran] = reading.ran.as_slice() else {
             return None;
@@ -87,6 +129,13 @@ impl References {
                 .flat_map(|flag| given.options.every_value(flag))
                 .peekable();
             if named.peek().is_some() {
+                if reading
+                    .calls
+                    .iter()
+                    .any(|call| call.runner == Runner::Cargo)
+                {
+                    return None;
+                }
                 let cargo = self.cargo.as_ref()?;
                 let mut findings = Vec::new();
                 for spec in named {
@@ -104,41 +153,57 @@ impl References {
         }
         let mut findings = Vec::new();
         for mut call in reading.calls {
+            let searches_upward = matches!(call.at, Where::Upward(_));
             match &call.at {
                 Where::Package(name) => {
-                    if name.starts_with(['!', '^']) || name.contains("...") {
-                        return None;
-                    }
-                    match self.directory_of_package(name, program, ran.directory.as_deref()?) {
-                        Package::At(directory) => call.at = Where::Here(directory.to_owned()),
-                        Package::Ambiguous => return None,
-                        Package::Missing => {
-                            findings.push(format!("no package {name:?} in the checkout"));
-                            continue;
-                        }
-                    }
+                    findings.push(format!("no package {name:?} in the checkout"));
+                    continue;
                 }
-                Where::Upward(directory) if call.runner == Runner::Package => {
-                    call.at = Where::Here(directory.clone());
-                }
-                Where::Upward(directory) if !self.files.top().join(directory).is_dir() => {
+                Where::Upward(directory) | Where::Here(directory)
+                    if !self.files.top().join(directory).is_dir() =>
+                {
                     findings.push(format!("no folder {directory:?} in the checkout"));
                     continue;
+                }
+                Where::Upward(directory)
+                    if matches!(call.runner, Runner::Package | Runner::Just) =>
+                {
+                    let nearest = paths::upward(directory).find(|at| {
+                        call.runner
+                            .file_names()
+                            .iter()
+                            .any(|name| self.files.has(&paths::inside(at, name)))
+                    });
+                    call.at = Where::Here(nearest.unwrap_or(directory).to_owned());
                 }
                 Where::Everywhere => return None,
                 _ => {}
             }
-            if known.0.has(&call) {
+            if known.index.has(&call) {
                 continue;
             }
+            if call.runner == Runner::Package
+                && matches!(
+                    paths::unversioned(paths::file_name(program)),
+                    "npm" | "pnpm"
+                )
+                && rest
+                    .iter()
+                    .take_while(|word| *word != "--")
+                    .any(|word| matches!(word.as_str(), "--if-present" | "--if-present=true"))
+            {
+                return None;
+            }
             if call.may_run_program {
-                let Where::Here(directory) = &call.at else {
-                    return None;
-                };
                 let file = call.name.as_deref()?;
                 if !is_program_path(program, file) {
                     return None;
                 }
+                let directory = match &call.at {
+                    _ if searches_upward => ran.directory.as_deref()?,
+                    Where::Here(directory) => directory,
+                    _ => return None,
+                };
                 findings.extend(self.script(directory, program, file)?);
             } else {
                 findings.push(self.missing(&call)?);
@@ -149,7 +214,10 @@ impl References {
 
     fn directory_of_package(&self, name: &str, program: &str, from: &str) -> Package<'_> {
         let packages = &self.found.packages;
-        let path = if name.starts_with("./") || program == "npm" {
+        if name.starts_with(['!', '^']) || name.contains("...") {
+            return Package::Ambiguous;
+        }
+        let path = if name.starts_with('.') || program == "npm" {
             let Some(path) = paths::joined(from, name) else {
                 return Package::Ambiguous;
             };
@@ -161,6 +229,14 @@ impl References {
             (package.as_deref() == Some(name) || path.as_ref() == Some(directory))
                 .then_some(directory)
         }));
+        if program == "npm"
+            && let Some(path) = &path
+            && packages
+                .keys()
+                .any(|dir| dir != path && Path::new(dir).starts_with(path))
+        {
+            return Package::Ambiguous;
+        }
         if !matches!(exact, Package::Missing) {
             return exact;
         }
@@ -184,35 +260,76 @@ impl References {
     fn script(&self, directory: &str, program: &str, file: &str) -> Option<Vec<String>> {
         let path = paths::joined(directory, file)?;
         let runner = paths::file_name(program);
-        if path.is_empty() {
-            return (runner == "node" || commands::PYTHONS.contains(&runner)).then(Vec::new);
-        }
         if whose::installed_or_built(&path, paths::TOP).is_some()
             || path.split('/').any(|part| matches!(part, ".venv" | "venv"))
-            || !self.files.has(&path) && git::ignored(self.files.top(), &path)?
+            || !path.is_empty() && !self.files.has(&path) && git::ignored(self.files.top(), &path)?
         {
             return None;
         }
         let on_disk = self.files.top().join(&path);
-        if on_disk.is_file()
-            || on_disk.is_dir() && (runner == "node" || commands::PYTHONS.contains(&runner))
-        {
+        if on_disk.is_file() {
             self.files.real(&path)?;
             return Some(Vec::new());
         }
-        if runner == "node" {
-            for extension in ["js", "json", "node"] {
-                let candidate = format!("{path}.{extension}");
-                if self.files.top().join(&candidate).is_file() {
-                    self.files.real(&candidate)?;
-                    return self.files.has(&candidate).then(Vec::new);
-                }
+        if on_disk.is_dir() && commands::PYTHONS.contains(&runner) {
+            let main = paths::inside(&self.files.real(&path)?, "__main__.py");
+            return self.script_candidate(&main).then(Vec::new);
+        }
+        let extensions: &[&str] = match runner {
+            "node" => &["js", "json", "node"],
+            "tsx" | "ts-node" | "bun" => &["ts", "tsx", "js", "jsx"],
+            _ => &[],
+        };
+        if !extensions.is_empty() {
+            if on_disk.is_dir() {
+                let directory = self.files.real(&path)?;
+                return self.directory_entry(&directory, extensions)?.then(Vec::new);
             }
-            if !file.contains(['/', '.']) {
+            if self.completed_script(&path, extensions) {
+                return Some(Vec::new());
+            }
+            if !file.contains(['/', '.']) || runner != "node" && on_disk.extension().is_none() {
                 return None;
             }
         }
+        if path.is_empty() {
+            return None;
+        }
         Some(vec![format!("no script file {file:?} in the checkout")])
+    }
+
+    fn script_candidate(&self, path: &str) -> bool {
+        self.files.has(path)
+            && self.files.top().join(path).is_file()
+            && self
+                .files
+                .real(path)
+                .is_some_and(|real| self.files.has(&real))
+    }
+
+    fn completed_script(&self, path: &str, extensions: &[&str]) -> bool {
+        extensions
+            .iter()
+            .any(|extension| self.script_candidate(&format!("{path}.{extension}")))
+    }
+
+    fn directory_entry(&self, directory: &str, extensions: &[&str]) -> Option<bool> {
+        let index =
+            |folder: &str| self.completed_script(&paths::inside(folder, "index"), extensions);
+        let manifest = paths::inside(directory, "package.json");
+        if let Some(text) = self.files.text(&manifest).ok()? {
+            let package: serde_json::Value = serde_json::from_str(&text).ok()?;
+            if let Some(main) = package.as_object()?.get("main") {
+                let path = paths::joined(directory, main.as_str()?)?;
+                if self.script_candidate(&path)
+                    || self.completed_script(&path, extensions)
+                    || index(&path)
+                {
+                    return Some(true);
+                }
+            }
+        }
+        Some(index(directory))
     }
 
     fn missing(&self, call: &Call) -> Option<String> {
@@ -241,13 +358,7 @@ impl References {
             Where::File(path) if files.contains(&paths::file_name(path)) => path.clone(),
             _ => return None,
         };
-        if self.found.not_read.iter().any(|item| item.file == file)
-            || self
-                .found
-                .other_targets
-                .get(&file)
-                .is_some_and(|rules| rules.might_supply(name))
-        {
+        if self.found.might_supply(&file, name) {
             return None;
         }
         let likely = self

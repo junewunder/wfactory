@@ -53,8 +53,17 @@ const KEYS: &[&str] = &[
 #[derive(Debug, Clone, Default)]
 pub struct References {
     pub commands: Vec<CommandAt>,
+    pub tool_folder: Option<PathAt>,
+    pub locks: Vec<PathAt>,
     pub target_globs: Vec<Glob>,
     pub advice: Vec<AdviceAt>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PathAt {
+    pub key: String,
+    pub line: usize,
+    pub path: PathBuf,
 }
 
 #[derive(Debug, Clone)]

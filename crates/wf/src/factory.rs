@@ -863,7 +863,11 @@ A type is string, integer, number or boolean, and `size`, the most the answer ma
 A `wf.toml` read through `Factory::reads_wf_toml` can do the same with `tools = \"FOLDER\"`, and declare one tool in place as `[tool.NAME]`, with these keys and `command`. For such a tool, wf finds the scripts whose paths the command spells out, from the top of the checkout or in full, also inside a shell line; `reads` also names any other, such as one behind a pattern or an input. A name used in both is served from neither.
 
 A declaration that cannot be used is named as the server starts, and the other tools are served. The command `try-tools` runs the examples; its `--help` says what one may hold."]
+    #[track_caller]
     pub fn script_tools(mut self, folder: impl Into<std::path::PathBuf>) -> Factory {
+        self.places
+            .script_folders
+            .push(std::panic::Location::caller());
         self.script_folders.push(folder.into());
         self
     }

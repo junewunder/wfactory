@@ -107,6 +107,10 @@ pub struct Call {
 pub trait Known {
     fn has(&self, call: &Call) -> bool;
     fn takes_arguments(&self, call: &Call) -> bool;
+
+    fn package(&self, _manager: &str, _from: &str, name: &str) -> Where {
+        Where::Package(name.to_owned())
+    }
 }
 
 #[derive(Debug)]
@@ -745,6 +749,7 @@ impl<'a> Reader<'a> {
         depth: usize,
     ) {
         let mut at = directory.map(|directory| Where::Upward(directory.to_owned()));
+        let mut selector = None;
         let mut rest = words;
         let mut runs = false;
         while let [word, after @ ..] = rest {
@@ -763,19 +768,19 @@ impl<'a> Reader<'a> {
                     at = directory
                         .zip(value)
                         .and_then(|(from, to)| paths::joined(from, to))
-                        .map(Where::Upward);
+                        .map(Where::Here);
                     rest = past_the_value;
                 }
                 "--filter" | "-F" => {
-                    at = value.map(|name| Where::Package(name.to_owned()));
+                    selector = value;
                     rest = past_the_value;
                 }
                 "--workspace" | "-w" if manager == "npm" => {
-                    at = value.map(|name| Where::Package(name.to_owned()));
+                    selector = value;
                     rest = past_the_value;
                 }
                 "-w" | "--workspace-root" => {
-                    at = Some(Where::Upward(String::from(paths::TOP)));
+                    at = Some(Where::Here(String::from(paths::TOP)));
                     rest = after;
                 }
                 "-r" | "--recursive" | "--workspaces" | "-ws" => {
@@ -783,7 +788,7 @@ impl<'a> Reader<'a> {
                     rest = after;
                 }
                 "workspace" if manager == "yarn" => {
-                    at = after.first().map(|name| Where::Package(name.clone()));
+                    selector = after.first().map(String::as_str);
                     rest = after.get(1..).unwrap_or(&[]);
                 }
                 "workspaces" if manager == "yarn" => {
@@ -811,13 +816,19 @@ impl<'a> Reader<'a> {
         if let Some(late) = value_of(options, &["--prefix", "--cwd"]) {
             at = directory
                 .and_then(|from| paths::joined(from, late))
-                .map(Where::Upward);
-        } else if let Some(late) = value_of(options, &["--workspace", "-w"])
+                .map(Where::Here);
+        }
+        if let Some(late) = value_of(options, &["--workspace", "-w"])
             && manager == "npm"
         {
-            at = Some(Where::Package(late.to_owned()));
+            selector = Some(late);
         } else if manager == "npm" && options.iter().any(|word| word == "--workspaces") {
             at = Some(Where::Everywhere);
+        }
+        if let Some(name) = selector
+            && let Some(Where::Here(from) | Where::Upward(from)) = &at
+        {
+            at = Some(self.known.package(manager, from, name));
         }
         let Some((first, after)) = rest.split_first() else {
             if manager == "yarn" && !runs {
@@ -842,6 +853,18 @@ impl<'a> Reader<'a> {
             }
             "exec" | "x" | "dlx" => {
                 if depth <= DEEPEST {
+                    let directory = match &at {
+                        Some(Where::Here(from) | Where::Upward(from)) => Some(from.as_str()),
+                        Some(selection) => {
+                            let call = self.call_to(Runner::Package, None, selection.clone());
+                            if self.known.has(&call) {
+                                self.reading.calls.push(call);
+                                return;
+                            }
+                            None
+                        }
+                        None => None,
+                    };
                     let within = wrappers::run_by_a_package_manager(after);
                     self.wrapped(within, directory, depth + 1);
                 }

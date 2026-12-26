@@ -76,5 +76,11 @@ pub(crate) fn read_folder(root: &Table<'_>, found: &mut Found<'_>) -> Option<Pat
             WRITE_FOLDER,
         );
     }
-    folder.map(PathBuf::from)
+    let path = PathBuf::from(folder?);
+    found.references.tool_folder = Some(crate::PathAt {
+        key: entry.path.clone(),
+        line: found.line_at(entry.at),
+        path: path.clone(),
+    });
+    Some(path)
 }

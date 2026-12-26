@@ -372,6 +372,53 @@ time = "1m"
 }
 
 #[test]
+fn verify_checks_the_tool_folder_and_lock_files_at_their_lines_before_an_install() {
+    let checkout = Checkout::holding(
+        r#"format = 1
+tools = "scripts/tools"
+[ready]
+lock = "package-lock.json"
+installed = "node_modules/.package-lock.json"
+remedy = "sh install.sh"
+[check.style]
+command = "sh style.sh"
+time = "1m"
+[check.style.ready]
+lock = "ui/package-lock.json"
+installed = "ui/node_modules/.package-lock.json"
+"#,
+    );
+    let top = &checkout.root;
+    for path in ["install.sh", "style.sh"] {
+        std::fs::write(top.join(path), "").unwrap();
+    }
+    let ran = checkout.wf(&["verify"]);
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let told = String::from_utf8(ran.stdout).unwrap();
+    assert_eq!(told.lines().count(), 3, "{told}");
+    for (at, path) in [
+        ("wf.toml:2: tools", "scripts/tools"),
+        ("wf.toml:4: ready.lock", "package-lock.json"),
+        ("wf.toml:11: check.style.ready.lock", "ui/package-lock.json"),
+    ] {
+        assert!(
+            told.lines()
+                .any(|line| line.starts_with(at) && line.contains(path)),
+            "missing {at} {path} in {told}"
+        );
+    }
+    std::fs::create_dir_all(top.join("scripts/tools")).unwrap();
+    std::fs::create_dir(top.join("ui")).unwrap();
+    for path in ["package-lock.json", "ui/package-lock.json"] {
+        std::fs::write(top.join(path), "{}").unwrap();
+    }
+    assert_eq!(
+        checkout.json(&["verify"]),
+        json!({"findings": [], "not_judged": 0})
+    );
+}
+
+#[test]
 fn verify_checks_target_folders_and_the_commands_that_would_list_targets_or_prepare_a_check() {
     let checkout = Checkout::holding(
         r#"format = 1

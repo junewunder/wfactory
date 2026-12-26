@@ -15,6 +15,7 @@ type Caller = &'static Location<'static>;
 #[derive(Default)]
 pub(super) struct Places {
     pub(super) checks: Vec<(String, Caller)>,
+    pub(super) script_folders: Vec<Caller>,
     pub(super) jobs: BTreeMap<String, Caller>,
     pub(super) servers: BTreeMap<String, Caller>,
     pub(super) guards: BTreeMap<String, Caller>,
@@ -66,6 +67,21 @@ impl Report {
         }
     }
 
+    fn path(&mut self, checkout: &Checkout, place: &str, path: &Path, folder: bool) {
+        match checkout.has_path(path, folder) {
+            None => self.not_judged += 1,
+            Some(false) => {
+                let kind = if folder {
+                    "script tool folder"
+                } else {
+                    "lock file"
+                };
+                self.finding(place, &format!("no {kind} {path:?} in the checkout. Name the {kind} from the top of the repository."));
+            }
+            Some(true) => {}
+        }
+    }
+
     fn glob(
         &mut self,
         checkout: &Checkout,
@@ -104,6 +120,12 @@ impl Report {
             for at in &references.commands {
                 self.command(checkout, &place(at.line, &at.key), &at.command.words());
             }
+            if let Some(at) = &references.tool_folder {
+                self.path(checkout, &place(at.line, &at.key), &at.path, true);
+            }
+            for at in &references.locks {
+                self.path(checkout, &place(at.line, &at.key), &at.path, false);
+            }
             for glob in globs {
                 self.glob(checkout, &place(glob.line, &glob.key), &glob.pattern, false)?;
             }
@@ -122,6 +144,24 @@ impl Report {
             }
         }
         Ok(())
+    }
+
+    fn readiness(&mut self, checkout: &Checkout, here: &str, ready: &lane::Readiness) {
+        let place = format!("{here} readiness");
+        match ready.tells() {
+            lane::TellsReady::Command(command) => self.command(checkout, &place, command),
+            lane::TellsReady::InstalledAsLocked { lock, .. } => {
+                self.path(checkout, &place, Path::new(lock), false);
+            }
+        }
+        if let lane::Remedy::Words(words) = ready.remedy() {
+            let line = words
+                .strip_prefix("Run `")
+                .and_then(|line| line.trim_end_matches('.').strip_suffix('`'))
+                .unwrap_or(words);
+            let command = harness_file::Command::Shell(line.to_owned());
+            self.command(checkout, &format!("{here} remedy"), &command.words());
+        }
     }
 
     fn rust(&mut self, factory: &Factory, checkout: &Checkout) -> anyhow::Result<()> {
@@ -150,10 +190,8 @@ impl Report {
                 if let Some(fix) = check.fix() {
                     self.command(checkout, &place(at, "fix", &fix.run.name), &fix.run.command);
                 }
-                if let Some(lane::TellsReady::Command(command)) =
-                    check.readiness().map(lane::Readiness::tells)
-                {
-                    self.command(checkout, &format!("{here} readiness"), command);
+                if let Some(ready) = check.readiness() {
+                    self.readiness(checkout, &here, ready);
                 }
                 for pattern in check
                     .covered_patterns()
@@ -171,6 +209,10 @@ impl Report {
             }
         }
         let places = &factory.places;
+        for (folder, at) in factory.script_folders.iter().zip(&places.script_folders) {
+            let here = format!("{}:{}: script_tools", at.file(), at.line());
+            self.path(checkout, &here, folder, true);
+        }
         for check in factory.landing_checks() {
             let key = (check.name.clone(), check.command.clone());
             let here = place(places.landing[&key], "check", &check.name);
@@ -204,15 +246,15 @@ impl Report {
 
     fn advice(&mut self, factory: &Factory, place: &str, instead: &str) {
         let words: Vec<_> = instead
-            .split(|c: char| {
+            .split_inclusive(|c: char| {
                 c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '/' | '[' | ']')
             })
-            .map(|word| word.trim_matches(['.', ':', '!', '?', '"', '\'', '`']))
-            .filter(|word| !word.is_empty())
+            .map(str::trim)
+            .filter(|word| !advice_word(word).is_empty())
             .collect();
         let mut unclear = false;
         for (at, word) in words.iter().enumerate() {
-            let (kind, field) = match *word {
+            let (kind, field) = match advice_word(word) {
                 "run_check" => ("check", "check"),
                 "start_job" => ("job", "name"),
                 _ => continue,
@@ -253,18 +295,48 @@ impl Report {
     }
 }
 
+fn advice_word(word: &str) -> &str {
+    word.trim_matches([
+        '.', ':', '!', '?', '"', '\'', '`', '(', ')', ',', ';', '/', '[', ']',
+    ])
+}
+
 fn advised_name<'a>(
     before: &[&'a str],
     after: &[&'a str],
     kind: &str,
     field: &str,
 ) -> Option<&'a str> {
-    let name = match (before, after) {
-        ([.., "the", what, name, "instead", "with", "the", "tool"], _) if *what == kind => *name,
-        (_, ["with", key, rest @ ..]) if *key == field => *rest.first()?,
-        (_, ["with", "the" | "a" | "an" | "its" | "your" | "no", ..]) => return None,
-        (_, ["with", name, ..]) => *name,
-        _ => return None,
+    let name = if let [
+        ..,
+        "the",
+        what,
+        name,
+        "instead," | "instead",
+        "with",
+        "the",
+        "tool",
+    ] = before
+        && *what == kind
+    {
+        advice_word(name)
+    } else {
+        let ["with", rest @ ..] = after else {
+            return None;
+        };
+        let rest = match rest {
+            [key, rest @ ..] if key.trim_end_matches(['.', ':', ',', ';']) == field => rest,
+            _ => rest,
+        };
+        let (word, next) = rest.split_first()?;
+        let bare = word.trim_end_matches(['.', ':', '!', '?', ',', ';', ')', ']']);
+        let quoted = ['"', '\'', '`']
+            .into_iter()
+            .any(|quote| bare.starts_with(quote) && bare.ends_with(quote));
+        if !quoted && bare == *word && !matches!(next, [] | ["or" | "and", ..]) {
+            return None;
+        }
+        advice_word(word)
     };
     let literal = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':');
     (!name.is_empty() && name.chars().all(literal)).then_some(name)
@@ -357,6 +429,45 @@ mod tests {
     }
 
     #[test]
+    fn rust_checks_tool_folders_lock_files_and_remedies_but_not_install_outputs() {
+        let (top, _) = checkout();
+        std::fs::write(top.path().join("justfile"), "tidy:\n    true\n").unwrap();
+        let checkout = Checkout::of(top.path()).unwrap();
+        for words in ["sh prepare.sh", "Run `sh prepare.sh`."] {
+            let ready = lane::Readiness::installed_as_locked(
+                "package-lock.json",
+                "node_modules/.package-lock.json",
+                lane::Remedy::words(words),
+            );
+            let check = lane::OwnerCheck::from(style())
+                .only_when_ready(ready)
+                .unwrap();
+            let tools = line!() + 1;
+            let factory = Factory::new("x").script_tools("scripts/tools");
+            let at = line!() + 1;
+            let factory = factory.owner_check(check);
+            let mut report = Report::default();
+            report.rust(&factory, &checkout).unwrap();
+            assert_eq!(report.not_judged, 0, "{words}");
+            let findings = report.findings;
+            assert_eq!(findings.len(), 3, "{findings:?}");
+            for (line, key, path) in [
+                (tools, "script_tools", "scripts/tools"),
+                (at, "check style readiness", "package-lock.json"),
+                (at, "check style remedy", "prepare.sh"),
+            ] {
+                let start = format!("{}:{line}: {key}", file!());
+                assert!(
+                    findings
+                        .iter()
+                        .any(|told| told.starts_with(&start) && told.contains(path)),
+                    "missing {start} {path} in {findings:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rust_checks_verify_the_glob_or_command_that_lists_their_targets() {
         let (_top, checkout) = checkout();
         let of = lane::TargetsOf::Check(String::from("style"));
@@ -392,6 +503,9 @@ mod tests {
         for (text, kind) in [
             ("Call run_check with gone.", "check"),
             ("call start_job with gone", "job"),
+            ("Call run_check with gone, then wait.", "check"),
+            ("Call run_check with `gone` to see its output.", "check"),
+            ("Call start_job with name 'gone' before testing.", "job"),
             (
                 "Run the check gone instead, with the tool run_check.",
                 "check",
@@ -413,6 +527,9 @@ mod tests {
         }
         for text in [
             "Use run_check instead.",
+            "Use run_check with one of the checks it lists.",
+            "Call run_check with only the check you need.",
+            "Call start_job with name set to build.",
             "Use run_check/start_job.",
             "Call start_job with name.",
             "Call run_check with the same check.",
