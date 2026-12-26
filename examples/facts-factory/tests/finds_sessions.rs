@@ -42,6 +42,16 @@ fn answered(id: &str, failed: bool, output: &str) -> Value {
     ]}})
 }
 
+fn in_folder(folder: &Path, mut line: Value) -> Value {
+    line["cwd"] = json!(folder);
+    line
+}
+
+fn edited_in(folder: &Path, id: &str, file: &str) -> [Value; 2] {
+    let edits = calls(id, "Edit", json!({"file_path": folder.join(file)}));
+    [edits, answered(id, false, "edited")].map(|line| in_folder(folder, line))
+}
+
 impl World {
     fn new() -> World {
         let world = World {
@@ -117,10 +127,25 @@ impl World {
             line["uuid"] = json!(format!("{session}-{day}-{second}"));
             line["sessionId"] = json!(session);
             line["entrypoint"] = json!("cli");
-            line["cwd"] = json!(self.root());
+            if line["cwd"].is_null() {
+                line["cwd"] = json!(self.root());
+            }
             line["timestamp"] = json!(format!("2026-01-{day:02}T00:00:{second:02}Z"));
             writeln!(file, "{line}").unwrap();
         }
+    }
+
+    fn logs_the_end_of_a_session(&self, fields: &Value) {
+        let log = wf::log_path(&self.state());
+        drop(logdb::open(&log, "fixture".into(), |error| panic!("{error}")).unwrap());
+        Connection::open(&log)
+            .unwrap()
+            .execute(
+                "INSERT INTO event (at, level, target, name, invocation, fields)
+                 VALUES (0, 'INFO', 'lane', 'session.ended', 'fixture', ?1)",
+                params![fields.to_string()],
+            )
+            .unwrap();
     }
 
     fn factory(&self) -> Command {
@@ -429,6 +454,170 @@ fn what_a_subagent_changed_is_its_sessions_and_what_it_was_told_and_said_is_not(
 }
 
 #[test]
+fn a_file_is_named_from_the_top_of_its_work_tree_also_when_that_or_a_folder_in_it_is_gone() {
+    let world = World::new();
+    let outside = world.at("trees/one");
+    let of_a_lane = world.at("trees/two");
+    let below_the_checkout = world.root().join(".wf/work/unit-1-a1");
+    let part = "crates/facts";
+    let begins = |folder: &Path| in_folder(folder, typed("begin"));
+    let went_in = |top: &Path| {
+        let [edits, edited] = edited_in(&top.join(part), "c1", "src/lib.rs");
+        [begins(top), edits, edited]
+    };
+    world.goes_on("outside", 1, &went_in(&outside));
+    let in_no_checkout = world.at("notes");
+    std::fs::create_dir_all(in_no_checkout.join(part)).unwrap();
+    world.goes_on("in-no-checkout", 1, &went_in(&in_no_checkout));
+    world.goes_on("below", 1, &went_in(&below_the_checkout));
+    world.goes_on("plain", 1, &went_in(&world.root()));
+    world.goes_on(
+        "only-in-the-part",
+        1,
+        &edited_in(&world.root().join(part), "c1", "src/lib.rs"),
+    );
+    world.logs_the_end_of_a_session(&json!({
+        "unit": 1, "attempt": 1, "job": 70, "session": "lanes", "said": "done",
+        "workspace": of_a_lane
+    }));
+    world.goes_on(
+        "lanes",
+        1,
+        &edited_in(&of_a_lane.join(part), "c1", "src/lib.rs"),
+    );
+
+    let named = |name: &str, sessions: &[&str]| {
+        let found = world.finds(&["--file", name]);
+        let mut ids = ids_in(&found);
+        ids.sort();
+        assert_eq!(ids, sessions, "{name}");
+        for session in found["sessions"].as_array().unwrap() {
+            assert_eq!(session["matched"][0]["line"], json!(name), "{session}");
+        }
+    };
+    named(
+        "crates/facts/src/lib.rs",
+        &[
+            "below",
+            "in-no-checkout",
+            "lanes",
+            "only-in-the-part",
+            "outside",
+            "plain",
+        ],
+    );
+
+    world.goes_on(
+        "outside",
+        2,
+        &edited_in(&outside.join(part), "c2", "src/later.rs"),
+    );
+    named("crates/facts/src/later.rs", &["outside"]);
+}
+
+#[test]
+fn a_known_session_outside_the_listed_folders_is_looked_up_whatever_its_subagents_folder_holds() {
+    let world = World::new();
+    world.goes_on("here", 2, &[typed("tune the xylophone")]);
+    world.goes_on("elsewhere", 1, &[typed("tune the xylophone")]);
+    let removed = world.at("claude").join(lane::PROJECTS_DIR).join("removed");
+    std::fs::create_dir(&removed).unwrap();
+    std::fs::rename(
+        world.transcript("elsewhere"),
+        removed.join("elsewhere.jsonl"),
+    )
+    .unwrap();
+    let folder = removed.display().to_string();
+    let both = ["here", "elsewhere"];
+    assert_eq!(world.ids(&["xylophone", "--transcripts", &folder]), both);
+    let subagents = removed.join("elsewhere/subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+
+    let found = world.finds(&["xylophone"]);
+
+    assert_eq!(ids_in(&found), both);
+    let none_opened = json!({"read": 0, "known": 2, "could_not_be_read": []});
+    assert_eq!(found["transcripts"], none_opened);
+
+    std::fs::remove_dir(&subagents).unwrap();
+    std::os::unix::fs::symlink(&subagents, &subagents).unwrap();
+    let found = world.finds(&["xylophone"]);
+    assert_eq!(ids_in(&found), both);
+    let unread = found["transcripts"]["could_not_be_read"]
+        .as_array()
+        .unwrap();
+    assert_eq!(unread.len(), 1, "{found}");
+    assert!(unread[0].as_str().unwrap().contains("elsewhere"), "{found}");
+}
+
+#[test]
+fn a_subagents_file_beside_its_sessions_is_not_opened_again_until_it_grows() {
+    let world = World::new();
+    world.goes_on("one", 1, &[typed("begin")]);
+    world.goes_on("two", 1, &[typed("begin")]);
+    let beside = world.projects().join("agent-a1.jsonl");
+    let changes = |file: &str| {
+        edited_in(&world.root(), file, file)
+            .map(|mut line| {
+                line["uuid"] = json!(file);
+                line["sessionId"] = json!("one");
+                line["isSidechain"] = json!(true);
+                line["timestamp"] = json!("2026-01-01T00:00:01Z");
+                format!("{line}\n")
+            })
+            .concat()
+    };
+    let finds = |asked: &[&str]| {
+        let found = world.finds(asked);
+        (ids_in(&found), found["transcripts"]["read"].clone())
+    };
+    let one = || vec![String::from("one")];
+    let first = changes("src/broom.rs");
+    std::fs::write(&beside, &first).unwrap();
+    assert_eq!(finds(&["--file", "src/broom.rs"]), (one(), json!(3)));
+
+    let as_if_of_two = first.replace(r#""sessionId":"one""#, r#""sessionId":"two""#);
+    assert_ne!(first, as_if_of_two);
+    std::fs::write(&beside, &as_if_of_two).unwrap();
+    assert_eq!(finds(&["--file", "src/broom.rs"]), (one(), json!(0)));
+
+    std::fs::write(&beside, as_if_of_two + &changes("src/mop.rs")).unwrap();
+    assert_eq!(finds(&["--file", "src/mop.rs"]), (one(), json!(1)));
+
+    std::fs::write(&beside, first).unwrap();
+    std::fs::remove_file(world.transcript("one")).unwrap();
+    std::fs::remove_file(world.indexed("one")).unwrap();
+    assert_eq!(
+        finds(&["begin"]),
+        (vec!["two".into()], json!(1)),
+        "a file of no session is opened to learn that, and counted"
+    );
+}
+
+#[test]
+fn an_old_session_that_only_the_index_holds_leaves_it_by_age_and_is_not_forgotten() {
+    let world = World::new();
+    world.goes_on("old", 1, &[typed("tune the xylophone")]);
+    let listed = || {
+        let list = world.prints(&["facts", "list", "--since", "36500d", "--json"]);
+        list.contains(r#""old""#)
+    };
+    assert_eq!(world.ids(&["xylophone"]), ["old"]);
+    assert!(world.indexed("old").exists() && listed());
+
+    world.prints(&["schedule", "run", "forget-old-sessions"]);
+
+    assert!(!world.indexed("old").exists());
+    assert!(listed());
+    assert_eq!(world.ids(&["xylophone"]), ["old"]);
+
+    world.prints(&["facts", "forget", "--all"]);
+    assert!(!world.indexed("old").exists());
+    assert!(!listed());
+    assert_eq!(world.ids(&["xylophone"]), NONE);
+}
+
+#[test]
 fn a_lanes_session_is_found_by_the_issue_of_its_unit_and_its_prompt_is_not_searched() {
     let world = World::new();
     let new = wf::NewUnit {
@@ -445,17 +634,8 @@ fn a_lanes_session_is_found_by_the_issue_of_its_unit_and_its_prompt_is_not_searc
         .unwrap()
         .id()
         .0;
-    let log = wf::log_path(&world.state());
-    drop(logdb::open(&log, "fixture".into(), |error| panic!("{error}")).unwrap());
     let ended = json!({"unit": unit, "attempt": 1, "job": 70, "session": "lanes", "said": "done"});
-    Connection::open(&log)
-        .unwrap()
-        .execute(
-            "INSERT INTO event (at, level, target, name, invocation, fields)
-             VALUES (0, 'INFO', 'lane', 'session.ended', 'fixture', ?1)",
-            params![ended.to_string()],
-        )
-        .unwrap();
+    world.logs_the_end_of_a_session(&ended);
     let asked = typed("You work on a xylophone");
     world.goes_on("lanes", 1, &[asked, says("The strings are tight.")]);
 
@@ -469,7 +649,7 @@ fn a_lanes_session_is_found_by_the_issue_of_its_unit_and_its_prompt_is_not_searc
 }
 
 #[test]
-fn the_index_is_its_owners_alone_and_holds_no_secret_also_while_a_commit_is_under_way() {
+fn the_index_is_its_owners_alone_and_holds_no_secret_also_while_a_commit_or_an_edit_is_under_way() {
     let world = World::new();
     std::fs::write(world.root().join(".gitignore"), ".env\n").unwrap();
     std::fs::write(world.root().join(".env"), format!("DOOR={SECRET}\n")).unwrap();
@@ -481,6 +661,11 @@ fn the_index_is_its_owners_alone_and_holds_no_secret_also_while_a_commit_is_unde
             typed(&format!("open the door with {SECRET}")),
             says(&format!("I used {SECRET}.")),
             calls("c1", "Bash", json!({"command": commit})),
+            calls(
+                "c2",
+                "Edit",
+                json!({"file_path": format!("keys/{SECRET}.txt")}),
+            ),
         ],
     );
     let found = world.finds(&["door"]);
@@ -501,6 +686,10 @@ fn the_index_is_its_owners_alone_and_holds_no_secret_also_while_a_commit_is_unde
     };
     assert_eq!(mode(&index) & 0o777, 0o600);
     assert_eq!(mode(index.parent().unwrap()) & 0o777, 0o700);
+
+    world.goes_on("one", 2, &[answered("c2", false, "edited")]);
+    assert_eq!(world.ids(&["--file", "keys/(hidden).txt"]), ["one"]);
+    assert!(!holds(&index, SECRET));
 }
 
 #[test]

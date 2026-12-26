@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use lane::Forgotten;
 use serde_json::Value;
 use wf::Hand;
+use wf::guard::CheckoutsThen;
 use wf::report::checkout::folders_of;
 
 use crate::check::NamedChecks;
@@ -38,14 +39,10 @@ pub struct OpenedTranscripts {
 
 impl OpenedTranscripts {
     pub(crate) fn at(session: &str, own: &Path) -> anyhow::Result<OpenedTranscripts> {
-        let subagents = own.with_extension("").join(SUBAGENTS_DIR);
         Ok(OpenedTranscripts {
             session: session.to_owned(),
             own: own.to_path_buf(),
-            of_its_subagents: match subagents.is_dir() {
-                true => lane::transcript_files(&subagents)?,
-                false => Vec::new(),
-            },
+            of_its_subagents: below_its_own_folder(own)?,
         })
     }
 
@@ -61,6 +58,15 @@ impl OpenedTranscripts {
         std::iter::once(&self.own)
             .chain(&self.of_its_subagents)
             .map(PathBuf::as_path)
+    }
+}
+
+fn below_its_own_folder(own: &Path) -> std::io::Result<Vec<PathBuf>> {
+    match lane::transcript_files(&own.with_extension("").join(SUBAGENTS_DIR)) {
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(Vec::new())
+        }
+        found => found,
     }
 }
 
@@ -194,11 +200,7 @@ impl Sessions {
             .filter(|path| path.is_file())
             .collect();
         for path in paths {
-            let of_its_subagents = path.with_extension("").join(SUBAGENTS_DIR);
-            if of_its_subagents.is_dir() {
-                self.of_subagents
-                    .extend(lane::transcript_files(&of_its_subagents)?);
-            }
+            self.of_subagents.extend(below_its_own_folder(&path)?);
             self.add(path)?;
         }
         Ok(())
@@ -225,13 +227,29 @@ impl Sessions {
         self.log.whose(session)
     }
 
+    pub(crate) fn recorded_checkouts(&self) -> CheckoutsThen {
+        self.log.recorded_checkouts()
+    }
+
     pub(crate) fn found(
         &self,
         of: impl Fn(&str) -> bool,
     ) -> anyhow::Result<Vec<OpenedTranscripts>> {
+        self.found_asking(of, session_in_the_first_line)
+    }
+
+    pub(crate) fn found_asking(
+        &self,
+        of: impl Fn(&str) -> bool,
+        mut whose_is: impl FnMut(&Path) -> anyhow::Result<Option<String>>,
+    ) -> anyhow::Result<Vec<OpenedTranscripts>> {
         let mut of_subagents: BTreeMap<String, BTreeMap<OsString, PathBuf>> = BTreeMap::new();
         for path in &self.of_subagents {
-            if let Some((session, name)) = session_that_started(path)?.zip(path.file_name()) {
+            let session = match session_of_its_folder(path) {
+                Some(session) => Some(session),
+                None => whose_is(path)?,
+            };
+            if let Some((session, name)) = session.zip(path.file_name()) {
                 of_subagents
                     .entry(session)
                     .or_default()
@@ -364,15 +382,16 @@ fn written_at(path: &Path) -> anyhow::Result<Timestamp> {
         .with_context(|| format!("cannot look at the transcript {}", path.display()))
 }
 
-fn session_that_started(subagent: &Path) -> anyhow::Result<Option<String>> {
-    let of_its_folder = subagent
+fn session_of_its_folder(subagent: &Path) -> Option<String> {
+    subagent
         .ancestors()
         .skip_while(|folder| folder.file_name().is_some_and(|name| name != SUBAGENTS_DIR))
         .nth(1)
-        .and_then(Path::file_name);
-    if let Some(session) = of_its_folder {
-        return Ok(Some(session.to_string_lossy().into_owned()));
-    }
+        .and_then(Path::file_name)
+        .map(|session| session.to_string_lossy().into_owned())
+}
+
+pub(crate) fn session_in_the_first_line(subagent: &Path) -> anyhow::Result<Option<String>> {
     let cannot_read = || format!("cannot read the transcript {}", subagent.display());
     let mut first = Vec::new();
     BufReader::new(File::open(subagent).with_context(cannot_read)?)

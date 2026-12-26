@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -13,7 +13,7 @@ use super::near::Near;
 use crate::kept::{Worked, units_of_sessions};
 use crate::past::Of;
 use crate::reading::CLAUDE_CODE;
-use crate::sessions::{OpenedTranscripts, Sessions};
+use crate::sessions::{OpenedTranscripts, Sessions, session_in_the_first_line};
 
 const LONGEST_REQUEST: usize = 80;
 const MOST_SHOWN: usize = 10;
@@ -142,7 +142,7 @@ impl Found {
             could_not_be_read,
         } = &self.transcripts;
         let mut read = format!(
-            "opened {read} of {known} transcripts: only those that are new or grew since the last search"
+            "opened {read} of {known} transcripts: only those that are new, grew since the last search or are of no session in the index"
         );
         for error in could_not_be_read {
             read.push_str(&format!("\nleft out: {error}"));
@@ -152,22 +152,55 @@ impl Found {
     }
 }
 
-fn to_look_at(
-    sessions: &Sessions,
-    known: &BTreeMap<String, Indexed>,
-) -> anyhow::Result<BTreeMap<String, OpenedTranscripts>> {
-    let mut transcripts: BTreeMap<String, OpenedTranscripts> = sessions
-        .found(|_| true)?
-        .into_iter()
-        .map(|found| (found.session.clone(), found))
-        .collect();
-    for (session, indexed) in known {
-        if !transcripts.contains_key(session) && indexed.own.is_file() {
-            let found = OpenedTranscripts::at(session, &indexed.own)?;
-            transcripts.insert(session.clone(), found);
+struct ToLookAt {
+    sessions_found: BTreeMap<String, OpenedTranscripts>,
+    of_no_session_looked_at: usize,
+    could_not_be_read: Vec<String>,
+}
+
+impl ToLookAt {
+    fn of(
+        sessions: &Sessions,
+        known: &BTreeMap<String, Indexed>,
+        whose: &BTreeMap<PathBuf, String>,
+        is_looked_at: impl Fn(&str) -> bool,
+    ) -> anyhow::Result<ToLookAt> {
+        let mut could_not_be_read = Vec::new();
+        let mut opened = BTreeSet::new();
+        let found = sessions.found_asking(is_looked_at, |path| {
+            if let Some(session) = whose.get(path) {
+                return Ok(Some(session.clone()));
+            }
+            opened.insert(path.to_path_buf());
+            Ok(session_in_the_first_line(path).unwrap_or_else(|error| {
+                could_not_be_read.push(format!("{error:#}"));
+                None
+            }))
+        })?;
+        let mut sessions_found: BTreeMap<String, OpenedTranscripts> = found
+            .into_iter()
+            .map(|found| (found.session.clone(), found))
+            .collect();
+        for (session, indexed) in known {
+            if sessions_found.contains_key(session) || !indexed.own.is_file() {
+                continue;
+            }
+            match OpenedTranscripts::at(session, &indexed.own) {
+                Ok(found) => {
+                    sessions_found.insert(session.clone(), found);
+                }
+                Err(error) => could_not_be_read.push(format!("{error:#}")),
+            }
         }
+        for path in sessions_found.values().flat_map(OpenedTranscripts::files) {
+            opened.remove(path);
+        }
+        Ok(ToLookAt {
+            sessions_found,
+            of_no_session_looked_at: opened.len(),
+            could_not_be_read,
+        })
     }
-    Ok(transcripts)
 }
 
 fn up_to_date(
@@ -179,12 +212,28 @@ fn up_to_date(
     let index = Index::open(state_dir)?;
     let forgotten = Forgotten::read(state_dir)?;
     let mut known = index.every()?;
-    let mut to_look_at = to_look_at(sessions, &known)?;
-    to_look_at.retain(|session, _| !forgotten.has(session) && !is_left_out(session));
+    let whose: BTreeMap<PathBuf, String> = known
+        .iter()
+        .flat_map(|(session, indexed)| {
+            let transcripts = indexed.transcripts();
+            transcripts.map(|path| (path.to_path_buf(), session.clone()))
+        })
+        .collect();
     known.retain(|session, _| !forgotten.has(session) && !is_left_out(session));
+    let ToLookAt {
+        sessions_found,
+        of_no_session_looked_at,
+        could_not_be_read,
+    } = ToLookAt::of(sessions, &known, &whose, |session| {
+        !forgotten.has(session) && !is_left_out(session)
+    })?;
     let repository = Repository::at(root);
-    let mut transcripts = Transcripts::default();
-    for (session, found) in &to_look_at {
+    let mut transcripts = Transcripts {
+        read: of_no_session_looked_at,
+        known: of_no_session_looked_at,
+        could_not_be_read,
+    };
+    for (session, found) in &sessions_found {
         transcripts.known += found.files().count();
         let before = known.remove(session);
         let has_typed_words = sessions.whose(session) == Of::SomeoneOpened;
@@ -221,7 +270,7 @@ pub fn find(
     state_dir: &Path,
 ) -> anyhow::Result<Found> {
     let asks = SessionIds::of(|name| std::env::var(name).ok()).session;
-    let mut near = Near::to(root);
+    let mut near = Near::to(root, sessions.recorded_checkouts());
     let (indexed, transcripts) = up_to_date(sessions, (root, state_dir), &mut near, |session| {
         asks.as_deref() == Some(session)
     })?;

@@ -20,7 +20,9 @@ const LOOKED_AT_ONCE_BYTES: u64 = 64 << 10;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Awaited {
     began: Timestamp,
-    files: Vec<PathBuf>,
+    #[serde(skip)]
+    files_not_named_yet: Vec<PathBuf>,
+    files: Vec<String>,
     commits_with: Option<String>,
 }
 
@@ -51,7 +53,8 @@ struct Gathered {
     typed: Vec<String>,
     said: Vec<String>,
     said_last: Option<String>,
-    files: BTreeSet<PathBuf>,
+    files_not_named_yet: BTreeSet<PathBuf>,
+    files: BTreeSet<String>,
     commits: Vec<Commit>,
     said_nothing: Vec<SaidNothing>,
     folders: BTreeSet<PathBuf>,
@@ -109,6 +112,10 @@ impl Indexed {
         }
     }
 
+    pub fn transcripts(&self) -> impl Iterator<Item = &Path> {
+        self.transcripts.keys().map(PathBuf::as_path)
+    }
+
     pub fn said(&self) -> impl Iterator<Item = &String> {
         self.said.iter().chain(&self.said_last)
     }
@@ -153,6 +160,7 @@ impl Indexed {
         if transcripts == 0 {
             self.said_last = gathered.said_last;
         } else {
+            gathered.folders.extend(self.folder.clone());
             let text = near.text_of(&gathered.folders);
             self.add(gathered, &text, repository);
         }
@@ -175,8 +183,10 @@ impl Indexed {
         self.said
             .extend(gathered.said.iter().map(|said| text.hide(said)));
         self.said_last = gathered.said_last.map(|said| text.hide(&said));
+        let named_before = gathered.files.iter().map(|file| text.hide(file));
+        let named_now = gathered.files_not_named_yet.iter();
         self.files
-            .extend(gathered.files.iter().map(|file| text.name_of(file)));
+            .extend(named_before.chain(named_now.map(|file| text.name_of(file))));
         let quiet = gathered
             .said_nothing
             .iter()
@@ -195,6 +205,10 @@ impl Indexed {
             .values_mut()
             .flat_map(|read| read.awaited.values_mut())
         {
+            let named = std::mem::take(&mut awaited.files_not_named_yet);
+            awaited
+                .files
+                .extend(named.iter().map(|file| text.name_of(file)));
             if let Some(command) = &mut awaited.commits_with {
                 *command = text.hide(command);
             }
@@ -283,7 +297,8 @@ impl Gathered {
                 if !files.is_empty() || commits_with.is_some() {
                     let call = Awaited {
                         began: at,
-                        files,
+                        files_not_named_yet: files,
+                        files: Vec::new(),
                         commits_with,
                     };
                     awaited.insert(id, call);
@@ -302,6 +317,7 @@ impl Gathered {
                 };
                 if !failed {
                     self.files.extend(call.files);
+                    self.files_not_named_yet.extend(call.files_not_named_yet);
                 }
                 if let Some(command) = call.commits_with {
                     let told = told_in(&said);
