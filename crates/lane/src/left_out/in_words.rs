@@ -3,6 +3,8 @@ use super::{LeftOut, LineLeftOut, MergeSide};
 const SHORT: usize = 12;
 const ABOUT: &str = "One side had added each line below since the two parted, and the result has it nowhere. Lines that only moved or changed their white space are left out. Most lines like these were reworded or dropped on purpose: look for those that were not.";
 const NOTHING: &str = "Every line that a side had added since the two parted is in the result.";
+const NOTHING_WHERE_READ: &str = "Nothing is missing in the files that were read. The files named below were not read, so a line that a side had added to one of them may be gone.";
+const NO_CONFLICT: &str = "The result lacks lines that a side had added, and they are not listed: git merges the two sides without a conflict, so no settling of a conflict dropped them. Whoever made or changed the merge's result did.";
 
 fn short(commit: &str) -> &str {
     commit.get(..SHORT).unwrap_or(commit)
@@ -17,9 +19,15 @@ impl LeftOut {
             short(&self.merged_into),
         );
         text.push_str("\n\n");
-        text.push_str(match self.functions.is_empty() && self.lines.is_empty() {
-            true => NOTHING,
-            false => ABOUT,
+        let lists_nothing = self.functions.is_empty() && self.lines.is_empty();
+        text.push_str(if !lists_nothing {
+            ABOUT
+        } else if self.unlisted_without_a_conflict {
+            NO_CONFLICT
+        } else if !self.not_read.files.is_empty() {
+            NOTHING_WHERE_READ
+        } else {
+            NOTHING
         });
         if !self.functions.is_empty() {
             text.push_str("\n\n## Whole functions and tests\n");
@@ -59,6 +67,12 @@ impl LeftOut {
                 text.push_str(&format!("\n- {file}"));
             }
             text.push('\n');
+        }
+        if let Some(why) = &self.not_read.others_unknown {
+            text.push_str(&format!(
+                "\n\nWhich files were settled {} could not be told, so such a file is read like any other: {why}\n",
+                self.not_read.how
+            ));
         }
         text
     }

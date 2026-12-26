@@ -17,6 +17,8 @@ const THEIRS: &str = "fn lamps() -> u8 {\n    3\n}\n";
 const A_TEST: &str =
     "\n#[test]\nfn lamps_turn_on() {\n    let lit = lamps();\n    assert_eq!(lit, 3);\n}\n";
 
+const ALL_IS_THERE: &str = "Every line that a side had added";
+
 struct Repo {
     dir: tempfile::TempDir,
 }
@@ -86,6 +88,14 @@ impl Repo {
             .unwrap()
             .left_out(None, &[], SettledBefore::default())
             .unwrap()
+    }
+}
+
+fn settled_by_a_resolver(file: &str) -> SettledBefore {
+    SettledBefore {
+        files: BTreeSet::from([file.to_owned()]),
+        how: BY_A_RESOLVER.to_owned(),
+        ..SettledBefore::default()
     }
 }
 
@@ -220,10 +230,47 @@ fn a_merge_without_a_conflict_gives_nothing_even_when_its_commit_was_changed() {
     repo.commits("doors", &[(DOORS, "fn doors() {}\n")]);
     repo.on_ours("two lamps", &[(LAMPS, OURS)]);
     repo.git(&["merge", "-q", "--no-edit", "main"]);
-    assert!(repo.left_out().is_empty());
+    let as_git_made_it = repo.left_out();
+    assert!(as_git_made_it.is_empty());
+    assert!(as_git_made_it.to_text().contains(ALL_IS_THERE));
     repo.git(&["rm", "-q", DOORS]);
     repo.git(&["commit", "-q", "--amend", "--no-edit"]);
-    assert!(repo.left_out().is_empty());
+    let changed = repo.left_out();
+    assert!(changed.is_empty());
+    let text = changed.to_text();
+    assert!(!text.contains(ALL_IS_THERE), "{text}");
+    assert!(
+        text.contains("git merges the two sides without a conflict"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_file_that_was_not_read_is_not_said_to_hold_every_added_line() {
+    let repo = Repo::begun(&[(LAMPS, FIRST)]);
+    repo.commits("three lamps", &[(LAMPS, THEIRS)]);
+    repo.on_ours("two lamps", &[(LAMPS, OURS)]);
+    repo.conflicts_with_main();
+    repo.commits("merge", &[(LAMPS, OURS)]);
+    let settled = settled_by_a_resolver(LAMPS);
+    let by_a_resolver = Resolver::writes_again("lamps", LAMPS, "true", [""; 0]);
+    for (resolvers, settled) in [
+        (vec![], settled),
+        (vec![by_a_resolver], SettledBefore::default()),
+    ] {
+        let found = MergeToRead::at(repo.path(), "HEAD")
+            .unwrap()
+            .left_out(None, &resolvers, settled)
+            .unwrap();
+        assert!(!found.is_empty());
+        let text = found.to_text();
+        assert!(!text.contains(ALL_IS_THERE), "{text}");
+        assert!(
+            text.contains("Nothing is missing in the files that were read"),
+            "{text}"
+        );
+        assert!(text.contains(&format!("- {LAMPS}")), "{text}");
+    }
 }
 
 #[test]
@@ -253,10 +300,7 @@ fn a_file_settled_before_or_written_again_is_named_and_not_read() {
     repo.on_ours("ours", &all("2\n"));
     repo.conflicts_with_main();
     repo.commits("merge", &all("2\n"));
-    let settled = SettledBefore {
-        files: BTreeSet::from([DOORS.to_owned()]),
-        how: BY_A_RESOLVER.to_owned(),
-    };
+    let settled = settled_by_a_resolver(DOORS);
     let writes = Resolver::writes_again("listing", listing, "true", [""; 0]);
     let every_file = Resolver::new("lists", ["**"], |_, _| Ok(())).unwrap();
     let found = MergeToRead::at(repo.path(), "HEAD")

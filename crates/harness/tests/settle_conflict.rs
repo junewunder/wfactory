@@ -6,7 +6,7 @@ use std::process::Output;
 
 use serde_json::json;
 use support::runner::Runner;
-use support::{World, answers, hooked, logged};
+use support::{World, answers, has_a_running_lane, hooked, logged};
 
 const LIST: &str = "list.txt";
 const BOTH: &str = "first\none\ntwo\n";
@@ -352,6 +352,33 @@ fn a_session_lists_what_its_merge_left_out_before_and_after_it_commits() {
     git(&merging.world, &["commit", "-q", "-a", "-m", "merge"]);
     lists(&["left-out", "--json"]);
     lists(&["left-out", "HEAD", "--json"]);
+}
+
+#[test]
+fn a_session_gets_the_list_from_a_build_that_cannot_open_the_open_runs_database() {
+    let merging = Merging::begun();
+    std::fs::write(merging.world.repo().join(LIST), SIDES[1]).unwrap();
+    let state = merging.world.at("state");
+    has_a_running_lane(&state, jiff::Timestamp::UNIX_EPOCH);
+    let database = rusqlite::Connection::open(state.join(wf::DATABASE_FILE)).unwrap();
+    database.execute("UPDATE run SET build = NULL", []).unwrap();
+    for version in [store::SCHEMA_VERSION - 1, store::SCHEMA_VERSION + 1] {
+        database
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        let (code, printed) = merging.ended_with(&["left-out"]);
+        assert_eq!(code, Some(0), "{printed}");
+        assert!(printed.contains("2: two"), "{printed}");
+        assert!(
+            printed.contains("settled by one of the factory's resolvers could not be told")
+                && printed.contains(&format!("has schema version {version}")),
+            "{printed}"
+        );
+        let kept: i64 = database
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, version);
+    }
 }
 
 #[test]

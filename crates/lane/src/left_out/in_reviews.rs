@@ -2,7 +2,7 @@ use crate::gather::{GATHER_STEP, GatherInput, Gathered};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
-use super::{BY_A_RESOLVER, LeftOutUnread, MergeToRead, SettledBefore, settled_by_resolvers};
+use super::{LeftOutUnread, MergeToRead, SettledBefore, settled_by_resolvers};
 
 pub const LEFT_OUT_OF_MERGES: &str = "left-out-of-merges.md";
 
@@ -76,11 +76,9 @@ impl Cx<'_> {
                 .map_err(Error::from)
                 .and_then(|conn| settled_by_resolvers(conn, read.sides()))
                 .unwrap_or_else(|why| {
-                    self.log_left_out_unread(merge, &why.to_string());
-                    SettledBefore {
-                        how: String::from(BY_A_RESOLVER),
-                        ..SettledBefore::default()
-                    }
+                    let why = why.to_string();
+                    self.log_left_out_unread(merge, &why);
+                    SettledBefore::unknown(why)
                 });
             read.left_out(Some(commit), &self.settings.resolvers, settled)
         };

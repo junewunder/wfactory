@@ -78,6 +78,24 @@ pub struct LinesLeftOut {
 pub struct SettledBefore {
     pub files: BTreeSet<String>,
     pub how: String,
+    pub others_unknown: Option<String>,
+}
+
+impl SettledBefore {
+    pub fn by_a_resolver(files: BTreeSet<String>) -> SettledBefore {
+        SettledBefore {
+            files,
+            how: String::from(BY_A_RESOLVER),
+            others_unknown: None,
+        }
+    }
+
+    pub fn unknown(why: String) -> SettledBefore {
+        SettledBefore {
+            others_unknown: Some(why),
+            ..SettledBefore::by_a_resolver(BTreeSet::new())
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -87,6 +105,7 @@ pub struct LeftOut {
     pub merged_in: String,
     pub functions: Vec<FunctionLeftOut>,
     pub lines: Vec<LinesLeftOut>,
+    pub unlisted_without_a_conflict: bool,
     pub not_read: SettledBefore,
 }
 
@@ -145,10 +164,7 @@ pub fn settled_by_resolvers(
         let left: Conflicted = serde_json::from_str(&result)?;
         files.extend(handed.conflicted.difference(&left.conflicted).cloned());
     }
-    Ok(SettledBefore {
-        files,
-        how: String::from(BY_A_RESOLVER),
-    })
+    Ok(SettledBefore::by_a_resolver(files))
 }
 
 impl MergeToRead {
@@ -253,6 +269,7 @@ impl MergeToRead {
             merged_in: self.sides[1].clone(),
             functions: Vec::new(),
             lines: Vec::new(),
+            unlisted_without_a_conflict: false,
             not_read: settled,
         };
         let bases = self.common_ancestors()?;
@@ -271,6 +288,7 @@ impl MergeToRead {
             return Ok(found);
         }
         if found.not_read.files.is_empty() && self.conflicted()?.is_none() {
+            found.unlisted_without_a_conflict = true;
             return Ok(found);
         }
         for (side, commit, missing, changed) in to_blame {
