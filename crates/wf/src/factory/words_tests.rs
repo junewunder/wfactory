@@ -264,7 +264,11 @@ fn the_tool_answers_a_long_diff_with_its_files_whole_and_a_trial_with_neither_li
     }
     .write_in(&dir.path().join("state"))
     .unwrap();
-    for ask in [changes(), json!({"kind": "issues"})] {
+    for ask in [
+        changes(),
+        json!({"kind": "issues"}),
+        json!({"kind": "threads", "number": 5}),
+    ] {
         let refused = asks(ask);
         assert!(refused.contains("never reaches GitHub"), "{refused}");
         assert!(refused.contains(r#""isError":true"#), "{refused}");

@@ -7,7 +7,7 @@ use crate::tool_answer::{ANSWER_LIMIT_BYTES, Answer};
 
 pub(super) const TOOL: HarnessTool = HarnessTool {
     name: GITHUB_READ_TOOL,
-    says: "Read this checkout's repository on GitHub: an issue or pull request with its comments, a list of either, the files a pull request changes and their diff, its failed checks, or the failed log of a GitHub Actions job.",
+    says: "Read this checkout's repository on GitHub: an issue or pull request with its comments, a list of either, the files a pull request changes and their diff, its failed checks, the threads of comments on its files, or the failed log of a GitHub Actions job.",
     lanes_sessions: true,
     owners_sessions: |_| true,
     waits: false,
@@ -16,7 +16,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     call: |server, arguments| server.github_read(arguments),
 };
 
-const TAKES: &str = "github_read takes kind (issue, pr, job, issues, prs, changes or checks), with number for issue, pr, job, changes and checks, file for changes, and state, label, author and words for issues and prs";
+const TAKES: &str = "github_read takes kind (issue, pr, job, issues, prs, changes, checks or threads), with number for issue, pr, job, changes, checks and threads, file for changes, and state, label, author and words for issues and prs";
 
 impl Server<'_> {
     fn github_read(&self, arguments: Value) -> Answer {
@@ -55,11 +55,11 @@ impl Server<'_> {
 fn github_read_tool() -> Value {
     json!({
         "name": GITHUB_READ_TOOL,
-        "description": "Read this checkout's repository on GitHub: an issue or pull request with its comments, a list of either, the files a pull request changes and their diff, its failed checks, or the failed log of a GitHub Actions job. The kinds issues and prs give a list, newest first, by state, label, author or words. changes gives each file with its line counts, and the whole diff if it fits or the diff of one file. checks gives the job number to ask for with job. Text by accounts the factory does not read is left out, and leftOut says how much. During a rate limit wait the answer says when to try again.",
+        "description": "Read this checkout's repository on GitHub: an issue or pull request with its comments, a list of either, the files a pull request changes and their diff, its failed checks, the threads of comments on its files, or the failed log of a GitHub Actions job. The kinds issues and prs give a list, newest first, by state, label, author or words. changes gives each file with its line counts, and the whole diff if it fits or the diff of one file. checks gives the job number to ask for with job. pr has no comment made on a line of a file: threads gives those, with the file, the line, and whether each thread is resolved or outdated. Text by accounts the factory does not read is left out, and leftOut says how much. During a rate limit wait the answer says when to try again.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "kind": {"type": "string", "enum": ["issue", "pr", "job", "issues", "prs", "changes", "checks"]},
+                "kind": {"type": "string", "enum": ["issue", "pr", "job", "issues", "prs", "changes", "checks", "threads"]},
                 "number": {"type": "integer", "minimum": 1, "description": "Issue or pull request number, or Actions job ID. Needed for every kind but issues and prs, which take none"},
                 "file": {"type": "string", "description": "For changes only: the path of the one file whose diff to give"},
                 "state": {"type": "string", "enum": ["open", "closed", "merged", "all"], "description": "For issues and prs only: open if left out. merged is for prs, and closed includes merged ones"},

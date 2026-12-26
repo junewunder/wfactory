@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use crate::latest_checks::latest_of;
 use crate::pull_request::{CheckState, Standing, job_of_link};
 use crate::references::is_repository_name;
+use crate::remarks::{Remark, RemarkThread, remarks};
 use crate::words::{GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, WordsFrom, github_read};
 use crate::{Error, Gh, ToolAnswer};
 
@@ -29,6 +30,7 @@ pub enum GithubAsk {
     Prs(ListedBy),
     Changes { number: u64, file: Option<String> },
     Checks { number: u64 },
+    Threads { number: u64 },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -101,7 +103,8 @@ impl GithubAsk {
             GithubAsk::Issues(_)
             | GithubAsk::Prs(_)
             | GithubAsk::Changes { .. }
-            | GithubAsk::Checks { .. } => None,
+            | GithubAsk::Checks { .. }
+            | GithubAsk::Threads { .. } => None,
         }
     }
 
@@ -116,6 +119,7 @@ impl GithubAsk {
                 changes(gh, dir, *number, given(file.as_ref()), room)
             }
             GithubAsk::Checks { number } => failed_checks(gh, dir, *number),
+            GithubAsk::Threads { number } => threads(gh, dir, *number),
         }
     }
 }
@@ -434,7 +438,7 @@ fn changes(
     let mut said = format!(
         "{} changes {}.",
         seen.named(),
-        counted_files(seen.changed_files)
+        count_of(seen.changed_files, "file")
     );
     if files.len() < seen.changed_files {
         said.push_str(&format!(" GitHub lists only {} of them.", files.len()));
@@ -458,8 +462,8 @@ fn changes(
     })
 }
 
-fn counted_files(files: usize) -> String {
-    counted(i64::try_from(files).unwrap_or(i64::MAX), "file")
+fn count_of(things: usize, noun: &str) -> String {
+    counted(i64::try_from(things).unwrap_or(i64::MAX), noun)
 }
 
 fn diff_of_one(
@@ -542,4 +546,110 @@ fn failed_line(check: &CheckState) -> String {
         _ => String::from("no job"),
     };
     on_one_line(&format!("{}{workflow}: {found_at}", check.named()))
+}
+
+struct ThreadSeen<'a> {
+    thread: &'a RemarkThread,
+    heard: Vec<&'a Remark>,
+    left_out: usize,
+}
+
+impl ThreadSeen<'_> {
+    fn shown(&self) -> String {
+        let RemarkThread {
+            id,
+            path,
+            line,
+            is_resolved,
+            is_outdated,
+        } = self.thread;
+        let mut shown = on_one_line(path);
+        if let Some(line) = line {
+            shown.push_str(&format!(":{line}"));
+        }
+        shown.push_str(if *is_resolved { ", resolved" } else { ", open" });
+        if *is_outdated {
+            shown.push_str(", outdated: a later push changed that place");
+        }
+        shown.push_str(&format!(", thread {id}"));
+        if self.left_out > 0 {
+            shown.push_str(&format!(
+                ", {LEFT_OUT} {}",
+                count_of(self.left_out, "comment")
+            ));
+        }
+        for remark in &self.heard {
+            let by = match &remark.author {
+                Some(author) if author.is_an_app => format!("{} (app)", author.login),
+                Some(author) => author.login.clone(),
+                None => String::from("a deleted account"),
+            };
+            shown.push_str(&format!("\n  {by}, {}, {}", remark.at, remark.url));
+            for line in remark.text.lines() {
+                shown.push_str(&format!("\n    {line}"));
+            }
+        }
+        shown
+    }
+}
+
+fn threads(gh: &Gh, dir: &Path, number: u64) -> Result<ToolAnswer, Error> {
+    let said = remarks(gh, dir, number)?;
+    let mut seen: Vec<ThreadSeen> = Vec::new();
+    let heard = said
+        .heard
+        .iter()
+        .map(|remark| (&remark.place, Some(remark)));
+    let left_out = said.left_out.iter().map(|place| (place, None));
+    for (thread, remark) in heard
+        .chain(left_out)
+        .filter_map(|(place, remark)| Some((place.thread()?, remark)))
+    {
+        let at = match seen.iter().position(|one| one.thread.id == thread.id) {
+            Some(at) => at,
+            None => {
+                seen.push(ThreadSeen {
+                    thread,
+                    heard: Vec::new(),
+                    left_out: 0,
+                });
+                seen.len() - 1
+            }
+        };
+        match remark {
+            Some(remark) => seen[at].heard.push(remark),
+            None => seen[at].left_out += 1,
+        }
+    }
+    seen.sort_by_key(|one| one.thread.is_resolved);
+    let open = seen.iter().filter(|one| !one.thread.is_resolved);
+    let outdated = open.clone().filter(|one| one.thread.is_outdated).count();
+    let mut own = format!(
+        "Pull request {number} has {} on its files: {} open, {outdated} of them outdated, and {} resolved. Open ones come first.",
+        count_of(seen.len(), "thread"),
+        open.clone().count(),
+        seen.len() - open.count(),
+    );
+    let left_out: usize = seen.iter().map(|one| one.left_out).sum();
+    if left_out > 0 {
+        let unheard = seen.iter().filter(|one| one.heard.is_empty()).count();
+        own.push_str(&format!(
+            "\n{LEFT_OUT}: {} in these threads, since other accounts wrote or edited them. Threads with nothing else, not shown: {unheard}",
+            count_of(left_out, "comment"),
+        ));
+    }
+    let shown: Vec<String> = seen
+        .iter()
+        .filter(|one| !one.heard.is_empty())
+        .map(ThreadSeen::shown)
+        .collect();
+    let answer = ToolAnswer::from(own);
+    Ok(if shown.is_empty() {
+        answer
+    } else {
+        answer.outside(
+            format!("the threads on the files of pull request {number}"),
+            shown.join("\n\n"),
+        )
+    })
 }
