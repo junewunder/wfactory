@@ -8,10 +8,12 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use terminal::{Shown, in_a_terminal};
 use test_services::{command_in_world, until_the_digest_of_can_be_kept};
+use wait_timeout::ChildExt;
 
 const CHECKS_AND_JOBS: &str = r#"format = 1
 
@@ -215,6 +217,36 @@ impl Checkout {
         mcp.instructions = serde_json::from_value(started["instructions"].take()).unwrap();
         mcp
     }
+}
+
+#[test]
+fn news_stops_waiting_when_the_reader_of_its_output_leaves() {
+    let checkout = Checkout::accepted(LINT);
+    wf::add_unit(&checkout.root.join(".wf"), "Paint", "", "unit").unwrap();
+    let mut news = checkout
+        .command_in(&checkout.root, &["news", "--json", "--wait", "1m"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if news
+        .wait_timeout(Duration::from_millis(250))
+        .unwrap()
+        .is_some()
+    {
+        panic!(
+            "news ended before its reader left: {:?}",
+            news.wait_with_output().unwrap()
+        );
+    }
+    drop(news.stdout.take());
+    if news.wait_timeout(Duration::from_secs(6)).unwrap().is_none() {
+        news.kill().unwrap();
+        news.wait().unwrap();
+        panic!("end news --wait when the last reader of stdout leaves");
+    }
+    let ended = news.wait_with_output().unwrap();
+    assert!(ended.status.success(), "{ended:?}");
 }
 
 fn commit(folder: &Path, file: &str) {

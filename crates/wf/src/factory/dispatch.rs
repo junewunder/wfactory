@@ -22,6 +22,7 @@ use crate::schedule::OwnCommand;
 
 impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
+        let parent = rustix::process::getppid();
         revision.names_this_program();
         crate::pinned_version::names_this_program();
         if let Some(result) = self.invokes_gh() {
@@ -408,7 +409,7 @@ impl Factory {
             }
             FactoryCommand::News(args) => {
                 crate::run_where(no_state, &cli.global, "news", |state_dir, clock, out| {
-                    self.news(args, state_dir, clock, out)
+                    self.news(args, state_dir, clock, out, parent)
                 })
             }
             FactoryCommand::Usage => {

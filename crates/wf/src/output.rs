@@ -25,7 +25,7 @@ impl Output {
         Output { json, aside: false }
     }
 
-    pub fn show<T: Render>(self, value: &T) -> anyhow::Result<()> {
+    fn text<T: Render>(self, value: &T) -> anyhow::Result<String> {
         let mut text = if self.json {
             serde_json::to_string(value)?
         } else {
@@ -34,12 +34,22 @@ impl Output {
         if self.json || !text.ends_with('\n') {
             text.push('\n');
         }
+        Ok(text)
+    }
+
+    pub fn show<T: Render>(self, value: &T) -> anyhow::Result<()> {
+        let text = self.text(value)?;
         if self.aside {
             eprint!("{text}");
         } else {
             print!("{text}");
         }
         Ok(())
+    }
+
+    pub fn show_if_still_reading<T: Render>(self, value: &T) -> anyhow::Result<()> {
+        let text = self.text(value)?;
+        self.write_as_it_goes(|to| Ok(to.write_all(text.as_bytes())?))
     }
 
     pub fn write_as_it_goes(

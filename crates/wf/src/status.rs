@@ -2786,14 +2786,14 @@ pub struct NewsShown {
 }
 
 impl NewsShown {
-    fn superseded(after: Cursor, by: String) -> NewsShown {
+    fn unread(after: Cursor, superseded_by: Option<String>) -> NewsShown {
         NewsShown {
             after,
             cursor: after,
             woke: false,
             items: Vec::new(),
             not_as_of: Vec::new(),
-            superseded_by: Some(by),
+            superseded_by,
         }
     }
 }
@@ -2961,7 +2961,7 @@ pub fn wait_for_news_as<'a>(
     let now = clock.now();
     let until = now.checked_add(wait)?;
     match tracker::Attendance::new(store).wait(name, until, now)? {
-        OverseerWait::SupersededBy(by) => Ok(NewsShown::superseded(after, by)),
+        OverseerWait::SupersededBy(by) => Ok(NewsShown::unread(after, Some(by))),
         OverseerWait::Recorded | OverseerWait::NoRunToAttend => wait_until_news_or_superseded(
             store,
             Some(name),
@@ -2984,19 +2984,43 @@ fn wait_until_news_or_superseded(
     between_looks: &dyn Fn(),
 ) -> anyhow::Result<NewsShown> {
     let started = clock.now();
+    let wakes = |kind| tier_of(settings.tiers, kind) == Tier::Wake;
+    let mut previous = None;
+    let mut next_timed = None;
+    let mut cursor = after;
     loop {
         if let Some(name) = overseer
             && let Some(by) = tracker::superseded_by(store.sql()?, name)?
         {
-            return Ok(NewsShown::superseded(after, by));
+            return Ok(NewsShown::unread(after, Some(by)));
         }
         let now = clock.now();
-        let shown = read_news(store, after, now, settings)?;
         let left = wait.saturating_sub(now.duration_since(started));
-        if shown.woke || left <= SignedDuration::ZERO {
-            return Ok(shown);
+        let conn = store.sql()?;
+        let (sources, changed) = tracker::NewsSources::poll(conn, previous.as_ref(), wakes)?;
+        let posts_questions = settings.posts_questions;
+        let looked = cursor.settled_by(now);
+        if left <= SignedDuration::ZERO
+            || changed
+            || next_timed.is_some_and(|due| now >= due)
+            || (wakes(NewsKind::AllWaitOnTheOwner)
+                && looked
+                    .newly_waiting_on_owner(conn, after, now, posts_questions)?
+                    .is_some())
+            || looked.has_a_person_to_tell_of(conn, after, now, posts_questions, wakes)?
+        {
+            let shown = read_news(store, after, now, settings)?;
+            if shown.woke || left <= SignedDuration::ZERO {
+                return Ok(shown);
+            }
+            cursor = shown.cursor;
+            next_timed = cursor.next_timed_news(conn, wakes)?;
         }
+        previous = Some(sources);
         clock.sleep(NEWS_POLL.min(left));
+        if clock.is_called_off() {
+            return Ok(NewsShown::unread(after, None));
+        }
         between_looks();
     }
 }
