@@ -486,6 +486,19 @@ impl Thread<'_> {
                 ("PATCH", format!("repos/{repo}/issues/comments/{number}"))
             }
         };
+        lane::issue_comments::Filing::Automatic
+            .authorize(
+                self.gh,
+                self.root,
+                repo,
+                store.state_dir(),
+                &serde_json::json!({"method":method, "path":path, "body":body}),
+            )
+            .map_err(|source| lane::Error::Io {
+                what: "post a question from",
+                path: store.state_dir().to_owned(),
+                source,
+            })?;
         self.gh.run(
             self.root,
             &[

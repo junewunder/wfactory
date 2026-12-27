@@ -297,3 +297,49 @@ fn a_report_made_while_github_limits_calls_is_refused_at_once_and_names_the_wait
     assert_eq!(world.github.calls(), Vec::<Vec<String>>::new());
     assert!(!world.github.at("issues").exists());
 }
+
+#[test]
+fn without_confirmed_write_access_the_session_gets_a_local_draft_and_no_tracker_call() {
+    for permission in [
+        json!("READ"),
+        json!("TRIAGE"),
+        json!("NEW_ROLE"),
+        Value::Null,
+        json!(123),
+    ] {
+        let world = World::new();
+        world.github.holds("permission", &permission);
+        let why = world.reports(0, &greeting()).unwrap_err();
+        let calls = world.github.calls();
+        assert_eq!(
+            calls.len(),
+            1,
+            "Check access before looking for duplicates or writing: {calls:?}"
+        );
+        assert!(calls[0].join(" ").contains("OwnPermission"));
+        assert!(world.github.writes().is_empty());
+        let path = std::path::Path::new(why.split_once("Draft kept at ").unwrap().1);
+        assert!(path.starts_with(world.github.at("state/drafts")), "{why}");
+        let bytes = std::fs::read(path).unwrap();
+        let _: crate::propose::Draft = serde_json::from_slice(&bytes).unwrap();
+        let kept: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(kept["title"], TITLE);
+        let body = kept["body"].as_str().unwrap();
+        assert!(body.contains("The reader is greeted by name."), "{body}");
+        assert_eq!(marked_by(body), Some(world.units[0].0.id));
+    }
+}
+
+#[test]
+fn losing_write_access_also_stops_a_repeat_report_from_commenting() {
+    let world = World::new();
+    world.reports(0, &greeting()).unwrap();
+    world.github.holds("permission", &json!("READ"));
+    let why = world.reports(1, &greeting_in_other_words()).unwrap_err();
+    assert!(why.contains("Draft kept at"), "{why}");
+    assert!(
+        world.comments().is_empty(),
+        "Refuse the comment as well as a new issue"
+    );
+    assert_eq!(world.github.writes().len(), 1);
+}

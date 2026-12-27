@@ -945,6 +945,7 @@ field Wished::why: &'a str
 field Wished::words: &'a str
 field WishedIn::gh: &'a Gh
 field WishedIn::root: &'a std::path::Path
+field WishedIn::state_dir: &'a std::path::Path
 field Wishes::already_open: fn(&WishedIn<'_>, &Wished<'_>) -> Result<AlreadyOpen, String>
 field Wishes::file: fn(&WishedIn<'_>, &Wished<'_>) -> Result<FiledAs, String>
 field Woke::gave_up: bool

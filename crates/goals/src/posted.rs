@@ -30,6 +30,7 @@ pub struct DigestTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Posting {
     Writes,
+    Command,
     OnlyShows,
 }
 
@@ -108,7 +109,20 @@ impl DigestTarget {
             .with_context(|| format!("cannot lock {}", lock.display()))?;
         let own = own_comments(gh, root, &self.repo, self.issue)?;
         let writes = self.writes(&own, report, factory);
-        if posting == Posting::Writes {
+        if !writes.is_empty() && posting != Posting::OnlyShows {
+            use lane::issue_comments::Filing;
+            let filing = if posting == Posting::Command {
+                Filing::Command
+            } else {
+                Filing::Automatic
+            };
+            filing.authorize(
+                gh,
+                root,
+                &self.repo,
+                state_dir,
+                &serde_json::json!({"issue":self.issue, "writes":writes}),
+            )?;
             for write in &writes {
                 self.write(gh, root, write)?;
             }

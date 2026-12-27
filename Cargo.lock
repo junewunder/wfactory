@@ -2442,6 +2442,7 @@ dependencies = [
  "ra-ap-rustc_lexer",
  "recaps",
  "rusqlite",
+ "rustix",
  "same-features",
  "serde",
  "serde_json",

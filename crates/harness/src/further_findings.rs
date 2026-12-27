@@ -23,16 +23,17 @@ pub fn file_under(cx: &mut Cx<'_>, gh: &Gh, at: &IssueRef, title: &str) {
         title: title.to_owned(),
         unit: cx.unit(),
     };
+    let state_dir = cx.state_dir().to_owned();
     cx.file_further_findings(GATHERED, move |findings, tree| {
         let hidden = Hidden::of(&tree.path);
         let findings: Vec<String> = findings.iter().map(|one| hidden.hide(one)).collect();
-        work.file(&gh, &tree.path, &findings)
+        work.file(&gh, &tree.path, &state_dir, &findings)
             .map_err(|error| format!("cannot file the further findings of the review: {error:#}"))
     });
 }
 
 impl Work {
-    fn file(&self, gh: &Gh, root: &Path, findings: &[String]) -> Result<String> {
+    fn file(&self, gh: &Gh, root: &Path, state_dir: &Path, findings: &[String]) -> Result<String> {
         let number = self.at.number;
         let issues = Issues {
             gh,
@@ -40,6 +41,9 @@ impl Work {
             repo: &self.at.repo,
         };
         let of = format!("of #{number}");
+        let title = format!("What the later reviews of \"{}\" set aside", self.title);
+        let body = self.body(findings);
+        let issues = issues.writing(lane::issue_comments::Filing::Automatic, state_dir, &wf::json!({"title": title, "body": body, "source_key": Named::Further(&of).to_string()}))?;
         let already = issues
             .filed_as(OPEN_ISSUES, |named| {
                 (named == Named::Further(&of)).then_some(())
@@ -58,13 +62,7 @@ impl Work {
                 }
                 issue
             }
-            None => issues.propose(
-                &format!("What the later reviews of \"{}\" set aside", self.title),
-                &self.body(findings),
-                &[],
-                self.unit,
-                Named::Further(&of),
-            )?,
+            None => issues.propose(&title, &body, &[], self.unit, Named::Further(&of))?,
         };
         if !issues.under(number)?.contains(&issue.id) {
             issues.link_under(number, &issue)?;

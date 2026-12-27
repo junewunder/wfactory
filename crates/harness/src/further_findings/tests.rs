@@ -19,7 +19,7 @@ fn files(fake: &Fake, findings: &[&str]) -> Result<String, String> {
         unit: UnitId(7),
     };
     let findings: Vec<String> = findings.iter().map(|one| (*one).to_owned()).collect();
-    work.file(&fake.gh(), fake.root(), &findings)
+    work.file(&fake.gh(), fake.root(), fake.root(), &findings)
         .map_err(|error| format!("{error:#}"))
 }
 

@@ -6,17 +6,28 @@ use wf::{Gh, UnitId};
 
 use super::CheckedSplit;
 use crate::READY;
-use crate::intake::issues::{Filed, Issues};
+use crate::intake::issues::{Filed, Issues, Writer};
 use crate::intake::voice::Named;
 
 impl CheckedSplit {
-    pub fn file(&self, gh: &Gh, root: &Path, unit: UnitId) -> Result<Vec<String>> {
+    pub fn file(
+        &self,
+        gh: &Gh,
+        root: &Path,
+        state_dir: &Path,
+        unit: UnitId,
+    ) -> Result<Vec<String>> {
         let split = self.split.issue.number;
         let issues = Issues {
             gh,
             root,
             repo: &self.split.issue.repo,
-        };
+        }
+        .writing(
+            lane::issue_comments::Filing::Automatic,
+            state_dir,
+            &self.split,
+        )?;
         let mut already = pieces_of(&issues, split)?;
         let mut filed = BTreeMap::new();
         for piece in self.render() {
@@ -63,7 +74,7 @@ impl CheckedSplit {
 
     fn approve_what_can_start(
         &self,
-        issues: &Issues<'_>,
+        issues: &Writer<'_>,
         filed: &BTreeMap<String, Filed>,
     ) -> Result<()> {
         let mut never_approved = Vec::new();

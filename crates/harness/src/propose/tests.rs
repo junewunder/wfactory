@@ -186,3 +186,31 @@ fn a_draft_whose_source_could_not_be_found_again_is_refused() {
     assert!(why.contains("would claim another source"), "{why}");
     assert!(fake.calls().is_empty());
 }
+
+#[test]
+fn a_scheduled_proposal_needs_write_access_even_when_the_factory_has_a_terminal() {
+    let fake = crate::intake::issues::fake::Fake::new();
+    fake.holds("permission", &json!("READ"));
+    let proposal = draft("Sweep the hall", "dust");
+    let why = PROPOSALS
+        .file_first_new(
+            &fake.gh(),
+            fake.root(),
+            "o/r",
+            fake.root(),
+            std::iter::once(Ok(proposal)),
+            MORNING.parse().unwrap(),
+        )
+        .unwrap_err()
+        .to_string();
+    let path = why.split_once("Draft kept at ").unwrap().1;
+    let kept = Draft::read(Path::new(path)).unwrap();
+    assert_eq!(kept.source_key, "dust");
+    assert_eq!(kept.body, "Three sessions met it.\n");
+    assert_eq!(
+        fake.calls().len(),
+        1,
+        "Check permission before any proposal call"
+    );
+    assert!(fake.writes().is_empty());
+}

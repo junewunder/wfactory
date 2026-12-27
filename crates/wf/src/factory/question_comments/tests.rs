@@ -889,3 +889,14 @@ fn ten_open_questions_on_ten_issues_take_one_read_per_poll_when_each_fits_one_pa
         "take a copied option line from the right issue and preserve the writer's login"
     );
 }
+
+#[test]
+fn keep_a_question_locally_when_permission_is_unknown() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.save("permission", Value::Null);
+    let why = world.sync(&mut store).unwrap_err().to_string();
+    assert!(why.contains("Draft kept at"), "{why}");
+    assert!(world.held("comments").is_empty());
+}

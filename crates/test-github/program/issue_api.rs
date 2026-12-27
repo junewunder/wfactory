@@ -17,6 +17,13 @@ pub fn answers(state: &State, words: &Words) -> Answer {
     save(state, "calls", &Json::List(calls))?;
     let issues = list(state, "issues")?;
     match (words.get(0), words.get(1)) {
+        ("api", "graphql") if words.joined().contains("query OwnPermission") => {
+            let permission = held(state, "permission")?.unwrap_or_else(|| text("WRITE"));
+            let viewer = object([("login", text(VIEWER))]);
+            let repository = object([("viewerPermission", permission)]);
+            let data = object([("viewer", viewer), ("repository", repository)]);
+            says(object([("data", data)]).to_string())
+        }
         ("api", "graphql") if words.joined().contains("query QuestionComments") => {
             threads(state, words)
         }

@@ -5,9 +5,11 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+use crate::intake::issues::{Issues, Writer};
 use issue_reading::voice::{SOURCE_LINE, source_keys};
 use jiff::tz::TimeZone;
-use serde::Deserialize;
+use lane::issue_comments::Filing;
+use serde::{Deserialize, Serialize};
 use wf::anyhow::{self, Context, Result, bail, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches};
 use wf::{Factory, Gh, Hand, Issue, Timestamp, json};
@@ -26,7 +28,7 @@ pub struct Proposals {
     a_day: usize,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Draft {
     title: String,
@@ -75,7 +77,7 @@ fn command() -> Command {
     Propose::augment_args(
         Command::new(NAME)
             .about("File one drafted issue without wf-ready, for the owner to approve or close")
-            .after_help("The command unapproved lists the issues nobody has approved yet. Refuses a draft that asks for a label, one whose source key is on an issue already, open or closed, one whose title is close to an open issue's unless each title holds the source key of its own proposal, and any draft once the day's cap is reached. A day is a UTC day, and a defect report does not count toward its cap. Two titles are close when at least four fifths of their distinct words are shared, whatever the order or case."),
+            .after_help("In a terminal, files under the signed-in account and names it. Without a terminal, requires write access or keeps the draft in the state directory. The command unapproved lists the issues nobody has approved yet. Refuses a draft that asks for a label, one whose source key is on an issue already, open or closed, one whose title is close to an open issue's unless each title holds the source key of its own proposal, and any draft once the day's cap is reached. A day is a UTC day, and a defect report does not count toward its cap. Two titles are close when at least four fifths of their distinct words are shared, whatever the order or case."),
     )
 }
 
@@ -180,20 +182,8 @@ impl Draft {
             && source_keys(&issue.body).any(|key| issue.title.contains(key))
     }
 
-    fn create(&self, gh: &Gh, root: &Path, repo: &str) -> Result<String> {
-        let url = gh.run(
-            root,
-            &[
-                "issue",
-                "create",
-                "--repo",
-                repo,
-                "--title",
-                &self.title,
-                "--body",
-                &self.body(),
-            ],
-        )?;
+    fn create(&self, issues: &Writer<'_>) -> Result<String> {
+        let url = issues.create_draft(&self.title, &self.body())?;
         tracing::info!(
             name: "issue.proposed",
             url,
@@ -221,6 +211,7 @@ impl Proposals {
         now: Timestamp,
     ) -> Result<String> {
         draft.check()?;
+        let issues = Issues { gh, root, repo }.writing(Filing::Command, state_dir, draft)?;
         let _one_at_a_time = lock(state_dir)?;
         let existing = existing(gh, root, repo)?;
         if let Some(why) = draft
@@ -229,7 +220,7 @@ impl Proposals {
         {
             bail!(why);
         }
-        draft.create(gh, root, repo)
+        draft.create(&issues)
     }
 
     pub fn file_first_new(
@@ -238,13 +229,21 @@ impl Proposals {
         root: &Path,
         repo: &str,
         state_dir: &Path,
-        drafts: impl Iterator<Item = Result<Draft>>,
+        mut drafts: impl Iterator<Item = Result<Draft>>,
         now: Timestamp,
     ) -> Result<Tried> {
         let _one_at_a_time = lock(state_dir)?;
+        let Some(first) = drafts.next().transpose()? else {
+            return Ok(Tried {
+                ended: Ended::NoneLeft,
+                passed_over: Vec::new(),
+            });
+        };
+        first.check()?;
+        let issues = Issues { gh, root, repo }.writing(Filing::Automatic, state_dir, &first)?;
         let existing = existing(gh, root, repo)?;
         let mut passed_over = Vec::new();
-        for draft in drafts {
+        for draft in std::iter::once(Ok(first)).chain(drafts) {
             let draft = draft?;
             draft.check()?;
             if let Some(why) = draft.already_in(&existing) {
@@ -254,7 +253,7 @@ impl Proposals {
             let ended = match self.why_full(&existing, now) {
                 Some(why) => Ended::AtTheCap { why },
                 None => Ended::Filed {
-                    url: draft.create(gh, root, repo)?,
+                    url: draft.create(&issues)?,
                 },
             };
             return Ok(Tried { ended, passed_over });

@@ -538,7 +538,12 @@ mod tests {
         git(&["init", "-q"])?;
         git(&["init", "-q", "--bare", "remote"])?;
         git(&["remote", "add", "origin", "./remote"])?;
-        std::os::unix::fs::symlink("/bin/echo", root.join("gh"))?;
+        os::write_program(
+            root.join("gh"),
+            r#"#!/bin/sh
+if [ "$2" = graphql ]; then echo WRITE; else echo "$@"; fi
+"#,
+        )?;
         let publish = |description: &str| {
             let status = post_status("fork/repo", description);
             Command::new(&status.command[0])

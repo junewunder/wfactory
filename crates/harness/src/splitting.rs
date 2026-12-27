@@ -157,9 +157,10 @@ pub fn finish_as_split(
         return Ok(None);
     };
     let unit = cx.unit();
+    let state_dir = cx.state_dir().to_owned();
     let filed = cx.gather(workspace, FILED, |tree| {
         split
-            .file(gh, &tree.path, unit)
+            .file(gh, &tree.path, &state_dir, unit)
             .map(|pieces| pieces.join("\n"))
             .map_err(|error| format!("cannot file the pieces of the split: {error:#}"))
     })?;

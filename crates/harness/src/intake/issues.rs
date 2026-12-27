@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use lane::issue_comments::Filing;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use wf::anyhow::{Context, Result};
@@ -34,6 +35,7 @@ struct Label {
     name: String,
 }
 
+#[derive(Clone, Copy)]
 pub struct Issues<'a> {
     pub gh: &'a Gh,
     pub root: &'a Path,
@@ -56,7 +58,27 @@ impl Filed {
     }
 }
 
-impl Issues<'_> {
+pub struct Writer<'a>(Issues<'a>);
+
+impl<'a> std::ops::Deref for Writer<'a> {
+    type Target = Issues<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'a> Issues<'a> {
+    pub fn writing(
+        self,
+        filing: Filing,
+        state_dir: &Path,
+        draft: &impl serde::Serialize,
+    ) -> Result<Writer<'a>> {
+        filing.authorize(self.gh, self.root, self.repo, state_dir, draft)?;
+        Ok(Writer(self))
+    }
+
     pub fn filed_as<M>(
         &self,
         asked: &str,
@@ -96,6 +118,60 @@ impl Issues<'_> {
             .filter(|issue| trusted.text(&issue.node_id))
             .map(|issue| issue.number)
             .collect())
+    }
+
+    pub fn read(&self, number: u64) -> Result<Filed> {
+        let answer = self
+            .gh
+            .run(self.root, &["api", &self.path(&format!("issues/{number}"))])?;
+        serde_json::from_str(&answer)
+            .with_context(|| format!("gh's answer about #{number} is not an issue"))
+    }
+
+    pub fn linked(&self, links: &str) -> Result<BTreeSet<u64>> {
+        Ok(self
+            .listed::<Linked>(&format!("{links}?per_page=100"))?
+            .into_iter()
+            .map(|issue| issue.id)
+            .collect())
+    }
+
+    pub fn ever_labelled(&self, issue: &Filed, label: &str) -> Result<bool> {
+        let events: Vec<Event> =
+            self.listed(&format!("issues/{}/events?per_page=100", issue.number))?;
+        Ok(events
+            .into_iter()
+            .any(|it| it.event == "labeled" && it.label.is_some_and(|added| added.name == label)))
+    }
+
+    pub fn under(&self, parent: u64) -> Result<BTreeSet<u64>> {
+        self.linked(&sub_issues(parent))
+    }
+
+    pub fn listed<T: DeserializeOwned>(&self, asked: &str) -> Result<Vec<T>> {
+        let answer = self
+            .gh
+            .run(self.root, &["api", "--paginate", &self.path(asked)])?;
+        let pages: Vec<Vec<T>> = serde_json::Deserializer::from_str(&answer)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .with_context(|| format!("gh's answer to {asked} is not pages of issues"))?;
+        Ok(pages.into_iter().flatten().collect())
+    }
+
+    fn path(&self, rest: &str) -> String {
+        format!("repos/{}/{rest}", self.repo)
+    }
+}
+
+impl Writer<'_> {
+    pub fn create_draft(&self, title: &str, body: &str) -> Result<String> {
+        Ok(self.gh.run(
+            self.root,
+            &[
+                "issue", "create", "--repo", self.repo, "--title", title, "--body", body,
+            ],
+        )?)
     }
 
     pub fn create(&self, title: &str, body: &str, labels: &[&str]) -> Result<Filed> {
@@ -154,22 +230,6 @@ impl Issues<'_> {
         Ok(())
     }
 
-    pub fn read(&self, number: u64) -> Result<Filed> {
-        let answer = self
-            .gh
-            .run(self.root, &["api", &self.path(&format!("issues/{number}"))])?;
-        serde_json::from_str(&answer)
-            .with_context(|| format!("gh's answer about #{number} is not an issue"))
-    }
-
-    pub fn linked(&self, links: &str) -> Result<BTreeSet<u64>> {
-        Ok(self
-            .listed::<Linked>(&format!("{links}?per_page=100"))?
-            .into_iter()
-            .map(|issue| issue.id)
-            .collect())
-    }
-
     pub fn link(&self, links: &str, field: &str, issue: &Filed) -> Result<()> {
         self.gh.run(
             self.root,
@@ -191,14 +251,6 @@ impl Issues<'_> {
             "issue.linked"
         );
         Ok(())
-    }
-
-    pub fn ever_labelled(&self, issue: &Filed, label: &str) -> Result<bool> {
-        let events: Vec<Event> =
-            self.listed(&format!("issues/{}/events?per_page=100", issue.number))?;
-        Ok(events
-            .into_iter()
-            .any(|it| it.event == "labeled" && it.label.is_some_and(|added| added.name == label)))
     }
 
     pub fn label(&self, issue: &Filed, label: &str) -> Result<()> {
@@ -226,25 +278,6 @@ impl Issues<'_> {
 
     pub fn link_under(&self, parent: u64, issue: &Filed) -> Result<()> {
         self.link(&sub_issues(parent), "sub_issue_id", issue)
-    }
-
-    pub fn under(&self, parent: u64) -> Result<BTreeSet<u64>> {
-        self.linked(&sub_issues(parent))
-    }
-
-    pub fn listed<T: DeserializeOwned>(&self, asked: &str) -> Result<Vec<T>> {
-        let answer = self
-            .gh
-            .run(self.root, &["api", "--paginate", &self.path(asked)])?;
-        let pages: Vec<Vec<T>> = serde_json::Deserializer::from_str(&answer)
-            .into_iter()
-            .collect::<Result<_, _>>()
-            .with_context(|| format!("gh's answer to {asked} is not pages of issues"))?;
-        Ok(pages.into_iter().flatten().collect())
-    }
-
-    fn path(&self, rest: &str) -> String {
-        format!("repos/{}/{rest}", self.repo)
     }
 }
 
