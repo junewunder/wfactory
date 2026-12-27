@@ -123,6 +123,9 @@ pub fn create(github: &GitHub, words: &Words) -> Answer {
         )));
     }
     github.makes_folder(&format!("pr/{}", made.number))?;
+    if let Some(login) = &github.login {
+        made.write("author", login)?;
+    }
     made.write("branch", &format!("{branch}\n"))?;
     if let Some(owner) = owner {
         made.write("head_owner", &format!("{owner}\n"))?;

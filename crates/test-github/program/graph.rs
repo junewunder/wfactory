@@ -386,7 +386,7 @@ impl<'a> Graph<'a> {
             "nameWithOwner" => value(PROJECT),
             "url" => value(format!("https://github.test/{PROJECT}")),
             "mergeCommitAllowed" | "squashMergeAllowed" | "rebaseMergeAllowed" => word(true),
-            "viewerPermission" => value(github.text_or("viewer-permission", "WRITE")?),
+            "viewerPermission" => value(github.viewer_permission()?),
             "webCommitSignoffRequired" | "isPrivate" => word(false),
             "owner" => Node::Thing(Thing::Owner),
             "defaultBranchRef" => Node::Thing(Thing::Branch(String::from("main"))),

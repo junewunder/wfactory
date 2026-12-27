@@ -65,7 +65,7 @@ pub fn create(github: &GitHub, words: &Words) -> Answer {
         .map(|label| object([("name", text(label))]))
         .collect();
     let url = format!("https://github.test/o/r/issues/{created}");
-    let issue = object([
+    let mut issue = object([
         ("number", number(created)),
         ("title", given("--title")?),
         ("body", given("--body")?),
@@ -75,6 +75,9 @@ pub fn create(github: &GitHub, words: &Words) -> Answer {
         ("assignees", Json::List(Vec::new())),
         ("createdAt", text(github.now()?)),
     ]);
+    if github.login.is_some() {
+        issue.set("author", Json::read(&github.viewer()?)?);
+    }
     github.write(&format!("{FOLDER}/{created}"), &issue.to_string())?;
     says(url)
 }
@@ -162,7 +165,7 @@ fn record(github: &GitHub, repo: &str, asked: &str, mut issue: Json, author: Jso
             ("headRefName", text(pull_request.branch()?)),
             (
                 "isCrossRepository",
-                Json::Word(pull_request.has("fork").to_string()),
+                Json::Word(pull_request.is_from_a_fork().to_string()),
             ),
             ("repository", object([("nameWithOwner", text(repo))])),
         ]));
@@ -171,7 +174,9 @@ fn record(github: &GitHub, repo: &str, asked: &str, mut issue: Json, author: Jso
     issue.set("labels", nodes(issue.list_of("labels")));
     issue.set("closedByPullRequestsReferences", nodes(closed_by));
     issue.set("blockedBy", blocked_by);
-    issue.set("author", author);
+    if issue.get("author").is_none() {
+        issue.set("author", author);
+    }
     issue.set("editor", null());
     issue.set("lastEditedAt", null());
     Ok(issue)
@@ -199,4 +204,40 @@ fn reason(issue: &Json) -> Answer<Json> {
     } else {
         text("COMPLETED")
     })
+}
+
+pub fn edit_labels(github: &GitHub, words: &Words) -> Answer {
+    let number = last_part(words.get(0));
+    let Some(mut issue) = numbered(github, number)? else {
+        return Err(Refused::because(format!("no issue {number}")));
+    };
+    let mut labels = issue.list_of("labels");
+    let mut events = issue
+        .get("labelings")
+        .map(|history| history.list_of("nodes"))
+        .unwrap_or_default();
+    for name in words.every("--remove-label") {
+        labels.retain(|label| label.text_of("name").ok() != Some(name));
+    }
+    for name in words.every("--add-label") {
+        let label = object([("name", text(name))]);
+        if !labels.contains(&label) {
+            labels.push(label.clone());
+            events.push(object([
+                ("createdAt", text(github.now()?)),
+                ("actor", Json::read(&github.viewer()?)?),
+                ("label", label),
+            ]));
+        }
+    }
+    let page = object([
+        ("hasPreviousPage", Json::Word("false".into())),
+        ("startCursor", null()),
+    ]);
+    issue.set("labels", Json::List(labels));
+    issue.set(
+        "labelings",
+        object([("nodes", Json::List(events)), ("pageInfo", page)]),
+    );
+    github.write(&format!("{FOLDER}/{number}"), &issue.to_string())
 }

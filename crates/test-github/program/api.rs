@@ -1,3 +1,4 @@
+use crate::access::PERMISSIONS_THAT_PUSH;
 use crate::github::GitHub;
 use crate::graph;
 use crate::held_issues;
@@ -14,7 +15,6 @@ const THE_BASE_COMMIT_TOO: &str =
     "{status, sha: .base_commit.sha, at: .base_commit.commit.committer.date}";
 const NAMED_REPOSITORY: &str = "repos/o/r/collaborators/";
 const OWN_PERMISSION: &str = "query OwnPermission(";
-const PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
 const REVIEWERS: &str = "reviewers[]";
 const ONE_IS_ENOUGH: &str = "per_page=1";
 const FIRST_COMMENT: usize = 7000;
@@ -184,7 +184,7 @@ fn not_found() -> Refused {
 
 fn whole_permission(github: &GitHub, login: &str) -> Answer {
     github.refuses_as_told_in("refuse-permission")?;
-    let own = github.text_or("viewer-permission", "WRITE")?;
+    let own = github.viewer_permission()?;
     if !PERMISSIONS_THAT_PUSH.contains(&own.as_str()) {
         return Err(Refused::because(
             "gh: Must have push access to view collaborator permission. (HTTP 403)",
@@ -218,7 +218,7 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     }
     if asked.contains(OWN_PERMISSION) {
         github.refuses_as_told_in("refuse-own-permission")?;
-        let own = github.text_or("viewer-permission", "WRITE")?;
+        let own = github.viewer_permission()?;
         if words.flag("--jq")? == Some(".data.repository.viewerPermission") {
             return says(own);
         }
