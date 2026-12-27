@@ -805,7 +805,14 @@ fn work_in(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec
                 poll_after(setup, idle);
             }
             (Err(wait @ Wait::QueueFullOnTheOwner { .. }), Mode::Once | Mode::UntilEmpty) => {
-                idles(setup, Idles::BlockedOnOwner(&wait));
+                idles(
+                    setup,
+                    if wait.waits_on_others() {
+                        Idles::QueueFull(&wait)
+                    } else {
+                        Idles::BlockedOnOwner(&wait)
+                    },
+                );
                 return Ok(settled);
             }
             (Err(wait @ Wait::QueueFull { .. }), Mode::Once | Mode::UntilEmpty) => {
@@ -837,7 +844,14 @@ fn work_in(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec
                 poll_after(setup, idle);
             }
             (Err(wait @ Wait::Waiting { moving: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
-                idles(setup, Idles::BlockedOnOwner(&wait));
+                idles(
+                    setup,
+                    if wait.waits_on_others() {
+                        Idles::Waiting(&wait)
+                    } else {
+                        Idles::BlockedOnOwner(&wait)
+                    },
+                );
                 return Ok(settled);
             }
             (Err(wait @ Wait::Waiting { .. }), Mode::Once | Mode::UntilEmpty) => {

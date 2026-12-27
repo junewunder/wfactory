@@ -355,13 +355,16 @@ impl<'a> Roles<'a> {
                 env.push((name, lanes_env.get(name).map_or("", String::as_str)));
             }
         }
-        let own = self.viewer(&env)?;
+        Ok(self.account_role(self.viewer(&env)?))
+    }
+
+    fn account_role(&self, own: OwnPermission) -> AccountRole {
         let found = own.role().unwrap_or_else(|| Found::Unknown {
             why: String::from("GitHub did not give a known permission for the signed-in account"),
         });
         let login = own.viewer.login;
         let (may, why) = self.judged(&login, &found);
-        Ok(AccountRole { login, may, why })
+        AccountRole { login, may, why }
     }
 
     fn who_is(&self, login: &str) -> Result<Found, Error> {
@@ -396,7 +399,7 @@ pub(crate) fn can_be_a_login(name: &str) -> bool {
 }
 
 impl Gh {
-    pub(crate) fn may_push(&self, dir: &Path) -> Result<Option<bool>, Error> {
+    fn viewer_here(&self, dir: &Path) -> Result<OwnPermission, Error> {
         let args = [
             "api",
             "graphql",
@@ -407,17 +410,25 @@ impl Gh {
             "-F",
             "name={repo}",
         ];
-        let said = match self.run(dir, &args) {
-            Err(error) if refuses_the_query(&error) => return Ok(None),
-            said => said?,
-        };
+        let said = self.run(dir, &args)?;
         let own: Graph = serde_json::from_str(&said).map_err(|error| Error::GhAnswer {
             asked: String::from("api graphql OwnPermission"),
             answer: self.answer_in_an_error(&said),
             why: error.to_string(),
         })?;
+        Ok(own.data)
+    }
+
+    pub(crate) fn signed_in_here(&self, dir: &Path) -> Result<AccountRole, Error> {
+        Ok(Roles::new(self, dir, "this repository").account_role(self.viewer_here(dir)?))
+    }
+
+    pub(crate) fn may_push(&self, dir: &Path) -> Result<Option<bool>, Error> {
+        let own = match self.viewer_here(dir) {
+            Err(Error::Tool(error)) if refuses_the_query(&error) => return Ok(None),
+            own => own?,
+        };
         Ok(own
-            .data
             .repository
             .and_then(|own| own.viewer_permission)
             .map(|permission| VIEWER_PERMISSIONS_THAT_PUSH.contains(&permission.as_str())))

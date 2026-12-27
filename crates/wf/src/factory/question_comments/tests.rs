@@ -168,7 +168,22 @@ fn question_from_first_attempt(approver: &str) -> String {
     let _next = take(&mut store, "second");
     ask(&mut store, Some(by), "Read @team's proposal", "Migrate");
     world.sync(&mut store).unwrap();
+    let question = Tracker::new(&mut store).questions().unwrap().remove(0);
+    let recipient = (approver != "unknown")
+        .then(|| (approver.to_owned(), approver.eq_ignore_ascii_case("keeper")));
+    assert_eq!(
+        tracker::asked_of(store.sql().unwrap(), &question)
+            .unwrap()
+            .map(|asked| (asked.login, asked.you)),
+        recipient
+    );
     world.held("comments")[0][1].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_account_that_posts_the_question_can_itself_be_the_requested_approver() {
+    let body = question_from_first_attempt("Keeper");
+    assert!(body.contains("@Keeper"), "{body}");
 }
 
 #[test]

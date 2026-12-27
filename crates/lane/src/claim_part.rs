@@ -334,7 +334,7 @@ fn waits_for(setup: &Setup<'_>, unit: UnitId) -> Option<ClaimStands> {
     }
     going
         .iter()
-        .any(tracker::Standing::waits_on_the_owner)
+        .any(tracker::Standing::waits_on_a_person)
         .then_some(ClaimStands::WaitsForAPerson)
 }
 

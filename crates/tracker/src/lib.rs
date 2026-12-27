@@ -220,14 +220,15 @@ pub use crate::planned_commands::{
 };
 pub use crate::priorities::{ClosedIssue, KeptPriority, NewPriority, Prioritized, kept_priorities};
 pub use crate::probes::{
-    NextLook, OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, Probing,
-    STILL_BEING_ASKED, nothing_reported_since, refuse_unregistered, waits_on_the_owner,
+    NextLook, OWNER_PR_PROBE, OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes,
+    Probing, STILL_BEING_ASKED, nothing_reported_since, refuse_unregistered, waits_on_the_owner,
 };
 pub use crate::question_defaults::log_time_changed_by_asker;
 pub use crate::questions::{
-    Asked, QuestionChange, Sought, answers, ask_in_session, asked_in, check_resolution,
-    insert_question, load_question, log_question_added, past_answers, plain_question,
-    question_changes, record_question_comments, same_question,
+    Asked, QuestionChange, Recipient, Sought, answers, ask_in_session, asked_in, asked_of,
+    check_resolution, insert_question, load_question, log_question_added, past_answers,
+    plain_question, question_changes, record_question_comments, record_question_recipient,
+    same_question,
 };
 pub use crate::queue_cap::{NewQueueCap, QueueCap};
 pub use crate::queued_drops::QueuedDrop;
@@ -1559,6 +1560,7 @@ fn queue_full(
         return Ok(Wait::QueueFull { cap, held_by });
     }
     let mut on_the_owner = Vec::new();
+    let mut on_others = Vec::new();
     for unit in &waiting.units {
         if let Some(waits) = waits::wait_of(conn, *unit, now)? {
             if let Some(session) = wishes::kept_for(conn, *unit)?.filter(|_| waits.over) {
@@ -1567,7 +1569,12 @@ fn queue_full(
                 ));
                 continue;
             }
-            on_the_owner.extend(
+            let on = if waits.waits_on_others() || waits.unconfirmed_pull_request() {
+                &mut on_others
+            } else {
+                &mut on_the_owner
+            };
+            on.extend(
                 waits
                     .things
                     .iter()
@@ -1580,6 +1587,7 @@ fn queue_full(
         cap,
         held_by,
         on_the_owner,
+        on_others,
     })
 }
 
@@ -1625,21 +1633,29 @@ fn blocked_or_empty(
     if taken == 0 {
         let waiting = waiting_taken(conn, only, not, now)?;
         if !waiting.is_empty() {
-            let (moves, on_owner): (Vec<_>, Vec<_>) = waiting
+            let (moves, blocked): (Vec<_>, Vec<_>) = waiting
                 .into_iter()
                 .partition(|waiting| moving.contains(&waiting.unit));
+            let mut on_the_owner = Vec::new();
+            let mut on_others = Vec::new();
+            for waiting in blocked {
+                let on = if waiting.waits_on_others() || waiting.unconfirmed_pull_request() {
+                    &mut on_others
+                } else {
+                    &mut on_the_owner
+                };
+                on.extend(
+                    waiting
+                        .things
+                        .iter()
+                        .filter(|thing| !thing.stands.ended())
+                        .map(Standing::for_the_owner),
+                );
+            }
             return Ok(Wait::Waiting {
                 moving: u32::try_from(moves.len()).unwrap_or(u32::MAX),
-                on_the_owner: on_owner
-                    .iter()
-                    .flat_map(|waiting| {
-                        waiting
-                            .things
-                            .iter()
-                            .filter(|thing| !thing.stands.ended())
-                            .map(Standing::for_the_owner)
-                    })
-                    .collect(),
+                on_the_owner,
+                on_others,
             });
         }
         if queued == 0 {

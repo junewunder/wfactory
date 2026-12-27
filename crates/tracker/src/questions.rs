@@ -27,6 +27,52 @@ const QUESTION_COLUMNS: &str = "question.id, question.name, question.title, ques
 const COMMENTS_CURSOR: &str = "question_comments_cursor";
 const COMMENTS_RETRY: &str = "question_comments_retry";
 
+pub fn record_question_recipient(
+    store: &mut Store,
+    id: QuestionId,
+    recipient: &str,
+    viewer: &str,
+    now: Timestamp,
+) -> Result<(), Error> {
+    let change = store.change()?;
+    let you = viewer.eq_ignore_ascii_case(recipient);
+    let recorded = change.sql().execute(
+        "UPDATE question SET recipient = ?2, asked_you = ?3, posted_at = ?4
+         WHERE id = ?1 AND resolved_at IS NULL AND (recipient IS NOT ?2 OR asked_you IS NOT ?3)",
+        params![id.0, recipient, you, now.as_millisecond()],
+    )?;
+    change.commit()?;
+    if recorded > 0 {
+        tracing::info!(name: "question.recipient", question = id.0, recipient, you, "question.recipient");
+    }
+    Ok(())
+}
+
+pub struct Recipient {
+    pub login: String,
+    pub you: bool,
+    pub since: Timestamp,
+}
+
+pub fn asked_of(conn: &Connection, question: &Question) -> Result<Option<Recipient>, Error> {
+    let row = conn
+        .query_row(
+            "SELECT recipient, asked_you, posted_at FROM question WHERE id = ?1 AND recipient IS NOT NULL",
+            [question.id.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(login, you, at)| {
+        let since = Timestamp::from_millisecond(at).map_err(|_| Error::CorruptTime {
+            table: "question",
+            column: "posted_at",
+            value: at,
+        })?;
+        Ok(Recipient { login, you, since })
+    })
+    .transpose()
+}
+
 pub struct QuestionChange {
     pub question: Question,
     pub settled_by: Option<String>,

@@ -41,7 +41,7 @@ use crate::workspace::Workspace;
 use crate::{Cx, Error, Landed, Outcome, Repo, Stop, unit_branch};
 
 pub const PR_PROBE: &str = "pr";
-pub const OWNER_PR_PROBE: &str = "owner-pr";
+pub const OWNER_PR_PROBE: &str = tracker::OWNER_PR_PROBE;
 pub const STACK_LANDER_PR_PROBE: &str = "stack-lander-pr";
 pub const DEFAULT_GH_PROGRAM: &str = "gh";
 pub const DEFAULT_GH_LIMIT: Duration = Duration::from_secs(60);
@@ -166,24 +166,53 @@ impl Gh {
         Ok(viewed)
     }
 
-    fn asked_to_review(&self, dir: &Path, number: u64) -> Result<Vec<String>, String> {
+    fn asked_to_review(&self, dir: &Path, number: u64) -> Result<AskedReviewers, String> {
         let number = number.to_string();
         let args = ["pr", "view", &number, "--json", ASKED_REVIEWERS_FIELD];
         let shown = self.run(dir, &args).map_err(|error| error.to_string())?;
-        let asked: AskedReviewers =
-            serde_json::from_str(&shown).map_err(|error| error.to_string())?;
-        Ok(asked
-            .review_requests
-            .into_iter()
-            .filter_map(|reviewer| reviewer.login.or(reviewer.slug))
-            .collect())
+        serde_json::from_str(&shown).map_err(|error| error.to_string())
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AskedReviewers {
     review_requests: Vec<AskedReviewer>,
+}
+
+impl AskedReviewers {
+    fn asks(&self, login: &str) -> bool {
+        self.review_requests.iter().any(|reviewer| {
+            reviewer
+                .login
+                .as_deref()
+                .is_some_and(|asked| asked.eq_ignore_ascii_case(login))
+        })
+    }
+
+    fn including_changes(mut self, viewed: &Viewed) -> Self {
+        for login in viewed.still_ask_for_changes() {
+            if !self.asks(login) {
+                self.review_requests.push(AskedReviewer {
+                    login: Some(login.to_owned()),
+                    slug: None,
+                });
+            }
+        }
+        self
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .review_requests
+            .iter()
+            .filter_map(|reviewer| reviewer.login.as_ref().or(reviewer.slug.as_ref()))
+            .cloned()
+            .collect();
+        names.sort_by_key(|name| name.to_ascii_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        names
+    }
 }
 
 #[derive(Deserialize)]
@@ -807,30 +836,85 @@ pub fn ask_github(
                 "GitHub says pull request #{number} conflicts, but the stack lander has it in hand: it is in a stack being checked, or the stack lander settles its conflict"
             ),
         }),
-        None if merges == Merges::Owner => {
-            let goes_on =
-                goes_on_at_github(gh, dir, &viewed, number).map_err(|error| error.to_string())?;
-            Ok(match goes_on {
-                Some(why) => tracker::Probing::GoesOn { why },
-                None => tracker::Probing::NotYet {
-                    why: not_yet(&viewed, number, merges),
-                },
-            })
-        }
-        None => {
-            let why = match viewed.awaits_a_review() {
-                true => awaited_review(&viewed, number, gh.asked_to_review(dir, number), merges),
-                false => not_yet(&viewed, number, merges),
-            };
-            Ok(if latest_of(&viewed.status_check_rollup).is_empty() {
-                tracker::Probing::NothingReported { why }
-            } else if only_a_person_moves(&viewed) {
-                tracker::Probing::NeedsAPerson { why }
-            } else {
-                tracker::Probing::NotYet { why }
-            })
-        }
+        None => waiting_at_github(gh, dir, &viewed, number, merges),
     }
+}
+
+fn waiting_at_github(
+    gh: &Gh,
+    dir: &Path,
+    viewed: &Viewed,
+    number: u64,
+    merges: Merges,
+) -> Result<tracker::Probing, String> {
+    if merges == Merges::Owner
+        && let Some(why) =
+            goes_on_at_github(gh, dir, viewed, number).map_err(|error| error.to_string())?
+    {
+        return Ok(tracker::Probing::GoesOn { why });
+    }
+    let standings: Vec<Standing> = latest_of(&viewed.status_check_rollup)
+        .into_iter()
+        .map(CheckState::standing)
+        .collect();
+    let held_check = standings
+        .iter()
+        .any(|standing| matches!(standing, Standing::Cancelled | Standing::NeedsApproval));
+    let needs_person = merges == Merges::Owner
+        || (!standings.contains(&Standing::Pending)
+            && viewed.mergeable.eq_ignore_ascii_case("MERGEABLE")
+            && (held_check || (viewed.awaits_a_review() && every_check_passed(&standings))));
+    let (why, reviewers) = if viewed.awaits_a_review() {
+        let (asked, unread) = match gh.asked_to_review(dir, number) {
+            Ok(asked) => (asked, None),
+            Err(error) => (AskedReviewers::default(), Some(error)),
+        };
+        let asked = asked.including_changes(viewed);
+        let names = asked.names();
+        let why = awaited_review(viewed, number, &names, unread.as_deref(), merges);
+        if needs_person && unread.is_some() {
+            return Err(why);
+        }
+        (why, Some((asked, names)))
+    } else {
+        (not_yet(viewed, number, merges), None)
+    };
+    if !needs_person {
+        return Ok(if standings.is_empty() {
+            tracker::Probing::NothingReported { why }
+        } else {
+            tracker::Probing::NotYet { why }
+        });
+    }
+    let role = gh
+        .asking_about("pr", [number])
+        .signed_in_here(dir)
+        .map_err(|error| format!("{why}. {error}"))?;
+    if role.may == crate::May::Unknown {
+        return Err(format!("{why}. {}", role.why));
+    }
+    let (why, people, you) = match reviewers {
+        Some((asked, mut names)) => {
+            if names.is_empty() {
+                names.push(String::from("a reviewer"));
+            }
+            (why, names, role.may_approve() && asked.asks(&role.login))
+        }
+        None if held_check => (
+            why,
+            vec![String::from("anyone who may run the checks")],
+            role.may_merge(),
+        ),
+        None => {
+            let who = "anyone who may merge";
+            (
+                format!("pull request #{number} waits for a merge by {who}"),
+                vec![String::from(who)],
+                role.may_merge(),
+            )
+        }
+    };
+    Ok(tracker::Probing::WaitsFor { why, people, you })
 }
 
 fn more_remarks_may_follow(number: u64, unheard: usize) -> String {
@@ -841,20 +925,6 @@ fn more_remarks_may_follow(number: u64, unheard: usize) -> String {
     format!(
         "pull request #{number} has {remarks}; a session gets all of them at once when none has followed for {REMARKS_QUIET_FOR:#}"
     )
-}
-
-fn only_a_person_moves(viewed: &Viewed) -> bool {
-    let standings: Vec<Standing> = latest_of(&viewed.status_check_rollup)
-        .into_iter()
-        .map(CheckState::standing)
-        .collect();
-    let still_settles = standings.contains(&Standing::Pending)
-        || !viewed.mergeable.eq_ignore_ascii_case("MERGEABLE");
-    let a_check_needs_a_person = standings
-        .iter()
-        .any(|standing| matches!(standing, Standing::Cancelled | Standing::NeedsApproval));
-    !still_settles
-        && (a_check_needs_a_person || (viewed.awaits_a_review() && every_check_passed(&standings)))
 }
 
 const IS_IN_THE_MERGE_QUEUE: &str = "query=query InMergeQueue($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue}}}";
@@ -988,18 +1058,10 @@ pub fn still_reports_earlier_head(number: u64, reported: &str, pushed: &str) -> 
 fn awaited_review(
     viewed: &Viewed,
     number: u64,
-    asked: Result<Vec<String>, String>,
+    names: &[String],
+    unread: Option<&str>,
     merges: Merges,
 ) -> String {
-    let (mut names, unread) = match asked {
-        Ok(names) => (names, None),
-        Err(why) => (Vec::new(), Some(why)),
-    };
-    for login in viewed.still_ask_for_changes() {
-        if !names.iter().any(|name| name == login) {
-            names.push(login.to_owned());
-        }
-    }
     let whose = match (names.is_empty(), unread) {
         (false, None) => format!(" by {}", names.join(", ")),
         (false, Some(why)) => format!(
@@ -3419,7 +3481,7 @@ mod tests {
                 ..open("abc")
             };
             assert_eq!(said(&viewed, Merges::Factory), None);
-            super::awaited_review(&viewed, 12, Ok(vec![String::from("ada")]), Merges::Factory)
+            super::awaited_review(&viewed, 12, &[String::from("ada")], None, Merges::Factory)
         };
         let waits = "pull request #12 waits for an approving review by ada";
         assert_eq!(shown("CANCELLED", "SUCCESS"), waits);

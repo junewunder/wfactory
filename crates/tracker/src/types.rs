@@ -393,6 +393,7 @@ pub enum Wait {
         cap: QueueCap,
         held_by: QueueHeld,
         on_the_owner: Vec<String>,
+        on_others: Vec<String>,
     },
     Blocked {
         in_flight: u32,
@@ -417,7 +418,19 @@ pub enum Wait {
     Waiting {
         moving: u32,
         on_the_owner: Vec<String>,
+        on_others: Vec<String>,
     },
+}
+
+impl Wait {
+    pub fn waits_on_others(&self) -> bool {
+        match self {
+            Wait::QueueFullOnTheOwner { on_others, .. } | Wait::Waiting { on_others, .. } => {
+                !on_others.is_empty()
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Display for Wait {
@@ -431,11 +444,17 @@ impl Display for Wait {
                 cap,
                 held_by,
                 on_the_owner,
-            } => write!(
-                f,
-                "the landing queue is full at {cap}, held by {held_by}, and only the owner can empty it: {}",
-                on_the_owner.join("; ")
-            ),
+                on_others,
+            } => {
+                write!(f, "the landing queue is full at {cap}, held by {held_by}")?;
+                if !on_the_owner.is_empty() {
+                    write!(f, ", and waits on you: {}", on_the_owner.join("; "))?;
+                }
+                if !on_others.is_empty() {
+                    write!(f, ", and waits on others: {}", on_others.join("; "))?;
+                }
+                Ok(())
+            }
             Wait::Blocked {
                 in_flight: 0,
                 open_questions,
@@ -471,17 +490,22 @@ impl Display for Wait {
                 "{queued} queued units or listed issues, none with labels this lane takes: a lane with other --only or --not works them"
             ),
             Wait::Waiting {
-                moving: 0,
+                moving,
                 on_the_owner,
-            } => write!(
-                f,
-                "nothing this lane takes is queued, and everything left waits on the owner: {} (tracker list marks each waiting unit only the owner can move)",
-                on_the_owner.join("; ")
-            ),
-            Wait::Waiting { moving, .. } => write!(
-                f,
-                "nothing this lane takes is queued: {moving} waiting units wait on work that can still end without the owner"
-            ),
+                on_others,
+            } => {
+                f.write_str("nothing this lane takes is queued")?;
+                if *moving > 0 {
+                    write!(
+                        f,
+                        ": {moving} waiting units wait on work that can still end without the owner"
+                    )?;
+                }
+                for line in on_the_owner.iter().chain(on_others) {
+                    write!(f, "; {line}")?;
+                }
+                Ok(())
+            }
             Wait::LeftRunning { waits } => write!(
                 f,
                 "a queued unit this lane takes waits for a job its last attempt left running, and is claimed once the job ends, at its limit at the latest: {}",

@@ -62,6 +62,10 @@ pub const NEWS_POLL: SignedDuration = SignedDuration::from_secs(2);
 #[derive(Debug, Serialize)]
 pub struct AskedLine {
     pub question: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_of: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub posted_at: Option<Timestamp>,
     pub title: String,
     pub asked_at: Timestamp,
     pub waiting: u32,
@@ -76,6 +80,32 @@ pub struct AskedLine {
 }
 
 impl AskedLine {
+    fn human(&self, text: &mut String, now: Timestamp, depth: usize) {
+        let indent = "  ".repeat(depth);
+        let age = self
+            .asked_of
+            .as_ref()
+            .map(|login| {
+                format!(
+                    " ({} awaiting an answer from {login})",
+                    page::lasted(now.duration_since(self.posted_at.unwrap_or(self.asked_at)))
+                )
+            })
+            .unwrap_or_default();
+        text.push_str(&format!(
+            "{indent}{} {:?} is open since {}{age}{}; {} on it\n",
+            self.question,
+            self.title,
+            clock_time(self.asked_at),
+            self.takes_default_in_words(),
+            units(self.waiting)
+        ));
+        if let Some(why) = self.kept_local {
+            text.push_str(&format!("{indent}  kept local because it {why}\n"));
+        }
+        above_lines(text, &self.above, depth + 1);
+    }
+
     fn takes_default_in_words(&self) -> String {
         self.takes_default
             .as_ref()
@@ -295,6 +325,14 @@ pub struct WaitingLine {
     pub since: Timestamp,
     pub ready: bool,
     pub only_the_owner_moves: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<String>,
+    #[serde(skip)]
+    waits_on_others: bool,
+    #[serde(skip)]
+    people_since: Timestamp,
+    #[serde(skip)]
+    labels: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept_for_session: Option<String>,
     pub on: Vec<String>,
@@ -308,8 +346,40 @@ impl WaitingLine {
             .map(|session| crate::wish::kept_after_its_wait(self.unit, session))
     }
 
-    fn waits_for_a_person(&self) -> bool {
+    fn waits_on_you(&self) -> bool {
         self.only_the_owner_moves || (self.ready && self.kept_for_session.is_some())
+    }
+
+    fn named_wait(&self) -> bool {
+        self.waits_on_others || (self.only_the_owner_moves && !self.people.is_empty())
+    }
+
+    fn shown_with(&self, question: &AskedLine) -> bool {
+        self.on.len() == 1 && question.above.iter().any(|above| above.unit == self.unit)
+    }
+
+    fn idle(&self) -> String {
+        let who = if self.waits_on_others {
+            "others"
+        } else {
+            "you"
+        };
+        format!(
+            "; unit {} waits on {who} ({})",
+            self.unit,
+            self.people.join(", ")
+        )
+    }
+
+    fn human(&self, text: &mut String, now: Timestamp, depth: usize) {
+        let indent = "  ".repeat(depth);
+        text.push_str(&format!(
+            "{indent}unit {} {:?} ({}): {}\n",
+            self.unit,
+            self.title,
+            page::lasted(now.duration_since(self.people_since)),
+            self.on.join("; ")
+        ));
     }
 }
 
@@ -641,6 +711,8 @@ pub struct Waits {
     pub(crate) issue_waits: Vec<crate::issue_needs::IssueWait>,
     pub needs: Vec<NeedsLine>,
     pub waiting: Vec<WaitingLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub questions_for_others: Vec<AskedLine>,
     pub usage: Vec<ProviderLine>,
     pub room: Vec<RoomLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -650,6 +722,32 @@ pub struct Waits {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<KeyLine>,
     pub paused: Vec<PausedLane>,
+}
+
+#[derive(Default)]
+struct ForPerson<'a> {
+    questions: Vec<&'a AskedLine>,
+    units: Vec<&'a WaitingLine>,
+}
+
+impl Waits {
+    fn by_person(&self) -> BTreeMap<&str, ForPerson<'_>> {
+        let mut groups = BTreeMap::<&str, ForPerson<'_>>::new();
+        for question in &self.questions_for_others {
+            if let Some(login) = question.asked_of.as_deref() {
+                groups.entry(login).or_default().questions.push(question);
+            }
+        }
+        for line in self.waiting.iter().filter(|line| line.waits_on_others) {
+            for name in &line.people {
+                let group = groups.entry(name).or_default();
+                if !group.questions.iter().any(|asked| line.shown_with(asked)) {
+                    group.units.push(line);
+                }
+            }
+        }
+        groups
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1054,7 +1152,19 @@ impl Status {
                 Some(why) => why,
                 None => self
                     .takes_nothing_because(&line.lane, labels)
-                    .unwrap_or_else(|| self.queue.idle_because(labels)),
+                    .unwrap_or_else(|| {
+                        let mut why = self.queue.idle_because(labels);
+                        if self.queue.under(labels).total() == 0 {
+                            why.extend(
+                                self.waits
+                                    .waiting
+                                    .iter()
+                                    .filter(|line| line.named_wait() && labels.takes(&line.labels))
+                                    .map(WaitingLine::idle),
+                            );
+                        }
+                        why
+                    }),
             })
         };
         let lanes: Vec<_> = self.lanes.iter().map(|line| why(line, &labels)).collect();
@@ -1334,20 +1444,30 @@ impl Render for Status {
         for failed in &self.failed_looks {
             text.push_str(&failed.line());
         }
-        text.push_str(
-            if owner.stranded_run.is_none()
-                && owner.questions.is_empty()
-                && owner.stuck.is_empty()
-                && !owner.low_disk
-                && owner.github_sign_in.is_none()
-                && owner.no_lander.is_empty()
-                && owner.planned_commands.is_empty()
-            {
-                "nothing waits on the owner\n"
-            } else {
-                "waits on the owner:\n"
-            },
-        );
+        let by_person = self.waits.by_person();
+        let yours: Vec<_> = self
+            .waits
+            .waiting
+            .iter()
+            .filter(|line| line.named_wait() && line.only_the_owner_moves)
+            .collect();
+        let names = !by_person.is_empty()
+            || !yours.is_empty()
+            || owner.questions.iter().any(|asked| asked.asked_of.is_some());
+        let nothing = owner.stranded_run.is_none()
+            && owner.questions.is_empty()
+            && owner.stuck.is_empty()
+            && !owner.low_disk
+            && owner.github_sign_in.is_none()
+            && owner.no_lander.is_empty()
+            && owner.planned_commands.is_empty()
+            && yours.is_empty();
+        text.push_str(match (names, nothing) {
+            (true, true) => "nothing waits on you\n",
+            (true, false) => "waits on you:\n",
+            (false, true) => "nothing waits on the owner\n",
+            (false, false) => "waits on the owner:\n",
+        });
         if owner.low_disk {
             self.disk_lines(&mut text, "  ");
         }
@@ -1361,22 +1481,28 @@ impl Render for Status {
             text.push_str(&format!("  {}\n", line.says()));
         }
         for asked in &owner.questions {
-            text.push_str(&format!(
-                "  {} {:?} is open since {}{}; {} on it\n",
-                asked.question,
-                asked.title,
-                clock_time(asked.asked_at),
-                asked.takes_default_in_words(),
-                units(asked.waiting)
-            ));
-            if let Some(why) = asked.kept_local {
-                text.push_str(&format!("    kept local because it {why}\n"));
+            asked.human(&mut text, self.evidence.now, 1);
+        }
+        for line in yours {
+            if !owner.questions.iter().any(|asked| line.shown_with(asked)) {
+                line.human(&mut text, self.evidence.now, 1);
             }
-            above_lines(&mut text, &asked.above, 2);
         }
         stuck_lines(&mut text, &owner.stuck);
         for wrong in &owner.planned_commands {
             text.push_str(&wrong.human());
+        }
+        if !by_person.is_empty() {
+            text.push_str("waits on others:\n");
+            for (name, waits) in by_person {
+                text.push_str(&format!("  {name}:\n"));
+                for asked in waits.questions {
+                    asked.human(&mut text, self.evidence.now, 2);
+                }
+                for line in waits.units {
+                    line.human(&mut text, self.evidence.now, 2);
+                }
+            }
         }
         if !owner.low_disk {
             self.disk_lines(&mut text, "");
@@ -1620,7 +1746,7 @@ impl Render for Status {
             .collect();
         if !issues.is_empty()
             || !waits.needs.is_empty()
-            || !waits.waiting.is_empty()
+            || waits.waiting.iter().any(|line| !line.named_wait())
             || !waits.room.is_empty()
             || !waits.builds.is_empty()
             || !waits.folders.is_empty()
@@ -1642,7 +1768,7 @@ impl Render for Status {
                 line.on.join(", ")
             ));
         }
-        for line in &waits.waiting {
+        for line in waits.waiting.iter().filter(|line| !line.named_wait()) {
             let state = if let Some(kept) = line.kept_after_its_wait() {
                 format!("is done waiting: {kept}")
             } else if line.ready {
@@ -1757,31 +1883,41 @@ fn needs_the_owner(
     stranded_run: Option<StrandedRun>,
     low_disk: bool,
     no_lander: Vec<NoLander>,
+    questions_for_others: &mut Vec<AskedLine>,
 ) -> anyhow::Result<NeedsTheOwner> {
     let graph = WaitGraph::read(store.sql()?)?;
-    let questions = Tracker::new(store)
+    let mut questions = Vec::new();
+    for question in Tracker::new(store)
         .questions()?
         .into_iter()
         .filter(|question| question.resolution.is_none())
-        .map(|question| {
-            let blocker = Blocker::Question(question.id);
-            AskedLine {
-                question: question.reference().to_string(),
-                title: question.title.clone(),
-                asked_at: question.created_at,
-                waiting: graph.count_above(blocker),
-                above: graph.above(blocker),
-                options: question
-                    .options
-                    .iter()
-                    .map(|option| option.key.clone())
-                    .collect(),
-                takes_default: question.takes_default.clone(),
-                full: question,
-                kept_local: None,
-            }
-        })
-        .collect();
+    {
+        let asked = tracker::asked_of(store.sql()?, &question)?;
+        let yours = asked.as_ref().is_none_or(|recipient| recipient.you);
+        let blocker = Blocker::Question(question.id);
+        let line = AskedLine {
+            question: question.reference().to_string(),
+            posted_at: asked.as_ref().map(|recipient| recipient.since),
+            asked_of: asked.map(|recipient| recipient.login),
+            title: question.title.clone(),
+            asked_at: question.created_at,
+            waiting: graph.count_above(blocker),
+            above: graph.above(blocker),
+            options: question
+                .options
+                .iter()
+                .map(|option| option.key.clone())
+                .collect(),
+            takes_default: question.takes_default.clone(),
+            full: question,
+            kept_local: None,
+        };
+        if yours {
+            questions.push(line);
+        } else {
+            questions_for_others.push(line);
+        }
+    }
     let stuck = tracker::stuck_units(store.sql()?)?
         .into_iter()
         .map(|stuck| {
@@ -1874,6 +2010,14 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
                 since: waiting.since,
                 ready: waiting.over,
                 only_the_owner_moves: owner.is_some(),
+                people: waiting.people(),
+                waits_on_others: waiting.waits_on_others(),
+                people_since: waiting.people_since(),
+                labels: all
+                    .iter()
+                    .find(|unit| unit.id == waiting.unit)
+                    .map(|unit| unit.labels.clone())
+                    .unwrap_or_default(),
                 kept_for_session: kept_for.remove(&waiting.unit),
                 on,
             })
@@ -1940,6 +2084,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
             })
             .collect::<anyhow::Result<_>>()?,
         waiting,
+        questions_for_others: Vec::new(),
         usage,
         room,
         builds,
@@ -2092,10 +2237,17 @@ pub fn status(
     let stranded_run = run
         .as_ref()
         .and_then(|run| StrandedRun::of(run, store::SCHEMA_VERSION));
+    let mut waits = part("waits", || waits(store, now))?;
     let needs_the_owner = part("needs_the_owner", || {
         let no_lander = no_lander::no_landers(store, landers, run.as_ref())?;
         let went_wrong = planned::went_wrong(store)?;
-        let needs = needs_the_owner(store, stranded_run, disk.needs_owner(), no_lander)?;
+        let needs = needs_the_owner(
+            store,
+            stranded_run,
+            disk.needs_owner(),
+            no_lander,
+            &mut waits.questions_for_others,
+        )?;
         anyhow::Ok(NeedsTheOwner {
             planned_commands: went_wrong,
             ..needs
@@ -2103,7 +2255,6 @@ pub fn status(
     })?;
     let planned_commands = planned::not_ended(store)?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
-    let mut waits = part("waits", || waits(store, now))?;
     let since = match (since, &run) {
         (Some(since), _) => Some(since),
         (None, Some(run)) => Some(run.started_at),

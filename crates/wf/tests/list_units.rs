@@ -161,6 +161,42 @@ fn the_open_units_are_listed_by_what_happens_next_and_the_ended_ones_only_counte
 }
 
 #[test]
+fn a_pull_request_waits_on_the_requested_reviewer_even_when_a_person_merges_it() {
+    let mut units = Units::new();
+    let now = units.now;
+    units.add("Change parser", 1, &[]);
+    let unit = units.claim("lane");
+    let input = serde_json::json!({
+        "on": [{"probe": {"name": lane::OWNER_PR_PROBE, "arg": "7@abc/t1.a1"}}],
+        "wake_on_stalled": false,
+    });
+    units.store.sql().unwrap().execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 0, 'wait', ?2, ?3)",
+        rusqlite::params![unit.0, input.to_string(), now.as_millisecond()],
+    ).unwrap();
+    units.tracker().suspend(unit, 1, "waits", now).unwrap();
+    let probe = tracker::Probe::new(lane::OWNER_PR_PROBE, HOUR, |_| {
+        Ok(tracker::Probing::WaitsFor {
+            why: String::from("pull request #7 needs a review by reviewer"),
+            people: vec![String::from("reviewer")],
+            you: false,
+        })
+    });
+    tracker::Probes::new(&mut units.store)
+        .run_due(&[probe], &|| now)
+        .unwrap();
+    let words = units.says(&[]);
+    assert!(
+        words.contains("waits on others") && words.contains("reviewer"),
+        "{words}"
+    );
+    let json: Value = serde_json::from_str(&units.says(&["--json"])).unwrap();
+    let wait = &json[0]["waiting"];
+    assert_eq!(wait["people"], serde_json::json!(["reviewer"]));
+    assert_eq!(wait["only_the_owner_moves"], false);
+}
+
+#[test]
 fn queued_units_are_listed_in_the_order_two_lanes_then_claim_them() {
     let mut units = Units::new();
     let first = units.add("first added", 0, &[]);

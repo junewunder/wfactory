@@ -447,15 +447,15 @@ impl Thread<'_> {
             question.id.0
         );
         let command = format!("wf answer {id}");
-        let mention = approver
-            .filter(|login| {
-                !login.is_empty()
-                    && *login != "unknown"
-                    && login
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                    && private(login, self.secrets).is_none()
-            })
+        let recipient = approver.filter(|login| {
+            !login.is_empty()
+                && *login != "unknown"
+                && login
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                && private(login, self.secrets).is_none()
+        });
+        let mention = recipient
             .map(|login| format!("@{login}\n\n"))
             .unwrap_or_default();
         let mut body = format!(
@@ -463,6 +463,13 @@ impl Thread<'_> {
             quote(text),
             instructions(question, &command)
         );
+        let question_id = question.id;
+        let remember = |store: &mut Store, viewer: &str| -> Result<(), lane::Error> {
+            if let Some(login) = recipient {
+                tracker::record_question_recipient(store, question_id, login, viewer, self.now)?;
+            }
+            Ok(())
+        };
         let mut following = comments.iter();
         let found = following.find(|comment| {
             comment.viewer_did_author && comment.body.lines().next() == Some(&marker)
@@ -485,12 +492,15 @@ impl Thread<'_> {
                     body.push_str(&feedback);
                 }
                 if comment.body.replace("\r\n", "\n").trim_end() == body.trim_end() {
+                    if let Some(viewer) = comment.viewer_login() {
+                        remember(store, &viewer)?;
+                    }
                     return Ok(());
                 }
                 ("PATCH", format!("repos/{repo}/issues/comments/{number}"))
             }
         };
-        lane::issue_comments::Filing::Automatic.authorize(
+        let viewer = lane::issue_comments::Filing::Automatic.authorize(
             self.gh,
             self.root,
             repo,
@@ -510,7 +520,7 @@ impl Thread<'_> {
             ],
         )?;
         tracing::info!(name: "question.comment_written", method, path, "question.comment_written");
-        Ok(())
+        remember(store, &viewer.login)
     }
 }
 

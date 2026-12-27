@@ -17,11 +17,26 @@ pub type ProbeCheck = Arc<dyn Fn(&str) -> Result<Probing, String> + Send + Sync>
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probing {
-    Met { detail: String },
-    NotYet { why: String },
-    NothingReported { why: String },
-    GoesOn { why: String },
-    NeedsAPerson { why: String },
+    Met {
+        detail: String,
+    },
+    NotYet {
+        why: String,
+    },
+    NothingReported {
+        why: String,
+    },
+    GoesOn {
+        why: String,
+    },
+    NeedsAPerson {
+        why: String,
+    },
+    WaitsFor {
+        why: String,
+        people: Vec<String>,
+        you: bool,
+    },
 }
 
 impl From<Option<String>> for Probing {
@@ -64,6 +79,7 @@ impl std::fmt::Debug for Probe {
 }
 
 pub const OWNER_PROBE_PREFIX: &str = "owner-";
+pub const OWNER_PR_PROBE: &str = "owner-pr";
 
 pub fn waits_on_the_owner(name: &str) -> bool {
     name.starts_with(OWNER_PROBE_PREFIX)
@@ -185,26 +201,53 @@ pub(crate) fn probed(conn: &Connection, name: &str, arg: &str) -> Result<Probed,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MovedBy {
     NotSaid,
     Itself,
     APerson,
+    People {
+        people: Vec<String>,
+        you: bool,
+        since: Timestamp,
+    },
 }
 
-pub(crate) fn moved_by(conn: &Connection, name: &str, arg: &str) -> Result<MovedBy, Error> {
-    let said: Option<(Option<bool>, Option<bool>)> = conn
+pub(crate) fn moved_by(
+    conn: &Connection,
+    name: &str,
+    arg: &str,
+) -> Result<(MovedBy, Option<Timestamp>), Error> {
+    let said = conn
         .query_row(
-            "SELECT goes_on, needs_a_person FROM probe WHERE name = ?1 AND arg = ?2",
+            "SELECT goes_on, needs_a_person, people, you, people_since, answered_at FROM probe WHERE name = ?1 AND arg = ?2",
             params![name, arg],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get::<_, Option<bool>>(0)?, row.get::<_, Option<bool>>(1)?,
+                row.get::<_, Option<String>>(2)?, row.get::<_, Option<bool>>(3)?,
+                row.get::<_, Option<i64>>(4)?, row.get::<_, Option<i64>>(5)?)),
         )
         .optional()?;
-    Ok(match said {
-        Some((_, Some(true))) => MovedBy::APerson,
-        Some((Some(true), _)) => MovedBy::Itself,
+    let Some((goes_on, needs_a_person, people, you, since, answered)) = said else {
+        return Ok((MovedBy::NotSaid, None));
+    };
+    let time = |column, at| {
+        Timestamp::from_millisecond(at).map_err(|_| Error::CorruptProbe {
+            probe: format!("{name}:{arg}"),
+            column,
+            value: at.to_string(),
+        })
+    };
+    let by = match (people, you, since) {
+        (Some(names), Some(you), Some(at)) => MovedBy::People {
+            people: serde_json::from_str(&names)?,
+            you,
+            since: time("people_since", at)?,
+        },
+        _ if needs_a_person == Some(true) => MovedBy::APerson,
+        _ if goes_on == Some(true) => MovedBy::Itself,
         _ => MovedBy::NotSaid,
-    })
+    };
+    Ok((by, answered.map(|at| time("answered_at", at)).transpose()?))
 }
 
 pub(crate) fn was_ever_answered(conn: &Connection, name: &str, arg: &str) -> Result<bool, Error> {
@@ -317,7 +360,13 @@ fn record(
 ) -> Result<Probed, Error> {
     let at = now.as_millisecond();
     let goes_on = matches!(said, Ok(Probing::GoesOn { .. }));
-    let needs_a_person = matches!(said, Ok(Probing::NeedsAPerson { .. }));
+    let (people, you) = match &said {
+        Ok(Probing::WaitsFor { people, you, .. }) => {
+            (Some(serde_json::to_string(people)?), Some(*you))
+        }
+        _ => (None, None),
+    };
+    let needs_a_person = people.is_some() || matches!(said, Ok(Probing::NeedsAPerson { .. }));
     let nothing_reported = matches!(said, Ok(Probing::NothingReported { .. }));
     let (met_at, detail, error, why) = match said {
         Ok(Probing::Met { detail }) => (Some(at), Some(detail), None, None),
@@ -325,6 +374,7 @@ fn record(
             Probing::NotYet { why }
             | Probing::NothingReported { why }
             | Probing::GoesOn { why }
+            | Probing::WaitsFor { why, .. }
             | Probing::NeedsAPerson { why },
         ) => (None, None, None, Some(why).filter(|why| !why.is_empty())),
         Err(error) => {
@@ -337,12 +387,17 @@ fn record(
         }
     };
     let recorded = conn.execute(
-        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why, goes_on, needs_a_person) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why, goes_on, needs_a_person, people, you, people_since, answered_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, CASE WHEN ?10 IS NOT NULL THEN ?3 END, CASE WHEN ?4 IS NULL THEN ?3 END)
          ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, met_at = excluded.met_at, detail = excluded.detail, why = excluded.why,
+           answered_at = coalesce(excluded.answered_at, probe.answered_at),
+           people_since = CASE WHEN excluded.error IS NULL AND (probe.people IS NOT excluded.people OR probe.you IS NOT excluded.you) THEN excluded.people_since ELSE probe.people_since END,
+           people = CASE WHEN excluded.error IS NULL THEN excluded.people ELSE probe.people END,
+           you = CASE WHEN excluded.error IS NULL THEN excluded.you ELSE probe.you END,
            goes_on = CASE WHEN excluded.error IS NULL THEN excluded.goes_on ELSE probe.goes_on END,
            needs_a_person = CASE WHEN excluded.error IS NULL THEN excluded.needs_a_person ELSE probe.needs_a_person END
          WHERE probe.met_at IS NULL",
-        params![name, arg, at, error, met_at, detail, why, goes_on, needs_a_person],
+        params![name, arg, at, error, met_at, detail, why, goes_on, needs_a_person, people, you],
     )?;
     if recorded > 0 && error.is_none() {
         conn.execute(
