@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{Finished, LISTED_AT_MOST, STACK_LANDER_STATUS, Stack, StackLander};
+use super::{Finished, STACK_LANDER_STATUS, Stack, StackLander};
 use crate::Error;
 use crate::brings_back::lost_in;
 use crate::fence::merged_tree;
@@ -25,7 +25,6 @@ struct Listed {
 #[derive(Default)]
 pub(super) struct ListedNow {
     open: BTreeMap<u64, Listed>,
-    may_lack_some: bool,
     a_check_started_since: bool,
 }
 
@@ -37,7 +36,6 @@ impl ListedNow {
         };
         ListedNow {
             open: open.iter().map(|one| (one.number(), listed(one))).collect(),
-            may_lack_some: open.len() >= LISTED_AT_MOST,
             a_check_started_since: false,
         }
     }
@@ -48,7 +46,7 @@ impl ListedNow {
 
     fn why_left(&self, number: u64, head: &str) -> Option<Left> {
         match self.open.get(&number) {
-            None => (!self.may_lack_some).then_some(Left::Closed),
+            None => Some(Left::Closed),
             Some(now) if now.head != head => Some(Left::Replaced),
             Some(now) => now.is_sent_back.then_some(Left::SentBack),
         }
@@ -83,7 +81,7 @@ impl Finished {
 
 impl StackLander {
     pub(super) fn listed(&mut self) -> Result<Vec<Finished>, Error> {
-        let open = self.open()?;
+        let open = self.details(&self.candidates()?)?;
         self.listed_now = ListedNow::of(&open);
         Ok(open)
     }
@@ -92,8 +90,16 @@ impl StackLander {
         if !std::mem::take(&mut self.listed_now.a_check_started_since) {
             return;
         }
-        if let Err(why) = self.listed() {
-            tracing::warn!(name: "stack_lander.list_not_read_again", why = %why, "stack_lander.list_not_read_again");
+        let numbers: Vec<_> = self
+            .still_to_land
+            .iter()
+            .flat_map(|waiting| waiting.keys().copied())
+            .collect();
+        match self.details(&numbers) {
+            Ok(open) => self.listed_now = ListedNow::of(&open),
+            Err(why) => {
+                tracing::warn!(name: "stack_lander.list_not_read_again", why = %why, "stack_lander.list_not_read_again")
+            }
         }
     }
 
@@ -122,7 +128,12 @@ impl StackLander {
     }
 
     pub(super) fn lands(&mut self, stack: &Stack) -> Result<Lands, Error> {
-        let open = self.listed()?;
+        let numbers = super::numbers(&stack.on);
+        let open = self.details(&numbers)?;
+        self.listed_now
+            .open
+            .retain(|number, _| !numbers.contains(number));
+        self.listed_now.open.extend(ListedNow::of(&open).open);
         let root = &self.repo.root;
         self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);

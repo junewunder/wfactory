@@ -10,6 +10,7 @@ use crate::work_start::began_in_a_session;
 use crate::{DEFAULT_GIT_LIMIT, Error, Gh, Merges, Repo};
 
 pub const HANDED_OVER_STATUS: &str = "wf/handed-over";
+pub(crate) const HAND_OVER_LABEL: &str = "wf-handed-over";
 const ASKED_FIELDS: &str = "number,url,state,mergeCommit,headRefName,headRefOid,statusCheckRollup,reviews,isDraft,isCrossRepository,baseRefName,author";
 const MAY_WRITE: [&str; 2] = ["admin", "write"];
 const NO_SUCH_ACCOUNT: &str = "HTTP 404";
@@ -62,6 +63,13 @@ pub fn hand_over(
         tracing::info!(name: "pull_request.not_handed_over", pull_request = number, why, "pull_request.not_handed_over");
         return Ok(Err(format!("#{number} was not handed over: {why}")));
     }
+    if !asked
+        .viewed
+        .head_ref_name
+        .starts_with(tracker::BRANCH_PREFIX)
+    {
+        label_for_the_lander(gh, repo, number)?;
+    }
     let Viewed {
         url, head_ref_oid, ..
     } = asked.viewed;
@@ -96,6 +104,41 @@ pub fn hand_over(
         onto: repo.branch.clone(),
         stack_lander,
     }))
+}
+
+fn label_for_the_lander(gh: &Gh, repo: &Repo, number: u64) -> Result<(), Error> {
+    let labels = "repos/{owner}/{repo}/labels";
+    match gh.run(
+        &repo.root,
+        &["api", &format!("{labels}/{HAND_OVER_LABEL}"), "--silent"],
+    ) {
+        Ok(_) => {}
+        Err(error) if error.to_string().contains("HTTP 404") => {
+            gh.run(
+                &repo.root,
+                &[
+                    "api",
+                    labels,
+                    "--silent",
+                    "-f",
+                    &format!("name={HAND_OVER_LABEL}"),
+                ],
+            )?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let on = format!("repos/{{owner}}/{{repo}}/issues/{number}/labels");
+    gh.run(
+        &repo.root,
+        &[
+            "api",
+            &on,
+            "--silent",
+            "-f",
+            &format!("labels[]={HAND_OVER_LABEL}"),
+        ],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn view(gh: &Gh, repo: &Repo, number: u64) -> Result<Asked, Error> {

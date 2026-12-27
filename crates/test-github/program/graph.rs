@@ -29,7 +29,7 @@ const OTHER_KINDS: [&str; 14] = [
     "StatusContext",
     "Tree",
 ];
-const TAKES: [(&str, &[&str]); 15] = [
+const TAKES: &[(&str, &[&str])] = &[
     ("addComment", &["input"]),
     ("addPullRequestReviewThreadReply", &["input"]),
     ("isRequired", &["pullRequestNumber"]),
@@ -47,6 +47,7 @@ const TAKES: [(&str, &[&str]); 15] = [
     ("repository", &["name", "owner"]),
     ("resolveReviewThread", &["input"]),
     ("reviews", &["states"]),
+    ("search", &["query", "type"]),
     ("timelineItems", &["itemTypes"]),
 ];
 const PULL_REQUEST_STATES: [&str; 3] = ["OPEN", "CLOSED", "MERGED"];
@@ -227,7 +228,7 @@ impl<'a> Graph<'a> {
     }
 
     fn page(&self, nodes: Vec<Node<'a>>, field: &Field, named: &str) -> Answer<Json> {
-        if FURTHER_PAGES.iter().any(|way| field.given(way).is_some()) {
+        if field.given("before").is_some() {
             return Err(Refused::does_not_know(&format!("a second page of {named}")));
         }
         let asked = PAGED_BY.iter().find_map(|way| {
@@ -243,15 +244,31 @@ impl<'a> Graph<'a> {
         let total = nodes.len();
         let skipped = match way {
             "last" => total.saturating_sub(most),
-            _ => 0,
+            _ => match field.given("after") {
+                Some(cursor) => cursor
+                    .plain()
+                    .parse::<usize>()
+                    .map_err(|_| Refused::does_not_know("this cursor"))?,
+                None => 0,
+            },
         };
-        let more_follow = skipped + most < total;
+        let available = if field.name == "search" {
+            total.min(1000)
+        } else {
+            total
+        };
+        let more_follow = skipped + most < available;
         let mut shown = Vec::new();
         for pick in &field.picks {
             let Pick::Field(part) = pick else {
                 return Err(Refused::does_not_know(&format!("a fragment on {named}")));
             };
-            let known = ["nodes", "pageInfo", "totalCount"];
+            let count = if field.name == "search" {
+                "issueCount"
+            } else {
+                "totalCount"
+            };
+            let known = ["nodes", "pageInfo", count];
             if !known.contains(&part.name.as_str()) || !part.given.is_empty() {
                 return Err(Refused::does_not_know(&format!("{} of {named}", part.name)));
             }
@@ -267,7 +284,7 @@ impl<'a> Graph<'a> {
                     _ => None,
                 })
         };
-        if let Some((at, _)) = picked("totalCount") {
+        if let Some((at, _)) = picked("totalCount").or_else(|| picked("issueCount")) {
             shown[at].1 = number(total as u64);
         }
         if let Some((at, picks)) = picked("pageInfo") {
@@ -276,7 +293,14 @@ impl<'a> Graph<'a> {
                 [
                     ("hasNextPage", word(more_follow)),
                     ("hasPreviousPage", word(skipped > 0)),
-                    ("endCursor", nothing()),
+                    (
+                        "endCursor",
+                        if more_follow {
+                            value((skipped + most).to_string())
+                        } else {
+                            nothing()
+                        },
+                    ),
                     ("startCursor", nothing()),
                 ],
             );
@@ -284,7 +308,18 @@ impl<'a> Graph<'a> {
         }
         if let Some((at, picks)) = picked("nodes") {
             let nodes = nodes.into_iter().skip(skipped).take(most);
-            let nodes = nodes.map(|node| self.shown(node, picks, named));
+            let nodes = nodes.map(|node| {
+                if field.name == "search"
+                    && let Node::Thing(Thing::PullRequest(one)) = &node
+                    && one.has("indexed-head")
+                {
+                    let indexed = one.text("indexed-head")?;
+                    let mut shown = self.shown(node, picks, named)?;
+                    shown.set("headRefOid", text(indexed));
+                    return Ok(shown);
+                }
+                self.shown(node, picks, named)
+            });
             shown[at].1 = Json::List(nodes.collect::<Answer<_>>()?);
         }
         Ok(Json::Object(shown))
@@ -332,6 +367,7 @@ impl<'a> Graph<'a> {
     fn of_the_query(&self, field: &Field) -> Answer<Option<Node<'a>>> {
         Ok(match field.name.as_str() {
             "viewer" => Some(kept("User", Json::read(&self.github.viewer()?)?)),
+            "search" => Some(self.search(field)?),
             "repository" => {
                 let named = format!("{}/{}", field.word("owner")?, field.word("name")?);
                 if named != PROJECT {
@@ -445,6 +481,46 @@ impl<'a> Graph<'a> {
                 )));
             }
         }))
+    }
+
+    fn search(&self, field: &Field) -> Answer<Node<'a>> {
+        let query = field.word("query")?;
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let term = |prefix: &str| terms.iter().find_map(|part| part.strip_prefix(prefix));
+        if field.word("type")? != "ISSUE"
+            || term("repo:") != Some("{owner}/{repo}")
+            || !terms.contains(&"is:pr")
+        {
+            return Err(Refused::does_not_know(&query));
+        }
+        if field.given("after").is_some() {
+            self.github.refuses_as_told_in("refuse-next-page")?;
+        }
+        let mut found = Vec::new();
+        for one in self.github.pull_requests()? {
+            if !one.in_project()?
+                || one.is_held()?
+                || terms.contains(&"is:open") && !one.is_open()?
+                || terms.contains(&"draft:false") && one.has("draft")
+                || matches!(term("base:"), Some(base) if base.trim_matches('"') != one.base()?)
+                || matches!(term("head:"), Some(head) if !one.branch()?.starts_with(head))
+                || matches!(term("label:"), Some(label) if one.text("label")? != label)
+                || matches!(term("created:>="), Some(since) if one.created()?.as_str() < since)
+            {
+                continue;
+            }
+            found.push(one);
+        }
+        found.sort_by_key(|one| one.number.parse::<u64>().ok());
+        if !terms.contains(&"sort:created-asc") {
+            found.reverse();
+        }
+        Ok(Node::Page(
+            found
+                .into_iter()
+                .map(|one| Node::Thing(Thing::PullRequest(one)))
+                .collect(),
+        ))
     }
 
     fn pull_requests(&self, field: &Field) -> Answer<Node<'a>> {
@@ -595,7 +671,7 @@ impl<'a> Graph<'a> {
                 let Json::List(mut reviews) = Json::read(&one.list("reviews")?)? else {
                     return Ok(None);
                 };
-                if field.name == "reviews" {
+                if field.name == "reviews" && field.allows("states", "COMMENTED") {
                     reviews.retain(|review| review.get(threads::URL).is_some());
                     reviews.extend(threads::kept_apart(self.github, one, "reviews")?);
                 }
@@ -615,6 +691,10 @@ impl<'a> Graph<'a> {
             "comments" => {
                 let comments = threads::plain_comments(self.github, one)?;
                 kept_list("IssueComment", Json::List(comments))
+            }
+            "commits" if field.given("last").is_some_and(|last| last.is_number("1")) => {
+                let commit = Node::Thing(Thing::Commit(one.head_once_merged()?));
+                Node::Page(vec![holding("PullRequestCommit", [("commit", commit)])])
             }
             "commits" => {
                 let range = format!("{}..{}", self.github.main()?, one.head_once_merged()?);
@@ -641,6 +721,7 @@ fn check_of<'a>(commit: &str, at: usize, check: &Json) -> Answer<Node<'a>> {
                 ("context", given("context")),
                 ("state", given("state")),
                 ("targetUrl", given("targetUrl")),
+                ("createdAt", given("startedAt")),
                 ("isRequired", word(false)),
             ],
         ));
