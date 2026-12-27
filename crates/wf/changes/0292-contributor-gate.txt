@@ -1,0 +1,2 @@
+What changed: When the factory merges a pull request it runs its checks on a new head pushed by a contributor, including a push during a merge request.
+What to do: Nothing.

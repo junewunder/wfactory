@@ -506,6 +506,7 @@ pub const PULL_REQUEST_PUSH_STEP: &str = "pull_request_push";
 pub const PULL_REQUEST_FINDINGS_STEP: &str = "pull_request_findings";
 pub(crate) const PREVIOUS_REMOVAL_STEP: &str = "pull_request_previous_removal";
 pub const PULL_REQUEST_MERGE_STEP: &str = "pull_request_merge";
+const CONTRIBUTION_STEP: &str = "pull_request_contribution";
 pub const MERGED_ALREADY_STEP: &str = "pull_request_merged_already";
 pub const IN_A_STACK_STEP: &str = "pull_request_in_a_stack";
 
@@ -1552,6 +1553,7 @@ struct MergeInput<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "merge", rename_all = "snake_case")]
 enum MergeStepEnded {
+    CheckContribution,
     RemarkUnheard,
     #[serde(untagged)]
     Asked(MergeEnded),
@@ -1832,13 +1834,39 @@ impl Cx<'_> {
         let mut failed_fix: Option<FailedFix> = None;
         let mut failed_gate: Option<String> = None;
         let mut more_than_the_gate_stands_against: Option<String> = None;
-        let method = pull_request.method;
         let mut gate = pull_request.gate.clone();
         let mut let_through_by: Option<Vec<Check>> = None;
         let mut findings: Option<Fix> = opened.redo.as_deref().map(Fix::made_again);
+        let mut contributed = None;
         let mut ungated =
             (opened.redo.is_none() && opened.head != checked.commit()).then(|| opened.head.clone());
         loop {
+            if findings.is_none()
+                && contributed.as_ref() == Some(&head)
+                && self.can_sync_contribution()?
+            {
+                let number = opened.number;
+                let synced = self.step(
+                    CONTRIBUTION_STEP,
+                    &NumberedInput {
+                        number,
+                        head: &head,
+                    },
+                    |cx, _| {
+                        let viewed = cx.settings.gh.view(&cx.repo.root, number)?;
+                        if !viewed.state.eq_ignore_ascii_case("OPEN") {
+                            return Ok(None);
+                        }
+                        Ok(Some(cx.sync(workspace, false, &[])?.head))
+                    },
+                )?;
+                if let Some(synced) = synced {
+                    head = synced;
+                    contributed = None;
+                    gate.clone_from(&pull_request.gate);
+                    ungated = Some(head.clone());
+                }
+            }
             if findings.is_none()
                 && let Some(pushed) = ungated.take()
             {
@@ -1898,6 +1926,9 @@ impl Cx<'_> {
                     }
                     PrSaid::Moved { head: moved } => {
                         queued = None;
+                        contributed = (pull_request.merges == Merges::Factory
+                            && pull_request.has_checks())
+                        .then(|| moved.clone());
                         head = moved;
                         continue;
                     }
@@ -1967,17 +1998,28 @@ impl Cx<'_> {
                             continue;
                         }
                         BaseSeen::Contained => {
+                            if contributed.as_ref() == Some(&head)
+                                && self.can_sync_contribution()?
+                            {
+                                continue;
+                            }
                             let previous_removal =
                                 self.previous_removal(&opened, &head, pull_request.merges)?;
+                            if contributed.as_ref() == Some(&head)
+                                && self.can_sync_contribution()?
+                            {
+                                continue;
+                            }
                             let ended = match self.merge(
                                 &opened,
                                 &head,
-                                method,
-                                pull_request.merges,
+                                pull_request,
+                                contributed.as_ref() == Some(&head),
                                 hearing.as_ref(),
                                 &previous_removal,
                             )? {
                                 MergeStepEnded::Asked(ended) => ended,
+                                MergeStepEnded::CheckContribution => continue,
                                 MergeStepEnded::RemarkUnheard => {
                                     again += 1;
                                     continue;
@@ -1993,6 +2035,9 @@ impl Cx<'_> {
                                     );
                                 }
                                 MergeEnded::Moved { head: moved } => {
+                                    contributed = (pull_request.merges == Merges::Factory
+                                        && pull_request.has_checks())
+                                    .then(|| moved.clone());
                                     head = moved;
                                     continue;
                                 }
@@ -2127,6 +2172,7 @@ impl Cx<'_> {
                 }
                 fixes += 1;
             }
+            contributed = None;
             let gate_failed_on = failed_gate.take();
             let failed_fix_in_the_tree = match failed_fix.take() {
                 Some(failed) if !self.journal_starts_over_from_the_branch()? => Some(failed),
@@ -2495,6 +2541,13 @@ impl Cx<'_> {
             }
             ungated = (head != checked.commit()).then(|| head.clone());
         }
+    }
+
+    fn can_sync_contribution(&self) -> Result<bool, Stop> {
+        Ok(matches!(
+            self.next_step_kind()?.as_deref(),
+            None | Some(CONTRIBUTION_STEP)
+        ))
     }
 
     fn journal_starts_over_from_the_branch(&self) -> Result<bool, Stop> {
@@ -3172,11 +3225,12 @@ impl Cx<'_> {
         &mut self,
         opened: &Opened,
         head: &str,
-        method: MergeMethod,
-        merges: Merges,
+        pull_request: &PullRequest,
+        needs_gate: bool,
         hearing: Option<&Hearing>,
         previous_removal: &str,
     ) -> Result<MergeStepEnded, Stop> {
+        let (method, merges) = (pull_request.method, pull_request.merges);
         let input = MergeInput {
             number: opened.number,
             head,
@@ -3235,6 +3289,9 @@ impl Cx<'_> {
                     || reading.removed_since(previous_removal).is_some()
                 {
                     return Ok(MergeStepEnded::Asked(ask.ended_without_asking()?));
+                }
+                if needs_gate {
+                    return Ok(MergeStepEnded::CheckContribution);
                 }
             }
             Ok(MergeStepEnded::Asked(match merges {
