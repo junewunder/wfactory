@@ -1419,6 +1419,7 @@ fn operator_signs_the_claim_and_each_commit_spliced_past_it_without_taking_over_
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.repo.commits = signing::configured(root);
+    support::git(root, &["config", "log.showSignature", "true"]);
     setup.settings.gh = fake.gh();
     setup.kind = Some(issue_kind(&fake.gh(), &[13]));
     let base = support::remote_head(&harness);
@@ -1438,6 +1439,7 @@ fn operator_signs_the_claim_and_each_commit_spliced_past_it_without_taking_over_
         matches!(settled[0].ended, Ok(Outcome::Landed(_))),
         "{settled:?}"
     );
+    support::git(root, &["config", "--unset", "log.showSignature"]);
     signing::verified(
         root,
         &capture.named("land.claim_dropped")[0]["from"],

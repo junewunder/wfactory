@@ -14,13 +14,15 @@ use wf::report::shell::Ran;
 use wf::report::shell::git::{AsksGit, GitCall, what_git_would_do_asking};
 use wf::without_a_sign_in;
 
-const PLAINLY: [&str; 10] = [
+const PLAINLY: &[&str] = &[
     "--no-pager",
     "--no-optional-locks",
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
     "core.fsmonitor=false",
+    "-c",
+    "log.showSignature=false",
     "-c",
     "i18n.commitEncoding=UTF-8",
     "-c",

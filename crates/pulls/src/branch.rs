@@ -216,6 +216,7 @@ pub fn a_push_from_here_replaced(
         root,
         &[
             "log",
+            "--no-show-signature",
             "--walk-reflogs",
             MOVES_READ,
             "--date=unix",
