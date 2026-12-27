@@ -69,6 +69,10 @@ fn a_wrong_first_port_comes_back_with_the_input_and_both_answers_and_the_second_
 
     let (first, second) = (world.seen("1"), world.seen("2"));
     assert!(!first.contains("did not pass"), "{first}");
+    assert!(
+        first.contains("ask the project about it with `ask_owner`"),
+        "{first}"
+    );
     let (_, told) = second
         .split_once("The last try did not pass: the check comparison failed (exit 1):\n")
         .unwrap_or_else(|| panic!("{second}"));
@@ -619,7 +623,9 @@ fn a_ruling_on_one_input_passes_the_port_that_follows_it_and_no_other_difference
     assert_eq!(world.seen("gathered.1/rulings.txt"), "");
     let heard = world.seen("gathered.2/rulings_since.txt");
     assert!(
-        heard.contains(&ruled) && heard.contains(OWNERS_WORDS),
+        heard.contains(&ruled)
+            && heard.contains("the project chose")
+            && heard.contains(OWNERS_WORDS),
         "{heard}"
     );
     let told = world.seen("3");
@@ -673,7 +679,7 @@ fn a_ruling_counts_for_drawn_inputs_and_for_one_that_no_recording_holds() {
     assert_eq!(exit_code, Some(0), "{said}");
     assert!(
         said.starts_with(&format!(
-            "ruled by the owner (q:1, {OWNERS_WORDS:?}): {input}\t=> {RULED}, where the original answers {NO_PAGES}\n"
+            "ruled by the project (q:1, {OWNERS_WORDS:?}): {input}\t=> {RULED}, where the original answers {NO_PAGES}\n"
         )),
         "{said}"
     );
@@ -695,8 +701,8 @@ fn a_ruling_counts_for_drawn_inputs_and_for_one_that_no_recording_holds() {
     assert!(
         said.contains("different: 1 of ")
             && said.contains(beyond)
-            && said.contains("on an input the owner ruled on (q:1)")
-            && said.contains(&format!("  ruled:    {RULED}\n  port:     {NO_PAGES}\nno input smaller than the first was tried: the owner ruled on this input alone")),
+            && said.contains("on an input the project ruled on (q:1)")
+            && said.contains(&format!("  ruled:    {RULED}\n  port:     {NO_PAGES}\nno input smaller than the first was tried: the project ruled on this input alone")),
         "{said}"
     );
     world.push_all(&[(PORT, &ruled_port(beyond))]);
@@ -724,7 +730,7 @@ fn a_candidate_that_removes_or_edits_what_the_owner_ruled_is_refused_and_the_nex
     assert_eq!(world.checks(), [refused, refused].concat());
     for round in ["3", "4"] {
         let told = world.seen(round);
-        assert!(told.contains("only the owner can rule"), "{told}");
+        assert!(told.contains("Only the project can rule"), "{told}");
     }
     let put_back: Value = serde_json::from_str(&world.seen("put back")).unwrap();
     assert_eq!(
@@ -756,6 +762,7 @@ fn the_port_of_a_caller_is_handed_the_ruling_and_a_ruling_needs_confirmation_onc
     let handed = world.seen("gathered.1/rulings.txt");
     assert!(
         handed.contains(PAGE_COUNT)
+            && handed.contains("ask the project.")
             && handed.contains(&format!("{input}\t=> {RULED}"))
             && handed.contains(OWNERS_WORDS)
             && !handed.contains("needs confirmation"),
@@ -788,7 +795,7 @@ fn the_port_of_a_caller_is_handed_the_ruling_and_a_ruling_needs_confirmation_onc
     let (exit_code, said) = world.compares(&recorded);
     assert_eq!(exit_code, Some(0), "{said}");
     assert!(
-        said.contains("needs confirmation: the source of catalogue.page_count:page_count changed"),
+        said.contains("needs confirmation: the source of catalogue.page_count:page_count changed after the project ruled on it"),
         "{said}"
     );
 }
@@ -809,7 +816,7 @@ fn a_function_the_owner_waives_lands_its_ruling_alone_and_is_not_ported_again() 
     git(&world.repo, &["pull", "-q", "origin", "main"]);
     let (exit_code, said) = world.compares(&["--recording", RECORDING]);
     assert_eq!(exit_code, Some(0), "{said}");
-    assert!(said.contains("waived: the owner waived"), "{said}");
+    assert!(said.contains("waived: the project waived"), "{said}");
 
     world.add(PAGE_COUNT);
     world.lane();
@@ -892,7 +899,7 @@ fn a_port_waiting_to_land_when_its_function_is_ruled_on_is_refused_and_the_next_
     world.lane();
     let told = world.seen("2");
     assert!(
-        told.contains("what the owner ruled on this function changed on the branch"),
+        told.contains("what the project ruled on this function changed on the branch"),
         "{told}"
     );
     let handed = world.seen("gathered.2/rulings.txt");
@@ -942,7 +949,7 @@ fn an_answer_that_comes_after_the_unit_gave_up_reaches_the_first_session_of_the_
             "q:2",
             "q:3",
             OWNERS_WORDS,
-            "What the owner has answered this unit"
+            "What the project has answered for this unit"
         ]
         .iter()
         .all(|told| handed.contains(told)),

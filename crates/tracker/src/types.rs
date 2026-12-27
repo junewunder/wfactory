@@ -475,7 +475,7 @@ impl Display for Wait {
                 on_the_owner,
             } => write!(
                 f,
-                "nothing this lane takes is queued, and everything left waits on the operator: {} (tracker list marks each waiting unit only a person can move)",
+                "nothing this lane takes is queued, and everything left waits for a person to act: {} (tracker list marks each waiting unit only a person can move)",
                 on_the_owner.join("; ")
             ),
             Wait::Waiting { moving, .. } => write!(

@@ -559,7 +559,10 @@ fn claims_are_held(
         let new = Held::new(
             Reason::HeldByHand,
             by_hand.until.map_or(Lasts::UntilSomeoneActs, Lasts::Until),
-            format!("{} holds new claims{why}", by_hand.by),
+            format!(
+                "{} holds new claims{why}",
+                tracker::actor_in_words(&by_hand.by)
+            ),
             match by_hand.until {
                 Some(until) => format!("it is {}, or `go-on` before that", minute(until)),
                 None => String::from("`go-on` ends the hold"),

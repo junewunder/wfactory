@@ -389,7 +389,7 @@ fn a_wait_on_a_stuck_unit_holds_until_the_owner_moves_it_and_says_what_it_waits_
     assert_eq!(stopped.len(), 1, "{:?}", logs.0.lock().unwrap());
     assert_eq!(
         stopped[0]["waits"],
-        "nothing this lane takes is queued, and everything left waits on the operator: unit 2 \"fold the copies\" is stuck: can't: no api (tracker list marks each waiting unit only a person can move)"
+        "nothing this lane takes is queued, and everything left waits for a person to act: unit 2 \"fold the copies\" is stuck: can't: no api (tracker list marks each waiting unit only a person can move)"
     );
     let wait = Tracker::new(&mut harness.store())
         .wait_of(waiting, harness.clock.now())

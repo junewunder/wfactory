@@ -1783,13 +1783,15 @@ pub fn called_off(conn: &Connection, id: UnitId, attempt: u32) -> Result<Option<
         .into_iter()
         .rfind(|moved| moved.to == unit.state && moved.from != moved.to);
     Ok(Some(match asked {
-        Some(asked) if asked.note.is_empty() => {
-            format!("{} asked to {} it", asked.actor, asked.event)
+        Some(asked) => {
+            let actor = actor_in_words(&asked.actor);
+            let mut why = format!("{actor} asked to {} it", asked.event);
+            if !asked.note.is_empty() {
+                why.push_str(": ");
+                why.push_str(&asked.note);
+            }
+            why
         }
-        Some(asked) => format!(
-            "{} asked to {} it: {}",
-            asked.actor, asked.event, asked.note
-        ),
         None => format!("it is {}", unit.state),
     }))
 }

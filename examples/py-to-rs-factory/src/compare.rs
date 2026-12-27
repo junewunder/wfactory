@@ -32,7 +32,7 @@ const NOT_COMPARED: [&str; 3] = [
 ];
 pub const VALUE_SHOWN_CHARACTERS: usize = 190;
 const REASON_SHOWN_CHARACTERS: usize = 120;
-const RULED_ON_ALONE: &str = "the owner ruled on this input alone";
+const RULED_ON_ALONE: &str = "the project ruled on this input alone";
 const SHOWN_BEFORE_THE_DIFFERENCE: usize = 80;
 pub const COMPILER_SHOWN_CHARACTERS: usize = 3000;
 
@@ -207,7 +207,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         let said = said_of(&name, &[], &unconfirmed);
         hand.show(
             &format!(
-                "{said}waived: the owner waived {name} (q:{}), so nothing was compared: {:?}",
+                "{said}waived: the project waived {name} (q:{}), so nothing was compared: {:?}",
                 waiver.question, waiver.words
             ),
             &json!({
@@ -755,7 +755,7 @@ fn shown(difference: &Difference, asked: &Asked) -> String {
     } = difference;
     let (at, wanted) = match asked.ruling_on(input) {
         Some(ruled) => (
-            format!("on an input the owner ruled on (q:{})", ruled.question),
+            format!("on an input the project ruled on (q:{})", ruled.question),
             "ruled:   ",
         ),
         None => (

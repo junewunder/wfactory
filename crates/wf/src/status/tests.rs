@@ -6235,6 +6235,46 @@ fn status_shows_a_goal_lane_apart_with_its_goal_its_readings_and_who_started_it(
             "{field}: {goal_lane}"
         );
     }
+
+    let operator = tracker::Acting::new(tracker::OWNER_ACTOR, "new budget").unwrap();
+    let mut runs = Runs::new(&mut store).acting(&operator);
+    let second = tracker::NewGoalLane {
+        name: "trim-build",
+        label: "build",
+        goal: "build under 5 minutes",
+        reading: None,
+        kind: None,
+    };
+    runs.start_goal_lane(&second, at(7)).unwrap();
+    runs.set_lane_goal(
+        second.name,
+        &tracker::NewGoal {
+            text: "build under 4 minutes",
+            same_number: true,
+            reading: None,
+        },
+        at(8),
+    )
+    .unwrap();
+    let shown = status(&mut store, &os, at(9), None, &NO_SCOPES, None).unwrap();
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(&format!(
+            "started by the operator at {}, goal set by the operator at {} because new budget",
+            crate::up::local_time(at(7)),
+            crate::up::local_time(at(8))
+        )),
+        "{text}"
+    );
+    let json = serde_json::to_value(&shown).unwrap();
+    let goal_lane = json["goal_lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|lane| lane["name"] == second.name)
+        .unwrap();
+    assert_eq!(goal_lane["started_by"], "owner");
+    assert_eq!(goal_lane["goal"]["set_by"], "owner");
 }
 
 const FIRST_KIND: &str = "issues";

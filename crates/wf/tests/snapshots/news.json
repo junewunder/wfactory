@@ -134,7 +134,7 @@
       "tier": "wake",
       "kind": "all_wait_on_the_owner",
       "at": "2027-01-15T08:00:14Z",
-      "says": "every unit left waits on the operator: 5 units move only once the operator acts"
+      "says": "all 5 units left wait for a person to act"
     }
   ]
 }

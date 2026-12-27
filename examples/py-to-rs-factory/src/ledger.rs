@@ -502,7 +502,10 @@ impl fmt::Display for Line {
                 words,
                 needs_confirmation: unconfirmed,
             } => {
-                write!(f, "waived: {line}: by the owner (q:{question}): {words:?}")?;
+                write!(
+                    f,
+                    "waived: {line}: by the project (q:{question}): {words:?}"
+                )?;
                 match unconfirmed {
                     true => write!(f, ". {}", needs_confirmation(name, *question)),
                     false => Ok(()),

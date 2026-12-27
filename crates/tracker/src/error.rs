@@ -255,7 +255,7 @@ pub enum Error {
     )]
     ExemptionWithoutReason,
     #[error(
-        "{key} is already exempt from the factory's hold, by {by}: {why}. Take that back first with `tracker unexempt {key}` to give another reason"
+        "{key} is already exempt from the factory's hold, by {}: {why}. Take that back first with `tracker unexempt {key}` to give another reason", crate::actor_in_words(.by)
     )]
     AlreadyExempt {
         key: String,

@@ -39,7 +39,7 @@ fn landed_by_the_owner(method: &str) {
     let lane = Lane::new(&harness, &gh);
     let id = add(&harness, "owner");
     harness.plan(SessionPlan::done("hello, world"));
-    let settled = lane.work(Mode::UntilEmpty);
+    let (settled, logs) = support::captured(|| lane.work(Mode::UntilEmpty));
     assert_eq!(settled.len(), 1, "{settled:?}");
     assert!(
         matches!(settled[0].ended, Err(Stop::Suspended { .. })),
@@ -62,6 +62,27 @@ fn landed_by_the_owner(method: &str) {
             .contains("waits on someone who may merge"),
         "{owner:?}"
     );
+    let stopped = logs.named("lane.blocked_on_owner");
+    assert_eq!(stopped.len(), 1, "{stopped:?}");
+    let idle = &stopped[0]["waits"];
+    assert!(
+        idle.contains("everything left waits for a person to act")
+            && idle.contains("waits on someone who may merge"),
+        "{idle}"
+    );
+    let news = tracker::news(
+        &harness.sql(),
+        tracker::Cursor::START,
+        harness.clock.now(),
+        tracker::USAGE_LIMIT_ENDED,
+    )
+    .unwrap();
+    let item = news
+        .items
+        .iter()
+        .find(|item| item.kind == tracker::NewsKind::AllWaitOnTheOwner)
+        .unwrap();
+    assert_eq!(item.says, "1 unit left waits for a person to act");
     gh.owner_merges(1, method);
     harness.clock.advance(EVERY);
     let settled = lane.work(Mode::UntilEmpty);

@@ -2303,7 +2303,7 @@ fn a_draft_that_failed_to_close_later_leaves_its_unit_claimable_as_of_then() {
     for not in &after.not_as_of {
         assert!(
             not.to_string()
-                .contains("every unit left waits on the operator"),
+                .contains("every unit left waits for a person to act"),
             "a reader is told the wake itself may be wrong: {not}"
         );
     }

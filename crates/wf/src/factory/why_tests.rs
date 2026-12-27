@@ -1049,7 +1049,7 @@ fn why_explains_a_hold_when_the_lane_could_not_read_the_authors_permission() {
 #[test]
 fn an_issue_is_held_while_github_limits_calls_and_until_an_up_has_moved_the_run() {
     let world = World::with_issues();
-    world.up(Up::default());
+    let run = world.up(Up::default());
     let issue = world.issue("Fold", "", &[READY]);
     let seen = world.seen();
     assert_eq!(holds_it(&world, &issue, &seen), []);
@@ -1063,6 +1063,13 @@ fn an_issue_is_held_while_github_limits_calls_and_until_an_up_has_moved_the_run(
     assert_eq!(holds_it(&world, &issue, &seen), [GithubLimit]);
     std::fs::remove_file(world.dir.path().join("github.json")).unwrap();
     assert_eq!(holds_it(&world, &issue, &seen), []);
+    lane::hold_by_hand(&state, run.id, &Acting::default(), None, start()).unwrap();
+    let why = world.why_seeing(&issue, &seen).unwrap();
+    assert_eq!(told(&why), [HeldByHand]);
+    assert!(
+        why.human().contains("the operator holds new claims"),
+        "{why:#?}"
+    );
 }
 
 #[test]
