@@ -1,3 +1,4 @@
+mod access;
 mod api;
 mod faults;
 mod github;
@@ -76,26 +77,30 @@ pub fn shows(bytes: impl AsRef<[u8]>) -> Answer {
 fn answers() -> Answer {
     let mut given = std::env::args_os().skip(1);
     let installed_at = given.next().map(PathBuf::from).unwrap_or_default();
-    let (state, origin) = named_in(&installed_at)?;
+    let (state, origin, login) = named_in(&installed_at)?;
     let words = Words::of(given)?;
     match origin {
-        Some(origin) => the_repository_answers(&GitHub::new(state, origin), words),
+        Some(origin) => the_repository_answers(&GitHub::new(state, origin, login), words),
         None => issue_api::answers(&state, &words),
     }
 }
 
-fn named_in(installed_at: &Path) -> Answer<(State, Option<PathBuf>)> {
+fn named_in(installed_at: &Path) -> Answer<(State, Option<PathBuf>, Option<String>)> {
     let cannot = |why: &str| {
         Refused::because(format!(
             "the fake gh finds no state folder in {installed_at:?}, which test_github writes: {why}"
         ))
     };
     let text = std::fs::read_to_string(installed_at).map_err(|error| cannot(&error.to_string()))?;
-    let mut lines = text.lines().skip(1).map(PathBuf::from);
+    let mut lines = text.lines().skip(1);
     let state = lines
         .next()
         .ok_or_else(|| cannot("it has fewer than two lines"))?;
-    Ok((State(state), lines.next()))
+    Ok((
+        State(state.into()),
+        lines.next().map(PathBuf::from),
+        lines.next().map(str::to_owned),
+    ))
 }
 
 fn the_repository_answers(github: &GitHub, words: Words) -> Answer {
@@ -105,6 +110,11 @@ fn the_repository_answers(github: &GitHub, words: Words) -> Answer {
     github.append(state::CALLS, &(words.joined() + "\n"))?;
     let fault = faults::of_this_call(github)?;
     let answer = the_call_is_answered(github, words, lock);
+    if let Err(refused) = &answer
+        && String::from_utf8_lossy(&refused.said).contains("HTTP 403")
+    {
+        github.append("known/forbidden", &String::from_utf8_lossy(&refused.said))?;
+    }
     faults::notes_a_change(github)?;
     match fault {
         Some(fault) => fault.follows(github, answer),
@@ -117,6 +127,7 @@ fn the_call_is_answered(github: &GitHub, words: Words, lock: File) -> Answer {
     let words = words.without_how_to_ask_the_api();
     let (group, verb) = (words.get(0), words.get(1));
     let rest = words.after(2);
+    access::check(github, group, verb, &rest)?;
     spelling::is_right(group, verb, &rest)?;
     github.notices_pushed_merges()?;
     match (group, verb) {
@@ -132,6 +143,7 @@ fn the_call_is_answered(github: &GitHub, words: Words, lock: File) -> Answer {
         ("issue", "create") => issues::create(github, &rest),
         ("issue", "comment") => issues::comment(github, &rest, lock),
         ("issue", "view") => issues::view(github, &rest),
+        ("issue", "edit") => held_issues::edit_labels(github, &rest),
         ("issue", "close") => held_issues::close(github, &rest),
         ("run", "view") => {
             github.refuses_as_told_in("refuse-log")?;

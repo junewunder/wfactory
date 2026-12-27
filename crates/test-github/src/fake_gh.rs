@@ -113,6 +113,15 @@ impl FakeGh {
         std::fs::write(self.state.join("now"), now.to_string()).unwrap();
     }
 
+    pub fn signed_in_as(&self, login: &str) -> FakeGh {
+        let program = self.program.with_file_name(format!("gh-{login}"));
+        crate::install_naming(&program, &[&self.state, &self.origin], Some(login)).unwrap();
+        FakeGh {
+            program,
+            ..self.clone()
+        }
+    }
+
     pub fn shared(&self) -> Gh {
         Gh {
             program: self.program.clone(),
