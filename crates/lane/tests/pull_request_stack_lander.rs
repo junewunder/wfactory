@@ -104,8 +104,8 @@ fn approving_the_same_head_lets_the_stack_land_without_a_fix_session() {
     passes_the_gate(&gh);
     let head = gh.head_of(1);
     let reviews = serde_json::json!([
-        {"author":{"login":"keeper"}, "state":"CHANGES_REQUESTED", "commit":{"oid":head}},
-        {"author":{"login":"keeper"}, "state":"APPROVED", "commit":{"oid":head}}
+        {"id":"PRR_1", "author":{"login":"keeper"}, "state":"CHANGES_REQUESTED", "commit":{"oid":head}},
+        {"id":"PRR_2", "author":{"login":"keeper"}, "state":"APPROVED", "commit":{"oid":head}}
     ]);
     std::fs::write(gh.pr(1).join("reviews"), reviews.to_string()).unwrap();
     gh.decides_on_reviews(1, "APPROVED");
