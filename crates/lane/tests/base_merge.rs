@@ -560,3 +560,45 @@ fn a_commit_a_hook_refuses_leaves_the_merge_to_be_finished() {
     world.call().unwrap();
     world.is_merged(&before);
 }
+
+#[test]
+fn keep_files_saved_during_the_fetch_before_a_diverged_merge() {
+    let world = World::of(&[(LAMP, "dark\n"), (LIST, "one\n")]);
+    world.branch_has(&[(LIST, "two\n")]);
+    world.base_has(&[(LAMP, "bright\n")], "Bright");
+    let hook = world.here().join(".git/hooks/reference-transaction");
+    os::write_program(&hook, "#!/bin/sh\nif [ \"$1\" = committed ] && grep -q refs/remotes/origin/main; then echo saved > list.txt; echo draft > draft; fi\n").unwrap();
+    let before = world.head();
+    let result = world.call();
+    assert_eq!(
+        world.reads(LIST),
+        "saved\n",
+        "keep edits made while fetching"
+    );
+    assert_eq!(world.reads("draft"), "draft\n");
+    assert!(result.unwrap_err().contains(LIST));
+    assert_eq!(world.head(), before);
+}
+
+#[test]
+fn keep_ignored_files_saved_during_the_fetch() {
+    for diverged in [true, false] {
+        let world = World::of(&[(LIST, "one\n")]);
+        if diverged {
+            world.branch_has(&[(LIST, "two\n")]);
+        }
+        world.base_has(&[("draft", "tracked")], "Add draft");
+        world.writes(".git/info/exclude", "draft\n");
+        let hook = world.here().join(".git/hooks/reference-transaction");
+        os::write_program(&hook, "#!/bin/sh\nif [ \"$1\" = committed ] && grep -q refs/remotes/origin/main; then echo saved > draft; fi\n").unwrap();
+        let before = world.head();
+        let result = world.call();
+        assert_eq!(
+            world.reads("draft"),
+            "saved\n",
+            "keep ignored files saved during the fetch"
+        );
+        assert!(result.unwrap_err().contains("draft"));
+        assert_eq!(world.head(), before);
+    }
+}

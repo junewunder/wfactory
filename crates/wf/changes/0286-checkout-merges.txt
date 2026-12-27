@@ -1,0 +1,2 @@
+What changed: Bringing in the base stops if files changed during the fetch. Finishing a merged pull request leaves the local base behind when advancing it would overwrite an ignored file.
+What to do: Commit or set aside the files named and try again.

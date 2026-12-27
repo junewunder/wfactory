@@ -15,6 +15,7 @@ use crate::verbs::answer::Settle;
 use crate::verbs::remarks::List;
 use crate::verbs::wait::UntilItNeedsYou;
 
+pub(crate) use plain_git::in_the_way;
 pub use plain_git::{BranchShown, Described, MergedHere, RulesHere, merge_here};
 
 pub trait Host {

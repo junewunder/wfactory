@@ -33,6 +33,7 @@ use crate::verbs::wait::UntilItNeedsYou;
 pub use described::Described;
 pub use merged::{MergedHere, merge_here};
 pub use shown::BranchShown;
+pub(crate) use trees::in_the_way;
 
 const GIT: Git<'static> = Git::limited_to(DEFAULT_GIT_LIMIT);
 const HEADS: &str = "refs/heads/";

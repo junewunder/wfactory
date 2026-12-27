@@ -1147,3 +1147,25 @@ fn nothing_is_filed_by_default_or_where_the_account_may_not_push_or_from_another
     assert!(refused.unwrap_err().to_string().contains("not merged"));
     assert!(world.last_filed().is_none() && !world.at("sent").exists());
 }
+
+#[test]
+fn keep_an_ignored_file_in_the_way_of_a_fast_forward() {
+    let world = World::new();
+    world.merged(7, "fix-lamp", &[]);
+    std::fs::write(
+        world.root().join(".git/info/exclude"),
+        "squashed-fix-lamp\n",
+    )
+    .unwrap();
+    let ignored = world.root().join("squashed-fix-lamp");
+    std::fs::write(&ignored, "mine").unwrap();
+    let before = git(&world.root(), &["rev-parse", "main"]);
+    let done = world.done(7);
+    assert_eq!(
+        std::fs::read_to_string(&ignored).unwrap(),
+        "mine",
+        "leave the ignored file in place"
+    );
+    assert_eq!(git(&world.root(), &["rev-parse", "main"]), before);
+    assert!(kept(&done, Part::Base).what.contains("squashed-fix-lamp"));
+}

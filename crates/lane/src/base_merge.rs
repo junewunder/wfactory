@@ -3,6 +3,7 @@ mod gone;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use machines::base_merge::{Event, State};
@@ -196,11 +197,16 @@ impl<'a> BaseMerge<'a> {
             return Err(BaseMergeError::AnotherMerge);
         }
         let branch = self.branch()?;
+        self.require_clean()?;
+        Ok(branch)
+    }
+
+    fn require_clean(&self) -> Result<(), BaseMergeError> {
         let not_committed = self.not_committed()?;
         if !not_committed.is_empty() {
             return Err(BaseMergeError::NotCommitted(not_committed));
         }
-        Ok(branch)
+        Ok(())
     }
 
     pub fn brings_in(
@@ -262,19 +268,53 @@ impl<'a> BaseMerge<'a> {
     }
 
     fn merges(&self, record: &mut Record) -> Result<BaseBroughtIn, BaseMergeError> {
+        self.require_clean()?;
+        let added = self.git.bytes(
+            self.root,
+            &[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--no-renames",
+                "--diff-filter=A",
+                &record.before,
+                &record.base_commit,
+            ],
+            None,
+        )?;
+        let in_the_way: Vec<_> = added
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .map(std::ffi::OsStr::from_bytes)
+            .filter(|file| self.root.join(file).symlink_metadata().is_ok())
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect();
+        if !in_the_way.is_empty() {
+            return Err(BaseMergeError::NotCommitted(in_the_way));
+        }
         if is_ancestor(&self.git, self.root, &record.before, &record.base_commit)? {
-            let forward = ["merge", "-q", "--ff-only", &record.base_commit];
+            let forward = [
+                "merge",
+                "-q",
+                "--ff-only",
+                "--no-autostash",
+                "--no-overwrite-ignore",
+                &record.base_commit,
+            ];
             self.git.run(self.root, &forward)?;
             return self.is_merged(record, Vec::new());
         }
         let of = record.clone();
         let merge = self.merge(&of);
-        let conflicted_at_first = merge.start_with(&[])?;
+        let conflicted_at_first = merge.begin()?;
         let failures = RefCell::new(Vec::new());
         let Settlement {
             conflicted,
             not_written,
-        } = merge.settle_with(self.resolvers, |ran| told(ran, &failures))?;
+        } = merge.settle_started(conflicted_at_first.clone(), self.resolvers, |ran| {
+            told(ran, &failures)
+        })?;
         record.settled = conflicted_at_first
             .into_iter()
             .filter(|file| !conflicted.contains(file))

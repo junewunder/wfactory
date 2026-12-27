@@ -452,8 +452,16 @@ impl Merge<'_> {
         resolvers: &[Resolver],
         told: impl Fn(&ResolverRan<'_>),
     ) -> Result<Settlement, ToolError> {
+        self.settle_started(self.start_with(&[])?, resolvers, told)
+    }
+
+    pub(crate) fn settle_started(
+        &self,
+        mut conflicted: Vec<String>,
+        resolvers: &[Resolver],
+        told: impl Fn(&ResolverRan<'_>),
+    ) -> Result<Settlement, ToolError> {
         let mut settled: Vec<Settled> = Vec::new();
-        let mut conflicted = self.start_with(&settled)?;
         for resolver in resolvers
             .iter()
             .filter(|by| by.needs_only_the_conflicted_files())
@@ -640,12 +648,31 @@ impl Merge<'_> {
         Ok((parents == [self.head, self.base]).then_some(merged))
     }
 
-    pub(crate) fn start_with(&self, settled: &[Settled]) -> Result<Vec<String>, ToolError> {
+    fn start_with(&self, settled: &[Settled]) -> Result<Vec<String>, ToolError> {
         self.git.restore(self.path, self.head)?;
+        self.begin_merge()?;
+        put(&self.git, self.path, settled)?;
+        unmerged(&self.git, self.path)
+    }
+
+    pub(crate) fn begin(&self) -> Result<Vec<String>, ToolError> {
+        self.begin_merge()?;
+        unmerged(&self.git, self.path)
+    }
+
+    fn begin_merge(&self) -> Result<(), ToolError> {
         let ran = if self.waits_to_be_committed {
             self.git.ran(
                 self.path,
-                &["merge", "-q", "--no-commit", "--no-ff", self.base],
+                &[
+                    "merge",
+                    "-q",
+                    "--no-commit",
+                    "--no-ff",
+                    "--no-autostash",
+                    "--no-overwrite-ignore",
+                    self.base,
+                ],
             )?
         } else {
             self.git.merge(self.path, self.base, None)?
@@ -653,8 +680,7 @@ impl Merge<'_> {
         if !merging(&self.git, self.path)? {
             return Err(crate::git::failed(self.path, &["merge", self.base], &ran));
         }
-        put(&self.git, self.path, settled)?;
-        unmerged(&self.git, self.path)
+        Ok(())
     }
 
     pub(crate) fn left_by_resolver(
