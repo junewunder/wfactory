@@ -14,6 +14,7 @@ use super::{
 use crate::git::{Tool, failed_running};
 use crate::github::{hold_github, write_github};
 use crate::issues::{KEEP_LISTING, NextPage, Pages, issue_key};
+use crate::sign_in::QueueSignIn;
 use crate::{
     Error, FRESH_ISSUES_ENV, Issue, IssueLabel, Issues, Listing, NOT_THE_FACTORYS_WORDS,
     TakeFailed, ToolError,
@@ -140,7 +141,71 @@ pub(super) struct Confirmation {
 struct Updated {
     number: u64,
     labels: Vec<IssueLabel>,
+    state: Option<String>,
     pull_request: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct LinkedIssue {
+    number: u64,
+    repository: super::Repository,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosingIssues {
+    total_count: usize,
+    nodes: Vec<LinkedIssue>,
+}
+
+fn linked_issues(issues: &Issues, pulls: &[u64]) -> Result<Option<BTreeSet<u64>>, Error> {
+    let Some((owner, name)) = issues.repo().split_once('/') else {
+        return Ok(None);
+    };
+    let mut linked = BTreeSet::new();
+    for batch in pulls.chunks(super::ASKED_AT_ONCE) {
+        let fields: String = batch.iter().map(|n| format!(
+            "p{n}:pullRequest(number:{n}){{closingIssuesReferences(first:100){{totalCount nodes{{number repository{{nameWithOwner}}}}}}}} "
+        )).collect();
+        let query = format!(
+            "query=query QueuePullRequests($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{fields}}}}}"
+        );
+        let raw = issues.gh.impatient().asking_about("pr", batch).run(
+            &issues.dir,
+            &[
+                "api",
+                "graphql",
+                "-f",
+                &query,
+                "-f",
+                &format!("owner={owner}"),
+                "-f",
+                &format!("name={name}"),
+            ],
+        )?;
+        let mut answer: serde_json::Value = serde_json::from_str(&raw)?;
+        if !answer["errors"].is_null() {
+            return Ok(None);
+        }
+        for n in batch {
+            let links =
+                answer["data"]["repository"][format!("p{n}")]["closingIssuesReferences"].take();
+            let Ok(links) = serde_json::from_value::<ClosingIssues>(links) else {
+                return Ok(None);
+            };
+            if links.total_count != links.nodes.len() {
+                return Ok(None);
+            }
+            linked.extend(
+                links
+                    .nodes
+                    .into_iter()
+                    .filter(|issue| issue.repository.name.eq_ignore_ascii_case(issues.repo()))
+                    .map(|issue| issue.number),
+            );
+        }
+    }
+    Ok(Some(linked))
 }
 
 fn changed(issues: &Issues, label: &str, saved: &Saved) -> Result<Option<Vec<u64>>, Error> {
@@ -158,12 +223,15 @@ fn changed(issues: &Issues, label: &str, saved: &Saved) -> Result<Option<Vec<u64
     };
     let mut touched = BTreeSet::new();
     let mut read = BTreeSet::new();
-    for issue in pages
-        .into_iter()
-        .flatten()
-        .filter(|issue| issue.pull_request.is_none())
-    {
+    let mut open_pulls = Vec::new();
+    for issue in pages.into_iter().flatten() {
         touched.insert(issue.number);
+        if issue.pull_request.is_some() {
+            if issue.state.as_deref() == Some("open") {
+                open_pulls.push(issue.number);
+            }
+            continue;
+        }
         if saved.details.open.contains_key(&issue.number)
             || issue.labels.iter().any(|l| l.name == label)
         {
@@ -171,14 +239,29 @@ fn changed(issues: &Issues, label: &str, saved: &Saved) -> Result<Option<Vec<u64
         }
     }
     for (&number, detail) in &saved.details.open {
-        if !detail.blockers.is_disjoint(&touched) {
+        if !detail.blockers.is_disjoint(&touched)
+            || detail.pulls.iter().any(|pr| touched.contains(&pr.number))
+        {
             read.insert(number);
         }
+    }
+    let known = &saved.details.open;
+    if !saved.for_status_only && !open_pulls.is_empty() && known.keys().any(|n| !read.contains(n)) {
+        let linked = linked_issues(issues, &open_pulls)?;
+        read.extend(
+            known
+                .keys()
+                .filter(|n| linked.as_ref().is_none_or(|links| links.contains(n))),
+        );
     }
     Ok(Some(read.into_iter().collect()))
 }
 
-fn probe(issues: &Issues, etag: Option<&str>) -> Result<String, ToolError> {
+fn probe(
+    issues: &Issues,
+    sign_in: &QueueSignIn,
+    etag: Option<&str>,
+) -> Result<Option<String>, ToolError> {
     let path = format!(
         "repos/{}/issues?state=all&sort=updated&direction=desc&per_page=1",
         issues.repo()
@@ -189,9 +272,11 @@ fn probe(issues: &Issues, etag: Option<&str>) -> Result<String, ToolError> {
         header = format!("If-None-Match: {etag}");
         args.extend(["-H", &header]);
     }
-    let ran = issues.gh.impatient().ran(&issues.dir, &args)?;
+    let Some(ran) = sign_in.ran(&issues.gh.impatient(), &issues.dir, &args)? else {
+        return Ok(None);
+    };
     if ran.code == Some(0) || http_status(&ran.stdout) == Some("304") {
-        Ok(ran.stdout)
+        Ok(Some(ran.stdout))
     } else {
         Err(failed_running(
             Tool::gh(&issues.gh.program),
@@ -258,28 +343,39 @@ impl IssueQueue {
         if crate::take::taking_by_key() || std::env::var_os(FRESH_ISSUES_ENV).is_some() {
             return Ok(None);
         }
-        let mut key = gh.queue_key(&issues.dir)?;
-        key.update(format!(
-            "\0queue\0{}\0{}\0{}\0{:?}\0{:?}\0{mine}\0{}",
-            issues.repo(),
-            self.kind,
-            self.label,
-            gh.words_from,
-            gh.labels_from,
-            self.prerequisites.is_some()
-        ));
-        let path = file.with_added_extension(format!("issues-{:x}.json", key.finalize()));
-        let Ok(lock) = hold_github(&path) else {
-            return Ok(None);
-        };
-        let saved = Saved::read(&path);
-        let at = gh.clock.now();
-        let raw = match probe(issues, saved.as_ref().map(|s| s.etag.as_str())) {
-            Ok(raw) => raw,
-            Err(error @ ToolError::Failed { .. }) if error.unanswered().is_none() => {
+        let mut replacement = false;
+        let (path, lock, saved, at, raw) = loop {
+            let mut sign_in = gh.queue_sign_in(&issues.dir, file, replacement)?;
+            sign_in.key.update(format!(
+                "\0queue\0{}\0{}\0{}\0{:?}\0{:?}\0{mine}\0{}",
+                issues.repo(),
+                self.kind,
+                self.label,
+                gh.words_from,
+                gh.labels_from,
+                self.prerequisites.is_some()
+            ));
+            let path = file
+                .with_added_extension(format!("issues-{:x}.json", sign_in.key.clone().finalize()));
+            let Ok(lock) = hold_github(&path) else {
                 return Ok(None);
+            };
+            let saved = Saved::read(&path);
+            let at = gh.clock.now();
+            match probe(issues, &sign_in, saved.as_ref().map(|s| s.etag.as_str())) {
+                Ok(Some(raw)) => break (path, lock, saved, at, raw),
+                Ok(None) if !replacement => replacement = true,
+                Ok(None) => {
+                    return Err(crate::sign_in::sign_in_failed(
+                        "GitHub refused the replacement token too",
+                    )
+                    .into());
+                }
+                Err(error @ ToolError::Failed { .. }) if error.unanswered().is_none() => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(error) => return Err(error.into()),
         };
         let Some((etag, since, unchanged)) = response(&raw, saved.as_ref(), at) else {
             return Ok(None);

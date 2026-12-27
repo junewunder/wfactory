@@ -28,14 +28,26 @@ impl World {
         os::write_program(&program, r#"#!/bin/sh
 echo "$*" >> calls
 case "$1 $2" in
-    'api graphql') cat records ;;
-    'api user') cat login ;;
+    'api graphql')
+        case "$*" in
+            *closingIssuesReferences*) cat links ;;
+            *) cat records ;;
+        esac ;;
+    'api user')
+        if ! test -f login; then echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1; fi
+        cat login ;;
     'issue list') cat list ;;
     'issue view') cat prerequisite ;;
     'api repos/o/r/issues?'*)
         case "$2" in
             *since=*) cat changes ;;
             *)
+                if test -f replace; then
+                    mv replace token
+                    echo other > login
+                    echo 'gh: Bad credentials (HTTP 401)' >&2
+                    exit 1
+                fi
                 tag=$(cat tag)
                 if test "$tag" = unavailable; then
                     printf 'HTTP/2.0 503 Service Unavailable\r\n\r\n'
@@ -94,6 +106,18 @@ esac
 
     fn issues(&self) -> Issues {
         Issues::new(&self.gh, self.harness.dir.path(), "o/r")
+    }
+
+    fn pull(&self, state: &str) {
+        let mut records: Value = serde_json::from_slice(
+            &std::fs::read(self.harness.dir.path().join("records")).unwrap(),
+        )
+        .unwrap();
+        records["data"]["repository"]["i1"]["closedByPullRequestsReferences"] = json!({
+            "nodes":[{"number":4,"state":state,"headRefName":"topic","isCrossRepository":false,"repository":{"nameWithOwner":"o/r"}}]
+        });
+        self.write("records", records);
+        self.write("changes", json!([[{"number":4,"state":state.to_ascii_lowercase(),"labels":[{"name":"ready"}],"pull_request":{}}]]));
     }
 
     fn listing(&self) -> IssueListing {
@@ -222,6 +246,97 @@ fn a_changed_unlabelled_blocker_refreshes_only_its_dependents_and_newly_labelled
 }
 
 #[test]
+fn closing_only_the_pull_request_removes_it_from_the_next_listing() {
+    let world = World::new();
+    world.pull("OPEN");
+    assert_eq!(world.listing().pull_requests[0].number, 4);
+    world.calls();
+    world.pull("CLOSED");
+    world.write("tag", "second");
+    assert!(
+        world.listing().pull_requests.is_empty(),
+        "refresh the issue that named the closed pull request"
+    );
+    let calls = world.calls();
+    assert_eq!(
+        calls.len(),
+        3,
+        "only the probe, changes and affected issue: {calls:?}"
+    );
+    assert!(calls[2].contains("i1:issue("));
+    assert!(!calls[2].contains("i2:issue(") && !calls[2].contains("i4:issue("));
+    assert!(world.listing().pull_requests.is_empty());
+    assert_eq!(
+        world.calls().len(),
+        1,
+        "save the removal alongside the new tag"
+    );
+}
+
+#[test]
+fn opening_and_reopening_a_pull_request_refreshes_only_its_linked_queue_issue() {
+    let world = World::new();
+    assert!(world.listing().pull_requests.is_empty());
+    world.write(
+        "links",
+        json!({"data":{"repository":{"p4":{"closingIssuesReferences":{
+            "totalCount":3,"nodes":[
+                {"number":1,"repository":{"nameWithOwner":"O/R"}},
+                {"number":2,"repository":{"nameWithOwner":"o/elsewhere"}},
+                {"number":9,"repository":{"nameWithOwner":"o/r"}}
+            ]
+        }}}}}),
+    );
+    for tag in ["opened", "reopened"] {
+        world.calls();
+        world.pull("OPEN");
+        world.write("tag", tag);
+        let listing = world.listing();
+        assert_eq!(
+            listing.pull_requests.len(),
+            1,
+            "find the new link even if only the pull request changed"
+        );
+        assert_eq!(listing.pull_requests[0].issue, 1);
+        let calls = world.calls();
+        assert_eq!(
+            calls.len(),
+            4,
+            "probe, changes, links and affected issue: {calls:?}"
+        );
+        assert!(calls[2].contains("p4:pullRequest(number:4)"));
+        assert!(calls[3].contains("i1:issue("));
+        for n in [2, 4, 9] {
+            assert!(!calls[3].contains(&format!("i{n}:issue(")), "{calls:?}");
+        }
+        world.pull("CLOSED");
+        world.write("tag", "closed");
+        assert!(world.listing().pull_requests.is_empty());
+    }
+}
+
+#[test]
+fn a_cut_short_list_of_closing_links_cannot_hide_an_open_pull_request() {
+    let world = World::new();
+    world.listing();
+    world.calls();
+    world.pull("OPEN");
+    world.write("tag", "opened");
+    world.write(
+        "links",
+        json!({"data":{"repository":{"p4":{"closingIssuesReferences":{
+            "totalCount":101,"nodes":[]
+        }}}}}),
+    );
+    assert_eq!(world.listing().pull_requests[0].number, 4);
+    let calls = world.calls();
+    assert!(
+        calls[3].contains("i1:issue(") && calls[3].contains("i2:issue("),
+        "refresh the known issues when GitHub omits some links: {calls:?}"
+    );
+}
+
+#[test]
 fn status_uses_the_last_confirmation_and_hides_the_same_text_as_the_lane() {
     let world = World::new();
     world.listing();
@@ -257,40 +372,104 @@ fn another_sign_in_never_sends_the_first_accounts_tag() {
             "{calls:?}"
         );
         assert!(calls.iter().any(|call| call.starts_with("issue list")));
+        world.listing();
+        let idle = world.calls();
+        assert_eq!(idle.len(), 1, "reuse a stable sign-in: {idle:?}");
+        assert!(idle[0].contains("If-None-Match"));
     }
 }
 
 #[test]
-fn a_fresh_token_for_the_same_login_reuses_one_queue() {
+fn retrying_a_refused_probe_checks_the_replacement_before_sending_a_tag() {
     let mut world = World::new();
+    let dir = world.harness.dir.path();
+    world.gh.token_command = Some(vec!["cat".into(), dir.join("token").display().to_string()]);
     world.write("login", "keeper");
+    world.write("token", "one-token");
+    world.listing();
+    world.calls();
+    world.write("replace", "another-token");
+    world.listing();
+    let calls = world.calls();
+    assert!(calls[0].contains("If-None-Match"));
+    assert_eq!(calls[1], "api user --jq .login");
+    assert!(
+        calls[2].contains("--include") && !calls[2].contains("If-None-Match"),
+        "never retry with the previous account's tag: {calls:?}"
+    );
+    let login = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.contains("queue-login-") && name.ends_with(".json")
+        })
+        .unwrap();
+    let saved = std::fs::read_to_string(login).unwrap();
+    assert!(
+        saved.contains("other") && !saved.contains("another-token"),
+        "share only the login and a fingerprint"
+    );
+}
+
+#[test]
+fn a_fresh_token_for_the_same_login_reuses_one_queue() {
+    let world = World::new();
+    world.write("login", "keeper");
+    idle_with_fresh_tokens(world, false);
+}
+
+#[test]
+fn an_app_that_cannot_read_user_reuses_the_graphql_login_on_idle_looks() {
+    idle_with_fresh_tokens(World::new(), true);
+}
+
+fn idle_with_fresh_tokens(mut world: World, needs_viewer: bool) {
     world.gh.token_command = Some(vec![
         "sh".into(),
         "-c".into(),
         "echo synthetic-token-$$".into(),
     ]);
     world.listing();
-    world.calls();
+    let initial = world.calls();
+    assert_eq!(initial[0], "api user --jq .login");
+    assert_eq!(
+        initial
+            .iter()
+            .filter(|call| call.contains("SignedInAccount"))
+            .count(),
+        usize::from(needs_viewer)
+    );
     let files = || std::fs::read_dir(world.harness.dir.path()).unwrap().count();
     let before = files();
-    for _ in 0..3 {
+    for _ in 0..10 {
+        world.harness.clock.advance(SignedDuration::from_secs(5));
         world.listing();
-        let calls = world.calls();
-        assert!(
-            calls.iter().any(|call| call.contains("If-None-Match")),
-            "key by account across token renewals: {calls:?}"
-        );
-        assert!(
-            !calls
-                .iter()
-                .any(|call| call.starts_with("issue list") || call.starts_with("api graphql")),
-            "reuse the account's records: {calls:?}"
+        assert_eq!(
+            world.calls(),
+            [
+                r#"api repos/o/r/issues?state=all&sort=updated&direction=desc&per_page=1 --include -H If-None-Match: W/"first""#
+            ],
+            "share the login so each idle look makes only the conditional request"
         );
     }
     assert_eq!(
         files(),
         before,
         "keep one queue and lock across token renewals"
+    );
+    world.harness.clock.advance(SignedDuration::from_secs(10));
+    world.write("login", "other");
+    world.listing();
+    let calls = world.calls();
+    assert_eq!(
+        calls[0], "api user --jq .login",
+        "recheck a rotating token command after one minute"
+    );
+    assert!(
+        !calls.iter().any(|call| call.contains("If-None-Match")),
+        "keep the new account separate: {calls:?}"
     );
 }
 

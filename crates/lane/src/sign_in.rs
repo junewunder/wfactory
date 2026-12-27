@@ -3,14 +3,50 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::git::{Git, RanBytes, Tool, ToolError, ran_bytes, ran_with_limit};
+use crate::git::{Git, Ran, RanBytes, Tool, ToolError, failed_running, ran_bytes, ran_with_limit};
+use crate::github::{hold_github, write_github};
 use crate::pull_request::Gh;
 
 pub const GITHUB_HOST: &str = "github.com";
 const GITHUB_SSH_HOST: &str = "ssh.github.com";
+const KEEP_QUEUE_LOGIN: SignedDuration = SignedDuration::from_mins(1);
+
+#[derive(Serialize, Deserialize)]
+struct QueueLogin {
+    at: Timestamp,
+    login: String,
+    stable_token_hash: Option<String>,
+}
+
+pub(crate) struct QueueSignIn {
+    pub key: Sha256,
+    token: Option<String>,
+}
+
+impl QueueSignIn {
+    pub fn ran(&self, gh: &Gh, dir: &Path, args: &[&str]) -> Result<Option<Ran>, ToolError> {
+        let Some(token) = self.token.as_deref() else {
+            return gh.ran(dir, args).map(Some);
+        };
+        let signed_in = Gh {
+            token_command: None,
+            ..gh.clone()
+        };
+        let mut refused = false;
+        let ran = crate::github::ran_using(gh, dir, args, &[], || {
+            let mut ran = signed_in.ran_once(dir, args, &token_env(token))?;
+            refused = refused_token(ran.code, refusal_in(ran.stderr.as_bytes()));
+            ran.stdout = ran.stdout.replace(token, "***");
+            ran.stderr = ran.stderr.replace(token, "***");
+            Ok(ran)
+        })?;
+        Ok((!refused).then_some(ran))
+    }
+}
 
 pub const SIGN_IN_ENV: [&str; 6] = [
     "GH_TOKEN",
@@ -36,7 +72,7 @@ pub struct WorkerSignIn {
     pub ends_at: Option<Timestamp>,
 }
 
-fn sign_in_failed(why: &'static str) -> ToolError {
+pub(crate) fn sign_in_failed(why: &'static str) -> ToolError {
     crate::gather::tool_failure(|| ToolError::SignIn { why })
 }
 
@@ -140,22 +176,41 @@ impl Gh {
         key
     }
 
-    pub(crate) fn queue_key(&self, dir: &Path) -> Result<Sha256, crate::Error> {
-        if self.token_command.is_none() {
-            return Ok(self.issue_key_for_account());
-        }
+    fn queue_login(
+        &self,
+        dir: &Path,
+        sign_in: &QueueSignIn,
+    ) -> Result<Option<String>, crate::Error> {
         let gh = self.impatient();
-        let login = match gh.run(dir, &["api", "user", "--jq", ".login"]) {
-            Ok(login)
-                if crate::roles::can_be_a_login(&login) && !login.is_empty() && login != "null" =>
-            {
-                login
+        let args = ["api", "user", "--jq", ".login"];
+        let Some(ran) = sign_in.ran(&gh, dir, &args)? else {
+            return Ok(None);
+        };
+        if ran.code != Some(0) {
+            let error = failed_running(Tool::gh(&gh.program), dir, &args, &ran);
+            if error.unanswered().is_some() {
+                return Err(error.into());
             }
-            Ok(_) => gh.signed_in_login(dir)?,
-            Err(error @ ToolError::Failed { .. }) if error.unanswered().is_none() => {
-                gh.signed_in_login(dir)?
+        } else {
+            let login = ran.stdout.trim_end();
+            if crate::roles::can_be_a_login(login) && !login.is_empty() && login != "null" {
+                return Ok(Some(login.to_ascii_lowercase()));
             }
-            Err(error) => return Err(error.into()),
+        }
+        Ok(Some(gh.signed_in_login(dir)?.to_ascii_lowercase()))
+    }
+
+    pub(crate) fn queue_sign_in(
+        &self,
+        dir: &Path,
+        file: &Path,
+        replacement: bool,
+    ) -> Result<QueueSignIn, crate::Error> {
+        let Some(command) = &self.token_command else {
+            return Ok(QueueSignIn {
+                key: self.issue_key_for_account(),
+                token: None,
+            });
         };
         let mut key = self.sign_in_key();
         for name in ["GH_HOST", "GH_REPO"] {
@@ -166,9 +221,40 @@ impl Gh {
                     .as_encoded_bytes(),
             );
         }
-        key.update([0]);
-        key.update(login.to_ascii_lowercase());
-        Ok(key)
+        let path =
+            file.with_added_extension(format!("queue-login-{:x}.json", key.clone().finalize()));
+        let lock = hold_github(&path).ok();
+        self.with_fresh_token(command, |token| {
+            let mut sign_in = QueueSignIn { key: key.clone(), token: Some(token.to_owned()) };
+            let at = self.clock.now();
+            let hash = || format!("{:x}", Sha256::digest(token));
+            let login = if !replacement && lock.is_some()
+                && let Ok(bytes) = std::fs::read(&path)
+                && let Ok(kept) = serde_json::from_slice::<QueueLogin>(&bytes)
+                && (SignedDuration::ZERO..KEEP_QUEUE_LOGIN).contains(&at.duration_since(kept.at))
+                && kept.stable_token_hash.is_none_or(|previous| previous == hash())
+            {
+                kept.login
+            } else {
+                let Some(login) = self.queue_login(dir, &sign_in)? else {
+                    return Ok(None);
+                };
+                let next = self.token(command)?;
+                let kept = QueueLogin {
+                    at,
+                    login,
+                    stable_token_hash: (next == token).then(hash),
+                };
+                if lock.is_some() && let Err(error) = write_github(&path, &kept) {
+                    tracing::warn!(name: "issues.not_shared", path = %path.display(), why = %error, "issues.not_shared");
+                }
+                sign_in.token = Some(next);
+                kept.login
+            };
+            sign_in.key.update([0]);
+            sign_in.key.update(login);
+            Ok(Some(sign_in))
+        })
     }
 
     fn token(&self, command: &[String]) -> Result<String, ToolError> {
