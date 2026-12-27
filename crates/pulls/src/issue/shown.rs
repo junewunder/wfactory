@@ -351,15 +351,6 @@ impl WordsLeftOut {
     }
 }
 
-fn who(voice: Option<Voice>) -> &'static str {
-    match voice {
-        Some(Voice::Owner) => "the owner",
-        Some(Voice::Factory) => "the factory",
-        Some(Voice::SomeoneElse) => "someone else",
-        None => "an unknown voice",
-    }
-}
-
 fn takes(text: &str) -> usize {
     text.chars()
         .map(|c| match c {
@@ -517,7 +508,7 @@ fn source_of_comment(n: usize, in_all: usize, said: &Said) -> String {
     };
     format!(
         "comment {n} of {in_all}, by {author} ({}), {}{edited}, {}",
-        who(comment.voice),
+        Voice::who(comment.voice),
         at.unwrap_or_default(),
         comment.url
     )
@@ -667,7 +658,11 @@ impl IssueShown {
                 shown.texts_of_earlier_tries.push(words);
             }
             if is_read && !answer.body.trim().is_empty() {
-                let source = format!("the body of issue {}, by {}", at.number, who(body_voice));
+                let source = format!(
+                    "the body of issue {}, by {}",
+                    at.number,
+                    Voice::who(body_voice)
+                );
                 let most = room.0.saturating_sub(for_comments);
                 let whole_at = api_of_issue(&at);
                 shown.body = Some(room.take(

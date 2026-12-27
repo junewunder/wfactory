@@ -1,4 +1,4 @@
-use lane::Trusted;
+use lane::{AccountRole, Trusted};
 use serde::{Deserialize, Serialize};
 
 use crate::answer::{Answer, LinkedIssue, NOT_COMPLETE, parse};
@@ -42,43 +42,33 @@ struct RawParent {
     url: String,
 }
 
-#[derive(Deserialize)]
-struct RawAssociation {
-    data: RawData,
-}
-
-#[derive(Deserialize)]
-struct RawData {
-    node: RawNode,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawNode {
-    author_association: String,
-}
-
 impl Seen {
     pub fn from_answers(
         answer: &str,
         read_parent: impl FnOnce(&LinkedIssue) -> Result<ParentAnswer, String>,
         trusted: impl FnOnce(&[&str]) -> Result<Trusted, String>,
-        association_answer: impl FnOnce(&str) -> Result<String, String>,
+        role: impl Fn(&str) -> Result<AccountRole, String>,
     ) -> Result<Seen, String> {
-        let answer: Answer = parse(answer).map_err(|error| format!("{NOT_COMPLETE}: {error}"))?;
+        let mut answer: Answer =
+            parse(answer).map_err(|error| format!("{NOT_COMPLETE}: {error}"))?;
         let parent = answer.parent.read().and_then(Option::as_ref);
         let parent_answer = parent.map(read_parent).transpose()?;
         let trusted = trusted(&answer.ids())?;
         let reason = parent
             .zip(parent_answer)
             .map(|(parent, answer)| Reason::from_parent(parent, answer, &trusted));
-        let body_voice = match trusted.text(&answer.id) {
-            true => Some(Voice::of(
-                &answer.body,
-                &association_in(&association_answer(&answer.id)?)?,
-            )),
-            false => None,
-        };
+        let voice =
+            |text: &str, author: Option<&str>| Voice::of(text, || role(author.unwrap_or_default()));
+        let body_voice = trusted
+            .text(&answer.id)
+            .then(|| voice(&answer.body, answer.author.as_deref()))
+            .transpose()?;
+        for said in &mut answer.comments {
+            if trusted.comment(&said.id) {
+                let comment = &mut said.comment;
+                comment.voice = Some(voice(&comment.body, comment.author.as_deref())?);
+            }
+        }
         Ok(Seen {
             answer,
             reason,
@@ -86,14 +76,6 @@ impl Seen {
             body_voice,
         })
     }
-}
-
-fn association_in(answer: &str) -> Result<String, String> {
-    parse::<RawAssociation>(answer)
-        .map(|read| read.data.node.author_association)
-        .map_err(|error| {
-            format!("gh's answer does not say how the issue's author is associated with the repository: {error}")
-        })
 }
 
 impl Reason {

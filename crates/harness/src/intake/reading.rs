@@ -210,7 +210,10 @@ impl Reference {
                 ),
             ),
             part(TITLE, title),
-            part(format!("The issue's body, by {}", who(*body_voice)), body),
+            part(
+                format!("The issue's body, by {}", Voice::who(*body_voice)),
+                body,
+            ),
         ];
         parts.extend(comments.iter().map(Part::of_comment));
         parts.push(part("The issue's parent, with its state", listed(parent)));
@@ -275,7 +278,7 @@ impl Part {
             voice,
             url,
         } = comment;
-        let voice = who(*voice);
+        let voice = Voice::who(*voice);
         let author = author.as_deref().unwrap_or("unknown");
         let association = association.as_deref().unwrap_or("unknown");
         let written =
@@ -323,15 +326,6 @@ fn part(source: impl Into<String>, text: impl Into<String>) -> Part {
     Part {
         source: source.into(),
         text: text.into(),
-    }
-}
-
-fn who(voice: Option<Voice>) -> &'static str {
-    match voice {
-        Some(Voice::Owner) => "the owner",
-        Some(Voice::Factory) => "the factory",
-        Some(Voice::SomeoneElse) => "someone else",
-        None => "an unknown voice",
     }
 }
 

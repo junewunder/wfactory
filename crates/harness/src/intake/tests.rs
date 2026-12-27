@@ -5,18 +5,23 @@ use std::time::Duration;
 use wf::{Gh, IssueRef, Trusted, UnitId, Value, json};
 
 use super::voice::{Named, Voice, marked, marked_as, marked_by, named_in_mark};
-use super::{ASSOCIATION_QUERY, Assignment, ParentAnswer};
+use super::{Assignment, ParentAnswer};
 use crate::chosen_tests::CheckedBy;
 use crate::red_base::RedBase;
-use issue_reading::Reason;
+use issue_reading::{Reason, Seen};
+use lane::{AccountRole, May};
 
 const GH_PRINTS_THE_ASKED_FIELDS: &str = r#"#!/bin/sh
 set -e
 cd "$(dirname "$0")"
 echo "$*" >> calls
 if [ "$1" = api ]; then
-    [ "$*" = "api graphql -f $(cat association-query) -f id=I_42" ]
-    exec cat association
+    case "$2" in
+        repos/fork/repo/collaborators/hidden/permission) echo 'gh: Forbidden (HTTP 403)' >&2; exit 1 ;;
+        graphql) echo '{"data":{"viewer":{"login":"reader"},"repository":{"viewerPermission":"READ"}}}'; exit 0 ;;
+        repos/fork/repo/collaborators/*/permission) exec cat "$2" ;;
+        *) exit 1 ;;
+    esac
 fi
 case "$3" in
 https://github.test/*)
@@ -51,6 +56,7 @@ pub fn raw_answer(labels: &[&str]) -> Value {
         .collect();
     json!({
         "id": "I_42",
+        "author": {"login": "keeper"},
         "number": 42,
         "title": "Say hello",
         "body": "Greet the reader.",
@@ -116,6 +122,7 @@ fn linked(number: u64) -> Value {
 fn gathered_before_associations_were_kept() -> Value {
     let mut old = raw_answer(&[]);
     old.as_object_mut().unwrap().remove("id");
+    old.as_object_mut().unwrap().remove("author");
     old["labels"] = json!(["wf-ready"]);
     old["comments"] = json!([
         {
@@ -159,22 +166,8 @@ fn without_new_fields(mut record: Value) -> Value {
     record
 }
 
-fn associated(association: &str) -> String {
-    json!({"data": {"node": {"authorAssociation": association}}}).to_string()
-}
-
-fn from_raw_by(answer: &Value, association: &str) -> Result<Assignment, String> {
-    Assignment::from_raw(
-        &answer.to_string(),
-        42,
-        |_| Ok(ParentAnswer::Answered(parent_answer().to_string())),
-        |_| Ok(Trusted::everything()),
-        |_| Ok(associated(association)),
-    )
-}
-
 pub fn from_raw(answer: &Value) -> Result<Assignment, String> {
-    from_raw_by(answer, "OWNER")
+    from_text(&answer.to_string())
 }
 
 fn from_text(answer: &str) -> Result<Assignment, String> {
@@ -182,13 +175,24 @@ fn from_text(answer: &str) -> Result<Assignment, String> {
 }
 
 fn with_parent(answer: &str, parent: ParentAnswer) -> Result<Assignment, String> {
-    Assignment::from_raw(
+    let seen = Seen::from_answers(
         answer,
-        42,
         |_| Ok(parent),
         |_| Ok(Trusted::everything()),
-        |_| Ok(associated("OWNER")),
-    )
+        |login| {
+            Ok(AccountRole {
+                login: login.to_owned(),
+                may: match login {
+                    "keeper" => May::ApproveAndMerge,
+                    "approving-app[bot]" => May::Approve,
+                    "unknown" => May::Unknown,
+                    _ => May::OnlySuggest,
+                },
+                why: String::new(),
+            })
+        },
+    )?;
+    Assignment::of_a_unit(seen, 42)
 }
 
 struct FakeGh {
@@ -211,10 +215,18 @@ impl FakeGh {
             ..Gh::on(lane::VirtualClock::new(wf::Timestamp::UNIX_EPOCH))
         };
         let fake = FakeGh { dir, gh };
-        fake.writes(".", "association-query", ASSOCIATION_QUERY);
-        fake.writes(".", "association", &associated("NONE"));
+        fake.role("keeper", "write");
+        fake.role("stranger", "read");
         fake.holds("fork/repo/42", issue);
         fake
+    }
+
+    fn role(&self, login: &str, permission: &str) {
+        self.writes(
+            &format!("repos/fork/repo/collaborators/{login}"),
+            "permission",
+            &json!({"permission": permission, "role_name": permission}).to_string(),
+        );
     }
 
     fn holds(&self, at: &str, issue: &Value) {
@@ -277,12 +289,15 @@ fn a_sub_issue_is_gathered_with_its_parents_words_unchanged_as_the_reason() {
 }
 
 #[test]
-fn an_assignment_is_written_byte_for_byte_as_sessions_have_always_read_it() {
+fn only_the_voices_change_when_gathering_with_roles() {
     let fake = FakeGh::new(&raw_answer(&["wf-ready"]));
     fake.holds("o/r/40", &parent_answer());
     assert_eq!(
         fake.gathers().unwrap(),
-        include_str!("tests/assignment.json").trim_end()
+        include_str!("tests/assignment.json")
+            .trim_end()
+            .replace(r#""bodyVoice":"someoneElse""#, r#""bodyVoice":"approver""#)
+            .replace(r#""voice":"owner""#, r#""voice":"approver""#)
     );
 }
 
@@ -295,8 +310,8 @@ fn an_issue_with_no_parent_is_gathered_as_before_with_no_call_for_a_parent() {
     assert!(!gathered.contains("reasonForRequest"), "{gathered}");
     assert_eq!(
         fake.calls(),
-        2,
-        "Ask only for the issue and its author's association"
+        3,
+        "Ask only for the issue and the roles of its two distinct authors"
     );
 }
 
@@ -359,11 +374,15 @@ fn refusal(answer: &Value) -> String {
 fn gathered_when_gh_prints(answer: &str) -> Result<String, String> {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("answer"), answer).unwrap();
-    std::fs::write(dir.path().join("association"), associated("OWNER")).unwrap();
+    std::fs::write(
+        dir.path().join("permission"),
+        r#"{"permission":"read","role_name":"read"}"#,
+    )
+    .unwrap();
     let program = dir.path().join("fake-gh");
     os::write_program(
         &program,
-        "#!/bin/sh\ncase \"$1\" in api) answer=association ;; *) answer=answer ;; esac\ncat \"$(dirname \"$0\")/$answer\"\n",
+        "#!/bin/sh\ncase \"$1\" in api) answer=permission ;; *) answer=answer ;; esac\ncat \"$(dirname \"$0\")/$answer\"\n",
     )
     .unwrap();
     let gh = Gh {
@@ -479,7 +498,7 @@ fn the_claimed_issue_is_gathered_with_who_wrote_each_comment_and_when() {
     assert_eq!(counts, [Some(2), Some(7), Some(0)]);
 
     let read = Assignment::from_gathered(&gathered).unwrap();
-    assert_eq!(read.body_voice, Some(Voice::SomeoneElse));
+    assert_eq!(read.body_voice, Some(Voice::Approver));
     let comments: Vec<_> = read
         .comments
         .iter()
@@ -591,6 +610,7 @@ fn complete_empty_lists_are_accepted_and_stay_empty() {
     let shaped = from_raw(&answer).unwrap();
     let gathered: Value = serde_json::from_str(&shaped.to_json().unwrap()).unwrap();
     answer.as_object_mut().unwrap().remove("id");
+    answer.as_object_mut().unwrap().remove("author");
     assert_eq!(without_new_fields(gathered), answer);
 }
 
@@ -625,10 +645,10 @@ fn a_marked_comment_under_the_owners_login_is_the_factorys_and_the_owners_own_is
         heard,
         [
             ("stranger", "NONE", Voice::SomeoneElse),
-            ("keeper", "OWNER", Voice::Owner),
+            ("keeper", "OWNER", Voice::Approver),
             ("keeper", "OWNER", Voice::Factory),
         ],
-        "Look for the mark before the association: the factory writes under the owner's login"
+        "Look for the mark before the role: the factory writes under the owner's login"
     );
     for (comment, raw) in shaped
         .comments
@@ -638,7 +658,7 @@ fn a_marked_comment_under_the_owners_login_is_the_factorys_and_the_owners_own_is
         assert_eq!(json!(comment.body), raw["body"], "Gather text as it stands");
     }
     let written: Value = serde_json::from_str(&shaped.to_json().unwrap()).unwrap();
-    assert_eq!(written["bodyVoice"], "owner");
+    assert_eq!(written["bodyVoice"], "approver");
     assert_eq!(written["comments"][0]["voice"], "someoneElse");
     assert_eq!(written["comments"][2]["voice"], "factory");
 }
@@ -648,20 +668,22 @@ fn an_issue_body_gets_its_voice_by_the_rule_a_comment_does() {
     let plain = "Greet the reader.";
     let by_unit = marked(plain, UnitId(7));
     let proposed = "Greet the reader.\n\nProposed by wfactory from the source key: greeting";
-    for (body, association, voice) in [
-        (plain, "OWNER", Voice::Owner),
-        (plain, "NONE", Voice::SomeoneElse),
-        (plain, "MEMBER", Voice::SomeoneElse),
-        (&by_unit, "OWNER", Voice::Factory),
-        (&by_unit, "NONE", Voice::Factory),
-        (proposed, "OWNER", Voice::Factory),
+    for (body, login, voice) in [
+        (plain, "keeper", Voice::Approver),
+        (plain, "approving-app[bot]", Voice::Approver),
+        (plain, "stranger", Voice::SomeoneElse),
+        (plain, "unknown", Voice::UnknownRole),
+        (&by_unit, "keeper", Voice::Factory),
+        (&by_unit, "stranger", Voice::Factory),
+        (proposed, "keeper", Voice::Factory),
     ] {
         let mut answer = raw_answer(&[]);
         answer["body"] = json!(body);
+        answer["author"]["login"] = json!(login);
         answer["comments"][0]["body"] = json!(body);
-        answer["comments"][0]["authorAssociation"] = json!(association);
-        let shaped = from_raw_by(&answer, association).unwrap();
-        assert_eq!(shaped.body_voice, Some(voice), "{association}: {body}");
+        answer["comments"][0]["author"]["login"] = json!(login);
+        let shaped = from_raw(&answer).unwrap();
+        assert_eq!(shaped.body_voice, Some(voice), "{login}: {body}");
         assert_eq!(shaped.comments[0].voice, Some(voice));
         assert_eq!(shaped.body, body, "Gather text as it stands");
     }
@@ -672,7 +694,7 @@ fn an_issue_filed_with_the_old_label_is_the_factorys_own_words_by_its_mark_alone
     let plain = "Greet the reader.";
     for (body, voice) in [
         (marked(plain, UnitId(7)), Voice::Factory),
-        (plain.to_owned(), Voice::Owner),
+        (plain.to_owned(), Voice::Approver),
     ] {
         let mut answer = raw_answer(&["proposed"]);
         answer["body"] = json!(body);
@@ -681,18 +703,65 @@ fn an_issue_filed_with_the_old_label_is_the_factorys_own_words_by_its_mark_alone
 }
 
 #[test]
-fn an_issue_whose_authors_association_is_unknown_is_refused() {
-    for answer in ["", r#"{"data":{"node":null}}"#, r#"{"data":{"node":{}}}"#] {
-        let why = Assignment::from_raw(
-            &raw_answer(&[]).to_string(),
-            42,
-            |_| Ok(ParentAnswer::Answered(parent_answer().to_string())),
-            |_| Ok(Trusted::everything()),
-            |_| Ok(answer.to_owned()),
-        )
-        .unwrap_err();
-        assert!(why.contains("author is associated"), "{answer}: {why}");
-    }
+fn an_organizations_approvers_are_both_cited_in_order_even_when_they_disagree() {
+    let mut issue = raw_answer(&[]);
+    issue["url"] = json!("https://github.test/fork/repo/issues/42");
+    issue["parent"] = Value::Null;
+    issue["body"] = json!("The owner decides the greeting.");
+    let comment = |day: u8, login: &str, association: &str, body: &str| {
+        json!({
+            "id": format!("IC_{day}"),
+            "author": {"login": login},
+            "authorAssociation": association,
+            "createdAt": format!("2026-02-{day:02}T04:05:06Z"),
+            "includesCreatedEdit": false,
+            "body": body,
+            "url": format!("https://github.test/fork/repo/issues/42#issuecomment-{day}"),
+        })
+    };
+    issue["comments"] = json!([
+        comment(1, "reader", "MEMBER", "Bow."),
+        comment(2, "keeper", "MEMBER", "Wave."),
+        comment(3, "keeper", "MEMBER", &marked("Bow.", UnitId(7))),
+        comment(4, "hidden", "MEMBER", "Shake hands."),
+        comment(5, "partner", "COLLABORATOR", "Do not wave."),
+    ]);
+    let fake = FakeGh::new(&issue);
+    fake.role("reader", "read");
+    fake.role("partner", "write");
+    let gathered = fake.gathers().unwrap();
+    let written: Value = serde_json::from_str(&gathered).unwrap();
+    let decisions = &written["reservedDecisions"];
+    assert_eq!(decisions[0]["state"], "approverSpokeLater");
+    let words = decisions[0]["approversLaterWords"].as_array().unwrap();
+    assert_eq!(
+        words
+            .iter()
+            .map(|word| (&word["author"], &word["body"]))
+            .collect::<Vec<_>>(),
+        [
+            (&json!("keeper"), &json!("Wave.")),
+            (&json!("partner"), &json!("Do not wave."))
+        ],
+        "Cite each approver in order. Membership alone, unknown roles and factory marks cannot decide."
+    );
+    let read = Assignment::from_gathered(&gathered).unwrap();
+    assert_eq!(read.comments[0].voice, Some(Voice::SomeoneElse));
+    assert_eq!(read.comments[2].voice, Some(Voice::Factory));
+    assert_eq!(read.comments[3].voice, Some(Voice::UnknownRole));
+    assert_eq!(written["comments"][3]["voice"], "unknownRole");
+}
+
+#[test]
+fn earlier_owner_voices_still_count_as_project_replies() {
+    let mut old: Value = serde_json::from_str(include_str!("tests/assignment.json")).unwrap();
+    old["body"] = json!("The owner decides the greeting.");
+    let read = Assignment::from_gathered(&old.to_string()).unwrap();
+    let written: Value = serde_json::from_str(&read.to_json().unwrap()).unwrap();
+    assert_eq!(
+        written["reservedDecisions"][0]["approversLaterWords"][0]["author"],
+        "keeper"
+    );
 }
 
 #[test]
