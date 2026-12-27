@@ -2770,6 +2770,7 @@ fn CheckVerdict::name(self) -> &'static str, in impl CheckVerdict
 fn Checked::checks(&self) -> &[String], in impl Checked
 fn Checked::commit(&self) -> &str, in impl Checked
 fn Checked::red_at_base(&self) -> &[RedAtBase], in impl Checked
+fn Checkout::holds_unit(&self) -> Result<bool, String>, in impl Checkout<'_>
 fn ChecksAt::at_this_commit(&self, &str) -> Option<&LatestCheck>, in impl ChecksAt
 fn ChecksAt::check(&self, &str) -> Option<&LatestCheck>, in impl ChecksAt
 fn Child::is_open(&self) -> bool, in impl Child

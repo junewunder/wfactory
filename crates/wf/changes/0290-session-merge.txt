@@ -1,0 +1,2 @@
+What changed: Checkout::holds_unit reports whether the calling session holds a unit. Even where sessions may merge, pr merge refuses a session that has taken one.
+What to do: Submit the work and let the factory check and merge it.

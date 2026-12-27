@@ -56,6 +56,7 @@ type ChecksATree<'a> = &'a dyn Fn(&TreeToCheck<'_>) -> Result<TreeChecked, Strin
 #[derive(Clone, Copy)]
 pub struct CheckRecord<'a> {
     verifies: Verifies<'a>,
+    pub(crate) holds_unit: Option<&'a dyn Fn() -> Result<bool, String>>,
     checks_a_tree: Option<ChecksATree<'a>>,
 }
 
@@ -69,6 +70,7 @@ impl<'a> CheckRecord<'a> {
     pub fn answered_by(asks: &'a dyn Fn() -> Result<VerifiedHere, String>) -> CheckRecord<'a> {
         CheckRecord {
             verifies: asks,
+            holds_unit: None,
             checks_a_tree: None,
         }
     }

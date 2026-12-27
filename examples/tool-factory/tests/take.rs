@@ -3371,3 +3371,31 @@ fn a_take_whose_commits_conflict_with_the_units_earlier_work_leaves_the_unit_as_
     );
     assert!(tree.join("three.txt").exists());
 }
+
+#[test]
+fn leave_merging_to_the_factory_after_taking_a_unit() {
+    let (factory, id) = Factory::with_notes_to_write();
+    let checkout = factory.session_checkout("session");
+    let vars = [
+        ("CLAUDE_CODE_SESSION_ID", SESSION),
+        ("TOOL_FACTORY_PULLS", "1"),
+        ("TOOL_FACTORY_MERGES", "1"),
+    ];
+    let mut mcp = mcp_with(&checkout, &vars);
+    mcp.answered("take", json!({"unit": id.to_string(), "wait_seconds": 60}));
+    let (refused, why) = mcp.call("pr", json!({"verb":"merge","number":7}));
+    assert!(
+        refused && why.contains("leave the merge to wf"),
+        "refuse the merge before contacting the host: {why}"
+    );
+    let ran = factory
+        .command(&["pr", "merge", "7"])
+        .current_dir(&checkout)
+        .envs(vars)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&ran.stderr).contains("leave the merge to wf"),
+        "refuse the command too: {ran:?}"
+    );
+}

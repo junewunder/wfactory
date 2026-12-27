@@ -28,7 +28,9 @@ impl Verb for Merge {
     }
 
     fn answer(&self, checkout: &Checkout<'_>, chosen: &Chosen) -> anyhow::Result<Said> {
-        if std::env::var_os(lane::WF_UNIT).is_some() {
+        if std::env::var_os(lane::WF_UNIT).is_some()
+            || checkout.holds_unit().map_err(anyhow::Error::msg)?
+        {
             bail!(
                 "this session works a unit, whose pull request wf merges when its checks have passed: submit done and leave the merge to wf"
             );
