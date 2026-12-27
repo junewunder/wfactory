@@ -176,6 +176,7 @@ fn comment_nodes(state: &State, issue: &str) -> Answer<Vec<Json>> {
         let own = !matches!(&by_others, Json::List(ids) if ids.contains(&number(id as u64)));
         let mut node = object([
             ("fullDatabaseId", text(id.to_string())),
+            ("createdAt", text("2026-12-02T08:00:00Z")),
             ("body", body.clone()),
             ("viewerDidAuthor", Json::Word(own.to_string())),
             (

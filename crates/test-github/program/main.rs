@@ -143,6 +143,13 @@ fn the_call_is_answered(github: &GitHub, words: Words, lock: File) -> Answer {
             })
         }
         ("auth", "token") => says("fake-token"),
+        ("api", path)
+            if rest.field("query").contains("query OwnIssueComments(")
+                || path.starts_with("repos/o/r/issues/") && path.contains("/comments") =>
+        {
+            github.makes_folder("issue-api")?;
+            issue_api::answers(&State(github.at("issue-api")), &words)
+        }
         ("api", path) => api::answers(github, path, &rest),
         _ => Err(Refused::does_not_know(&format!("{group} {verb}"))),
     }

@@ -16,10 +16,10 @@ use wf::{Value, json};
 const FAKE_GH: &str = r#"#!/bin/sh
 cd "$(dirname "$0")"
 echo "$1 $2" >> calls
-case "$1 $2" in
-"issue list") echo "$*" > asked; cat issues ;;
-"api graphql") cat writers ;;
-*) exit 1 ;;
+case "$1 $2 $*" in
+"issue list"*) echo "$*" > asked; cat issues ;;
+"api graphql"*"query Writers("*) cat writers ;;
+*) exec ./api-gh "$@" ;;
 esac
 "#;
 
@@ -77,6 +77,10 @@ impl Checkout {
         let bin = checkout.at().join("bin");
         std::fs::write(bin.join("issues"), issues.to_string()).unwrap();
         std::fs::write(bin.join("writers"), answer.to_string()).unwrap();
+        let api = checkout.at().join("api");
+        std::fs::create_dir(&api).unwrap();
+        std::fs::write(api.join("approvers"), r#"["keeper"]"#).unwrap();
+        test_github::install_issue_api(&bin.join("api-gh"), &api).unwrap();
         os::write_program(bin.join("gh"), FAKE_GH).unwrap();
         checkout
     }
@@ -1380,24 +1384,12 @@ fn a_run_that_ends_leaves_its_summary_without_a_gh_call() {
     assert_eq!(logged, 1);
 }
 
-const GH_WITH_COMMENTS: &str = r#"#!/bin/sh
-here=$(dirname "$0")
-case "$1 $2 $*" in
-"issue list"*) cat "$here/issues" ;;
-"api graphql"*"query Writers("*) cat "$here/writers" ;;
-*) exec "$here/api-gh" "$@" ;;
-esac
-"#;
 const POST: [&str; 3] = ["goals", "digest", "--post"];
 
 impl Checkout {
     fn with_comments() -> Checkout {
         let checkout = Checkout::new();
         checkout.says(&["goals", "refresh"]);
-        let bin = checkout.at().join("bin");
-        std::fs::create_dir(checkout.at().join("api")).unwrap();
-        test_github::install_issue_api(&bin.join("api-gh"), &checkout.at().join("api")).unwrap();
-        os::write_program(bin.join("gh"), GH_WITH_COMMENTS).unwrap();
         checkout
     }
 
@@ -1468,4 +1460,40 @@ fn a_run_that_ends_posts_the_digest_once_more() {
     assert_eq!(checkout.writes(), [CREATES]);
     let summary = checkout.says(&["goals", "run-summary"]);
     assert!(summary.starts_with("Run "), "{summary}");
+}
+
+#[test]
+fn correcting_and_seeing_write_the_same_comment_and_failed_writes_leave_the_view_alone() {
+    let checkout = Checkout::with_comments();
+    let refusal = checkout.at().join("api/refuse_write");
+    let correct = [
+        "goals",
+        "correct",
+        "4",
+        "--misunderstood",
+        "Keep the files",
+        "--json",
+    ];
+    std::fs::write(&refusal, "no writing").unwrap();
+    checkout.refuses(&correct);
+    assert!(checkout.events(4).is_empty());
+    std::fs::remove_file(&refusal).unwrap();
+    let said: Value = serde_json::from_str(&checkout.says(&correct)).unwrap();
+    let posted = checkout.held_by_gh("comments");
+    assert_eq!(posted[0][0], "issues/4/comments");
+    assert_eq!(said["correction"]["by"], "keeper");
+    let id = said["correction"]["id"].as_str().unwrap();
+    assert!(posted[0][1].as_str().unwrap().contains(id));
+    assert_eq!(checkout.goal(4)["corrections"][0]["id"], id);
+    let see = ["goals", "seen", "4"];
+    std::fs::write(&refusal, "no writing").unwrap();
+    checkout.refuses(&see);
+    assert_eq!(checkout.view(4), "corrected");
+    std::fs::remove_file(refusal).unwrap();
+    checkout.says(&see);
+    let closed = checkout.held_by_gh("comments");
+    assert_eq!(closed.len(), 1);
+    let body = closed[0][1].as_str().unwrap();
+    assert!(body.contains(id) && body.contains("closed") && body.contains("Keep the files"));
+    assert_eq!(checkout.view(4), "seen");
 }

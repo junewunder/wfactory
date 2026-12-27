@@ -129,7 +129,9 @@ impl Factory {
     }
 
     fn sees(&self, goal: u64, second: i64) {
-        goals::see(self.dir.path(), &self.listing, &[goal].into(), at(second)).unwrap();
+        goals::OwnerView::local(self.dir.path(), &self.listing, at(second))
+            .see(&[goal].into())
+            .unwrap();
     }
 
     fn corrects(&self, goal: u64, also: &[u64], second: i64) {
@@ -144,16 +146,9 @@ impl Factory {
             mistake: mistake.map(String::from),
         };
         let also = also.iter().copied().collect();
-        goals::correct(
-            self.dir.path(),
-            &self.listing,
-            goal,
-            &also,
-            remark,
-            MistakeName::MayBeNew,
-            at(second),
-        )
-        .unwrap();
+        goals::OwnerView::local(self.dir.path(), &self.listing, at(second))
+            .correct(goal, &also, remark, MistakeName::MayBeNew)
+            .unwrap();
     }
 
     fn since(&self, since: Option<Timestamp>) -> Measures {

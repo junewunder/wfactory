@@ -456,6 +456,7 @@ fn repeated_across_goals(views: &OwnerViews) -> Measure {
         let OnGoal {
             remark,
             extended_from,
+            ..
         } = &correction.recorded;
         if extended_from.is_some() {
             continue;

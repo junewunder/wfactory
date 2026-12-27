@@ -133,7 +133,7 @@ pub fn maintain_under(
         let pictures = cx.gather_pictures(workspace, &read.texts(), |tree| {
             gh.rendered_issue(&tree.path, &at)
         })?;
-        let corrections = corrections::gather(cx, workspace, &issue)?;
+        let corrections = corrections::gather(cx, workspace, gh, &at.repo, &read)?;
         further_findings::file_under(cx, gh, &at, &unit.title);
         (pictures, corrections)
     } else {

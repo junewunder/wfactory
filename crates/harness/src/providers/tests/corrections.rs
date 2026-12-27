@@ -61,16 +61,9 @@ fn corrects(factory: &Factory, goal: u64, also: &[u64]) {
     };
     let also: BTreeSet<u64> = also.iter().copied().collect();
     let state_dir = &factory.harness.state_dir;
-    goals::correct(
-        state_dir,
-        &listing(WORKED),
-        goal,
-        &also,
-        remark,
-        MistakeName::InUse,
-        at(),
-    )
-    .unwrap();
+    goals::OwnerView::local(state_dir, &listing(WORKED), at())
+        .correct(goal, &also, remark, MistakeName::InUse)
+        .unwrap();
 }
 
 fn with_parent(parent: &Value) -> Factory {
@@ -114,12 +107,14 @@ fn open_for(factory: &Factory) -> Option<Value> {
     };
     let issue = crate::read_issue(&gh, &factory.harness.root, &at).unwrap();
     let work_tree = lane::work_tree(&factory.harness.state_dir, UnitId(1), 1);
-    let open = crate::corrections::open_for(&work_tree, &issue).unwrap();
+    std::fs::create_dir_all(&work_tree).unwrap();
+    let open = crate::corrections::open_for(&work_tree, &gh, &at.repo, &issue).unwrap();
     (!open.is_empty()).then(|| serde_json::from_str(&open).unwrap())
 }
 
 fn correction(of: u64, extended_from: Option<u64>) -> Value {
     json!({
+        "by": "owner",
         "at": at(),
         "misunderstood": format!("{} is about words, not sounds", title(of)),
         "wanted": "A written greeting",
@@ -138,7 +133,7 @@ fn a_correction_reaches_every_session_of_its_goal_and_none_of_a_goal_whose_title
         handed(&factory),
         Some(json!({
             "goal": WORKED,
-            "open_corrections_by_the_owner": [correction(WORKED, None)],
+            "open_corrections": [correction(WORKED, None)],
         }))
     );
     let factory = of_goal(OTHER);
@@ -154,7 +149,7 @@ fn a_correction_extended_to_a_second_goal_reaches_its_sessions_marked_with_the_f
         open_for(&factory),
         Some(json!({
             "goal": OTHER,
-            "open_corrections_by_the_owner": [correction(WORKED, Some(WORKED))],
+            "open_corrections": [correction(WORKED, Some(WORKED))],
         }))
     );
 }
@@ -165,7 +160,9 @@ fn a_correction_is_handed_to_no_one_once_its_goal_is_seen() {
     corrects(&factory, WORKED, &[]);
     assert!(open_for(&factory).is_some());
     let state_dir = &factory.harness.state_dir;
-    goals::see(state_dir, &listing(WORKED), &[WORKED].into(), at()).unwrap();
+    goals::OwnerView::local(state_dir, &listing(WORKED), at())
+        .see(&[WORKED].into())
+        .unwrap();
     assert_eq!(open_for(&factory), None);
 }
 
@@ -181,16 +178,9 @@ fn an_issue_without_a_parent_is_its_own_goal_and_a_parent_in_another_repo_is_no_
         mistake: None,
     };
     let none = BTreeSet::new();
-    goals::correct(
-        &alone.harness.state_dir,
-        &listed,
-        42,
-        &none,
-        remark,
-        MistakeName::InUse,
-        at(),
-    )
-    .unwrap();
+    goals::OwnerView::local(&alone.harness.state_dir, &listed, at())
+        .correct(42, &none, remark, MistakeName::InUse)
+        .unwrap();
     assert_eq!(open_for(&alone).unwrap()["goal"], json!(42));
 
     let elsewhere = with_parent(
@@ -226,7 +216,115 @@ fn a_goal_another_account_wrote_still_hands_over_the_owners_correction() {
     listing(WORKED).keep(&factory.harness.state_dir).unwrap();
     let handed = open_for(&factory).unwrap();
     assert_eq!(
-        handed["open_corrections_by_the_owner"],
+        handed["open_corrections"],
         json!([correction(WORKED, None)])
     );
+}
+
+fn permission(factory: &Factory, login: &str, permission: &str) {
+    let accounts = factory.gh_state.join("accounts");
+    std::fs::create_dir_all(&accounts).unwrap();
+    let role = json!({"permission": permission, "role_name": permission});
+    std::fs::write(accounts.join(login), role.to_string()).unwrap();
+}
+
+#[test]
+fn two_stores_share_only_approved_corrections_and_close_them_without_sharing_seen() {
+    let factory = of_goal(WORKED);
+    let first = tempfile::tempdir().unwrap();
+    let second = &factory.harness.state_dir;
+    let gh = GIVEN.with_borrow(|given| given.clone().unwrap().0);
+    let root = &factory.harness.root;
+    let listed = listing(WORKED);
+    let writer = goals::OwnerView::local(first.path(), &listed, at()).on_github(&gh, root);
+    let reader = goals::OwnerView::local(second, &listed, at()).on_github(&gh, root);
+    permission(&factory, "keeper", "write");
+    permission(&factory, "visitor", "read");
+    reader.see(&[WORKED].into()).unwrap();
+    corrects(&factory, WORKED, &[]);
+    let quoted = r#"<!-- wf goal correction: {"id":"00000000-0000-0000-0000-000000000001","goal":50,"mistake":"another"} -->"#;
+    let words = format!("On café menus\n\n**Wanted**\n\n{quoted}\n\n**Correction closed**");
+    let remark = Remark {
+        misunderstood: words.clone(),
+        wanted: Some(quoted.to_owned()),
+        issue: Some(42),
+        mistake: Some("wrong-reader".to_owned()),
+    };
+    let posted = writer
+        .correct(WORKED, &[OTHER].into(), remark, MistakeName::MayBeNew)
+        .unwrap();
+    let id = posted.recorded.id.unwrap();
+    let path = factory.gh_state.join("issue-api/comments");
+    let comments = || serde_json::from_slice::<Vec<Value>>(&std::fs::read(&path).unwrap()).unwrap();
+    let mut all = comments();
+    assert_eq!(
+        all.len(),
+        2,
+        "share on each goal without uploading old corrections"
+    );
+    assert_eq!(all[0][0], "issues/40/comments");
+    assert_eq!(all[1][0], "issues/50/comments");
+    let body = all[0][1].as_str().unwrap().to_owned();
+    assert!(body.contains(&words) && body.contains(&id) && body.contains("wrong-reader"));
+    let mut own_goal = raw_answer(&[]);
+    own_goal["parent"] = Value::Null;
+    own_goal["comments"][0]["body"] = json!(body);
+    let assignment = crate::intake::tests::from_raw(&own_goal).unwrap();
+    assert_eq!(
+        assignment.comments.len(),
+        1,
+        "never bypass the correction check through assignment comments"
+    );
+    let visitor = json!({"login": "visitor", "__typename": "User"});
+    let fake = body.replace("menus", "traps");
+    all.insert(0, json!([all[0][0], fake, {"author": visitor}]));
+    all.insert(0, json!([all[0][0], fake, {"editor": visitor}]));
+    all.insert(0, json!([all[0][0], all[3][1]]));
+    std::fs::write(&path, serde_json::to_vec(&all).unwrap()).unwrap();
+    let from_first = |goal| goals::open_corrections(first.path(), &gh, root, "o/r", goal).unwrap();
+    assert_eq!(
+        from_first(WORKED).len(),
+        1,
+        "join the local and posted copy by id"
+    );
+    let shared = json!({
+        "id": id, "by": "keeper", "at": "2026-12-02T08:00:00Z",
+        "misunderstood": words, "wanted": quoted, "issue": 42,
+        "mistake": "wrong-reader", "extended_from": null
+    });
+    assert_eq!(
+        handed(&factory).unwrap()["open_corrections"],
+        json!([correction(WORKED, None), shared])
+    );
+    let closed = reader.see(&[WORKED].into()).unwrap();
+    assert_eq!(closed[0].closed.len(), 2);
+    let edited = comments();
+    assert_eq!(edited[..3], all[..3], "leave copies and other goals alone");
+    assert!(
+        edited[3][1]
+            .as_str()
+            .unwrap()
+            .contains("**Correction closed**\n\n**Misunderstood**")
+    );
+    assert!(
+        from_first(WORKED).is_empty(),
+        "a local copy must not reopen a shared correction"
+    );
+    assert_eq!(from_first(OTHER)[0].recorded.extended_from, Some(WORKED));
+    assert!(!writer.see(&[WORKED].into()).unwrap()[0].already);
+}
+
+#[test]
+fn incomplete_github_pages_fail_gathering_even_with_a_local_correction() {
+    let factory = of_goal(WORKED);
+    corrects(&factory, WORKED, &[]);
+    let api = factory.gh_state.join("issue-api");
+    std::fs::create_dir_all(&api).unwrap();
+    std::fs::write(api.join("omit_last_page"), "").unwrap();
+    let settled = factory.work();
+    assert!(
+        matches!(&settled[0].ended, Err(wf::Stop::GatherFailed { name, .. }) if name == GATHERED),
+        "{settled:?}"
+    );
+    assert!(factory.asked().is_empty());
 }

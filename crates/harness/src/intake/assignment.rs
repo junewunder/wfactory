@@ -142,7 +142,7 @@ impl Assignment {
         let comments: Vec<Comment> = answer
             .comments
             .into_iter()
-            .filter(|said| trusted.comment(&said.id))
+            .filter(|said| trusted.comment(&said.id) && !goals::is_correction(&said.comment.body))
             .map(|said| said.comment)
             .collect();
         let comments_left_out = all_comments - comments.len();
