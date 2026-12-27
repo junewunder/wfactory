@@ -157,6 +157,15 @@ impl World {
         self.called(clone, json!({"issue": issue}))
     }
 
+    fn merges_title_and_deletes_branch(&self, clone: &Clone, how: &str) {
+        self.called(clone, json!({"title": TITLE})).unwrap();
+        clone.commits("work.txt");
+        git(&clone.root, &["push", "-q", "origin", "HEAD"]);
+        self.fake.run(&["pr", "ready", "1"]);
+        self.fake.owner_merges(1, how);
+        git(&self.fake.origin, &["branch", "-D", &clone.branch()]);
+    }
+
     fn opens_by_hand(&self, issue: u64) {
         git(&self.writer(), &["push", "-q", "origin", "main:by-hand"]);
         let body = format!("Closes o/r#{issue}");
@@ -527,24 +536,39 @@ fn work_that_was_merged_is_started_anew_from_the_base_though_the_remote_kept_its
 
 #[test]
 fn merged_work_starts_anew_from_the_fresh_base_after_the_remote_deletes_its_branch() {
+    for (how, prune) in [("--merge", false), ("--squash", false), ("--squash", true)] {
+        let world = World::new();
+        let clone = world.clone_of("one", Some(FIRST));
+        world.merges_title_and_deletes_branch(&clone, how);
+        if prune {
+            git(&clone.root, &["config", "fetch.prune", "true"]);
+        }
+        let branch = clone.branch();
+        let base = git(&world.fake.origin, &["rev-parse", "main"]);
+        assert_ne!(git(&clone.root, &["rev-parse", "origin/main"]), base);
+
+        world.called(&clone, json!({"title": TITLE})).unwrap();
+
+        assert_eq!(clone.branch(), branch);
+        assert_eq!(git(&clone.root, &["rev-parse", "HEAD^"]), base, "{how}");
+        assert_eq!(world.fake.head_of(2), clone.head());
+    }
+}
+
+#[test]
+fn a_local_follow_up_survives_deletion_of_the_squash_merged_branch() {
     let world = World::new();
     let clone = world.clone_of("one", Some(FIRST));
-    let titled = json!({"title": TITLE});
-    world.called(&clone, titled.clone()).unwrap();
-    clone.commits("work.txt");
-    git(&clone.root, &["push", "-q", "origin", "HEAD"]);
-    let branch = clone.branch();
-    world.fake.run(&["pr", "ready", "1"]);
-    world.fake.owner_merges(1, "--merge");
-    git(&world.fake.origin, &["branch", "-D", &branch]);
-    let base = git(&world.fake.origin, &["rev-parse", "main"]);
-    assert_ne!(git(&clone.root, &["rev-parse", "origin/main"]), base);
+    world.merges_title_and_deletes_branch(&clone, "--squash");
+    clone.commits("follow-up.txt");
+    let follow_up = clone.head();
 
-    world.called(&clone, titled).unwrap();
+    let refused = world.called(&clone, json!({"title": TITLE})).unwrap_err();
 
-    assert_eq!(clone.branch(), branch);
-    assert_eq!(git(&clone.root, &["rev-parse", "HEAD^"]), base);
-    assert_eq!(world.fake.head_of(2), clone.head());
+    assert!(refused.contains("no remote has"), "{refused}");
+    assert_eq!(clone.head(), follow_up);
+    assert!(world.on_the_remote().is_empty());
+    assert_eq!(world.fake.pull_requests(), [1]);
 }
 
 #[test]

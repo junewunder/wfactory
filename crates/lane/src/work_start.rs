@@ -677,9 +677,15 @@ impl Start<'_> {
                 tree,
             });
         }
-        let local = self.local();
-        let there = commit_of(self.root(), &local)?;
-        if there.is_some() && self.has_local_work(&local, remote_tip)? {
+        let there = commit_of(self.root(), &self.local())?;
+        if let Some(tip) = &there
+            && self.has_local_work(tip, remote_tip)?
+            && (remote_tip.is_some()
+                || !self
+                    .site
+                    .merged_heads_from(branch)?
+                    .any(|head| head == *tip))
+        {
             return Err(StartRefused::LocalWork(branch.clone()));
         }
         self.has_a_place()?;
