@@ -139,7 +139,7 @@ impl Split {
             .map(|piece| piece.key.as_str())
             .collect();
         Some(format!(
-            "no piece could start, since each asks the owner or needs one that does (asking: {}): move what can go ahead without an answer into a piece with no question that needs none of these, or ask the owner before splitting",
+            "no piece could start, since each has a question or needs a piece that does (asking: {}): move what can go ahead without an answer into a piece with no question that needs none of these, or ask a project approver before splitting",
             named(&asking, ", ")
         ))
     }
@@ -234,7 +234,7 @@ impl Piece {
         );
         if let Some(question) = &self.question {
             body.push_str(&format!(
-                "\n## Question for the owner\n\n{}\n",
+                "\n## Question for the project\n\n{}\n",
                 question.trim()
             ));
         }

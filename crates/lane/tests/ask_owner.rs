@@ -182,7 +182,7 @@ fn a_session_asks_its_unit_waits_and_the_answer_reaches_the_next_session_in_the_
     assert!(second.starts_with("Paint the shed.\n\n---\n"), "{second}");
     assert!(
         second.contains(
-            "- q:1 \"Which colour?\": the owner chose green (Green), which changes this: the shed matches the door. The owner's note: it should match the door"
+            "- q:1 \"Which colour?\": the operator chose green (Green), which changes this: the shed matches the door. The operator's note: it should match the door"
         ),
         "{second}"
     );
@@ -349,13 +349,13 @@ struct OwnersChoice {
 const RED: OwnersChoice = OwnersChoice {
     key: "red",
     note: "visitors must find it from the road",
-    delivered: "- q:1 \"Which colour?\": the owner chose red (Red), which changes this: the shed stands out. The owner's note: visitors must find it from the road",
+    delivered: "- q:1 \"Which colour?\": the operator chose red (Red), which changes this: the shed stands out. The operator's note: visitors must find it from the road",
 };
 
 const GREEN: OwnersChoice = OwnersChoice {
     key: "green",
     note: "keep it quiet beside the hedge",
-    delivered: "- q:1 \"Which colour?\": the owner chose green (Green), which changes this: the shed matches the door. The owner's note: keep it quiet beside the hedge",
+    delivered: "- q:1 \"Which colour?\": the operator chose green (Green), which changes this: the shed matches the door. The operator's note: keep it quiet beside the hedge",
 };
 
 #[derive(Clone, Copy)]
@@ -368,7 +368,7 @@ impl Painter {
     fn colour(self, prompt: &str) -> &str {
         match self {
             Painter::FollowsTheDeliveredAnswer => prompt
-                .split_once("the owner chose ")
+                .split_once("the operator chose ")
                 .and_then(|(_, rest)| rest.split_once(" ("))
                 .map_or(DEFAULT_COLOUR, |(key, _)| key),
             Painter::FollowsTheDefault => DEFAULT_COLOUR,
@@ -379,7 +379,7 @@ impl Painter {
         let prompt = prompt_of(spec);
         assert!(
             prompt.lines().any(|line| line == owner.delivered),
-            "the resumed session's prompt must carry the owner's {} answer: {prompt}",
+            "the resumed session's prompt must carry the operator's {} answer: {prompt}",
             owner.key
         );
         assert_eq!(
@@ -446,14 +446,14 @@ fn rehearse(owner: &'static OwnersChoice, recorded_key: &str, resumed: Painter) 
     assert_eq!(
         support::git(&harness.root, &["show", &format!("{branch}:{PAINT}")]),
         owner.key,
-        "the branch must hold the colour the owner chose"
+        "the branch must hold the colour the operator chose"
     );
 
     work(&harness);
     let sessions = starts_of(&harness, "claude");
     assert_eq!(sessions.len(), 2, "one session asks and one resumes");
     assert_eq!(sessions[1].dir, tree, "one work tree for both");
-    assert_eq!(questions(&harness), 1, "the owner is asked once");
+    assert_eq!(questions(&harness), 1, "the operator is asked once");
     for file in [PRIMER, PAINT] {
         let commits = support::git(&harness.root, &["log", "--format=%H", &branch, "--", file]);
         assert_eq!(commits.lines().count(), 1, "{file} is committed once");
@@ -471,13 +471,13 @@ fn the_owners_answer_that_matches_the_default_reaches_the_resumed_session_too() 
 }
 
 #[test]
-#[should_panic(expected = "the resumed session's prompt must carry the owner's red answer")]
+#[should_panic(expected = "the resumed session's prompt must carry the operator's red answer")]
 fn the_rehearsal_fails_when_the_default_is_delivered_in_place_of_the_owners_answer() {
     rehearse(&RED, DEFAULT_COLOUR, Painter::FollowsTheDeliveredAnswer);
 }
 
 #[test]
-#[should_panic(expected = "the branch must hold the colour the owner chose")]
+#[should_panic(expected = "the branch must hold the colour the operator chose")]
 fn the_rehearsal_fails_when_the_resumed_session_reads_the_answer_and_follows_the_default() {
     rehearse(&RED, "red", Painter::FollowsTheDefault);
 }

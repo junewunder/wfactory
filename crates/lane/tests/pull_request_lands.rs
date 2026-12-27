@@ -57,7 +57,9 @@ fn landed_by_the_owner(method: &str) {
         .unwrap();
     let owner = waiting.only_the_owner_moves().unwrap();
     assert!(
-        owner[0].for_the_owner().contains("waits on the owner"),
+        owner[0]
+            .for_the_owner()
+            .contains("waits on someone who may merge"),
         "{owner:?}"
     );
     gh.owner_merges(1, method);

@@ -1807,7 +1807,7 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
     assert_eq!(
         up["unit_scopes"],
         serde_json::json!(seedable),
-        "every function toy::seed accepts needs a scope, or its unit goes to the owner: declare them from toy::every_function() in with_scopes: {up}"
+        "every function toy::seed accepts needs a scope, or its unit goes to the operator: declare them from toy::every_function() in with_scopes: {up}"
     );
     for unit in [chunks, slugify] {
         until(&kept, &format!("unit {unit} lands"), || kept.is_done(unit));

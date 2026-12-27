@@ -30,7 +30,7 @@ const BEGUN: &str = "readings_begun";
 const CHANGED: &str = "changed_by_reader";
 const RESTORED: &str = "restored_after_reader";
 const KEPT: &str = "reading_kept";
-const ASKS_FOR_A_READING: &str = "Read the assignment below as whoever is about to do it would, and say what you understood. Do none of it: change no file, or your reading counts for nothing. You may read the code. Go by the gathered inputs, not by newer GitHub text. Ask the owner nothing: a choice you would have to ask about belongs in `decisions`.
+const ASKS_FOR_A_READING: &str = "Read the assignment below as whoever is about to do it would, and say what you understood. Do none of it: change no file, or your reading counts for nothing. You may read the code. Go by the gathered inputs, not by newer GitHub text. Ask the operator nothing: a choice you would have to ask about belongs in `decisions`.
 
 Between the two rules is what the worker is told, word for word.
 
@@ -119,7 +119,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
 fn ensure_outside_a_session(would_spend: &str) -> anyhow::Result<()> {
     ensure!(
         std::env::var_os(lane::WF_UNIT).is_none(),
-        "{} is set, so this is a unit's session, and {would_spend} that nobody approved: ask the owner to run it",
+        "{} is set, so this is a unit's session, and {would_spend} that nobody approved: ask the operator to run it",
         lane::WF_UNIT
     );
     Ok(())

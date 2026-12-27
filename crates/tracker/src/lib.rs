@@ -295,6 +295,7 @@ pub const LANDER_ACTOR: &str = "lander";
 pub const STACK_LANDER_ACTOR: &str = "stack-lander";
 pub const KEEPER_ACTOR: &str = "keeper";
 pub const OWNER_ACTOR: &str = "owner";
+pub const OWNER_PR_PROBE: &str = "owner-pr";
 pub const FACTORY_ACTOR: &str = "factory";
 pub const TIMER_ACTOR: &str = "timer";
 pub const LEASE_EXPIRED: &str = "lease expired";
@@ -303,6 +304,13 @@ pub const LANE_GONE: &str =
 pub const LAPSED_WHILE_CALLED_OFF: &str =
     "its lane was gone before it had stopped the attempt that was called off";
 pub const MAX_LAPSED_IN_A_ROW: usize = 3;
+
+pub fn actor_in_words(actor: &str) -> &str {
+    match actor {
+        OWNER_ACTOR => "the operator",
+        name => name,
+    }
+}
 
 pub struct Tracker<'store> {
     store: &'store mut Store,

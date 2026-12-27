@@ -78,7 +78,7 @@ impl Spends {
         } = &**unit;
         let works = experiment::worked_by(unit)?.with_context(|| {
             format!(
-                "{title} (unit {id}) is of the kind {kind}, and inside a unit a trial with a model worker needs an experiment unit: ask the owner to admit the experiment as one"
+                "{title} (unit {id}) is of the kind {kind}, and inside a unit a trial with a model worker needs an experiment unit: ask someone who may approve work for the project to admit the experiment as one"
             )
         })?;
         let record = experiment
@@ -275,7 +275,14 @@ mod tests {
             Some(&experiment),
             &slot("greet", "current", 1),
         );
-        holds(&said, &["of the kind issue", "needs an experiment unit"]);
+        holds(
+            &said,
+            &[
+                "of the kind issue",
+                "needs an experiment unit",
+                "ask someone who may approve work for the project",
+            ],
+        );
     }
 
     #[test]

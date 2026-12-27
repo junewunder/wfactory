@@ -15,21 +15,21 @@ pub enum Error {
     )]
     Resize,
     #[error(
-        "{0:?} cannot act for the owner: --by takes a name with no spaces that is not a lane's, the lander's or another part of wf's, such as overseer-2"
+        "{0:?} cannot act for the operator: --by takes a name with no spaces that is not a lane's, the lander's or another part of wf's, such as overseer-2"
     )]
     BadActingName(String),
     #[error(
-        "{0} acts for the owner, so say why: give --note a reason that is not empty. Nothing was changed"
+        "{0} acts for the operator, so say why: give --note a reason that is not empty. Nothing was changed"
     )]
     ActingWithoutReason(String),
     #[error(transparent)]
     NotGranted(#[from] crate::NotGranted),
     #[error(
-        "{0} may not drop a unit while no run is open: a `drop` grant holds only for its own run. Nothing was changed. Leave the drop to the owner"
+        "{0} may not drop a unit while no run is open: a `drop` grant holds only for its own run. Nothing was changed. Leave the drop to the operator"
     )]
     DropWithNoRunOpen(String),
     #[error(
-        "only the owner grants, and {0} acts for the owner: ask the owner to run grant without --by. Nothing was granted"
+        "only the operator grants, and {0} acts for the operator: ask the operator to run grant without --by. Nothing was granted"
     )]
     OnlyTheOwnerGrants(String),
     #[error("a grant needs a reason: give --note one that is not empty. Nothing was granted")]

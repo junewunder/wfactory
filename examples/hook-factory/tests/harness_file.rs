@@ -151,7 +151,7 @@ fn a_guard_refuses_through_hook_whatever_is_wrong_with_the_file_and_the_session_
         (
             World::holding(TAKES_A_NAME_OF_THE_FACTORY),
             &types_of_its_own,
-            "two of the owner's checks are named \"types\", at wf.toml:3 and examples/hook-factory/src/main.rs:",
+            "two of the checks for sessions someone opened are named \"types\", at wf.toml:3 and examples/hook-factory/src/main.rs:",
         ),
     ] {
         let first = world.hears(set, "shred --all");

@@ -51,7 +51,7 @@ pub(crate) fn historical(conn: Option<&Connection>, past: &Past) -> (Fact, Optio
         return (Fact::Unknown("attempt unavailable in journal"), None);
     };
     let decision = match decision {
-        Decision::Asked => Fact::Yes("a session asked the owner"),
+        Decision::Asked => Fact::Yes("a session asked the operator"),
         Decision::Needs => Fact::Yes("a session ended with needs"),
         Decision::Neither => Fact::No("no session asked or ended with needs"),
         Decision::Unknown => Fact::Unknown("session records incomplete"),

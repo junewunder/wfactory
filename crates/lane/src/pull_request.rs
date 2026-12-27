@@ -41,7 +41,7 @@ use crate::workspace::Workspace;
 use crate::{Cx, Error, Landed, Outcome, Repo, Stop, unit_branch};
 
 pub const PR_PROBE: &str = "pr";
-pub const OWNER_PR_PROBE: &str = "owner-pr";
+pub const OWNER_PR_PROBE: &str = tracker::OWNER_PR_PROBE;
 pub const STACK_LANDER_PR_PROBE: &str = "stack-lander-pr";
 pub const DEFAULT_GH_PROGRAM: &str = "gh";
 pub const DEFAULT_GH_LIMIT: Duration = Duration::from_secs(60);

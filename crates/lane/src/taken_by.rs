@@ -304,7 +304,7 @@ pub const OWNERS_FOOTER: &str = "
 
 ---
 {where}When the work is done, commit it, then call the `submit` tool once with `outcome` `done` and a `report` of what you did. The commit judged is the head of the tree, and `submit` refuses a tree with changes not committed. Do not change the tree again until `submit` answers: it waits while the harness checks the work, then answers with what the unit's program says next, which may be another prompt like this one, or how the unit ended. If it answers that the program is still running, call `take` with no unit to keep waiting.
-Other outcomes: `cant` if it cannot be done, with `report` saying why: the unit goes to the owner as stuck. `hands_back` gives the unit back to the lanes, with `report` saying why; it does not count as an attempt.
+Other outcomes: `cant` if it cannot be done, with `report` saying why: the unit goes to the operator as stuck. `hands_back` gives the unit back to the lanes, with `report` saying why; it does not count as an attempt.
 {checks}{jobs}{inputs}";
 
 pub fn prompt_for_owners_session(asked: &str, ask: &Ask, tree: &Path, checkout: &Path) -> String {
@@ -407,12 +407,14 @@ impl Cx<'_> {
                     report,
                 },
                 None => SaidRecord::Lost {
-                    how: format!("the owner's session submitted waits naming no job: {report}"),
+                    how: format!(
+                        "a session someone opened submitted waits naming no job: {report}"
+                    ),
                 },
             },
             other => SaidRecord::Lost {
                 how: format!(
-                    "the owner's session submitted {}, which it is not offered: {report}",
+                    "a session someone opened submitted {}, which it is not offered: {report}",
                     other.stored()
                 ),
             },

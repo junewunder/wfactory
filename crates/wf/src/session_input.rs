@@ -126,7 +126,9 @@ impl SessionInput {
         use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
         let mut signals =
             signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(|error| {
-                anyhow::anyhow!("cannot watch for the signals that end an owner's session: {error}")
+                anyhow::anyhow!(
+                    "cannot watch for the signals that end a session someone opened: {error}"
+                )
             })?;
         let stdin = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
         let signalled = self.clone();

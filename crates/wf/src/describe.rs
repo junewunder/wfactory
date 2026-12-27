@@ -653,15 +653,15 @@ fn jobs_human(jobs: &[JobShown]) -> String {
             ]
         })
         .collect();
-    group("Jobs an owner's session may start", &rows)
+    group("Jobs a session someone opened may start", &rows)
 }
 
 impl ToolShown {
     fn given_to(&self) -> &'static str {
         match (self.lanes_sessions, self.owners_sessions) {
-            (true, true) => "lanes and owner",
+            (true, true) => "lanes and sessions someone opened",
             (true, false) => "lanes",
-            (false, true) => "owner",
+            (false, true) => "sessions someone opened",
             (false, false) => "no session",
         }
     }

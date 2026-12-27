@@ -104,7 +104,7 @@ pub fn register(factory: Factory) -> Factory {
                     .requires("port")
                     .conflicts_with("inputs")
                     .value_parser(value_parser!(PathBuf))
-                    .help("Want the owner's answer in place of the original's for each input this file rules on, and say first which rulings were applied. With a recording, a ruled input it does not hold is asked too. When the last ruling waives the function, nothing is compared and the exit code is 0. A ruling made before the function's source changed still counts and is said to need confirmation. No file means no ruling"),
+                    .help("Want the project's answer in place of the original's for each input this file rules on, and say first which rulings were applied. With a recording, a ruled input it does not hold is asked too. When the last ruling waives the function, nothing is compared and the exit code is 0. A ruling made before the function's source changed still counts and is said to need confirmation. No file means no ruling"),
             )
             .group(
                 ArgGroup::new("asked")
@@ -131,7 +131,7 @@ pub fn register(factory: Factory) -> Factory {
                     .value_name("COUNT")
                     .default_value(MOST_TRIES.to_string())
                     .value_parser(value_parser!(usize))
-                    .help("How many smaller inputs to try for each difference shown, on both sides. The smallest found is printed beside it. It differs in the same way and is one the argument types cover, within bounds such as Annotated[int, Ge(1)]. An input the owner ruled on is never one of them, and a difference on such an input is shown alone"),
+                    .help("How many smaller inputs to try for each difference shown, on both sides. The smallest found is printed beside it. It differs in the same way and is one the argument types cover, within bounds such as Annotated[int, Ge(1)]. An input covered by a ruling is never one of them, and a difference on such an input is shown alone"),
             ),
         COULD_NOT_RUN,
         run,

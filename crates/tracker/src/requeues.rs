@@ -48,7 +48,12 @@ pub struct Requeued {
 
 impl Display for Requeued {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} requeued it at {}", self.actor, self.at)?;
+        write!(
+            f,
+            "{} requeued it at {}",
+            crate::actor_in_words(&self.actor),
+            self.at
+        )?;
         if self.note.is_empty() {
             Ok(())
         } else {

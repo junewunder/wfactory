@@ -193,7 +193,7 @@ fn a_unit_whose_question_nobody_answers_goes_on_with_the_default_and_says_the_fa
     let prompt = prompt_of(&starts_of(&harness, "claude")[1]);
     assert!(prompt.contains(SETTLED_WITHOUT_THE_OWNER), "{prompt}");
     assert!(prompt.contains(by_silence), "{prompt}");
-    assert!(!prompt.contains("the owner chose"), "{prompt}");
+    assert!(!prompt.contains("the operator chose"), "{prompt}");
 }
 
 fn joined_by(

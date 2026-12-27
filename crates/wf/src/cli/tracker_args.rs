@@ -225,7 +225,7 @@ pub struct EscalateArgs {
     pub id: UnitName,
     #[arg(long, help = "The attempt number your claim returned")]
     pub attempt: u32,
-    #[arg(long, help = "What the owner needs to decide")]
+    #[arg(long, help = "What the operator needs to decide")]
     pub reason: String,
 }
 

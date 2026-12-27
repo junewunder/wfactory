@@ -72,8 +72,7 @@ impl Voice {
 
     pub fn who(voice: Option<Voice>) -> &'static str {
         match voice {
-            Some(Voice::Owner) => "the owner",
-            Some(Voice::Approver) => "a project approver",
+            Some(Voice::Owner | Voice::Approver) => "a project approver",
             Some(Voice::Factory) => "the factory",
             Some(Voice::UnknownRole) => "someone else whose role is unknown",
             Some(Voice::SomeoneElse) => "someone else",

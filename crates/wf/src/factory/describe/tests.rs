@@ -641,7 +641,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "time_limit": "7m",
             "do_this": null,
             "should_see": null,
-            "run_by": "an owner's session",
+            "run_by": "a session someone opened",
             "covers": null,
             "for_each_package": false,
             "only_when_ready": null,

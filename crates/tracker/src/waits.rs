@@ -229,8 +229,12 @@ impl Standing {
                 "{} {:?} is open, {when}: answer or withdraw it",
                 self.on, self.title
             ),
+            Stands::Going { now } | Stands::NeedsAPerson { now } if matches!(&self.on, On::Probe { name, .. } if name == crate::OWNER_PR_PROBE) =>
+            {
+                format!("{} waits on someone who may merge ({now})", self.on)
+            }
             Stands::Going { now } if self.on.waits_on_the_owner() => {
-                format!("{} waits on the owner ({now})", self.on)
+                format!("{} waits on the operator ({now})", self.on)
             }
             Stands::NeedsAPerson { now } => {
                 format!("{} waits until a person acts ({now})", self.on)

@@ -1019,7 +1019,7 @@ impl Status {
         let by_hand = self.held_by_hand.as_ref().map(|held| {
             format!(
                 "{} holds new claims {} ({})",
-                held.by,
+                tracker::actor_in_words(&held.by),
                 crate::up::until_go_on(held),
                 why_held(held)
             )
@@ -1202,7 +1202,9 @@ impl StuckLine {
         for tried in &self.tried {
             text.push_str(&format!(
                 "{indent}tried: {} by {} at {}",
-                tried.event, tried.actor, tried.at
+                tried.event,
+                tracker::actor_in_words(&tried.actor),
+                tried.at
             ));
             if !tried.note.is_empty() {
                 text.push_str(&format!(": {}", tried.note));
@@ -1343,9 +1345,9 @@ impl Render for Status {
                 && owner.no_lander.is_empty()
                 && owner.planned_commands.is_empty()
             {
-                "nothing waits on the owner\n"
+                "nothing waits on the operator\n"
             } else {
-                "waits on the owner:\n"
+                "waits on the operator:\n"
             },
         );
         if owner.low_disk {
@@ -1448,7 +1450,7 @@ impl Render for Status {
         if let Some(held) = &self.held_by_hand {
             text.push_str(&format!(
                 "  {} holds new claims {}, since {}: {}. What is started goes on and lands\n",
-                held.by,
+                tracker::actor_in_words(&held.by),
                 crate::up::until_go_on(held),
                 crate::up::local_time(held.since),
                 why_held(held)
@@ -1566,7 +1568,7 @@ impl Render for Status {
         }
         for line in &self.owner_sessions {
             text.push_str(&format!(
-                "  the owner's session {}: unit {} ({}) at attempt {}",
+                "  session {} someone opened: unit {} ({}) at attempt {}",
                 line.session, line.unit, line.title, line.attempt
             ));
             if let Some(step) = &line.step {
@@ -1648,7 +1650,7 @@ impl Render for Status {
             } else if line.ready {
                 String::from("is done waiting: a lane resumes it next")
             } else if line.only_the_owner_moves {
-                format!("only the owner can move it: {}", line.on.join("; "))
+                format!("only a person can move it: {}", line.on.join("; "))
             } else {
                 format!(
                     "waits since {} on {}",

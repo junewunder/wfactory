@@ -134,7 +134,7 @@ impl Goals {
             lines.extend(
                 goal.view
                     .iter()
-                    .map(|view| format!("  The owner's view: {}", view.replace('_', " "))),
+                    .map(|view| format!("  The operator's view: {}", view.replace('_', " "))),
             );
             lines.extend(
                 goal.corrections

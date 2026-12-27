@@ -203,7 +203,7 @@ fn an_issue_the_owner_has_not_seen_is_unknown_and_in_neither_count() {
     let human = verified.human();
     assert!(human.contains("1 of 2 "), "{human}");
     assert!(
-        human.contains("1 unknown: the owner has not looked"),
+        human.contains("1 unknown: the operator has not looked"),
         "{human}"
     );
     let json = serde_json::to_value(&verified).unwrap();

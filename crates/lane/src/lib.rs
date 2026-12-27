@@ -911,7 +911,7 @@ pub enum Stop {
         journal: String,
         program: String,
     },
-    #[error("the owner recalled this unit before it was pushed")]
+    #[error("the operator recalled this unit before it was pushed")]
     Recalled,
     #[error("gathering {name} failed: {why}")]
     GatherFailed {

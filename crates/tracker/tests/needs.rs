@@ -117,7 +117,7 @@ fn a_unit_waiting_on_a_question_is_claimable_the_moment_it_is_answered_and_the_w
     );
     assert!(
         wait.to_string().contains(
-            "only the owner can meet now: answer or withdraw \"The owner reviewed the API\" (q:api-review)"
+            "only the operator can meet now: answer or withdraw \"The owner reviewed the API\" (q:api-review)"
         ),
         "{wait}"
     );

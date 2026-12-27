@@ -104,7 +104,7 @@ impl Moved {
             )
         } else {
             String::from(
-                "A run on this wf build stays down until up from the newer wf build moves it there: this build cannot open the database again, and status shows the run first under what waits on the owner",
+                "A run on this wf build stays down until up from the newer wf build moves it there: this build cannot open the database again, and status shows the run first under what waits on the operator",
             )
         };
         let why = format!("{self}; this process ends with status {MOVED_EXIT}. {next}");

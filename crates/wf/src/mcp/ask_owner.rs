@@ -10,7 +10,7 @@ use crate::tool_answer::Answer;
 
 pub(super) const TOOL: HarnessTool = HarnessTool {
     name: ASK_OWNER_TOOL,
-    says: "Ask the owner a question this work cannot go on without.",
+    says: "Ask the operator a question this work cannot go on without.",
     lanes_sessions: true,
     owners_sessions: |_| false,
     waits: false,
@@ -50,7 +50,7 @@ fn asked_to_wait(
         None => (
             None,
             Some(String::from(
-                "This factory lets no question take its default by itself, so it waits for the owner however long that takes.",
+                "This factory lets no question take its default by itself, so it waits for the operator however long that takes.",
             )),
         ),
         Some(shortest) if asked < shortest => (
@@ -76,13 +76,13 @@ fn how_a_joined_one_waits(question: &Question) -> String {
         Some(later) => format!(
             " It {later}: the longest time any of its askers gave, counted since it was first asked."
         ),
-        None => String::from(" It waits for the owner, however long that takes."),
+        None => String::from(" It waits for the operator, however long that takes."),
     }
 }
 
 impl Server<'_> {
     fn ask_owner(&mut self, arguments: Value) -> Answer {
-        let shape = "ask_owner takes question, the question in one line; detail, what the owner needs to know; options, none or at least two of {key, label, changes}; default, the key you would pick; and, where the factory allows it, default_after_minutes, only together with default";
+        let shape = "ask_owner takes question, the question in one line; detail, what the operator needs to know; options, none or at least two of {key, label, changes}; default, the key you would pick; and, where the factory allows it, default_after_minutes, only together with default";
         let args: AskOwnerArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
             Err(error) => return Answer::refused(format!("{shape}: {error}")),
@@ -117,7 +117,7 @@ impl Server<'_> {
             self.clock.now(),
         ) {
             Ok(tracker::Asked::New(question)) => Answer::ok(format!(
-                "asked the owner {} {:?}.{told}{} Finish what does not depend on the answer, then submit needs: the harness keeps the work tree for when the answer comes.",
+                "asked the operator {} {:?}.{told}{} Finish what does not depend on the answer, then submit needs: the harness keeps the work tree for when the answer comes.",
                 question.reference(),
                 question.title,
                 how_it_waits(&question)
@@ -137,21 +137,21 @@ impl Server<'_> {
 fn ask_owner_tool(shortest: Option<SignedDuration>) -> Value {
     let mut tool = json!({
         "name": ASK_OWNER_TOOL,
-        "description": "Ask the owner a question this work cannot go on without. Returns the question's id at once; the owner answers later. Then finish what does not depend on the answer and submit needs: the harness keeps the work tree for when the answer comes. A question whose title matches one already open is not asked twice: you get the open one's id.",
+        "description": "Ask the operator a question this work cannot go on without. Returns the question's id at once; the operator answers later. Then finish what does not depend on the answer and submit needs: the harness keeps the work tree for when the answer comes. A question whose title matches one already open is not asked twice: you get the open one's id.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "question": {
                     "type": "string",
-                    "description": "The question, in one line the owner can answer without reading the code"
+                    "description": "The question, in one line the operator can answer without reading the code"
                 },
                 "detail": {
                     "type": "string",
-                    "description": "What the owner needs to know to answer: what you found, and what each answer would mean for the work"
+                    "description": "What the operator needs to know to answer: what you found, and what each answer would mean for the work"
                 },
                 "options": {
                     "type": "array",
-                    "description": "The choices, none or at least two; with none, the owner answers in words",
+                    "description": "The choices, none or at least two; with none, the operator answers in words",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -176,7 +176,7 @@ fn ask_owner_tool(shortest: Option<SignedDuration>) -> Value {
         tool["inputSchema"]["properties"]["default_after_minutes"] = json!({
             "type": "integer",
             "minimum": 1,
-            "description": format!("Only together with default: after this many minutes with no answer the factory takes the default by itself and the work goes on. The time runs only while the factory does, and it is at least {shortest:#}. Give it when a wrong default is easy to put right. Leave it out when the owner must decide. A question already open keeps the longest time its askers gave, and waits for the owner once one of them gave none or another default.")
+            "description": format!("Only together with default: after this many minutes with no answer the factory takes the default by itself and the work goes on. The time runs only while the factory does, and it is at least {shortest:#}. Give it when a wrong default is easy to put right. Leave it out when the operator must decide. A question already open keeps the longest time its askers gave, and waits for the operator once one of them gave none or another default.")
         });
     }
     tool
@@ -259,7 +259,7 @@ mod tests {
 
         assert!(!offers(&server));
         let (_, told) = called(&mut server, ASK_OWNER_TOOL, colour("Which door?", 5));
-        assert!(told.contains("waits for the owner"), "{told}");
+        assert!(told.contains("waits for the operator"), "{told}");
 
         server.questions_take_defaults_after = Some(HOUR * 2);
         assert!(offers(&server));
@@ -309,7 +309,10 @@ mod tests {
             .remove("default_after_minutes");
         for arguments in [no_time, colour("which colour", 60)] {
             let told = ask(arguments);
-            assert!(told.contains("waits for the owner, however long"), "{told}");
+            assert!(
+                told.contains("waits for the operator, however long"),
+                "{told}"
+            );
         }
     }
 
@@ -334,7 +337,7 @@ mod tests {
         let (_, silent) = called(&mut server, PAST_ANSWERS_TOOL, json!({ "words": "colour" }));
         assert!(silent.contains("defaulted to green"), "{silent}");
         assert!(silent.contains("nobody answered within 1h"), "{silent}");
-        assert!(silent.contains("no answer of the owner's"), "{silent}");
+        assert!(silent.contains("no answer from the operator"), "{silent}");
         let (_, person) = called(&mut server, PAST_ANSWERS_TOOL, json!({ "words": "roof" }));
         assert!(person.contains("answered green"), "{person}");
         assert!(person.contains("answer given to this unit"), "{person}");

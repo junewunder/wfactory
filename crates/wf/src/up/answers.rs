@@ -344,7 +344,7 @@ impl Render for Granted {
     fn human(&self) -> String {
         let tracker::Grant { run, action, .. } = &self.0;
         format!(
-            "granted {action} in run {run}: whoever acts for the owner with --by may {} until the run ends",
+            "granted {action} in run {run}: whoever acts for the operator with --by may {} until the run ends",
             action.allows()
         )
     }

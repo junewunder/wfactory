@@ -1371,7 +1371,7 @@ fn what_waits_on_the_owner_stands_before_the_first_goal_with_all_it_takes_to_dec
     let words = report.human();
     let first = words.split("\n--------\n").next().unwrap();
     let expected = format!(
-        r#"Needs the owner: 2 open questions and 1 stuck unit
+        r#"Needs the operator: 2 open questions and 1 stuck unit
 
 - Which day? (q:release-day)
   Goal: Release on Fridays (#1)
@@ -1471,7 +1471,7 @@ fn with_nothing_open_the_first_line_says_nothing_needs_the_owner_and_the_goals_f
     let report = world.reports(&holds_the_upload);
     let words = report.human();
     let expected = format!(
-        "Nothing needs the owner: no question is open and no unit is stuck\n\nGoals of o/r, by the issue list read at {}\n\n== Goals you have not seen yet ==\n\n--------\n",
+        "Nothing needs the operator: no question is open and no unit is stuck\n\nGoals of o/r, by the issue list read at {}\n\n== Goals you have not seen yet ==\n\n--------\n",
         now()
     );
     assert!(words.starts_with(&expected), "{words}");
@@ -1541,7 +1541,7 @@ fn a_digest_of_two_hundred_goals_drops_whole_goals_from_the_end_and_counts_them(
     assert!(text.chars().count() <= DIGEST_BOUND, "{text}");
     assert!(
         text.starts_with(
-            r#"Needs the owner: 2 open questions
+            r#"Needs the operator: 2 open questions
 - Which day? (q:1)
   friday: On Friday
   monday: On Monday
@@ -1669,7 +1669,7 @@ fn a_digest_with_room_for_every_goal_has_a_line_for_each_and_counts_none_left_ou
     assert_eq!(
         digest.text,
         format!(
-            "Needs the owner: 1 stuck unit
+            "Needs the operator: 1 stuck unit
 - Announce it (unit {announced}): stuck. it failed
   `factory tracker requeue {announced}`
 
@@ -2162,7 +2162,7 @@ fn a_question_still_open_is_listed_though_it_was_asked_before_the_cursor() {
     let quiet = world.since(cursor);
     assert_eq!((shown(&quiet).len(), unchanged(&quiet)), (0, 2));
     let words = quiet.human();
-    let first = "Needs the owner: 1 open question\n\n- Which day? (q:release-day)\n  Goal: Release on Fridays (#1)\n";
+    let first = "Needs the operator: 1 open question\n\n- Which day? (q:release-day)\n  Goal: Release on Fridays (#1)\n";
     assert!(words.starts_with(first), "{words}");
     assert!(words.contains("\n2 goals did not change since "), "{words}");
     assert_eq!(words.matches("(q:release-day)").count(), 1, "{words}");
@@ -2172,7 +2172,7 @@ fn a_question_still_open_is_listed_though_it_was_asked_before_the_cursor() {
     assert_eq!(shown(&asked), ["Release on Fridays (#1)"]);
     let words = asked.human();
     assert!(
-        words.starts_with("Needs the owner: 2 open questions\n"),
+        words.starts_with("Needs the operator: 2 open questions\n"),
         "{words}"
     );
     let decisions =

@@ -134,12 +134,16 @@ fn listing(world: &World) -> (String, Vec<Value>) {
             )),
             "{line}"
         );
-        for field in ["sealed_check", "owner_decision", "prerequisites"] {
+        for (field, label) in [
+            ("sealed_check", "sealed check"),
+            ("owner_decision", "operator decision"),
+            ("prerequisites", "prerequisites"),
+        ] {
             let answer = row[field]["answer"].as_str().unwrap();
             let reason = row[field]["reason"].as_str().unwrap();
             assert!(!reason.is_empty());
             assert!(
-                line.contains(&format!("{} {answer} ({reason})", field.replace('_', " "))),
+                line.contains(&format!("{label} {answer} ({reason})")),
                 "{line}"
             );
         }
@@ -280,7 +284,7 @@ fn a_missing_journal_cannot_rule_out_an_owner_decision_even_when_the_case_is_her
         rows[0]["owner_decision"]["answer"], "unknown",
         "without a journal report unknown, never no"
     );
-    assert!(words.contains("owner decision unknown"), "{words}");
+    assert!(words.contains("operator decision unknown"), "{words}");
     assert!(
         words
             .contains("prerequisites yes (complete, unknown how many linked issues were left out)"),
@@ -376,7 +380,7 @@ fn a_marked_choice_is_an_owner_decision_unless_delegated_and_its_options_stay_in
             json!({"answer": answer, "reason": reason})
         );
         assert!(
-            line.contains(&format!("owner decision {answer} ({reason})")),
+            line.contains(&format!("operator decision {answer} ({reason})")),
             "{line}"
         );
     }

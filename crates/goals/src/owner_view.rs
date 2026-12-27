@@ -26,7 +26,7 @@ pub enum ViewError {
     #[error("#{number} is not a goal but an issue of {goal}: give the goal's number")]
     IssueOfAGoal { number: u64, goal: String },
     #[error(
-        "#{number} is a goal in another repo, {url}: the owner's view is kept only for goals in this one"
+        "#{number} is a goal in another repo, {url}: the operator's view is kept only for goals in this one"
     )]
     Elsewhere { number: u64, url: String },
     #[error(

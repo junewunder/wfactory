@@ -40,7 +40,7 @@ fn units_that_wait_to_land_with_no_lander_wait_on_the_owner_until_one_runs() {
     );
     let text = without.human();
     assert!(
-        text.starts_with(&format!("waits on the owner:\n  {line}\n")),
+        text.starts_with(&format!("waits on the operator:\n  {line}\n")),
         "{text}"
     );
     let json = serde_json::to_value(&without).unwrap();
@@ -64,7 +64,7 @@ fn units_that_wait_to_land_with_no_lander_wait_on_the_owner_until_one_runs() {
         (1, 1)
     );
     assert!(waiting(&busy).is_empty(), "{busy:?}");
-    assert!(busy.human().starts_with("nothing waits on the owner\n"));
+    assert!(busy.human().starts_with("nothing waits on the operator\n"));
     assert_eq!(no_lander_for(&mut store, &NO_SCOPES, second).unwrap(), None);
 
     drop(lander);

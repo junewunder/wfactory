@@ -4,7 +4,7 @@ use machines::unit::State;
 
 pub(super) fn in_the_way(unit: &Preview) -> String {
     let owner = if unit.waits_on_owner {
-        ", which goes on only once the owner acts"
+        ", which goes on only once a person acts"
     } else {
         ""
     };
@@ -107,7 +107,7 @@ fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
         Fate::Stops { why } => format!("stops when its program replays: {why}"),
     });
     let owner = if unit.waits_on_owner && unit.holds_up_a_move() {
-        "; it goes on only once the owner acts"
+        "; it goes on only once a person acts"
     } else {
         ""
     };
@@ -320,9 +320,9 @@ mod tests {
         };
         let line = super::in_flight_line(&unit, jiff::Timestamp::UNIX_EPOCH);
         assert!(
-            line.ends_with("; it goes on only once the owner acts"),
+            line.ends_with("; it goes on only once a person acts"),
             "{line}"
         );
-        assert!(super::in_the_way(&unit).contains("only once the owner acts"));
+        assert!(super::in_the_way(&unit).contains("only once a person acts"));
     }
 }

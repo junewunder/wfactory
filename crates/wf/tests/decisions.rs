@@ -305,16 +305,16 @@ fn a_run_with_nothing_decided_for_the_owner_says_so() {
     let decisions = ["report", "decisions"];
     assert_eq!(
         fixture.said(&decisions),
-        "no run has started, so no decision was made for the owner in one\n"
+        "no run has started, so no decision was made for the operator in one\n"
     );
     fixture.up(0, OWNER_ACTOR, "");
     assert_eq!(
         fixture.said(&decisions),
-        "no decision was made for the owner in run 1\n"
+        "no decision was made for the operator in run 1\n"
     );
     assert_eq!(
         fixture.said(&["report", "decisions", "--by", SECOND]),
-        "no decision was made for the owner by overseer-2 in run 1\n"
+        "no decision was made for the operator by overseer-2 in run 1\n"
     );
     let refused = wf(fixture.temp.path(), &["report", "decisions", "--run", "9"]);
     assert!(!refused.status.success());

@@ -30,7 +30,7 @@ pub struct New {
     from_friction: Option<String>,
     #[arg(
         long,
-        help = "The issue it serves: #12, owner/repo#12 or the issue's GitHub URL"
+        help = "The issue it serves: #12, OWNER/REPO#12 or the issue's GitHub URL"
     )]
     goal: Goal,
     #[command(flatten)]

@@ -203,7 +203,7 @@ impl NewsKind {
             NewsKind::StackCheckFailed => {
                 "a check of the stack lander fails on a group of pull requests or on one: told by the run that keeps the stack lander, with the pull requests in it, the tests that failed or the first error, and where its output is; the same failure is told once while the group is split, and again only when another test or error shows or once those pull requests passed, went back or changed"
             }
-            NewsKind::AllWaitOnTheOwner => "every unit left waits on the owner",
+            NewsKind::AllWaitOnTheOwner => "every unit left waits on the operator",
             NewsKind::HeldLong => {
                 "the factory has held back the unit first in line for more than an hour: told by a factory that watches for it, once for as long as the unit stays held, with what it waits on and the command that exempts it"
             }
@@ -477,13 +477,13 @@ impl Display for NotAsOf {
                 "whether probe:{probe}:{arg}, which unit {unit} had long waited on, had been checked by then, and what it said, is not kept: a probe keeps only its latest check, and that came later, at {checked_at}"
             ),
             NotAsOf::UnitsWaiting => f.write_str(
-                "what each unit needs is read from the needs there are now, since a need keeps no time: how many units wait on a blocker may have differed, and a need added or removed since can add or hide the news that every unit left waits on the owner",
+                "what each unit needs is read from the needs there are now, since a need keeps no time: how many units wait on a blocker may have differed, and a need added or removed since can add or hide the news that every unit left waits on the operator",
             ),
             NotAsOf::DraftClose { units } => {
                 let units: Vec<String> = units.iter().map(ToString::to_string).collect();
                 write!(
                     f,
-                    "whether a draft pull request that failed to close kept a queued unit from being claimed is read as it is now, since that keeps no time (queued then, after an earlier claim: {}): it can add or hide the news that every unit left waits on the owner",
+                    "whether a draft pull request that failed to close kept a queued unit from being claimed is read as it is now, since that keeps no time (queued then, after an earlier claim: {}): it can add or hide the news that every unit left waits on the operator",
                     units.join(", ")
                 )
             }
@@ -1680,7 +1680,7 @@ pub(crate) fn all_wait_on_the_owner(
         NewsKind::AllWaitOnTheOwner,
         at.map_or(Ok(now), |at| time("transition", "at", at))?,
         format!(
-            "every unit left waits on the owner: {open} unit{} move only once the owner acts",
+            "every unit left waits on the operator: {open} unit{} move only once the operator acts",
             if open == 1 { "" } else { "s" }
         ),
     )))

@@ -810,7 +810,7 @@ fn a_failed_command_stands_in_status_with_its_last_lines_and_news_gives_it_once(
         shown.contains("planned commands:\n  1 (down) runs at "),
         "{shown}"
     );
-    assert!(shown.contains("nothing waits on the owner"), "{shown}");
+    assert!(shown.contains("nothing waits on the operator"), "{shown}");
 
     night.step(AN_HOUR);
     let output = night.state_dir().join(PLANNED_OUTPUT_DIR).join("1.out");
@@ -818,7 +818,7 @@ fn a_failed_command_stands_in_status_with_its_last_lines_and_news_gives_it_once(
     std::fs::write(&output, printed + "error: no run is open\n").unwrap();
     night.run_with(1, Err(String::from("exit status: 1")));
     let shown = night.status().human();
-    assert!(shown.contains("waits on the owner:"), "{shown}");
+    assert!(shown.contains("waits on the operator:"), "{shown}");
     assert!(
         shown.contains("planned command 1 (down) failed at "),
         "{shown}"

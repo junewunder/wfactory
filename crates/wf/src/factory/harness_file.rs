@@ -794,7 +794,8 @@ mod tests {
         assert_eq!(check_names(&more), ["lint", "tests"]);
         assert_eq!(refused(more), "");
         let twice = refused(loaded().owner_check(lint_of_its_own()));
-        let named_at = "two of the owner's checks are named \"lint\", at wf.toml:3 and ";
+        let named_at =
+            "two of the checks for sessions someone opened are named \"lint\", at wf.toml:3 and ";
         assert!(twice.contains(named_at), "{twice}");
         let in_rust = twice.split_once(named_at).unwrap().1;
         assert!(in_rust.contains("harness_file.rs:"), "{twice}");

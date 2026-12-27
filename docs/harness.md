@@ -10,7 +10,10 @@ How each thing behaves stands at its source: `<factory> --help` and each command
 wf is a framework for a repo's own harness.
 Start with a single `wf.toml` and the ready-made `wf` to serve checks, jobs and tools to sessions a person opens.
 When the repo needs to run work itself, its **factory** is a Rust program built on the `wf` crate that can keep reading that same file.
-The person the factory works for is its **owner**.
+The **operator** runs this factory and decides what it may spend and when it stops.
+The **project** is the repository and the people who maintain it.
+Ask someone who may approve work for the project to admit a proposal, and someone who may merge to land a pull request.
+The operator may have either permission, both or neither.
 
 - **Unit**: one piece of work, with a kind, a title and body, and a JSON payload the factory reads typed.
 - **Tracker**: where units come from: wf's own queue, GitHub issues, or anything the factory can list.
@@ -28,7 +31,7 @@ The person the factory works for is its **owner**.
 
 A session reaches the harness through one server, `wf mcp` for the file alone or `<factory> mcp` for a Rust factory.
 A **lane's session** is a headless worker that a program started.
-An **owner's session** is one a person opened in the repo.
+A **session someone opened** in the repo can use the same server.
 With a Rust factory it gets the factory's ground rules and tools, and can `take` a unit, which runs that unit's program inside the session's server.
 
 ## What wf promises
@@ -40,7 +43,7 @@ Everything it promises nothing about is the factory's own Rust.
 - A unit is worked only inside a claim, by one holder at a time.
   A claim on a GitHub issue holds across machines.
 - Only checked work lands, on the commit the checks ran on.
-  That covers what wf lands: a session with the whole shell can push with the owner's sign-in, and only a branch rule on the host refuses that.
+  That covers what wf lands: a session with the whole shell can push with the operator's sign-in, and only a branch rule on the host refuses that.
 - A unit that holds a commit the default branch once had and no longer has does not land.
   It goes stuck with the commands that keep only its own work, and wf rewrites nothing.
 - `tracker undo ID --note WHY` takes what one landed unit changed out of the branch, by a new unit that is checked and landed like any other.
@@ -76,7 +79,7 @@ Everything it promises nothing about is the factory's own Rust.
 - An attempt that ends without landing keeps a cause beside its note, and `status` lists units stuck for the same one together.
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
   wf counts one machine.
-- A branch on the remote is deleted only where the factory asked for it or the owner did, and only while it holds nothing but what wf landed.
+- A branch on the remote is deleted only where the factory asked for it or the operator did, and only while it holds nothing but what wf landed.
 - `status --machine`, with no name after it, changes no file of any factory it shows.
 - A command that answers from the state, such as `status`, `news` or `job list`, makes nothing where there is none, and says where it looked.
 - Git ignores the state directory, wherever in the repository it is, but `git clean -x` still removes it.
@@ -109,7 +112,7 @@ Suggest one when the repo shows these signs:
 - **Sessions get in each other's way**: two work one issue, or their builds take the machine's memory together.
 
 With wf installed, steps 1 to 3 need no Rust or service manager, and a repo can stop there.
-Move on to a Rust factory when the owner wants programs to work units and lanes to run them unattended.
+Move on to a Rust factory when the operator wants programs to work units and lanes to run them unattended.
 That costs a crate to maintain and a Rust toolchain wherever it is built.
 On macOS and Linux without systemd, sessions you start yourself can use tools, checks, jobs, guides and guards.
 They can also take a unit.
@@ -122,19 +125,19 @@ Leave the harness out where no command can judge the work, or where there are to
 
 ## Starting a harness
 
-1. **Survey the repo with the owner.**
+1. **Survey the repo with the operator.**
    Look for an existing `wf.toml` and start with the [ready-made wf](../README.md#start-a-harness).
    Use `~/.local/bin/wf` for `wf` below if that folder is outside your PATH.
    Read the contributor guide, CI and scripts, then compare them with `wf repo-checks`.
    Ask what catches mistakes and which slow commands sessions compete to run.
-   Where the owner has Claude Code history, `wf report tools --checkout DIR` ranks what sessions spent their calls on and `wf report instructions --checkout DIR` lists the instructions each carries.
+   Where the operator has Claude Code history, `wf report tools --checkout DIR` ranks what sessions spent their calls on and `wf report instructions --checkout DIR` lists the instructions each carries.
    `wf report heavy-commands --checkout DIR` finds repeated slow commands and shows how to make each a job in a Rust factory.
    Read a sample of the surrounding calls to see what the agent was after.
    Leave exploration of the checkout to the agent.
 2. **Propose a file and ask.**
-   Run `wf setup` and show the owner the proposals, what each script actually does and anything useful left out.
+   Run `wf setup` and show the operator the proposals, what each script actually does and anything useful left out.
    Suggest checks that judge changes and jobs for heavy work that should wait for room.
-   If nothing fits, adapt the example to a command the owner trusts.
+   If nothing fits, adapt the example to a command the operator trusts.
    Ask which numbers to keep, what time each needs, which app to use and whether to try privately or share.
    Never accept proposals or grant trust on the person's behalf.
    For a trial, follow the README and put only the chosen tables in `.wf/private/wf.toml`.
@@ -143,24 +146,24 @@ Leave the harness out where no command can judge the work, or where there are to
    For a shared server, use `wf write-launcher SHA256SUMS` with the release's checksums and set the wf server in `.mcp.json` to run `sh wf.sh mcp`.
    Have the person review the launcher and run `sh wf.sh get` once per machine.
    They inspect the shared file and its scripts and run `wf trust` in their terminal if they agree.
-   Commit the file, launcher and server settings together once the owner is satisfied.
+   Commit the file, launcher and server settings together once the operator is satisfied.
 3. **Try each check and capture repeated advice.**
-   With the owner's approval, `wf try-checks NAME` can try a command from `wf repo-checks` before you add it.
+   With the operator's permission, `wf try-checks NAME` can try a command from `wf repo-checks` before you add it.
    In a fresh session, try each chosen check by name with `run_check` on a clean checkout and again with a small, deliberately wrong change in a disposable worktree.
    Expect a pass, then a failure that names the mistake.
    Fix missing prerequisites, misleading verdicts and guessed time limits before relying on the check.
    Try the jobs too.
-   When the owner gives the same correction twice, make it a check if a command can judge it.
+   When the operator gives the same correction twice, make it a check if a command can judge it.
    Otherwise write a short guide for the next session, with the decision and an example, scoped to the files or command that prompted it.
    Set `guides = true` above the tables and use `wf guides list --help` for the form of `guides/NAME.md` or `.wf/private/guides/NAME.md`.
    For reminders on edits, ask before adding the app hooks that `wf guards list` names.
    Check that a fresh session gets the guide where it applies.
 4. **Write one kind's program and work it by hand.**
-   If the owner needs a Rust factory, `wf write-crate NAME` starts one beside the shared file.
+   If the operator needs a Rust factory, `wf write-crate NAME` starts one beside the shared file.
    Follow the commands it prints.
    [crates/wf/by-hand.txt](../crates/wf/by-hand.txt), which `<factory> unused --help` prints too, says what can take repeated work off the session's hands.
    Rehearse it in a test first, with `test_factory::rehearse` as `examples/two-trackers/tests/change.rs` does.
-   Then add a few units and `take` each in an owner's session.
+   Then add a few units and `take` each in a session someone opened.
    Done when units have landed this way with no fix to the factory between them.
    No message tells you of these traps:
    - `PullRequest::review` reads only what fix sessions change.
@@ -173,9 +176,9 @@ Leave the harness out where no command can judge the work, or where there are to
    - Outside a step, read the store with `Cx::store_to_read`.
    - Keep the name given to `cx.name_cause` short and the same each time, since `status` groups by it.
 5. **Say where work comes from.**
-   Keep wf's queue, use `Factory::issue_lane` for GitHub issues with a label and schedule `Hand::issue_needs` beside it, or name a kind of lane whose function lists the owner's tracker.
+   Keep wf's queue, use `Factory::issue_lane` for GitHub issues with a label and schedule `Hand::issue_needs` beside it, or name a kind of lane whose function lists the operator's tracker.
    Set `Gh::labels_from` where people with only triage access, issue forms or workflows can apply that label.
-   Done when a take claims the item the owner expects.
+   Done when a take claims the item the operator expects.
 6. **Start lanes.**
    `up --dry-run` says what is missing.
    Run `up` with one lane, and read `status` and `news --wait` until the first units land unattended.
@@ -198,9 +201,9 @@ To move a factory to a newer wf later, run `<factory> update`.
 - **A guide** is for what no command can judge: why a part is built as it is, or what to weigh.
   It stops one call at most: leave no rule that must hold to it alone.
 
-## Where an owner's session gets less
+## Where a session someone opened gets less
 
-An owner's session should get what a lane's does.
+A session someone opened should get what a lane's does.
 Today it does not, in these ways:
 
 - **Its checks are the ones named for it.**
@@ -212,7 +215,7 @@ Today it does not, in these ways:
 - **No limits or pauses.**
   It has no time limit, and is held back by the plan's usage only with `Factory::holds_takes_while_paused`.
 
-By design, it has no `ask_owner`, since the owner is there, and keeps its own permissions and other servers.
+By design, it has no `ask_owner`, since it can ask the person in the thread, and keeps its own permissions and other servers.
 A unit it takes is worked in that unit's own work tree: wf never switches, commits in or cleans the session's own checkout.
 
 ## Overseeing a factory from a chat thread

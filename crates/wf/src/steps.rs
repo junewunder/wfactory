@@ -204,7 +204,7 @@ fn why_it_idles(event: &str, fields: &Fields) -> Option<String> {
         "lane.finishes_waits" => "the stop time passed, and it only finishes units that wait",
         "lane.queue_full" => "the landing queue is full",
         "lane.blocked" => "every queued unit waits for something",
-        "lane.blocked_on_owner" => "what is left waits for the owner: see status",
+        "lane.blocked_on_owner" => "what is left waits for the operator: see status",
         "lane.left_running" => "a queued unit waits for a job its last attempt left running",
         "lane.approved_by_others" => "issues approved by others and not assigned to you",
         "lane.only_other_labels" => "no unit has labels this lane takes",
