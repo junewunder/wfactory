@@ -27,8 +27,12 @@ pub struct Rehearsed {
 
 impl Factory {
     pub fn rehearsed(self) -> Result<Rehearsed, String> {
-        let factory = self.checked()?;
+        let mut factory = self.checked()?;
         factory.refused_file()?;
+        let personal = factory
+            .personal_settings(true)
+            .map_err(|error| format!("{error:#}"))?;
+        factory.env.extend(personal.variables());
         Ok(Rehearsed { factory })
     }
 }

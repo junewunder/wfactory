@@ -652,6 +652,16 @@ impl Factory {
         read_before: Vec<u8>,
         handed: &mut Option<HandedOver>,
     ) -> anyhow::Result<ExitCode> {
+        let personal = self.personal_settings(true)?;
+        for variable in personal.defaulted_variables() {
+            tracing::warn!(
+                name: "mcp.personal_setting_missing",
+                variable,
+                fix = "pass the run's variable to the tool server to override the default",
+                "mcp.personal_setting_missing"
+            );
+        }
+        server.passed_env.extend(personal.variables());
         let mut input = Lines::of_stdin_after(read_before)?;
         if handed.take().is_some() {
             tracing::info!(name: "mcp.took_over", session = server.serves(), "mcp.took_over");

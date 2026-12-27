@@ -118,6 +118,13 @@ impl Declaration {
 }
 
 impl Listed {
+    pub(super) fn defaulted_variables(&self) -> impl Iterator<Item = &str> {
+        self.settings
+            .iter()
+            .filter(|s| s.source == "default")
+            .map(|s| s.variable.as_str())
+    }
+
     pub(super) fn variables(self) -> impl Iterator<Item = (String, String)> {
         self.settings
             .into_iter()
@@ -178,13 +185,7 @@ impl Factory {
             FactoryCommand::Lane(args) => args.run.is_some(),
             FactoryCommand::Lander(args) => args.run.is_some(),
             FactoryCommand::StackLander(args) => args.run.is_some(),
-            FactoryCommand::Mcp(args)
-                if args.unit.is_some() && !args.install && args.review.is_none() =>
-            {
-                true
-            }
-            FactoryCommand::Up(_) => false,
-            FactoryCommand::At(args) if args.command.is_none() && args.plan.is_some() => false,
+            FactoryCommand::Up(args) if !args.back => false,
             _ => return Ok(()),
         };
         let listed = self.personal_settings(inherited)?;
@@ -195,7 +196,13 @@ impl Factory {
     pub(super) fn personal_settings(&self, inherited: bool) -> anyhow::Result<Listed> {
         let path = jobs::machine_file().with_file_name("personal.toml");
         let env = std::env::vars_os()
-            .filter(|(name, _)| name.as_encoded_bytes().starts_with(b"WF_PERSONAL_"))
+            .filter(|(name, _)| {
+                if inherited {
+                    self.personal.iter().any(|s| name == s.variable.as_str())
+                } else {
+                    name.as_encoded_bytes().starts_with(b"WF_PERSONAL_")
+                }
+            })
             .map(|(name, value)| {
                 let name = name
                     .into_string()
@@ -223,15 +230,15 @@ impl Factory {
             .collect::<Vec<_>>()
             .join(", ");
         let declared = if names.is_empty() { "none" } else { &names };
+        let Some(path) = path else {
+            return self.values(&File::default(), env, declared);
+        };
         for key in env.keys() {
             ensure!(
                 self.personal.iter().any(|s| &s.variable == key),
                 "unknown personal setting {key}. Declared settings: {declared}"
             );
         }
-        let Some(path) = path else {
-            return self.values(&File::default(), env, declared);
-        };
         let file = read(path).with_context(|| {
             format!(
                 "{} ([all] or [repo.\"OWNER/REPO\"]). Declared settings: {declared}",
@@ -365,7 +372,7 @@ mod tests {
         }
         let env = BTreeMap::from([("WF_PERSONAL_COPISE".into(), "3".into())]);
         let error = factory
-            .resolve_personal(None, &env)
+            .resolve_personal(Some(&path), &env)
             .unwrap_err()
             .to_string();
         assert!(

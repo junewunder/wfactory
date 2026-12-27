@@ -192,8 +192,16 @@ fn names_an_outage(message: &str) -> bool {
         .any(|opening| lower.starts_with(opening))
 }
 
-fn server(command: &[String]) -> String {
-    let env = Value::from(CODEX_SERVER_ENV.to_vec());
+fn server(command: &[String], passed_env: &BTreeMap<String, String>) -> String {
+    let personal = passed_env
+        .keys()
+        .filter(|name| name.starts_with("WF_PERSONAL_"));
+    let env = Value::from(
+        CODEX_SERVER_ENV
+            .into_iter()
+            .chain(personal.map(String::as_str))
+            .collect::<Vec<_>>(),
+    );
     let program = Value::from(command.first().cloned().unwrap_or_default());
     let args = Value::from(command.get(1..).unwrap_or_default().to_vec());
     format!(
@@ -312,6 +320,15 @@ impl Worker for Codex {
     }
 
     fn command(&self, prompt: &str, env: &SessionEnv) -> Result<Vec<String>, String> {
+        self.command_with_env(prompt, env, &BTreeMap::new())
+    }
+
+    fn command_with_env(
+        &self,
+        prompt: &str,
+        env: &SessionEnv,
+        passed_env: &BTreeMap<String, String>,
+    ) -> Result<Vec<String>, String> {
         let sandbox = if self.mode_for(&env.choice) == PermissionMode::ReadOnly {
             "read-only"
         } else {
@@ -355,7 +372,10 @@ impl Worker for Codex {
         .to_vec();
         args.push(env.workspace.to_string_lossy().into_owned());
         args.push("-c".into());
-        args.push(server(env.tools_command.as_deref().unwrap_or_default()));
+        args.push(server(
+            env.tools_command.as_deref().unwrap_or_default(),
+            passed_env,
+        ));
         if let Some(effort) = self.asked_effort(&env.choice) {
             args.push("-c".into());
             args.push(format!(r#"model_reasoning_effort="{}""#, effort.name()));
@@ -744,7 +764,7 @@ mod tests {
 
     #[test]
     fn the_tool_server_is_handed_the_unit_it_serves_and_the_way_to_systemd() {
-        let config = server(&["/run/factory".into(), "mcp".into()]);
+        let config = server(&["/run/factory".into(), "mcp".into()], &BTreeMap::new());
         let named = config
             .split_once("env_vars=[")
             .and_then(|(_, rest)| rest.split_once(']'))

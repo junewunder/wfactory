@@ -3452,6 +3452,7 @@ fn Worker::asked_permission_mode(&self, &WorkerChoice) -> Option<PermissionMode>
 fn Worker::assigns_native_id(&self) -> bool
 fn Worker::can_continue(&self, &str, &std::path::Path) -> Result<(), String>
 fn Worker::command(&self, &str, &SessionEnv) -> Result<Vec<String>, String>, required
+fn Worker::command_with_env(&self, &str, &SessionEnv, &std::collections::BTreeMap<String, String>) -> Result<Vec<String>, String>
 fn Worker::entries_on(&self, &str) -> Result<Vec<SessionEntry>, String>
 fn Worker::follows_tool_calls(&self) -> bool
 fn Worker::hear(&self, &str, &mut std::collections::BTreeSet<String>)

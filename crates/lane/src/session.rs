@@ -886,6 +886,14 @@ pub trait Worker {
     }
 
     fn command(&self, prompt: &str, env: &SessionEnv) -> Result<Vec<String>, String>;
+    fn command_with_env(
+        &self,
+        prompt: &str,
+        env: &SessionEnv,
+        _passed_env: &BTreeMap<String, String>,
+    ) -> Result<Vec<String>, String> {
+        self.command(prompt, env)
+    }
     fn read(&self, output: &Path) -> Transcript;
     fn entries_on(&self, _line: &str) -> Result<Vec<SessionEntry>, String> {
         Err(String::from(CANNOT_READ_ITS_SESSIONS))
@@ -1516,7 +1524,7 @@ impl<'a> Cx<'a> {
             Some(program) => Some(program.to_owned()),
             None => ask
                 .worker
-                .command(&prompt, &env)
+                .command_with_env(&prompt, &env, self.passed_env)
                 .map_err(Error::Worker)?
                 .into_iter()
                 .next(),
@@ -1565,7 +1573,7 @@ impl<'a> Cx<'a> {
             };
             worker.validate(&env).map_err(Error::Worker)?;
             Ok(worker
-                .command(&starting.prompt, &env)
+                .command_with_env(&starting.prompt, &env, cx.passed_env)
                 .map_err(Error::Worker)?)
         };
         let prompt_file =

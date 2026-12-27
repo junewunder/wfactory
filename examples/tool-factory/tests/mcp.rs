@@ -1267,6 +1267,15 @@ fn a_review_is_offered_another_approach_only_where_its_program_allows_it() {
 }
 
 #[test]
+fn a_lane_server_reports_a_personal_setting_it_did_not_inherit() {
+    let session = Session::new();
+    session.mcp(1).end_session();
+    let logged = session.logged("mcp.personal_setting_missing");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0]["variable"], "WF_PERSONAL_SHOW_TITLE");
+}
+
+#[test]
 fn a_lane_sessions_jobs_inherit_the_runs_settings_even_if_the_file_is_now_broken() {
     let session = Session::with_stand_in_services();
     let config = session.state_dir.join("config");
@@ -1293,6 +1302,8 @@ fn a_lane_sessions_jobs_inherit_the_runs_settings_even_if_the_file_is_now_broken
     let id = &jobs(&session.state_dir)[0]["id"];
     let (_, ended) = mcp.call("job", json!({"id": id, "wait_seconds": 60}));
     assert!(ended.ends_with("true\n"), "{ended}");
+    mcp.end_session();
+    assert!(session.logged("mcp.personal_setting_missing").is_empty());
 }
 
 #[test]

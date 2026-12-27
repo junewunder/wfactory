@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 
 struct Checkout {
     dir: tempfile::TempDir,
+    services: test_services::StandIn,
 }
 
 impl Checkout {
@@ -42,8 +43,8 @@ impl Checkout {
             .find(|at| at.exists())
             .unwrap();
         std::os::unix::fs::symlink(git, dir.path().join("bin/git")).unwrap();
-        test_services::StandIn::install(dir.path().join("services")).unwrap();
-        let checkout = Checkout { dir };
+        let services = test_services::StandIn::install(dir.path().join("services")).unwrap();
+        let checkout = Checkout { dir, services };
         checkout.installs("claude");
         checkout.installs_answering("gh", 0);
         checkout
@@ -76,7 +77,8 @@ impl Checkout {
     }
 
     fn says(&self, words: &[&str], env: &[(&str, &str)]) -> Output {
-        let path = std::env::join_paths(["bin", "services"].map(|at| self.at().join(at))).unwrap();
+        let path =
+            std::env::join_paths([self.at().join("bin").as_path(), self.services.dir()]).unwrap();
         support::wfactory(self.at())
             .args(words)
             .current_dir(self.at())
@@ -153,7 +155,7 @@ fn personal_settings_name_each_winning_source_and_pass_the_same_value_to_lanes()
     clippy::disallowed_methods,
     reason = "the command lists plans against the real clock"
 )]
-fn breaking_the_personal_file_after_up_spares_the_runs_lander_and_existing_plans() {
+fn a_runs_members_and_existing_plans_survive_changes_to_personal_settings() {
     let checkout = Checkout::new();
     let config = tempfile::tempdir().unwrap();
     std::fs::create_dir(config.path().join("wf")).unwrap();
@@ -205,6 +207,61 @@ fn breaking_the_personal_file_after_up_spares_the_runs_lander_and_existing_plans
     let cancelled = checkout.says(&["at", "cancel", &plan.id.to_string()], &[home]);
     assert!(cancelled.status.success(), "{cancelled:?}");
     assert_eq!(listed()[0]["state"], "cancelled");
+    let extra = ("WF_PERSONAL_SECOND", "true");
+    let lane = checkout.says(
+        &[
+            "lane",
+            "--name",
+            "lane-1",
+            "--once",
+            "--run",
+            &run.id.to_string(),
+        ],
+        &[home, (SHOW_USAGE, "false"), extra],
+    );
+    assert!(lane.status.success(), "{lane:?}");
+}
+
+#[test]
+fn a_broken_personal_file_spares_rollback_and_planning_down_or_rollback() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    std::fs::create_dir(config.path().join("wf")).unwrap();
+    std::fs::write(config.path().join("wf/personal.toml"), "[broken").unwrap();
+    std::fs::create_dir_all(checkout.at().join(".wf")).unwrap();
+    let back = refusal(&checkout.says(&["up", "--back"], &[home]));
+    assert!(back.contains("no wf build and store are kept"), "{back}");
+    let manager = checkout.services.systemctl();
+    os::write_program(
+        checkout.at().join("bin").join(manager.file_name().unwrap()),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *.timer) exit 0;; esac\nexec {} \"$@\"\n",
+            lane::shell_join(&[manager.to_string_lossy().into_owned()])
+        ),
+    )
+    .unwrap();
+    for command in [&["up", "--back"][..], &["down"]] {
+        let planned = checkout.says(&[&["at", "8h", "--"], command].concat(), &[home]);
+        assert!(planned.status.success(), "{command:?}: {planned:?}");
+    }
+}
+
+#[test]
+fn a_persons_commands_refuse_a_personal_variable_unknown_to_this_build() {
+    let checkout = Checkout::new();
+    for command in [
+        PERSONAL,
+        &["up", "--lanes", "1", "--dry-run"],
+        &["at", "8h", "--", "up", "--lanes", "1"],
+        &["lane", "--name", "lane-1", "--once"],
+    ] {
+        let error = refusal(&checkout.says(command, &[("WF_PERSONAL_SECOND", "true")]));
+        assert!(
+            error.contains("WF_PERSONAL_SECOND") && error.contains("show_pr_usage"),
+            "{command:?}: {error}"
+        );
+    }
 }
 
 #[test]
