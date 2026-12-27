@@ -36,6 +36,7 @@ mod company;
 mod conflicts;
 mod gives_back;
 mod kept_still;
+mod listing;
 mod moved;
 mod solved_before;
 mod to_try;
@@ -62,9 +63,7 @@ pub const DEFAULT_MOST_IGNORED_BYTES: u64 = 40 << 30;
 const FAILURES_BELIEVED_ALONE: usize = 2;
 const REMOTE_LACKS_IT: &str = "not our ref";
 pub const STACK_LANDER_TREE: &str = "tree";
-const LISTED_AT_MOST: usize = 200;
 const SAID_AGAIN_AFTER_A_FAILURE: SignedDuration = SignedDuration::from_mins(1);
-const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup,reviewDecision,reviews";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gated {
@@ -1344,44 +1343,6 @@ impl StackLander {
 
     fn may_land(&self, one: &Finished) -> bool {
         one.is_finished(&self.gate_status) && !self.sent_back.contains(&one.key())
-    }
-
-    fn open(&self) -> Result<Vec<Finished>, Error> {
-        let at_most = LISTED_AT_MOST.to_string();
-        let args = [
-            "pr",
-            "list",
-            "--state",
-            "open",
-            "--base",
-            &self.repo.branch,
-            "--limit",
-            &at_most,
-            "--json",
-            LISTED_FIELDS,
-        ];
-        let shown = self.gh.run(&self.repo.root, &args)?;
-        let mut open: Vec<Finished> =
-            serde_json::from_str(&shown).map_err(|error| Error::GhAnswer {
-                asked: args.join(" "),
-                answer: self.gh.answer_in_an_error(&shown),
-                why: error.to_string(),
-            })?;
-        let reviews = open.iter().flat_map(|one| {
-            let reviews = one.viewed.reviews.iter();
-            reviews.map(|review| (one.number(), review.id.as_str()))
-        });
-        let trusted = self.gh.trusted_among(&self.repo.root, "pr", reviews)?;
-        for one in &mut open {
-            if one.is_handed_over() {
-                one.a_merge_tells_whether_it_conflicts();
-            }
-            one.viewed
-                .reviews
-                .retain(|review| trusted.comment(&review.id));
-        }
-        open.sort_by_key(Finished::number);
-        Ok(open)
     }
 
     fn tree(&self) -> PathBuf {

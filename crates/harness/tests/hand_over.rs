@@ -45,7 +45,7 @@ fn a_chats_pull_request_lands_after_one_command_and_starts_no_unit() {
         said.contains("No stack lander runs for main on any machine"),
         "{said}"
     );
-    let landed = github.runs(&["stack-lander", "--once"]).output().unwrap();
+    let landed = succeeds(github.runs(&["stack-lander", "--once"]));
     let landed = String::from_utf8(landed.stdout).unwrap();
     assert!(landed.starts_with("landed #1 at "), "{landed}");
     let origin = github.world.at("origin.git");

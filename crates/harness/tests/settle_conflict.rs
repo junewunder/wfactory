@@ -470,27 +470,25 @@ fn a_stack_lander_beside_an_unreadable_default_state_settles_with_the_state_it_w
     );
     let head = git(world, &["rev-parse", "HEAD"]).stdout;
     let head = String::from_utf8(head).unwrap();
-    let open = json!([{
-        "number": 2,
-        "url": "https://github.test/o/r/pull/2",
-        "title": "two",
-        "state": "OPEN",
-        "isDraft": false,
-        "isCrossRepository": false,
-        "headRefName": branch,
-        "headRefOid": head.trim(),
-        "mergeable": "CONFLICTING",
-        "statusCheckRollup": [{"__typename": "StatusContext", "context": "wfactory/xtask", "state": "SUCCESS"}],
-        "reviews": [],
-    }]);
-    std::fs::write(world.at("open.json"), open.to_string()).unwrap();
-    world.installs(
-        "gh",
-        &format!(
-            r#"case "$1 $2" in 'pr list') cat '{}' ;; *) echo '[]' ;; esac"#,
-            world.at("open.json").display()
-        ),
-    );
+    let github = world.at("gh");
+    let pull_request = github.join("pr/2");
+    std::fs::create_dir_all(&pull_request).unwrap();
+    for (file, text) in [
+        ("branch", branch.as_str()),
+        ("state", "OPEN"),
+        ("title", "two"),
+        ("mergeable", "CONFLICTING"),
+    ] {
+        std::fs::write(pull_request.join(file), text).unwrap();
+    }
+    let checks =
+        json!([{"__typename": "StatusContext", "context": "wfactory/xtask", "state": "SUCCESS"}]);
+    std::fs::write(
+        pull_request.join(format!("checks.{}", head.trim())),
+        checks.to_string(),
+    )
+    .unwrap();
+    test_github::install(&world.at("bin/gh"), &github, &world.at("origin.git")).unwrap();
     let default_state = world.repo().join(".wf");
     std::fs::create_dir_all(&default_state).unwrap();
     std::fs::write(default_state.join(wf::DATABASE_FILE), "another run's").unwrap();
