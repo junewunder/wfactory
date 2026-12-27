@@ -5,7 +5,7 @@ mod support;
 use jiff::SignedDuration;
 use jobs::JobId;
 use lane::{
-    AllNeededAsk, AllNeededRun, CheckAnswer, Judged, NeededWait, OnTheseFiles, OwnerCheck,
+    AllNeededAsk, AllNeededRun, CheckAnswer, Judged, NeededWait, OnTheseFiles, OperatorCheck,
     OwnerCheckRun, Repo, RunAsk,
 };
 use os::Observed;
@@ -175,7 +175,7 @@ fn a_check_that_passed_on_these_files_is_named_and_not_run_and_one_not_called_fo
     harness.check_ends(SLOW, after(0, 0));
     let mut session = session(&harness, &[FAST, SLOW]);
     session.scope.may_run.push(
-        OwnerCheck::from(run_check(GATE, GATE))
+        OperatorCheck::from(run_check(GATE, GATE))
             .covers(["src/**"])
             .unwrap(),
     );

@@ -450,9 +450,11 @@ pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
 pub use crate::named_issues::{NamedIssue, issues_named_in, typed_by_hand};
 pub use crate::needed_checks::{
-    FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles, OwnerCheck, PATHS_NAMED_PER_CHECK,
+    FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles, OperatorCheck, PATHS_NAMED_PER_CHECK,
     StagedFiles,
 };
+#[deprecated(note = "use OperatorCheck")]
+pub type OwnerCheck = OperatorCheck;
 pub use crate::observe::{OBSERVE_STEP, ObservedUnread, last_observed};
 pub use crate::old_outputs::cut_old_outputs;
 pub use crate::on_no_branch::sessions_work_on_no_branch;

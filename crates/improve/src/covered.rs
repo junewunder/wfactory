@@ -89,12 +89,12 @@ pub fn offered_in(hand: &Hand<'_>) -> Offered {
     };
     Offered {
         checks: hand
-            .owner_checks()
+            .operator_checks()
             .iter()
             .map(|check| named(&check.run.name, &check.run.command))
             .collect(),
         jobs: hand
-            .owner_jobs()
+            .operator_jobs()
             .iter()
             .map(|job| named(&job.name, &job.command))
             .collect(),

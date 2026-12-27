@@ -158,7 +158,7 @@ pub use lane::{
     Judged, KEPT_DIR, Keeps, Keyed, LabelsFrom, Landed, Lander, LanderOf, LaneKind, LatestCall,
     LeftToCi, ListedIssues, MOVED_BASE_ROUNDS, MadeAgain, MayChange, Measured, MergeMethod,
     MergedFiles, Merges, MustRunTests, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS,
-    OpenPullRequest, Outcome, OwnerCheck, Pause, PermissionMode, Placed, Plan, Prepare,
+    OpenPullRequest, OperatorCheck, Outcome, Pause, PermissionMode, Placed, Plan, Prepare,
     PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran,
     Readiness, ReadyWhen, Rebase, RedAtBase, Refusal, RefusedTry, Remedy, ResolveFn, Resolver,
     ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf, Scopes,
@@ -186,6 +186,9 @@ pub use tracker::{
     Hours, Message, MessageKind, MessageOption, NewsKind, QuietHours, Replies, Tier,
 };
 pub use tracker::{ProbeFn, Probing};
+
+#[deprecated(note = "use OperatorCheck")]
+pub type OwnerCheck = OperatorCheck;
 
 #[macro_export]
 macro_rules! revision {

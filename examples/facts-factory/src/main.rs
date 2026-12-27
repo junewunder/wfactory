@@ -31,7 +31,7 @@ fn write_the_week_page(hand: &mut Hand<'_>) -> Result<(), String> {
 fn main() -> ExitCode {
     let factory =
         facts::register_with::<KeptForAMonth>(Factory::new("facts-factory"), &[recaps::CHECKS])
-            .owner_check(gate())
+            .operator_check(gate())
             .guard(no_stash())
             .guard(made_file())
             .guard(no_fold())

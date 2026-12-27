@@ -138,7 +138,7 @@ impl Trial {
             .gh(refusing())
             .max_sessions(MAX_SESSIONS)
             .ground_rules(rules::text())
-            .owner_check(check())
+            .operator_check(check())
             .program(KIND, work);
         let factory = self.with_its_arms_tools(factory);
         offered_to_sessions(

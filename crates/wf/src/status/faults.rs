@@ -581,7 +581,7 @@ fn add_the_missing_check(unit: &lane::Unlanded) -> Option<String> {
         lane::Merges::StackLander => {
             "which the stack lander takes only once the gate's status passes. To end this, give the factory a last check that posts the status name given to the stack lander. A CI workflow alone is not enough."
         }
-        lane::Merges::Factory | lane::Merges::Owner => {
+        lane::Merges::Factory | lane::Merges::Project => {
             "which lands only once one passes. To end this, add a CI workflow that runs on pull requests, or give the factory a last check that posts a commit status."
         }
     };

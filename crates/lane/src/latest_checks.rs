@@ -236,7 +236,7 @@ pub(crate) mod tests {
 
     #[test]
     fn whoever_merges_the_wait_tells_a_cancelled_run_from_one_that_waits_for_approval() {
-        for merges in [Merges::Factory, Merges::Owner, Merges::StackLander] {
+        for merges in [Merges::Factory, Merges::Project, Merges::StackLander] {
             for (conclusion, says) in [
                 ("CANCELLED", "was cancelled"),
                 ("ACTION_REQUIRED", "waits until a person approves it"),

@@ -1,4 +1,4 @@
-use wf::{EachPackage, Factory, OwnerCheck, RunCheck};
+use wf::{EachPackage, Factory, OperatorCheck, RunCheck};
 
 use crate::{HAS_NOTES, STACK_GATE, TESTS, has_notes, shell_check};
 
@@ -19,8 +19,8 @@ fn judges_plans(factory: Factory) -> Factory {
         ..shell_check(TESTS, "")
     };
     let each = EachPackage::of_cargo().pass_holds_by_its_files();
-    let factory = match OwnerCheck::from(of_a_package).for_each_package(each) {
-        Ok(check) => factory.owner_check(check),
+    let factory = match OperatorCheck::from(of_a_package).for_each_package(each) {
+        Ok(check) => factory.operator_check(check),
         Err(_) => factory,
     };
     factory

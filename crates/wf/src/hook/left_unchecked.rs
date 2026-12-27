@@ -64,7 +64,7 @@ fn kept(state_dir: &Path, event: &Event) -> KeptForSession {
 }
 
 fn tell_the_agent(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
-    if hand.owner_checks().is_empty() {
+    if hand.operator_checks().is_empty() {
         return Ok(Answer::Nothing);
     }
     let kept = kept(hand.state_dir(), event);
@@ -131,7 +131,7 @@ fn left_unchecked(event: &Event, own: &OwnCalls, hand: &Hand<'_, ()>) -> anyhow:
         }
     }
     let scope = OwnerScope::new(here.folder().to_path_buf(), hand.owner_jobs.clone(), holder)
-        .with_checks(hand.owner_checks().to_vec())
+        .with_checks(hand.operator_checks().to_vec())
         .taking_over_from(servers);
     let mut told = Vec::new();
     let trees = trees_worked_in(event, &here, hand, &store)?;

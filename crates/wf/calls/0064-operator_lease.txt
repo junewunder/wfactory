@@ -1,0 +1,3 @@
+What it gives: A limit on how long a unit stays claimed after a session the operator opened stops renewing its claim.
+Worth it for: factories where the usual wait to reclaim a unit is too long or too short.
+Shortest call: .operator_lease(wf::SignedDuration::from_mins(30))

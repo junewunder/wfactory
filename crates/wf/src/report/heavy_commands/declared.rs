@@ -63,7 +63,7 @@ impl Declared<'_> {
         };
         let words: Vec<String> = self.argv.iter().map(|word| format!("{word:?}")).collect();
         format!(
-            ".owner_job(wf::Run {{
+            ".operator_job(wf::Run {{
 {notes}    name: String::from({:?}),
     command: [{}].map(String::from).to_vec(),
     time_limit: wf::SignedDuration::from_mins({}),

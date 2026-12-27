@@ -28,7 +28,7 @@ fn calls_in_the_source(method: &str) -> usize {
 fn describe_lists_each_job_check_and_tool_of_a_factory_that_offers_them() {
     let checks = describe("checks")["checks"].take();
     let checks = checks.as_array().unwrap();
-    assert_eq!(checks.len(), calls_in_the_source("owner_check"));
+    assert_eq!(checks.len(), calls_in_the_source("operator_check"));
     assert_eq!(checks[0]["check"], "has_notes");
     assert_eq!(checks[0]["time_limit"], "1m");
     let with_target: Vec<&Value> = checks
@@ -46,7 +46,7 @@ fn describe_lists_each_job_check_and_tool_of_a_factory_that_offers_them() {
     let jobs = jobs.as_array().unwrap();
     assert_eq!(
         jobs.len(),
-        calls_in_the_source("owner_job") + calls_in_the_source("job_target") - with_target.len()
+        calls_in_the_source("operator_job") + calls_in_the_source("job_target") - with_target.len()
     );
     assert_eq!(jobs[0]["command"], "sh -c 'wc -l < notes.txt'");
     assert_eq!(jobs[3]["target"], "a file in the work tree");

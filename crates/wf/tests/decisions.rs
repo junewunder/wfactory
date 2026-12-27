@@ -217,6 +217,11 @@ fn a_run_an_actor_and_the_owners_own_can_be_asked_for() {
         "--by before the command is not the name of who runs it"
     );
     assert_eq!(with(&["--by", OWNER_ACTOR]), ["", "mine"]);
+    assert_eq!(with(&["--by", "operator"]), ["", "mine"]);
+    assert_eq!(
+        fixture.whys(&["--by", "operator", "report", "decisions"]),
+        ["", "mine"]
+    );
     assert_eq!(
         with(&["--all"]),
         [

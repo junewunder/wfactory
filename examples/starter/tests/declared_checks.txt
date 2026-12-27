@@ -1,5 +1,5 @@
 wf::Factory::new("sample")
-.owner_check(wf::RunCheck {
+.operator_check(wf::RunCheck {
     name: String::from("npm run lint in web"),
     command: ["sh", "-c", "cd ./web && npm run lint"].map(String::from).to_vec(),
     time_limit: wf::SignedDuration::from_mins(5),
@@ -10,7 +10,7 @@ wf::Factory::new("sample")
     red_at_base: None,
     must_run_tests: wf::MustRunTests::OnATarget,
 })
-.owner_check(wf::RunCheck {
+.operator_check(wf::RunCheck {
     name: String::from("npm run 'test \"all\"' in web"),
     command: ["sh", "-c", "cd ./web && npm run 'test \"all\"'"].map(String::from).to_vec(),
     time_limit: wf::SignedDuration::from_mins(5),

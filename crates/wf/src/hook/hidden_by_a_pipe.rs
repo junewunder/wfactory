@@ -141,7 +141,7 @@ fn offered_as(
     if event.step.is_some() {
         return None;
     }
-    let mut same = hand.owner_checks().iter().filter(|check| {
+    let mut same = hand.operator_checks().iter().filter(|check| {
         check
             .run
             .command

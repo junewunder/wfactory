@@ -63,8 +63,11 @@ pub fn checks_to_know<S>(hand: &Hand<'_, S>) -> NamedChecks {
     let known = KNOWN_TO_CHECK
         .iter()
         .map(|command| command.split(' ').map(str::to_owned).collect());
-    let checks = hand.owner_checks().iter().map(|check| &check.run.command);
-    let jobs = hand.owner_jobs().iter().map(|job| &job.command);
+    let checks = hand
+        .operator_checks()
+        .iter()
+        .map(|check| &check.run.command);
+    let jobs = hand.operator_jobs().iter().map(|job| &job.command);
     NamedChecks::new(checks.chain(jobs).cloned().chain(known))
 }
 

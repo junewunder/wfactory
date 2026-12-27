@@ -349,6 +349,37 @@ fn a_claimed_unit_is_requeued_and_one_past_its_sessions_is_refused_with_the_comm
 }
 
 #[test]
+fn both_spellings_of_the_operator_keep_the_stored_actor_and_log_event() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    for (id, by) in [("1", "owner"), ("2", "operator")] {
+        wf(state, &["tracker", "add", "later"]);
+        let parked = wf(state, &["tracker", "park", id, "--by", by]);
+        let warning = String::from_utf8(parked.stderr).unwrap();
+        assert_eq!(
+            warning.contains("--by owner is deprecated, use --by operator"),
+            by == "owner",
+            "{warning}"
+        );
+    }
+    let events = wf_json(state, &["log", "--name", "owner.acted"]);
+    let rows = events.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["fields"]["actor"], "owner");
+    }
+    let store = rusqlite::Connection::open(state.join("state.db")).unwrap();
+    let count: i64 = store
+        .query_row(
+            "SELECT count(*) FROM transition WHERE event = 'park' AND actor = 'owner'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 2);
+}
+
+#[test]
 fn by_is_logged_through_the_binary_and_the_owners_own_output_does_not_mention_it() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();

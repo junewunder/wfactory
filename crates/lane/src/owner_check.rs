@@ -30,7 +30,7 @@ use crate::files_copy::FilesCopy;
 use crate::files_here::{a_commit_can_hold, files_as_they_stand, files_here, git_tree_of};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::how_it_goes::HowItGoes;
-use crate::needed_checks::{FilesOfRun, OnTheseFiles, OwnerCheck};
+use crate::needed_checks::{FilesOfRun, OnTheseFiles, OperatorCheck};
 use crate::owner::{EarlierRuns, OwnerJobTag, OwnerScope};
 use crate::ready_first::{NotReady, Readiness};
 use crate::session_jobs::{JobNow, follow_job};
@@ -582,7 +582,7 @@ impl OwnerScope {
     pub fn check_names(&self) -> Vec<String> {
         self.may_run
             .iter()
-            .map(OwnerCheck::name_to_ask_for)
+            .map(OperatorCheck::name_to_ask_for)
             .collect()
     }
 
@@ -590,8 +590,9 @@ impl OwnerScope {
         self.may_run.iter().any(|check| check.is_asked_for_by(name))
     }
 
-    pub(crate) fn check_asked_for(&self, name: &str) -> Result<(usize, OwnerCheck), Error> {
-        let whole = |check: &OwnerCheck| !check.runs_for_each_package() && check.run.name == name;
+    pub(crate) fn check_asked_for(&self, name: &str) -> Result<(usize, OperatorCheck), Error> {
+        let whole =
+            |check: &OperatorCheck| !check.runs_for_each_package() && check.run.name == name;
         if let Some((index, check)) = self.may_run.iter().enumerate().find(|(_, one)| whole(one)) {
             return Ok((index, check.clone()));
         }
@@ -682,7 +683,7 @@ impl OwnerScope {
     pub(crate) fn run_offered(
         &self,
         runner: &mut CheckRunner<'_>,
-        (index, check): (usize, &OwnerCheck),
+        (index, check): (usize, &OperatorCheck),
         (ask, target): (&RunAsk, Option<&str>),
         (checks, unanswered): (&mut OwnerChecks, &mut Unanswered),
         started: &dyn Fn(RunToHear<'_>),

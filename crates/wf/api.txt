@@ -22,6 +22,7 @@ const KEPT_REFS: &str
 const LARGEST_END_VALUE_BYTES: usize
 const MCP_SERVER: &str
 const MOVED_BASE_ROUNDS: u32
+const Merges::Project: Self, in impl Merges
 const NOT_THE_FACTORYS_WORDS: &str
 const NewsKind::ALL: [NewsKind; _], in impl NewsKind
 const ONLY_MAY_RUN_DIFFERS: &str
@@ -544,6 +545,7 @@ field OpenPullRequest::branch: String
 field OpenPullRequest::issue: u64
 field OpenPullRequest::issue_title: Option<String>
 field OpenPullRequest::number: u64
+field OperatorCheck::run: RunCheck
 field Outcome::Cant::why: String
 field Outcome::Finished::note: String
 field Outcome::Finished::value: Option<EndValue>
@@ -559,7 +561,6 @@ field Outside::labels: Vec<String>
 field Outside::payload: Option<serde_json::Value>
 field Outside::priority: i64
 field Outside::title: String
-field OwnerCheck::run: RunCheck
 field Parent::key: String
 field Parent::unit: Unit
 field Pause::next_try: Option<jiff::Timestamp>
@@ -2888,7 +2889,10 @@ fn Factory::offers_reviews(self, FreshReviewer) -> Factory, in impl Factory
 fn Factory::on_down(self, EveryFn) -> Factory, in impl Factory
 fn Factory::on_hook(self, &str, hook::Handler) -> Factory, in impl Factory
 fn Factory::on_hook_where(self, &str, hook::Concerns, hook::Handler) -> Factory, in impl Factory
-fn Factory::owner_check(self, impl Into<OwnerCheck>) -> Factory, in impl Factory
+fn Factory::operator_check(self, impl Into<OperatorCheck>) -> Factory, in impl Factory
+fn Factory::operator_job(self, Run) -> Factory, in impl Factory
+fn Factory::operator_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::owner_check(self, impl Into<OperatorCheck>) -> Factory, in impl Factory
 fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::past_answers_search_sessions(self, SearchesSessions) -> Factory, in impl Factory
@@ -2988,7 +2992,9 @@ fn Hand::names_declared_in(&self, &std::collections::BTreeSet<String>, impl FnOn
 fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
 fn Hand::on_a_copy(&self, &str) -> anyhow::Result<OnACopy>, in impl Hand<'_>
 fn Hand::opened_session(&mut self, &hook::Event) -> anyhow::Result<Option<tracker::opened_sessions::OpenedSessionId>>, in impl Hand<'_>
-fn Hand::owner_checks(&self) -> &[OwnerCheck], in impl<S> Hand<'_, S>
+fn Hand::operator_checks(&self) -> &[OperatorCheck], in impl<S> Hand<'_, S>
+fn Hand::operator_jobs(&self) -> &[Run], in impl<S> Hand<'_, S>
+fn Hand::owner_checks(&self) -> &[OperatorCheck], in impl<S> Hand<'_, S>
 fn Hand::owner_jobs(&self) -> &[Run], in impl<S> Hand<'_, S>
 fn Hand::root(&self) -> anyhow::Result<&std::path::Path>, in impl<S> Hand<'_, S>
 fn Hand::run_copy(&mut self) -> RunCopy, in impl Hand<'_>
@@ -3123,31 +3129,31 @@ fn NewsKind::told_when(self) -> &'static str, in impl NewsKind
 fn On::waits_on_the_owner(&self) -> bool, in impl On
 fn OnACopy::check(&self, &mut Hand<'_>, &CheckOnACopy<'_>) -> anyhow::Result<EndedOnACopy>, in impl OnACopy
 fn OnACopy::session(&self, &mut Hand<'_>, &SessionOnACopy<'_>) -> anyhow::Result<EndedOnACopy>, in impl OnACopy
+fn OperatorCheck::covered_patterns(&self) -> Option<&[String]>, in impl OperatorCheck
+fn OperatorCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OperatorCheck, lane::error::Error>, in impl OperatorCheck
+fn OperatorCheck::does_not_cover(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OperatorCheck, lane::error::Error>, in impl OperatorCheck
+fn OperatorCheck::fix(&self) -> Option<&CheckFix>, in impl OperatorCheck
+fn OperatorCheck::fixed_by(self, impl Into<CheckFix>) -> OperatorCheck, in impl OperatorCheck
+fn OperatorCheck::for_each_package(self, EachPackage) -> Result<OperatorCheck, lane::error::Error>, in impl OperatorCheck
+fn OperatorCheck::is_asked_for_by(&self, &str) -> bool, in impl OperatorCheck
+fn OperatorCheck::listed_targets(&self) -> Option<&lane::listed_targets::ListedTargets>, in impl OperatorCheck
+fn OperatorCheck::name_to_ask_for(&self) -> String, in impl OperatorCheck
+fn OperatorCheck::on_a_copy(self) -> OperatorCheck, in impl OperatorCheck
+fn OperatorCheck::on_a_listed_target(self, lane::listed_targets::ListedTargets) -> OperatorCheck, in impl OperatorCheck
+fn OperatorCheck::on_a_target(self, CheckTarget) -> OperatorCheck, in impl OperatorCheck
+fn OperatorCheck::only_when_ready(self, Readiness) -> Result<OperatorCheck, lane::error::Error>, in impl OperatorCheck
+fn OperatorCheck::pass_holds_by_its_packages_files(&self) -> bool, in impl OperatorCheck
+fn OperatorCheck::passing_on_exact_files_alone(self) -> OperatorCheck, in impl OperatorCheck
+fn OperatorCheck::patterns_not_covered(&self) -> &[String], in impl OperatorCheck
+fn OperatorCheck::readiness(&self) -> Option<&Readiness>, in impl OperatorCheck
+fn OperatorCheck::runs_for_each_package(&self) -> bool, in impl OperatorCheck
+fn OperatorCheck::runs_in(&self, &std::path::Path, &str) -> Result<Vec<OperatorCheck>, lane::error::Error>, in impl OperatorCheck
+fn OperatorCheck::runs_on_a_copy(&self) -> bool, in impl OperatorCheck
+fn OperatorCheck::runs_whole(&self) -> bool, in impl OperatorCheck
+fn OperatorCheck::target(&self) -> Option<&CheckTarget>, in impl OperatorCheck
 fn Outcome::finished(impl Into<String>) -> Outcome, in impl Outcome
 fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -> Result<Outcome, ValueRefused>, in impl Outcome
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
-fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
-fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
-fn OwnerCheck::does_not_cover(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
-fn OwnerCheck::fix(&self) -> Option<&CheckFix>, in impl OwnerCheck
-fn OwnerCheck::fixed_by(self, impl Into<CheckFix>) -> OwnerCheck, in impl OwnerCheck
-fn OwnerCheck::for_each_package(self, EachPackage) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
-fn OwnerCheck::is_asked_for_by(&self, &str) -> bool, in impl OwnerCheck
-fn OwnerCheck::listed_targets(&self) -> Option<&lane::listed_targets::ListedTargets>, in impl OwnerCheck
-fn OwnerCheck::name_to_ask_for(&self) -> String, in impl OwnerCheck
-fn OwnerCheck::on_a_copy(self) -> OwnerCheck, in impl OwnerCheck
-fn OwnerCheck::on_a_listed_target(self, lane::listed_targets::ListedTargets) -> OwnerCheck, in impl OwnerCheck
-fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
-fn OwnerCheck::only_when_ready(self, Readiness) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
-fn OwnerCheck::pass_holds_by_its_packages_files(&self) -> bool, in impl OwnerCheck
-fn OwnerCheck::passing_on_exact_files_alone(self) -> OwnerCheck, in impl OwnerCheck
-fn OwnerCheck::patterns_not_covered(&self) -> &[String], in impl OwnerCheck
-fn OwnerCheck::readiness(&self) -> Option<&Readiness>, in impl OwnerCheck
-fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
-fn OwnerCheck::runs_in(&self, &std::path::Path, &str) -> Result<Vec<OwnerCheck>, lane::error::Error>, in impl OwnerCheck
-fn OwnerCheck::runs_on_a_copy(&self) -> bool, in impl OwnerCheck
-fn OwnerCheck::runs_whole(&self) -> bool, in impl OwnerCheck
-fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
 fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
@@ -4005,9 +4011,9 @@ impl Clone for NewsKind
 impl Clone for NoVerdictRun
 impl Clone for On
 impl Clone for OpenPullRequest
+impl Clone for OperatorCheck
 impl Clone for Outcome
 impl Clone for Outside
-impl Clone for OwnerCheck
 impl Clone for Parent
 impl Clone for Pause
 impl Clone for PayloadMisfit
@@ -4704,8 +4710,8 @@ impl Eq for NewsKind
 impl Eq for NoVerdictRun
 impl Eq for On
 impl Eq for OpenPullRequest
+impl Eq for OperatorCheck
 impl Eq for Outcome
-impl Eq for OwnerCheck
 impl Eq for Parent
 impl Eq for Pause
 impl Eq for PayloadMisfit
@@ -5082,7 +5088,7 @@ impl From<Option<String>> for Probing
 impl From<PayloadMisfit> for Stop
 impl From<Result<tracker::types::Claim, TakeWait>> for Took
 impl From<Run> for CheckFix
-impl From<RunCheck> for OwnerCheck
+impl From<RunCheck> for OperatorCheck
 impl From<String> for IssueHold
 impl From<String> for TakeFailed
 impl From<String> for ToolAnswer
@@ -5248,9 +5254,9 @@ impl PartialEq for NewsKind
 impl PartialEq for NoVerdictRun
 impl PartialEq for On
 impl PartialEq for OpenPullRequest
+impl PartialEq for OperatorCheck
 impl PartialEq for Outcome
 impl PartialEq for Outside
-impl PartialEq for OwnerCheck
 impl PartialEq for Parent
 impl PartialEq for Pause
 impl PartialEq for PayloadMisfit
@@ -6131,9 +6137,9 @@ impl std::fmt::Debug for NewsKind
 impl std::fmt::Debug for NoVerdictRun
 impl std::fmt::Debug for On
 impl std::fmt::Debug for OpenPullRequest
+impl std::fmt::Debug for OperatorCheck
 impl std::fmt::Debug for Outcome
 impl std::fmt::Debug for Outside
-impl std::fmt::Debug for OwnerCheck
 impl std::fmt::Debug for Parent
 impl std::fmt::Debug for Pause
 impl std::fmt::Debug for PayloadMisfit
@@ -6860,8 +6866,8 @@ struct NewUnit<'a>, open
 struct NoVerdictRun, open
 struct OnACopy
 struct OpenPullRequest, open
+struct OperatorCheck
 struct Outside, open
-struct OwnerCheck
 struct Parent, open
 struct Pause, open
 struct PayloadMisfit, open
@@ -7212,6 +7218,7 @@ type GateOrWhyNone = Result<FixGate, String>
 type GivesGuides = fn(Factory) -> Factory
 type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, IssueHold>, String>
 type Lander = fn(&mut lane::lander::Desk<'_, '_>, &[lane::lander::Entry]) -> Vec<lane::lander::Landing>
+type OwnerCheck = OperatorCheck
 type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>
 type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>

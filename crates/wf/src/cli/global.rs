@@ -37,7 +37,7 @@ pub struct Global {
         long,
         global = true,
         value_name = "NAME",
-        help = "Who runs a command on the operator's behalf. The log records this name, or `owner` if omitted. Any other name requires a reason with --note"
+        help = "Who runs a command on the operator's behalf. Omitting --by means --by operator. Any other name requires a reason with --note"
     )]
     pub by: Option<String>,
 }
@@ -48,9 +48,24 @@ pub struct OwnerAct<'a> {
     pub note: &'a str,
 }
 
+pub(crate) fn stored_actor(by: &str) -> &str {
+    match by {
+        "operator" => OWNER_ACTOR,
+        OWNER_ACTOR => {
+            crate::output::step("warning: --by owner is deprecated, use --by operator");
+            OWNER_ACTOR
+        }
+        other => other,
+    }
+}
+
 impl Global {
+    pub(super) fn actor(&self) -> &str {
+        self.by.as_deref().map_or(OWNER_ACTOR, stored_actor)
+    }
+
     pub fn acting(&self, act: Option<OwnerAct<'_>>) -> anyhow::Result<Acting> {
-        let by = self.by.as_deref().unwrap_or(OWNER_ACTOR);
+        let by = self.actor();
         match act {
             Some(act) => Ok(Acting::new(by, act.note)?),
             None if by == OWNER_ACTOR => Ok(Acting::default()),

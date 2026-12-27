@@ -1414,7 +1414,7 @@ fn owner_merges_after_another_first_step(cx: &mut Cx<'_>, unit: &Unit) -> Result
     };
     match cx.check(&workspace, &candidate, &greeting_checks())? {
         lane::Verdict::Pass(checked) => {
-            cx.land_by_pull_request(&workspace, checked, &pull_request(Merges::Owner))
+            cx.land_by_pull_request(&workspace, checked, &pull_request(Merges::Project))
         }
         other => Ok(Outcome::Cant {
             why: format!("{other:?}"),

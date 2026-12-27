@@ -84,7 +84,7 @@ struct Checks {
 
 impl Checks {
     fn look_up(
-        checks: &[lane::OwnerCheck],
+        checks: &[lane::OperatorCheck],
         top: &Path,
         runner: Option<&dyn os::Os>,
         env: &BTreeMap<String, String>,

@@ -178,7 +178,7 @@ fn a_command_piped_into_a_filter_in_three_sessions_gives_one_job_without_the_pip
     );
     assert_eq!(
         lines(&report),
-        r#".owner_job(wf::Run {
+        r#".operator_job(wf::Run {
     // The memory is not known, as wf has recorded no run of this as a job. This measures it:
     // wf job run -- cargo test
     name: String::from("cargo_test"),
@@ -259,7 +259,7 @@ fn a_command_with_no_good_run_gets_no_guessed_limit_but_what_measures_it() {
     let report = world.report();
     assert_eq!(only(&report)["declare"], Value::Null);
     let text = world.text();
-    assert!(!text.contains("owner_job"), "{text}");
+    assert!(!text.contains("operator_job"), "{text}");
     assert!(
         text.contains("measure it with: wf job run -- make all"),
         "{text}"

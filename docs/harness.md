@@ -208,7 +208,7 @@ A session someone opened should get what a lane's does.
 Today it does not, in these ways:
 
 - **Its checks are the ones named for it.**
-  With no unit, `run_check` runs only what `Factory::owner_check` names.
+  With no unit, `run_check` runs only what `Factory::operator_check` names.
 - **Its calls are logged late, and some never**: those made while no server ran, or before a server that was killed, and those of a session in plain Codex.
 - **Its waits need a command in the background.**
   wf cannot continue a session a person opened, so the answer to `submit` or `start_job` gives a command whose end wakes it.

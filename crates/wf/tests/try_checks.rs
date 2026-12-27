@@ -275,7 +275,11 @@ fn each_command_gets_its_own_result_from_the_commit_alone_and_only_the_good_one_
     assert!(passes["memory"].as_u64().is_some(), "{passes}");
     assert!(passes["ran_ms"].as_i64().is_some(), "{passes}");
     let declared = shown["declare"].as_str().unwrap();
-    assert_eq!(declared.matches(".owner_check(").count(), 1, "{declared}");
+    assert_eq!(
+        declared.matches(".operator_check(").count(),
+        1,
+        "{declared}"
+    );
     assert!(
         declared.contains(r#"command: ["npm", "run", "test:passes"]"#),
         "{declared}"
@@ -339,7 +343,11 @@ fn a_work_tree_that_cannot_be_removed_is_told_and_costs_no_result() {
         assert_eq!(result_of(&shown, name)["result"], "passed", "{shown}");
     }
     let declared = shown["declare"].as_str().unwrap();
-    assert_eq!(declared.matches(".owner_check(").count(), 2, "{declared}");
+    assert_eq!(
+        declared.matches(".operator_check(").count(),
+        2,
+        "{declared}"
+    );
     let left = shown["not_removed"].as_array().unwrap();
     assert_eq!(left.len(), 1, "{shown}");
     assert_eq!(left[0]["command"], "npm run leaves");

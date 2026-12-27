@@ -19,7 +19,7 @@ use crate::early_failure::AnswersAt;
 use crate::files_copy::FilesCopy;
 use crate::left_to_ci::LeftToCi;
 use crate::listed_targets::more_in;
-use crate::needed_checks::OwnerCheck;
+use crate::needed_checks::OperatorCheck;
 use crate::own_jobs::StartedAs;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job, why_never_started};
@@ -166,7 +166,7 @@ pub struct OwnerScope {
     pub checkout: PathBuf,
     pub may_start: Vec<Run>,
     pub jobs_of_the_checkout: BTreeSet<String>,
-    pub may_run: Vec<OwnerCheck>,
+    pub may_run: Vec<OperatorCheck>,
     pub deciding_files: Option<DecidingFiles>,
     pub by_eye: Vec<CheckByEye>,
     pub left_to_ci: Vec<LeftToCi>,
@@ -223,7 +223,7 @@ impl OwnerScope {
 
     pub fn with_checks(
         self,
-        checks: impl IntoIterator<Item = impl Into<OwnerCheck>>,
+        checks: impl IntoIterator<Item = impl Into<OperatorCheck>>,
     ) -> OwnerScope {
         OwnerScope {
             may_run: checks.into_iter().map(Into::into).collect(),

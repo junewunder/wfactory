@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use jiff::SignedDuration;
 use jobs::JobId;
 use lane::{
-    AllNeededAsk, Became, CHECK_COPIES_DIR, Clock, OwnerCheck, OwnerCheckAnswer, OwnerCheckRun,
+    AllNeededAsk, Became, CHECK_COPIES_DIR, Clock, OperatorCheck, OwnerCheckAnswer, OwnerCheckRun,
     Repo, Restart, Reuse,
 };
 use os::Observed;
@@ -32,7 +32,7 @@ fn session_in<'a>(harness: &'a Harness, checkout: &Path, holder: &str) -> OwnerS
     let mut session = OwnerSession::new(harness, checkout, holder, run_check(GATE, GATE));
     session.scope = session
         .scope
-        .with_checks([OwnerCheck::from(run_check(GATE, GATE)).on_a_copy()]);
+        .with_checks([OperatorCheck::from(run_check(GATE, GATE)).on_a_copy()]);
     session
 }
 

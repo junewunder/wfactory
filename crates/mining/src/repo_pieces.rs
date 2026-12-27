@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use jiff::Timestamp;
-use lane::{CheckAnswer, OwnerCheck, Run};
+use lane::{CheckAnswer, OperatorCheck, Run};
 use serde::Serialize;
 use serde_json::Value;
 use wf::Hand;
@@ -135,7 +135,7 @@ pub(crate) struct RepoPieces {
     pub kept_in_files: Vec<Stands>,
     pub shadowed_by_the_persons_own: Vec<String>,
     pub history_is_whole: bool,
-    checks: Vec<OwnerCheck>,
+    checks: Vec<OperatorCheck>,
     tree: Option<WorkTree>,
     tracked: BTreeSet<PathBuf>,
 }
@@ -207,19 +207,19 @@ fn is_the_persons_own_too(skill: &str) -> bool {
 impl RepoPieces {
     pub fn of(hand: &Hand<'_>) -> anyhow::Result<RepoPieces> {
         let root = hand.root().ok();
-        RepoPieces::offered_in(root, hand.owner_checks(), hand.owner_jobs())
+        RepoPieces::offered_in(root, hand.operator_checks(), hand.operator_jobs())
     }
 
     pub fn offered_in(
         root: Option<&Path>,
-        owner_checks: &[OwnerCheck],
+        owner_checks: &[OperatorCheck],
         owner_jobs: &[Run],
     ) -> anyhow::Result<RepoPieces> {
         let checks = owner_checks.iter().map(|check| NamedCommand {
             name: check.run.name.clone(),
             command: check.run.command.clone(),
         });
-        let fixes = owner_checks.iter().filter_map(OwnerCheck::fix);
+        let fixes = owner_checks.iter().filter_map(OperatorCheck::fix);
         let jobs = owner_jobs
             .iter()
             .chain(fixes.map(|fix| &fix.run))
@@ -249,8 +249,8 @@ impl RepoPieces {
     }
 
     pub fn the_one_asked_for(&self, asked: &Piece) -> Piece {
-        let is_offered = |check: &&OwnerCheck| check.run.name == asked.name;
-        let on_a_package = |check: &&OwnerCheck| check.is_asked_for_by(&asked.name);
+        let is_offered = |check: &&OperatorCheck| check.run.name == asked.name;
+        let on_a_package = |check: &&OperatorCheck| check.is_asked_for_by(&asked.name);
         let mut checks = self.checks.iter();
         let found = (asked.kind == PieceKind::Check)
             .then(|| {

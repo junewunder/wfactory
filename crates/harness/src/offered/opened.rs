@@ -53,11 +53,11 @@ impl Opened {
             checkout: checkout.to_path_buf(),
             to_owners: Offered {
                 may_run: hand
-                    .owner_checks()
+                    .operator_checks()
                     .iter()
                     .map(|check| Named::from(&lane::Run::from(&check.run)))
                     .collect(),
-                may_start: hand.owner_jobs().iter().map(Named::from).collect(),
+                may_start: hand.operator_jobs().iter().map(Named::from).collect(),
             },
             has_its_tools,
             holds,

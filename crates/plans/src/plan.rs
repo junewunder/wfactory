@@ -93,7 +93,7 @@ impl Mistakes {
 }
 
 impl Plan {
-    pub fn read(text: &str, checks: &[wf::OwnerCheck]) -> Result<Plan, Vec<Mistake>> {
+    pub fn read(text: &str, checks: &[wf::OperatorCheck]) -> Result<Plan, Vec<Mistake>> {
         let mut mistakes = Mistakes(Vec::new());
         let whole = "the file";
         let table = match text.parse::<Table>() {
@@ -238,7 +238,7 @@ fn needs_of(
         .collect()
 }
 
-fn judged_of(step: &Table, checks: &[wf::OwnerCheck]) -> Result<Judged, Wrong> {
+fn judged_of(step: &Table, checks: &[wf::OperatorCheck]) -> Result<Judged, Wrong> {
     match (step.get(DONE_WHEN), step.get(BY_HAND)) {
         (None, None) => Err(wrong(
             format!("nothing says when it is done: it has neither {DONE_WHEN} nor {BY_HAND}"),
@@ -255,7 +255,7 @@ fn judged_of(step: &Table, checks: &[wf::OwnerCheck]) -> Result<Judged, Wrong> {
     }
 }
 
-fn done_when_of(value: &Value, checks: &[wf::OwnerCheck]) -> Result<DoneWhen, Wrong> {
+fn done_when_of(value: &Value, checks: &[wf::OperatorCheck]) -> Result<DoneWhen, Wrong> {
     let shape = || {
         wrong(
             format!("its {DONE_WHEN} is not one thing to look up"),
@@ -288,7 +288,7 @@ fn done_when_of(value: &Value, checks: &[wf::OwnerCheck]) -> Result<DoneWhen, Wr
     }
 }
 
-fn offered(name: &str, checks: &[wf::OwnerCheck]) -> Result<String, Wrong> {
+fn offered(name: &str, checks: &[wf::OperatorCheck]) -> Result<String, Wrong> {
     if let Some(check) = checks.iter().find(|check| check.is_asked_for_by(name)) {
         return match check.runs_for_each_package() && names_no_package(check, name) {
             true => Err(wrong(
@@ -301,18 +301,18 @@ fn offered(name: &str, checks: &[wf::OwnerCheck]) -> Result<String, Wrong> {
     let what = format!("this factory offers no check named {name:?}");
     let names: Vec<String> = checks.iter().map(as_written).collect();
     Err(match names.is_empty() {
-        true => wrong(what, "offer one with Factory::owner_check"),
+        true => wrong(what, "offer one with Factory::operator_check"),
         false => wrong(
             what,
             format!(
-                "name one of {}, or offer this one with Factory::owner_check",
+                "name one of {}, or offer this one with Factory::operator_check",
                 names.join(", ")
             ),
         ),
     })
 }
 
-fn names_no_package(check: &wf::OwnerCheck, name: &str) -> bool {
+fn names_no_package(check: &wf::OperatorCheck, name: &str) -> bool {
     let package = name
         .strip_prefix(&check.run.name)
         .and_then(|rest| rest.strip_prefix(':'))
@@ -320,7 +320,7 @@ fn names_no_package(check: &wf::OwnerCheck, name: &str) -> bool {
     package.trim().is_empty() || [PACKAGE_PLACE, DIRECTORY_PLACE].contains(&package)
 }
 
-fn as_written(check: &wf::OwnerCheck) -> String {
+fn as_written(check: &wf::OperatorCheck) -> String {
     let name = check.name_to_ask_for();
     if !check.runs_for_each_package() {
         return name;

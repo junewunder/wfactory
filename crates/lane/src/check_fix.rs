@@ -10,7 +10,7 @@ use crate::command::Run;
 use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::finished_check::FinishedCheck;
 use crate::git::Git;
-use crate::needed_checks::{OwnerCheck, changed_files};
+use crate::needed_checks::{OperatorCheck, changed_files};
 use crate::owner::{OwnerJobTag, OwnerScope};
 use crate::session::shell_join;
 use crate::session_jobs::JobStart;
@@ -108,7 +108,7 @@ fn read_as_a_file(path: &str) -> String {
 
 impl OwnerScope {
     pub fn fixes(&self) -> impl Iterator<Item = &CheckFix> {
-        self.may_run.iter().filter_map(OwnerCheck::fix)
+        self.may_run.iter().filter_map(OperatorCheck::fix)
     }
 
     pub fn has_the_fix(&self, name: &str) -> bool {
@@ -155,7 +155,7 @@ impl OwnerScope {
         budget: Budget,
         unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
-        let fixes = |check: &OwnerCheck| check.fix().is_some_and(|fix| fix.run.name == name);
+        let fixes = |check: &OperatorCheck| check.fix().is_some_and(|fix| fix.run.name == name);
         let found = self.may_run.iter().position(fixes);
         let Some((index, check, fix)) = found.and_then(|index| {
             let check = &self.may_run[index];

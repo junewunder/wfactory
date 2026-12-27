@@ -28,7 +28,7 @@ use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
 pub const PATHS_NAMED_PER_CHECK: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnerCheck {
+pub struct OperatorCheck {
     pub run: RunCheck,
     covers: Option<Globs>,
     does_not_cover: Option<Globs>,
@@ -41,9 +41,9 @@ pub struct OwnerCheck {
     on_a_copy: bool,
 }
 
-impl From<RunCheck> for OwnerCheck {
-    fn from(run: RunCheck) -> OwnerCheck {
-        OwnerCheck {
+impl From<RunCheck> for OperatorCheck {
+    fn from(run: RunCheck) -> OperatorCheck {
+        OperatorCheck {
             run,
             covers: None,
             does_not_cover: None,
@@ -58,12 +58,12 @@ impl From<RunCheck> for OwnerCheck {
     }
 }
 
-impl OwnerCheck {
+impl OperatorCheck {
     pub fn covers(
         self,
         patterns: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Result<OwnerCheck, Error> {
-        Ok(OwnerCheck {
+    ) -> Result<OperatorCheck, Error> {
+        Ok(OperatorCheck {
             covers: self.paths(patterns)?,
             ..self
         })
@@ -72,8 +72,8 @@ impl OwnerCheck {
     pub fn does_not_cover(
         self,
         patterns: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Result<OwnerCheck, Error> {
-        Ok(OwnerCheck {
+    ) -> Result<OperatorCheck, Error> {
+        Ok(OperatorCheck {
             does_not_cover: self.paths(patterns)?,
             ..self
         })
@@ -91,15 +91,15 @@ impl OwnerCheck {
         Ok(Some(paths).filter(|paths| !paths.patterns().is_empty()))
     }
 
-    pub fn on_a_target(self, target: CheckTarget) -> OwnerCheck {
-        OwnerCheck {
+    pub fn on_a_target(self, target: CheckTarget) -> OperatorCheck {
+        OperatorCheck {
             target: Some(target),
             ..self
         }
     }
 
-    pub fn on_a_listed_target(self, targets: ListedTargets) -> OwnerCheck {
-        OwnerCheck {
+    pub fn on_a_listed_target(self, targets: ListedTargets) -> OperatorCheck {
+        OperatorCheck {
             listed: Some(targets),
             ..self
         }
@@ -113,8 +113,8 @@ impl OwnerCheck {
         self.listed.is_none()
     }
 
-    pub fn fixed_by(self, fix: impl Into<CheckFix>) -> OwnerCheck {
-        OwnerCheck {
+    pub fn fixed_by(self, fix: impl Into<CheckFix>) -> OperatorCheck {
+        OperatorCheck {
             fix: Some(fix.into()),
             ..self
         }
@@ -124,15 +124,15 @@ impl OwnerCheck {
         self.fix.as_ref()
     }
 
-    pub fn only_when_ready(self, readiness: Readiness) -> Result<OwnerCheck, Error> {
-        Ok(OwnerCheck {
+    pub fn only_when_ready(self, readiness: Readiness) -> Result<OperatorCheck, Error> {
+        Ok(OperatorCheck {
             readiness: Some(readiness.that_can_be_asked(&self.run.name)?),
             ..self
         })
     }
 
-    pub fn on_a_copy(self) -> OwnerCheck {
-        OwnerCheck {
+    pub fn on_a_copy(self) -> OperatorCheck {
+        OperatorCheck {
             on_a_copy: true,
             ..self
         }
@@ -146,8 +146,8 @@ impl OwnerCheck {
         self.readiness.as_ref()
     }
 
-    pub fn for_each_package(self, each: EachPackage) -> Result<OwnerCheck, Error> {
-        Ok(OwnerCheck {
+    pub fn for_each_package(self, each: EachPackage) -> Result<OperatorCheck, Error> {
+        Ok(OperatorCheck {
             packages: Some(ForPackages::of(&self.run, each)?),
             ..self
         })
@@ -163,8 +163,8 @@ impl OwnerCheck {
             .is_some_and(|packages| packages.pass_holds_by_its_files)
     }
 
-    pub fn passing_on_exact_files_alone(self) -> OwnerCheck {
-        OwnerCheck {
+    pub fn passing_on_exact_files_alone(self) -> OperatorCheck {
+        OperatorCheck {
             packages: self.packages.map(ForPackages::passing_on_exact_files_alone),
             pass_holds_for: None,
             ..self
@@ -185,7 +185,7 @@ impl OwnerCheck {
         }
     }
 
-    pub fn runs_in(&self, checkout: &Path, tree: &str) -> Result<Vec<OwnerCheck>, Error> {
+    pub fn runs_in(&self, checkout: &Path, tree: &str) -> Result<Vec<OperatorCheck>, Error> {
         let Some(packages) = &self.packages else {
             return Ok(vec![self.clone()]);
         };
@@ -203,8 +203,8 @@ impl OwnerCheck {
         self.pass_holds_for.as_ref()
     }
 
-    pub(crate) fn on_one_package(&self, package: &Package) -> OwnerCheck {
-        OwnerCheck {
+    pub(crate) fn on_one_package(&self, package: &Package) -> OperatorCheck {
+        OperatorCheck {
             run: on_package(&self.run, package),
             packages: None,
             pass_holds_for: self
@@ -316,7 +316,7 @@ pub struct NeededCheck {
     #[serde(skip)]
     pub(crate) offered: usize,
     #[serde(skip)]
-    pub(crate) asks_for: OwnerCheck,
+    pub(crate) asks_for: OperatorCheck,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     pub covers: Option<Vec<String>>,

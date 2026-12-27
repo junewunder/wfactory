@@ -1,4 +1,4 @@
-use wf::{CheckFix, Factory, OwnerCheck};
+use wf::{CheckFix, Factory, OperatorCheck};
 
 use super::{SignedDuration, shell_check, shell_run};
 
@@ -12,12 +12,12 @@ pub fn register(factory: Factory) -> Factory {
     }
     let mut cuts = shell_run(CUT_TRAILING_SPACES, "", SignedDuration::from_mins(1));
     cuts.command = ["perl", "-pi", "-e", "s/ +$//"].map(String::from).to_vec();
-    let check = OwnerCheck::from(shell_check(
+    let check = OperatorCheck::from(shell_check(
         NO_TRAILING_SPACES,
         "! grep -n ' $' -r . --include=*.txt",
     ));
     match CheckFix::from(cuts).on_changed_files(["**/*.txt"]) {
-        Ok(fix) => factory.owner_check(check.fixed_by(fix)),
+        Ok(fix) => factory.operator_check(check.fixed_by(fix)),
         Err(_) => factory,
     }
 }

@@ -676,6 +676,18 @@ fn an_ungranted_up_is_refused_before_anything_moves_and_a_granted_one_names_its_
 }
 
 #[test]
+fn the_operator_can_grant_and_set_guards_under_the_stored_name() {
+    for command in [
+        &["grant", "1", "drop", "--note", WHY][..],
+        &["guards", "watch", "fold", "--why", WHY],
+    ] {
+        let cli =
+            FactoryCli::try_parse_from(["f", "--by", "operator"].iter().chain(command)).unwrap();
+        assert_eq!(cli.acting().unwrap(), Acting::new("owner", WHY).unwrap());
+    }
+}
+
+#[test]
 fn grant_is_refused_under_by_and_without_a_note_and_lists_alone() {
     let dir = prepared(OwnerAction::Park);
     let refused = |words: &[&str]| execute(dir.path(), words).unwrap_err().to_string();

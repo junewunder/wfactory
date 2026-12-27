@@ -151,7 +151,7 @@ pub fn job(seen: &Seen, command: Option<&str>) -> String {
         |command| format!("`{command}`"),
     );
     format!(
-        "# A job for {}\n\nThe command: {command}\n\nThe lines that declare it with `Factory::owner_job` are not here: its time limit and its memory must be measured first.\n",
+        "# A job for {}\n\nThe command: {command}\n\nThe lines that declare it with `Factory::operator_job` are not here: its time limit and its memory must be measured first.\n",
         seen.name
     )
 }

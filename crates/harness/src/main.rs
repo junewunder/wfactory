@@ -277,7 +277,7 @@ fn prove(matches: &wf::clap::ArgMatches, _: &mut wf::Hand<'_>) -> wf::anyhow::Re
 }
 
 fn offered_to_sessions(mut factory: Factory, jobs: Vec<Run>) -> Factory {
-    factory = jobs.into_iter().fold(factory, Factory::owner_job);
+    factory = jobs.into_iter().fold(factory, Factory::operator_job);
     factory = factory.job_target(test_target::job_target());
     factory = factory.tool(tell_owner::tool());
     factory = factory.tool(experiment::tried());

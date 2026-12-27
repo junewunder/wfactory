@@ -82,7 +82,7 @@ fn a_unit_waiting_on_its_pull_request_stops_when_the_branch_moves_back_and_lands
 #[test]
 fn a_unit_with_no_rounds_left_still_names_the_dropped_commits_when_the_branch_moves_back() {
     stops_when_the_branch_moves_back_and_lands_once_cleaned(
-        |cx, unit| with_no_rounds(cx, unit, Merges::Owner),
+        |cx, unit| with_no_rounds(cx, unit, Merges::Project),
         |_, _, _| {},
     );
     stops_when_the_branch_moves_back_and_lands_once_cleaned(

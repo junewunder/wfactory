@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
 use lane::{
-    ALL_NEEDED, AllNeededAsk, Became, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NeededWait, OwnerCheck,
-    OwnerCheckRun, OwnerScope, RUN_CHECK_TOOL, Repo, Restart, RunAsk, SessionScope, TreeAsked,
+    ALL_NEEDED, AllNeededAsk, Became, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NeededWait,
+    OperatorCheck, OwnerCheckRun, OwnerScope, RUN_CHECK_TOOL, Repo, Restart, RunAsk, SessionScope,
+    TreeAsked,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -312,7 +313,7 @@ fn copies_words(scope: &OwnerScope) -> Option<String> {
         .may_run
         .iter()
         .filter(|check| check.runs_on_a_copy())
-        .map(OwnerCheck::name_to_ask_for)
+        .map(OperatorCheck::name_to_ask_for)
         .collect();
     (!names.is_empty()).then(|| {
         format!(
@@ -327,13 +328,13 @@ fn packages_words(scope: &OwnerScope) -> Option<String> {
         .may_run
         .iter()
         .filter(|check| check.runs_for_each_package())
-        .map(OwnerCheck::name_to_ask_for)
+        .map(OperatorCheck::name_to_ask_for)
         .collect();
     let by_package: Vec<String> = scope
         .may_run
         .iter()
         .filter(|check| check.pass_holds_by_its_packages_files())
-        .map(OwnerCheck::name_to_ask_for)
+        .map(OperatorCheck::name_to_ask_for)
         .collect();
     let holds = match by_package.is_empty() {
         true => String::new(),
@@ -351,7 +352,10 @@ fn packages_words(scope: &OwnerScope) -> Option<String> {
 }
 
 pub(crate) fn names_to_offer(scope: &OwnerScope) -> Option<Vec<String>> {
-    let any_package = scope.may_run.iter().any(OwnerCheck::runs_for_each_package);
+    let any_package = scope
+        .may_run
+        .iter()
+        .any(OperatorCheck::runs_for_each_package);
     (!any_package).then(|| scope.check_names())
 }
 
@@ -499,13 +503,13 @@ fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
 mod tests {
     use std::path::Path;
 
-    use lane::{CheckTarget, EachPackage, OwnerCheck, Restart, RunCheck, Submitter};
+    use lane::{CheckTarget, EachPackage, OperatorCheck, Restart, RunCheck, Submitter};
     use serde_json::{Value, json};
 
     use super::super::for_tests::{every_job_runs, gate, lane_session, owner_session, serving};
     use super::super::{Served, Server};
 
-    fn with_checks(takes_units: bool, checks: Vec<OwnerCheck>) -> Served {
+    fn with_checks(takes_units: bool, checks: Vec<OperatorCheck>) -> Served {
         let mut session = owner_session(takes_units);
         if let Served::Owner(owner) = &mut session {
             owner.scope.may_run = checks;
@@ -513,8 +517,8 @@ mod tests {
         session
     }
 
-    fn suite() -> OwnerCheck {
-        OwnerCheck::from(RunCheck {
+    fn suite() -> OperatorCheck {
+        OperatorCheck::from(RunCheck {
             name: String::from("suite"),
             ..gate()
         })
@@ -589,7 +593,7 @@ mod tests {
     #[test]
     fn a_check_for_each_package_is_offered_by_a_name_with_a_place_and_no_closed_list() {
         let os = every_job_runs();
-        let each = OwnerCheck::from(RunCheck {
+        let each = OperatorCheck::from(RunCheck {
             name: String::from("test"),
             command: ["cargo", "test", "-p", "{package}"]
                 .map(String::from)
@@ -619,7 +623,7 @@ mod tests {
             (EachPackage::of_cargo(), false),
             (EachPackage::of_cargo().pass_holds_by_its_files(), true),
         ] {
-            let check = OwnerCheck::from(RunCheck {
+            let check = OperatorCheck::from(RunCheck {
                 command: vec![String::from("{package}")],
                 ..gate()
             })
@@ -733,8 +737,8 @@ mod tests {
     fn a_session_is_told_to_go_on_editing_only_for_a_check_that_runs_on_a_copy() {
         let os = every_job_runs();
         for (check, is_said) in [
-            (OwnerCheck::from(gate()), false),
-            (OwnerCheck::from(gate()).on_a_copy(), true),
+            (OperatorCheck::from(gate()), false),
+            (OperatorCheck::from(gate()).on_a_copy(), true),
         ] {
             let state = tempfile::tempdir().unwrap();
             let server = serving(with_checks(false, vec![check]), state.path(), &os);

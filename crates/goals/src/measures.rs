@@ -374,7 +374,7 @@ fn owner_merges(
     for work in units {
         match merged_by.get(&work.unit) {
             Some(MergedBy::NotRecorded) => return Err(MERGER_NOT_RECORDED),
-            Some(MergedBy::Recorded(Merges::Owner)) => merges += 1,
+            Some(MergedBy::Recorded(Merges::Project)) => merges += 1,
             Some(MergedBy::Recorded(Merges::Factory | Merges::StackLander))
             | Some(MergedBy::NoPullRequest)
             | None => {}

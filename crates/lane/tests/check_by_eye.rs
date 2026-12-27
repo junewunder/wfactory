@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use jiff::Timestamp;
 use lane::{
     ATTACHED_PICTURES_DIR, ATTACHED_PICTURES_KEPT_FOR, AnswerByEye, AttachedPicture, CheckByEye,
-    Clock, NeededChecks, OwnerCheck, OwnerChecks, OwnerScope, PICTURE_BYTES_AT_MOST,
+    Clock, NeededChecks, OperatorCheck, OwnerChecks, OwnerScope, PICTURE_BYTES_AT_MOST,
     PictureToAttach, Places, Repo, SeenOnTheseFiles, TakenWhen, VERIFIED_PARTS, Verified,
     WhatToLookAt,
 };
@@ -39,7 +39,7 @@ impl World {
     fn new() -> World {
         let harness = Harness::new();
         git(&harness.root, &["checkout", "-q", "-b", "work"]);
-        let suite = OwnerCheck::from(run_check("suite", "suite"))
+        let suite = OperatorCheck::from(run_check("suite", "suite"))
             .covers(["src/**"])
             .unwrap();
         let scope = OwnerScope::new(harness.root.clone(), Vec::new(), None)

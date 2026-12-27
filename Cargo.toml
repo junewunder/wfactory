@@ -9,6 +9,7 @@ edition = "2024"
 publish = false
 
 [workspace.lints.rust]
+deprecated = "deny"
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]

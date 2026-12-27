@@ -4,12 +4,12 @@ use std::path::Path;
 use jiff::SignedDuration;
 use lane::{
     AllNeededAsk, AllNeededRun, BeganHere, CheckRunner, DEFAULT_GIT_LIMIT, FinishedCheck, Git,
-    Judged, NeededWait, OnTheseFiles, OwnerCheck, OwnerCheckRun, OwnerChecks, OwnerScope, Repo,
+    Judged, NeededWait, OnTheseFiles, OperatorCheck, OwnerCheckRun, OwnerChecks, OwnerScope, Repo,
     Restart, Reuse, RunAsk, RunsHere, Unanswered,
 };
 
-const NO_CHECKS: &str = "this factory names no check, so nothing can say that these files are good: add one to its program with Factory::owner_check";
-const ONLY_ON_TARGETS: &str = "every check of this factory runs only on a target, and none of those can judge a whole tree, so nothing can say that these files are good: add a check without targets to wf.toml, or to the factory's program with Factory::owner_check";
+const NO_CHECKS: &str = "this factory names no check, so nothing can say that these files are good: add one to its program with Factory::operator_check";
+const ONLY_ON_TARGETS: &str = "every check of this factory runs only on a target, and none of those can judge a whole tree, so nothing can say that these files are good: add a check without targets to wf.toml, or to the factory's program with Factory::operator_check";
 
 #[derive(Clone, Copy)]
 pub struct TreeToCheck<'a> {
@@ -53,14 +53,14 @@ pub struct TreeChecked {
 pub(crate) fn scope_of(tree: &Path, scope: &OwnerScope) -> anyhow::Result<OwnerScope> {
     anyhow::ensure!(!scope.may_run.is_empty(), NO_CHECKS);
     anyhow::ensure!(
-        scope.may_run.iter().any(OwnerCheck::runs_whole),
+        scope.may_run.iter().any(OperatorCheck::runs_whole),
         ONLY_ON_TARGETS
     );
     let on_exact_files = scope
         .may_run
         .iter()
         .cloned()
-        .map(OwnerCheck::passing_on_exact_files_alone)
+        .map(OperatorCheck::passing_on_exact_files_alone)
         .collect();
     Ok(OwnerScope {
         checkout: tree.to_path_buf(),
@@ -248,7 +248,7 @@ mod tests {
 
     use jiff::{SignedDuration, Timestamp};
     use lane::{
-        CheckRunner, ListedTargets, MustRunTests, OwnerCheck, OwnerChecks, OwnerScope, Repo,
+        CheckRunner, ListedTargets, MustRunTests, OperatorCheck, OwnerChecks, OwnerScope, Repo,
         RunCheck, TargetsOf, Unanswered, VirtualClock,
     };
     use os::{End, How, Observed};
@@ -434,7 +434,7 @@ mod tests {
         let on_targets = whole
             .clone()
             .on_a_listed_target(ListedTargets::matching(of, "packages/*"));
-        let with = |checks: Vec<OwnerCheck>| {
+        let with = |checks: Vec<OperatorCheck>| {
             let scope = tree.scope.clone().with_checks(checks);
             scope_of(&tree.path(), &scope).map(|scope| scope.may_run.len())
         };

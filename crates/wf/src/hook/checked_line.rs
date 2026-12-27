@@ -95,7 +95,7 @@ fn note_the_files(kept: &KeptForSession, hand: &Hand<'_, ()>) -> anyhow::Result<
 
 fn scope_of(checkout: PathBuf, hand: &Hand<'_, ()>) -> OwnerScope {
     OwnerScope::new(checkout, Vec::new(), None)
-        .with_checks(hand.owner_checks().to_vec())
+        .with_checks(hand.operator_checks().to_vec())
         .with_checks_by_eye(hand.checks_by_eye.clone())
 }
 

@@ -276,7 +276,7 @@ fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
             &PullRequest {
                 title: String::from("fix the greeting"),
                 body: String::from("What changed."),
-                merges: Merges::Owner,
+                merges: Merges::Project,
                 method: MergeMethod::Squash,
                 fix: ask("Fix what the pull request needs."),
                 review: None,
