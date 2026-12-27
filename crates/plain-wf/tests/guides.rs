@@ -2,12 +2,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-use serde_json::json;
+use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const GUIDE: &str =
@@ -73,6 +74,7 @@ impl World {
         };
         let mut person = File::from(master);
         let mut command = self.command(env!("CARGO_BIN_EXE_wf"), &["trust"]);
+        command.env("GIT_ALLOW_PROTOCOL", "file");
         command.stdin(screen()).stdout(screen()).stderr(screen());
         let mut child = command.spawn().unwrap();
         drop(command);
@@ -86,7 +88,11 @@ impl World {
         );
     }
 
-    fn hears_after_an_edit(&self, session: &str) -> String {
+    fn hook(&self) -> Command {
+        self.command(env!("CARGO_BIN_EXE_wf"), &["hook", "claude-code"])
+    }
+
+    fn hears_after_an_edit(&self, session: &str, command: Command) -> String {
         let input = json!({
             "session_id": session,
             "cwd": self.repo(),
@@ -94,7 +100,10 @@ impl World {
             "tool_name": "Edit",
             "tool_input": {"file_path": self.repo().join("lamps/one")},
         });
-        let mut command = self.command(env!("CARGO_BIN_EXE_wf"), &["hook", "claude-code"]);
+        Self::hook_answer(command, input)
+    }
+
+    fn hook_answer(mut command: Command, input: Value) -> String {
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = command.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
@@ -104,22 +113,26 @@ impl World {
         assert_eq!(ran.status.code(), Some(0), "{ran:?}");
         String::from_utf8(ran.stdout).unwrap()
     }
+
+    fn receives_guide(&self, hook: impl Fn() -> Command) {
+        let tries = Cell::new(0);
+        let heard = RefCell::new(String::new());
+        test_services::until("a hook to answer within its half second", || {
+            tries.set(tries.get() + 1);
+            heard.replace(self.hears_after_an_edit(&format!("session-{}", tries.get()), hook()));
+            !heard.borrow().is_empty()
+        });
+        let heard = heard.into_inner();
+        assert!(heard.contains("Mind the lamps."), "{heard}");
+    }
 }
 
 #[test]
 fn a_guide_reaches_a_session_of_plain_wf_where_the_accepted_file_switches_guides_on() {
     let world = World::holding("format = 1\nguides = true\n");
-    assert_eq!(world.hears_after_an_edit("held-back"), "");
+    assert_eq!(world.hears_after_an_edit("held-back", world.hook()), "");
     world.accepts();
-    let tries = Cell::new(0);
-    let heard = RefCell::new(String::new());
-    test_services::until("a hook to answer within its half second", || {
-        tries.set(tries.get() + 1);
-        heard.replace(world.hears_after_an_edit(&format!("session-{}", tries.get())));
-        !heard.borrow().is_empty()
-    });
-    let heard = heard.into_inner();
-    assert!(heard.contains("Mind the lamps."), "{heard}");
+    world.receives_guide(|| world.hook());
     let listed = world.wf(&["guides", "list"]);
     let listed = String::from_utf8(listed.stdout).unwrap();
     assert!(listed.contains("About the lamps"), "{listed}");
@@ -130,8 +143,174 @@ fn plain_wf_gives_no_guide_without_the_line_that_switches_them_on() {
     for file in ["format = 1\n", "format = 1\nguides = false\n"] {
         let world = World::holding(file);
         world.accepts();
-        assert_eq!(world.hears_after_an_edit("s1"), "");
+        assert_eq!(world.hears_after_an_edit("s1", world.hook()), "");
         let listed = world.wf(&["guides", "list"]);
         assert_eq!(listed.status.code(), Some(2), "{listed:?}");
     }
+}
+
+impl World {
+    fn pins_and_caches_this_wf(&self) {
+        let version = env!("CARGO_PKG_VERSION");
+        let arch = std::env::consts::ARCH;
+        let system = if cfg!(target_os = "macos") {
+            "apple-darwin"
+        } else {
+            "unknown-linux-musl"
+        };
+        let archive = format!("wf-{version}-{arch}-{system}");
+        let checksum = "ab".repeat(32);
+        self.put("SHA256SUMS", &format!("{checksum}  {archive}.tar.gz\n"));
+        let written = self.wf(&["write-launcher", "SHA256SUMS"]);
+        assert!(written.status.success(), "{written:?}");
+        let cache = self
+            .dir
+            .path()
+            .join("cache/wf")
+            .join(format!("{archive}-{checksum}"));
+        std::fs::create_dir_all(&cache).unwrap();
+        symlink(env!("CARGO_BIN_EXE_wf"), cache.join("wf")).unwrap();
+    }
+
+    fn offline_launcher(&self, args: &[&str]) -> Command {
+        let mut launcher = self.command("sh", &["wf.sh"]);
+        let bin = self.dir.path().join("bin");
+        let path = std::env::var_os("PATH").unwrap();
+        let path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap();
+        launcher
+            .args(args)
+            .env("PATH", path)
+            .env_remove("GH_REPO")
+            .env("GIT_SSH_COMMAND", "ssh")
+            .env_remove("WF_GITHUB_FILE")
+            .env("XDG_CACHE_HOME", self.dir.path().join("cache"));
+        launcher
+    }
+}
+
+#[test]
+fn the_cached_launcher_serves_checks_jobs_and_guides_offline_and_only_a_github_read_fails() {
+    let world = World::holding(
+        r#"format = 1
+guides = true
+
+[check.lint]
+command = "test -f lamps/one"
+time = "1m"
+
+[job.sweep]
+command = "echo swept"
+time = "1m"
+"#,
+    );
+    for args in [
+        ["remote", "add", "origin", "git@github.com:o/r.git"].as_slice(),
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    ] {
+        let ran = world.command("git", args).output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+    }
+    world.accepts();
+    world.pins_and_caches_this_wf();
+    let bin = world.dir.path().join("bin");
+    let calls = bin.join("calls");
+    for program in [
+        "curl", "wget", "gh", "ssh", "scp", "sftp", "rsync", "nc", "ping",
+    ] {
+        os::write_program(
+            bin.join(program),
+            r#"#!/bin/sh
+echo "${0##*/} $*" >>"${0%/*}/calls"
+echo 'network is unreachable' >&2
+exit 1
+"#,
+        )
+        .unwrap();
+    }
+
+    let hook = || world.offline_launcher(&["hook", "claude-code"]);
+    World::hook_answer(
+        hook(),
+        json!({
+            "session_id": "session-1",
+            "cwd": world.repo(),
+            "hook_event_name": "SessionStart",
+            "source": "startup",
+        }),
+    );
+    let mut server = world
+        .offline_launcher(&["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = server.stdin.take().unwrap();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut request = |method: &str, params: Value| {
+        let ask = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(input, "{ask}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let mut answer: Value = serde_json::from_str(&line).unwrap();
+        answer["result"].take()
+    };
+    let started = request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    assert!(started["instructions"].is_string(), "{started}");
+    let mut call = |name: &str, arguments: Value, fails: bool| {
+        let result = request("tools/call", json!({"name": name, "arguments": arguments}));
+        assert_eq!(result["isError"], fails, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+    let passed = call("run_check", json!({"check": "lint"}), false);
+    assert!(passed.contains("the check lint passed"), "{passed}");
+    call("start_job", json!({"name": "sweep"}), false);
+    let ended = call("job", json!({"name": "sweep"}), false);
+    assert!(
+        ended.contains("succeeded") && ended.contains("swept"),
+        "{ended}"
+    );
+    world.receives_guide(hook);
+    assert!(
+        !calls.exists(),
+        "a local operation asked the network: {:?}",
+        std::fs::read_to_string(&calls)
+    );
+
+    let invalid = call(
+        "github_read",
+        json!({"kind": "issues", "state": "merged"}),
+        true,
+    );
+    assert!(
+        invalid.starts_with("an issue is never merged"),
+        "keep the original refusal when no GitHub request was made: {invalid}"
+    );
+    let refused = call("github_read", json!({"kind": "issue", "number": 7}), true);
+    assert!(
+        refused.contains("GitHub")
+            && refused.contains("gh issue view 7")
+            && refused.contains("network is unreachable"),
+        "{refused}"
+    );
+    let passed = call(
+        "run_check",
+        json!({"check": "lint", "restart": true}),
+        false,
+    );
+    assert!(passed.contains("the check lint passed"), "{passed}");
+    drop(input);
+    assert!(server.wait().unwrap().success());
+    let asked = std::fs::read_to_string(calls).unwrap();
+    assert!(
+        asked.starts_with("gh issue view 7 ") && asked.lines().count() == 1,
+        "{asked}"
+    );
 }

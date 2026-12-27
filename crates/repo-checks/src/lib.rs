@@ -19,6 +19,7 @@ mod tools;
 mod whose;
 mod wrappers;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::Serialize;
@@ -168,6 +169,12 @@ pub struct Listing {
     pub not_on_disk: usize,
 }
 
+pub struct Inventory {
+    pub listing: Listing,
+    pub files: BTreeSet<String>,
+    pub unlisted_commands: Vec<String>,
+}
+
 pub fn files_looked_for() -> impl Iterator<Item = &'static str> {
     let is_among_the_sources = |name: &&str| sources::file_names().any(|other| other == *name);
     let others = conventions::file_names().filter(move |name| !is_among_the_sources(name));
@@ -188,14 +195,14 @@ pub fn list(folder: &Path) -> anyhow::Result<Listing> {
 }
 
 pub fn list_named(folder: &Path, named: &Named) -> anyhow::Result<Listing> {
-    listed(folder, named, System::HERE)
+    Ok(inventory(folder, named, System::HERE)?.listing)
 }
 
 pub fn list_as_on(folder: &Path, here: System) -> anyhow::Result<Listing> {
-    listed(folder, &Named::default(), here)
+    Ok(inventory(folder, &Named::default(), here)?.listing)
 }
 
-fn listed(folder: &Path, named: &Named, here: System) -> anyhow::Result<Listing> {
+pub fn inventory(folder: &Path, named: &Named, here: System) -> anyhow::Result<Inventory> {
     let tracked = files::Files::of(folder, named)?;
     let mut found = sources::read(&tracked);
     let index = judge::Index::of(&found.entries);
@@ -217,7 +224,7 @@ fn listed(folder: &Path, named: &Named, here: System) -> anyhow::Result<Listing>
     not_read.extend(guides.not_read);
     not_read.sort();
     not_read.dedup();
-    Ok(Listing {
+    let listing = Listing {
         top: tracked.top().display().to_string(),
         checks,
         not_checks,
@@ -226,5 +233,17 @@ fn listed(folder: &Path, named: &Named, here: System) -> anyhow::Result<Listing>
         not_read,
         left_out: tracked.left_out().to_vec(),
         not_on_disk: tracked.not_on_disk(),
+    };
+    let mut unlisted_commands = guides.unlisted_commands;
+    for entry in found.entries {
+        if entry.declared.only_called {
+            unlisted_commands.push(entry.declared.command);
+            unlisted_commands.extend(entry.declared.runs);
+        }
+    }
+    Ok(Inventory {
+        listing,
+        files: tracked.into_names(),
+        unlisted_commands,
     })
 }

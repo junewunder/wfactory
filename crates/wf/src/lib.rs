@@ -291,7 +291,7 @@ fn run_command(
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::RepoChecks(asked) = command {
-        Output::of(global.json).show(&asked.listing()?)?;
+        Output::of(global.json).show(&asked.listing(global.state_dir.as_deref())?)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::WriteLauncher(asked) = command {

@@ -179,6 +179,7 @@ impl World {
             .args(args)
             .current_dir(self.repo())
             .env("XDG_CACHE_HOME", self.dir.path().join("cache"))
+            .env_remove("WF_RELEASES")
             .env_remove("WF_STATE_DIR")
             .stdin(Stdio::null())
             .output()

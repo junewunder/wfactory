@@ -1,0 +1,2 @@
+What changed: repo-checks reads Claude Code transcripts for the checkout and its worktrees. It ranks commands by how many sessions ran each and shows when each last ran. It lists undocumented commands seen in at least five sessions with private words hidden.
+What to do: Use --no-sessions to read only the repository and keep the previous order and JSON fields.

@@ -83,6 +83,10 @@ impl Files {
         self.names.iter().map(String::as_str)
     }
 
+    pub fn into_names(self) -> BTreeSet<String> {
+        self.names
+    }
+
     pub fn unreadable_names(&self) -> &[String] {
         &self.unreadable_names
     }
