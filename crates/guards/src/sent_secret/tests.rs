@@ -1034,3 +1034,10 @@ fn a_push_whose_time_is_up_says_how_much_of_it_was_read() {
     assert!(reason.contains("not fully read"), "{reason}");
     assert!(reason.contains("the newest 0 of the commits"), "{reason}");
 }
+
+#[test]
+fn distinguish_variable_file_names_from_sed_programs() {
+    let world = World::new();
+    world.passes("sed -n '$p' tracked | gh issue comment 5 --body-file -");
+    world.is_not_fully_read("gh issue comment 5 --body-file $MISSING/notes");
+}
