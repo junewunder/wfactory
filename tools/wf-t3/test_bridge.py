@@ -549,11 +549,13 @@ def overseen(case):
             assert other['owner_digest'] == 'beside status', 'run goals digest and status together so the pipe can open'
             there.unlink()
             (root/'other'/'digest-hangs').touch()
+            limit = 2
             began = time.monotonic()
-            other = call('status')['machines']['other']
-            assert time.monotonic() - began < 10, 'stop a hanging digest and its children at the five-second limit'
+            out = inside(f'import json; bridge.TREND_LIMIT = {limit}; print(json.dumps(bridge.call("overseer_status", {{}})))')
+            assert limit <= time.monotonic() - began < limit + 3, 'give the digest the full trend limit, then stop it and its children'
+            other = json.loads(out)['machines']['other']
             assert other['run']['id'] == 7 and other['owner_digest'] is None, other
-            assert other['owner_digest_error'] == 'no answer within 5 seconds', other
+            assert other['owner_digest_error'] == f'no answer within {limit} seconds', other
 
         def waits_and_records():
             begin()

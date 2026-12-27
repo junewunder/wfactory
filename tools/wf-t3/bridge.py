@@ -248,14 +248,13 @@ def unreachable_reason(name, error):
 
 def machine_view(name, command, local=None):
     def owner_digest():
-        limit = 5
         with subprocess.Popen([*command, 'goals', 'digest'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True, start_new_session=True) as p:
             try:
-                out, err = p.communicate(timeout=limit)
+                out, err = p.communicate(timeout=TREND_LIMIT)
             except subprocess.TimeoutExpired:
                 kill(p, signal.SIGKILL)
-                return dict(owner_digest=None, owner_digest_error=f'no answer within {limit} seconds')
+                return dict(owner_digest=None, owner_digest_error=f'no answer within {TREND_LIMIT} seconds')
         if p.returncode or not out.strip():
             reason = brief(last_error(err) or out) or f'it printed nothing (exit {p.returncode})'
             return dict(owner_digest=None, owner_digest_error=reason)
