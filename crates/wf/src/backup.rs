@@ -192,6 +192,7 @@ impl Backup<'_> {
         fs::create_dir(&scratch)?;
         let state_copy = partial.path().join(DATABASE_FILE);
         store::copy_to(&state, &state_copy).context("cannot copy the state")?;
+        copy_pictures(self.state_dir, partial.path())?;
         let copied = store::identify(&state_copy)?;
         let mut refs = refs_before;
         refs.extend(self.refs(&git)?);
@@ -272,7 +273,15 @@ impl Backup<'_> {
                 .parse::<u64>()
                 .context("git did not say how large the units' commits are")?
         };
-        let copies = state + moved_copy + database_bytes(&self.state_dir.join(LOG_FILE))? + bundle;
+        let mut pictures = 0;
+        for picture in kept_pictures(self.state_dir)? {
+            pictures += picture.metadata()?.len();
+        }
+        let copies = pictures
+            + state
+            + moved_copy
+            + database_bytes(&self.state_dir.join(LOG_FILE))?
+            + bundle;
         Ok(copies + copies / MARGIN)
     }
 
@@ -499,10 +508,56 @@ fn database_bytes(database: &Path) -> anyhow::Result<u64> {
     Ok(main + fs::metadata(PathBuf::from(write_ahead)).map_or(0, |file| file.len()))
 }
 
+fn kept_pictures(state: &Path) -> anyhow::Result<Vec<fs::DirEntry>> {
+    let folder = state.join(lane::PICTURES_DIR);
+    match folder.symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        metadata => anyhow::ensure!(
+            metadata?.is_dir(),
+            "expected a picture directory at {}",
+            folder.display()
+        ),
+    }
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.path().extension().is_some_and(|ext| ext == "partial") {
+            continue;
+        }
+        anyhow::ensure!(
+            entry.file_type()?.is_file(),
+            "expected a regular picture file at {}",
+            entry.path().display()
+        );
+        files.push(entry);
+    }
+    Ok(files)
+}
+
+pub(crate) fn copy_pictures(from: &Path, into: &Path) -> anyhow::Result<()> {
+    let files = kept_pictures(from)?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    let folder = into.join(lane::PICTURES_DIR);
+    fs::create_dir(&folder)?;
+    for entry in files {
+        let path = entry.path();
+        fs::copy(&path, folder.join(entry.file_name()))
+            .with_context(|| format!("cannot copy picture {}", path.display()))?;
+    }
+    Ok(())
+}
+
 fn synced_bytes(folder: &Path) -> anyhow::Result<u64> {
     let mut bytes = 0;
     for entry in fs::read_dir(folder)? {
-        let file = File::open(entry?.path())?;
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            bytes += synced_bytes(&entry.path())?;
+            continue;
+        }
+        let file = File::open(entry.path())?;
         file.sync_all()?;
         bytes += file.metadata()?.len();
     }
