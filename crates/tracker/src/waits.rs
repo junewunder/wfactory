@@ -101,6 +101,14 @@ pub enum Stands {
     NeedsAPerson {
         now: String,
     },
+    WaitsFor {
+        now: String,
+        people: Vec<String>,
+        you: bool,
+        since: Timestamp,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        requested_since: BTreeMap<String, Timestamp>,
+    },
     TakesDefaultLater {
         when: String,
     },
@@ -114,6 +122,7 @@ impl Stands {
                 | Stands::Going { .. }
                 | Stands::GoesOnWithoutTheOwner { .. }
                 | Stands::NeedsAPerson { .. }
+                | Stands::WaitsFor { .. }
                 | Stands::TakesDefaultLater { .. }
         )
     }
@@ -188,6 +197,7 @@ impl Display for Stands {
             Stands::Stalled { state, note } => write!(f, "{state}{}", said(note)),
             Stands::Going { now }
             | Stands::GoesOnWithoutTheOwner { now }
+            | Stands::WaitsFor { now, .. }
             | Stands::NeedsAPerson { now } => {
                 write!(f, "still going ({now})")
             }
@@ -205,10 +215,22 @@ pub struct Standing {
 }
 
 impl Standing {
+    pub fn unconfirmed_pull_request(&self) -> bool {
+        matches!(&self.on, On::Probe { name, .. } if name == crate::OWNER_PR_PROBE)
+            && matches!(self.stands, Stands::Going { .. })
+    }
+
+    pub fn waits_on_a_person(&self) -> bool {
+        matches!(self.stands, Stands::WaitsFor { .. }) || self.waits_on_the_owner()
+    }
+
     pub fn waits_on_the_owner(&self) -> bool {
         match self.stands {
+            Stands::WaitsFor { you, .. } => you,
             Stands::NeedsAPerson { .. } => true,
-            Stands::Going { .. } => self.on.waits_on_the_owner(),
+            Stands::Going { .. } => {
+                self.on.waits_on_the_owner() && !self.unconfirmed_pull_request()
+            }
             _ => false,
         }
     }
@@ -229,11 +251,17 @@ impl Standing {
                 "{} {:?} is open, {when}: answer or withdraw it",
                 self.on, self.title
             ),
-            Stands::Going { now } | Stands::NeedsAPerson { now } if matches!(&self.on, On::Probe { name, .. } if name == crate::OWNER_PR_PROBE) =>
+            Stands::WaitsFor {
+                now, you, people, ..
+            } => {
+                let who = if *you { "you" } else { "others" };
+                format!("{} waits on {who} ({}): {now}", self.on, people.join(", "))
+            }
+            Stands::NeedsAPerson { now } if matches!(&self.on, On::Probe { name, .. } if name == crate::OWNER_PR_PROBE) =>
             {
                 format!("{} waits on someone who may merge ({now})", self.on)
             }
-            Stands::Going { now } if self.on.waits_on_the_owner() => {
+            Stands::Going { now } if self.waits_on_the_owner() => {
                 format!("{} waits on the operator ({now})", self.on)
             }
             Stands::NeedsAPerson { now } => {
@@ -246,7 +274,11 @@ impl Standing {
 
 impl Display for Standing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {:?}: {}", self.on, self.title, self.stands)
+        write!(f, "{} {:?}: {}", self.on, self.title, self.stands)?;
+        if self.unconfirmed_pull_request() {
+            write!(f, ", who can move it is not yet known")?;
+        }
+        Ok(())
     }
 }
 
@@ -296,7 +328,7 @@ impl Waiting {
         }
     }
 
-    pub fn only_the_owner_moves(&self) -> Option<Vec<&Standing>> {
+    fn waits_on_people(&self) -> Option<Vec<&Standing>> {
         if self.over || self.give_up_at.is_some() {
             return None;
         }
@@ -306,8 +338,51 @@ impl Waiting {
             .filter(|thing| !thing.stands.ended())
             .collect();
         left.iter()
-            .all(|thing| thing.stands.stalled() || thing.waits_on_the_owner())
+            .all(|thing| thing.stands.stalled() || thing.waits_on_a_person())
             .then_some(left)
+    }
+
+    pub fn only_the_owner_moves(&self) -> Option<Vec<&Standing>> {
+        let mut left = self.waits_on_people()?;
+        left.retain(|thing| thing.stands.stalled() || thing.waits_on_the_owner());
+        (!left.is_empty()).then_some(left)
+    }
+
+    pub fn waits_on_others(&self) -> bool {
+        self.waits_on_people().is_some_and(|left| {
+            left.iter()
+                .any(|thing| matches!(thing.stands, Stands::WaitsFor { you: false, .. }))
+        })
+    }
+
+    pub fn people(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for thing in &self.things {
+            if let Stands::WaitsFor { people, .. } = &thing.stands {
+                for name in people {
+                    if !names.contains(name) {
+                        names.push(name.clone());
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    pub fn people_since(&self) -> Timestamp {
+        self.things
+            .iter()
+            .filter_map(|thing| match &thing.stands {
+                Stands::WaitsFor {
+                    since,
+                    requested_since,
+                    ..
+                } => Some(requested_since.values().copied().min().unwrap_or(*since)),
+                _ => None,
+            })
+            .min()
+            .unwrap_or(self.since)
+            .max(self.since)
     }
 }
 
@@ -503,6 +578,17 @@ pub(crate) fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Sta
                     Some(later) if open_run_in(conn)?.is_some() => Stands::TakesDefaultLater {
                         when: later.to_string(),
                     },
+                    _ if let Some(crate::Recipient { login, you, since }) =
+                        crate::asked_of(conn, &question)? =>
+                    {
+                        Stands::WaitsFor {
+                            now: format!("{:?} needs an answer from {login}", question.title),
+                            requested_since: BTreeMap::from([(login.clone(), since)]),
+                            people: vec![login],
+                            you,
+                            since,
+                        }
+                    }
                     _ => Stands::Going {
                         now: String::from("open"),
                     },
@@ -544,8 +630,27 @@ pub(crate) fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Sta
             let stands = match crate::probes::probed(conn, name, arg)? {
                 Probed::Met { detail, .. } => Stands::ProbeMet { detail },
                 going => {
-                    let now = going.to_string();
-                    match moved_by(conn, name, arg)? {
+                    let (by, answered) = moved_by(conn, name, arg)?;
+                    let now = match (&going, answered) {
+                        (Probed::CouldNotTell { .. }, Some(at)) => {
+                            let age = now.duration_since(at).max(SignedDuration::ZERO);
+                            format!("{going}; last successful check {age:#} ago")
+                        }
+                        _ => going.to_string(),
+                    };
+                    match by {
+                        MovedBy::People {
+                            people,
+                            you,
+                            since,
+                            requested_since,
+                        } => Stands::WaitsFor {
+                            requested_since,
+                            now,
+                            people,
+                            you,
+                            since,
+                        },
                         MovedBy::APerson => Stands::NeedsAPerson { now },
                         MovedBy::Itself if on.waits_on_the_owner() => {
                             Stands::GoesOnWithoutTheOwner { now }
@@ -782,7 +887,7 @@ pub(crate) fn moving_leaving_out(
                     .things
                     .iter()
                     .any(|thing| match (&thing.on, &thing.stands) {
-                        _ if thing.waits_on_the_owner() => false,
+                        _ if thing.waits_on_a_person() || thing.unconfirmed_pull_request() => false,
                         (On::Job(_) | On::Probe { .. } | On::Time(_), Stands::Going { .. }) => true,
                         (On::Unit(id), Stands::Going { .. }) => moving.contains(id),
                         (

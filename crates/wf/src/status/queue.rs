@@ -482,6 +482,8 @@ pub struct Queue {
     pub takeable: Vec<TakeableLine>,
     pub next: Vec<IssuesInOrder>,
     pub waiting: Vec<UnitId>,
+    #[serde(skip)]
+    pub(super) waiting_labels: BTreeMap<UnitId, Vec<String>>,
     pub held_elsewhere: Vec<HeldLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub work_continues: Vec<String>,
@@ -1013,6 +1015,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
         } else if unmet.contains(&unit.id) || key.is_some_and(|key| held_back.contains_key(key)) {
             shown.queued.waiting += 1;
             shown.waiting.push(unit.id);
+            shown.waiting_labels.insert(unit.id, unit.labels.clone());
             if !unmet.contains(&unit.id) {
                 shown
                     .held_by_factory

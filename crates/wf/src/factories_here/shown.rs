@@ -142,16 +142,20 @@ impl Doing {
                 holder.and_then(tracker::lane_of_holder).is_some()
             })
             .count();
-        let open_questions = tracker
-            .questions()?
-            .iter()
-            .filter(|question| question.resolution.is_none())
-            .count();
+        let queued = tracker.list(Some(State::Queued))?.len();
+        let mut open_questions = 0;
+        for question in tracker.questions()? {
+            if question.resolution.is_none()
+                && tracker::asked_of(store.sql()?, &question)?.is_none_or(|asked| asked.you)
+            {
+                open_questions += 1;
+            }
+        }
         Ok(Doing {
             run: run.map(|run| OpenRun::of(&run, state_dir, *schema)),
             lanes_at_work,
             open_questions,
-            queued: tracker.list(Some(State::Queued))?.len(),
+            queued,
             stuck: tracker::stuck_units(store.sql()?)?.len(),
             failed_planned_commands: tracker::PlannedCommands::new(store)
                 .all()?

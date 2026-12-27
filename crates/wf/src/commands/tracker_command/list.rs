@@ -223,16 +223,24 @@ struct ListedWait {
     since: Timestamp,
     ready: bool,
     only_the_owner_moves: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    people: Vec<String>,
+    #[serde(skip)]
+    people_since: Option<Timestamp>,
     left: Vec<Standing>,
 }
 
 impl ListedWait {
     fn of(waiting: &UnitWait) -> ListedWait {
         let owner = waiting.only_the_owner_moves();
+        let people = waiting.people();
         ListedWait {
             since: waiting.since,
             ready: waiting.over,
             only_the_owner_moves: owner.is_some(),
+            people_since: (waiting.waits_on_others() || (owner.is_some() && !people.is_empty()))
+                .then(|| waiting.people_since()),
+            people,
             left: waiting
                 .things
                 .iter()
@@ -247,6 +255,18 @@ impl ListedWait {
             |say: fn(&Standing) -> String| self.left.iter().map(say).collect::<Vec<_>>().join("; ");
         if self.ready {
             String::from("    wait over: a lane resumes it next")
+        } else if let Some(since) = self.people_since {
+            let on = left(|thing| {
+                if thing.stands.stalled()
+                    || (thing.waits_on_the_owner()
+                        && !matches!(thing.stands, tracker::Stands::WaitsFor { .. }))
+                {
+                    format!("waits on you: {}", thing.for_the_owner())
+                } else {
+                    thing.for_the_owner()
+                }
+            });
+            format!("    since {since}: {on}")
         } else if self.only_the_owner_moves {
             format!(
                 "    only a person can move it: {}",

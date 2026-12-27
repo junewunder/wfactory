@@ -356,6 +356,16 @@ fn line_and_options(
         .question
         .as_deref()
         .and_then(|reference| reference.parse::<QuestionRef>().ok());
+    if item.kind == NewsKind::WaitingOnPeople
+        && let Some(reference) = &reference
+    {
+        let question = load_question(conn, reference)?;
+        return Ok((
+            format!("{kind}: {reference}"),
+            Vec::new(),
+            Some(question.id),
+        ));
+    }
     let (line, options, question) = match reference {
         Some(reference) => {
             let question = load_question(conn, &reference)?;

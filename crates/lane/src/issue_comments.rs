@@ -67,6 +67,13 @@ pub struct Comment {
 }
 
 impl Comment {
+    pub fn viewer_login(&self) -> Option<String> {
+        self.author
+            .as_ref()
+            .filter(|_| self.viewer_did_author)?
+            .name()
+    }
+
     pub fn approver(
         &self,
         roles: &Roles<'_>,

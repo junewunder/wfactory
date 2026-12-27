@@ -59,7 +59,7 @@ fn landed_by_the_owner(method: &str) {
     assert!(
         owner[0]
             .for_the_owner()
-            .contains("waits on someone who may merge"),
+            .contains("waits on you (anyone who may merge)"),
         "{owner:?}"
     );
     let stopped = logs.named("lane.blocked_on_owner");
@@ -67,22 +67,25 @@ fn landed_by_the_owner(method: &str) {
     let idle = &stopped[0]["waits"];
     assert!(
         idle.contains("everything left waits for a person to act")
-            && idle.contains("waits on someone who may merge"),
+            && idle.contains("waits on you (anyone who may merge)"),
         "{idle}"
     );
     let news = tracker::news(
         &harness.sql(),
         tracker::Cursor::START,
-        harness.clock.now(),
+        harness.clock.now() + tracker::SETTLED_AFTER,
         tracker::USAGE_LIMIT_ENDED,
     )
     .unwrap();
     let item = news
         .items
         .iter()
-        .find(|item| item.kind == tracker::NewsKind::AllWaitOnTheOwner)
+        .find(|item| item.kind == tracker::NewsKind::WaitingOnPeople)
         .unwrap();
-    assert_eq!(item.says, "1 unit left waits for a person to act");
+    assert!(
+        item.says.contains("waits on you (anyone who may merge)"),
+        "{item:?}"
+    );
     gh.owner_merges(1, method);
     harness.clock.advance(EVERY);
     let settled = lane.work(Mode::UntilEmpty);
@@ -155,11 +158,22 @@ fn a_lane_stops_asking_once_a_function_comes_round_again() {
     let asked = Cell::new(0);
     let always_due = |_: &mut Store| {
         asked.set(asked.get() + 1);
+        assert!(
+            asked.get() <= 2,
+            "stop when a due function repeats, even before the first PR check"
+        );
         Between::Ran(String::from("always"))
     };
     lane.work_with(Mode::UntilEmpty, harness.clock.as_ref(), &always_due)
         .unwrap();
     assert_eq!(unit(&harness, id).state, State::Waiting);
+    let waiting = tracker::wait_of(&harness.sql(), id, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    assert!(
+        waiting.only_the_owner_moves().is_none(),
+        "check permissions before attributing a merge to the operator"
+    );
     assert_eq!(
         asked.get(),
         2,
@@ -723,6 +737,7 @@ fn no_unit_is_claimed_while_the_cap_is_held_by_the_landers_queue_and_open_pull_r
     Tracker::new(&mut store)
         .park(second, "out of the way", harness.clock.now())
         .unwrap();
+    lane.ask_github();
     let wait = Tracker::new(&mut store)
         .with_queue_cap(1)
         .claim("lane", support::TTL, harness.clock.now())
@@ -1730,10 +1745,154 @@ fn a_green_pull_request_waits_for_the_review_its_branch_requires_and_lands_once_
     let said = still_waits_unmerged(&harness, &gh, &lane, id);
     let waits = "pull request #1 waits for an approving review by ada, o/keepers)";
     assert!(said.contains(waits), "{said}");
+    let waiting = tracker::wait_of(&harness.sql(), id, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    assert!(waiting.waits_on_others());
+    assert_eq!(waiting.people(), ["ada", "o/keepers"]);
     gh.reviewed_by(1, "passer-by", "APPROVED");
     let said = still_waits_unmerged(&harness, &gh, &lane, id);
     assert!(said.contains(waits), "{said}");
     lands_once_approved(&harness, &gh, &lane, id);
+}
+
+#[test]
+fn a_person_merging_does_not_mean_the_signed_in_account_can_move_the_pull_request() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let waiting = || {
+        still_waits_unmerged(&harness, &gh, &lane, id);
+        tracker::wait_of(&harness.sql(), id, harness.clock.now())
+            .unwrap()
+            .unwrap()
+    };
+    gh.decides_on_reviews(1, "REVIEW_REQUIRED");
+    std::fs::write(gh.pr(1).join("author"), "writer").unwrap();
+    gh.asks_for_reviews_by(1, "colleague", "keeper");
+    let others = waiting();
+    assert_eq!(others.people(), ["colleague", "keeper"]);
+    assert!(others.waits_on_others(), "a team slug is not a login");
+    assert!(others.only_the_owner_moves().is_none());
+
+    std::fs::write(
+        gh.pr(1).join("review_requests"),
+        r#"[{"login":"colleague"},{"login":"Keeper"},{"slug":"o/team"}]"#,
+    )
+    .unwrap();
+    let you = waiting();
+    assert_eq!(you.people(), ["colleague", "Keeper", "o/team"]);
+    assert!(you.only_the_owner_moves().is_some());
+    assert!(!you.waits_on_others());
+
+    gh.viewer_has("READ");
+    assert!(waiting().waits_on_others(), "read access cannot approve");
+    gh.decides_on_reviews(1, "APPROVED");
+    let merge = waiting();
+    assert_eq!(merge.people(), ["anyone who may merge"]);
+    assert!(merge.waits_on_others(), "read access cannot merge");
+    assert!(merge.only_the_owner_moves().is_none());
+
+    gh.viewer_has("MAINTAIN");
+    assert!(waiting().only_the_owner_moves().is_some());
+}
+
+#[test]
+fn a_review_requested_from_a_team_waits_on_its_members_who_can_approve() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = green_and_waiting(&harness, &gh);
+    gh.decides_on_reviews(1, "REVIEW_REQUIRED");
+    let author = gh.pr(1).join("author");
+    std::fs::write(&author, "writer").unwrap();
+    let requests = gh.pr(1).join("review_requests");
+    std::fs::write(&requests, r#"[{"slug":"o/keepers"}]"#).unwrap();
+    let waiting = || {
+        still_waits_unmerged(&harness, &gh, &lane, id);
+        tracker::wait_of(&harness.sql(), id, harness.clock.now())
+            .unwrap()
+            .unwrap()
+    };
+    let teams = gh.state.join("viewer-teams");
+    let elsewhere = r#"[{"organization":{"login":"another"},"slug":"keepers"}]"#;
+    std::fs::write(&teams, elsewhere).unwrap();
+    assert!(
+        waiting().waits_on_others(),
+        "the organization must match too"
+    );
+
+    let here = r#"[{"organization":{"login":"O"},"slug":"Keepers"}]"#;
+    std::fs::write(&teams, format!("{elsewhere}\n{here}")).unwrap();
+    let you = waiting();
+    assert_eq!(you.people(), ["o/keepers"]);
+    assert!(
+        you.only_the_owner_moves().is_some(),
+        "check every page of the viewer's memberships"
+    );
+    std::fs::write(&author, "Keeper").unwrap();
+    let others = waiting();
+    assert!(
+        gh.called("pr view 1 --json reviewRequests,author") > 0,
+        "ask GitHub for the pull request author alongside the requested reviewers"
+    );
+    assert_eq!(others.people(), ["o/keepers"]);
+    assert!(
+        others.waits_on_others() && others.only_the_owner_moves().is_none(),
+        "a team member cannot approve their own pull request"
+    );
+    std::fs::write(&author, "writer").unwrap();
+    std::fs::write(&requests, r#"[{"slug":"keepers"}]"#).unwrap();
+    assert!(
+        waiting().only_the_owner_moves().is_some(),
+        "a bare slug belongs to the repository's organization"
+    );
+
+    std::fs::write(
+        gh.state.join("refuse-viewer-teams"),
+        "gh: permission denied",
+    )
+    .unwrap();
+    let stale = waiting();
+    let said = stale.things[0].to_string();
+    assert!(
+        said.contains("Could not read team membership") && said.contains("last successful check"),
+        "{said}"
+    );
+    assert!(
+        stale.only_the_owner_moves().is_some(),
+        "keep the last known membership on error"
+    );
+    gh.viewer_has("READ");
+    assert!(
+        waiting().waits_on_others(),
+        "team membership cannot grant approval with read access"
+    );
+}
+
+#[test]
+fn when_github_cannot_say_who_may_review_keep_the_last_answer() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = green_and_waiting(&harness, &gh);
+    gh.decides_on_reviews(1, "REVIEW_REQUIRED");
+    gh.asks_for_reviews_by(1, "colleague", "o/keepers");
+    still_waits_unmerged(&harness, &gh, &lane, id);
+    gh.asks_for_reviews_by(1, "keeper", "o/team");
+    gh.refuses_own_permission("gh: unavailable");
+    let said = still_waits_unmerged(&harness, &gh, &lane, id);
+    let waiting = tracker::wait_of(&harness.sql(), id, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    assert!(waiting.waits_on_others(), "{said}");
+    assert_eq!(waiting.people(), ["colleague", "o/keepers"]);
+    assert!(said.contains("colleague"), "{said}");
+    assert!(
+        said.contains(&format!("last successful check {EVERY:#} ago")),
+        "{said}"
+    );
 }
 
 #[test]

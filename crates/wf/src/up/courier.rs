@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
@@ -7,9 +6,7 @@ use jiff::SignedDuration;
 use lane::{Clock, Stopwatch};
 use os::Os;
 use store::Store;
-use tracker::{
-    Cursor, Due, HandedOver, Message, MessageId, Messages, NewsKind, QuietHours, Replies, Tier,
-};
+use tracker::{Cursor, Due, HandedOver, Message, MessageId, Messages, QuietHours, Replies, Tier};
 
 pub type Sender = Arc<dyn Fn(&Message) -> Result<(), String> + Send + Sync>;
 
@@ -91,7 +88,7 @@ pub struct Courier<'a> {
     os: &'a dyn Os,
     clock: &'a dyn Clock,
     factory: &'a str,
-    tiers: &'a BTreeMap<NewsKind, Tier>,
+    settings: crate::status::NewsSettings<'a>,
     sender: Sender,
     quiet_hours: Option<ReadsQuietHours>,
     reads_replies: Option<ReadsReplies>,
@@ -109,7 +106,7 @@ impl<'a> Courier<'a> {
         store: Store,
         (os, clock): (&'a dyn Os, &'a dyn Clock),
         factory: &'a str,
-        tiers: &'a BTreeMap<NewsKind, Tier>,
+        settings: impl Into<crate::status::NewsSettings<'a>>,
         sender: Sender,
     ) -> Courier<'a> {
         Courier {
@@ -117,7 +114,7 @@ impl<'a> Courier<'a> {
             os,
             clock,
             factory,
-            tiers,
+            settings: settings.into(),
             sender,
             quiet_hours: None,
             reads_replies: None,
@@ -273,7 +270,7 @@ impl<'a> Courier<'a> {
             },
         };
         super::settle_planned_or_warn(self.os, &mut self.store, now);
-        let news = crate::status::read_news(&self.store, after, now, self.tiers)?;
+        let news = crate::status::read_news(&self.store, after, now, self.settings)?;
         let wakes: Vec<_> = news
             .items
             .into_iter()

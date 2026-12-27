@@ -393,6 +393,8 @@ pub enum Wait {
         cap: QueueCap,
         held_by: QueueHeld,
         on_the_owner: Vec<String>,
+        on_others: Vec<String>,
+        unconfirmed: Vec<String>,
     },
     Blocked {
         in_flight: u32,
@@ -417,7 +419,37 @@ pub enum Wait {
     Waiting {
         moving: u32,
         on_the_owner: Vec<String>,
+        on_others: Vec<String>,
+        unconfirmed: Vec<String>,
     },
+}
+
+impl Wait {
+    pub fn waits_on_others(&self) -> bool {
+        match self {
+            Wait::QueueFullOnTheOwner { on_others, .. } | Wait::Waiting { on_others, .. } => {
+                !on_others.is_empty()
+            }
+            Wait::Blocked { open_questions, .. } => {
+                open_questions.iter().any(|q| q.asked_of_other.is_some())
+            }
+            _ => false,
+        }
+    }
+
+    pub fn only_the_owner_ends_it(&self) -> bool {
+        !self.waits_on_others()
+            && match self {
+                Wait::QueueFullOnTheOwner { unconfirmed, .. }
+                | Wait::Waiting {
+                    moving: 0,
+                    unconfirmed,
+                    ..
+                } => unconfirmed.is_empty(),
+                Wait::Blocked { in_flight: 0, .. } => true,
+                _ => false,
+            }
+    }
 }
 
 impl Display for Wait {
@@ -431,52 +463,90 @@ impl Display for Wait {
                 cap,
                 held_by,
                 on_the_owner,
-            } => write!(
-                f,
-                "the landing queue is full at {cap}, held by {held_by}, and it needs a person to move it: {}",
-                on_the_owner.join("; ")
-            ),
-            Wait::Blocked {
-                in_flight: 0,
-                open_questions,
+                on_others,
+                unconfirmed,
             } => {
-                f.write_str("every queued unit waits on a need that only a person can meet now: ")?;
-                if !open_questions.is_empty() {
-                    write!(f, "answer or withdraw {}, or ", listed(open_questions))?;
+                write!(f, "the landing queue is full at {cap}, held by {held_by}")?;
+                if !on_the_owner.is_empty() {
+                    write!(f, ", and waits on you: {}", on_the_owner.join("; "))?;
                 }
-                f.write_str("requeue, unpark or add the unit it needs, or ask someone who may merge to land that unit's pull request (tracker list shows what each waits on)")
+                if !on_others.is_empty() {
+                    write!(f, ", and waits on others: {}", on_others.join("; "))?;
+                }
+                for line in unconfirmed {
+                    write!(f, "; {line}")?;
+                }
+                Ok(())
             }
             Wait::Blocked {
                 in_flight,
                 open_questions,
-            } if open_questions.is_empty() => write!(
-                f,
-                "every queued unit waits on a need: {in_flight} units being worked or landed may meet some"
-            ),
-            Wait::Blocked {
-                in_flight,
-                open_questions,
-            } => write!(
-                f,
-                "every queued unit waits on a need: {in_flight} units being worked or landed may meet some, and the operator can answer or withdraw {}",
-                listed(open_questions)
-            ),
+            } => {
+                let mut yours = Vec::new();
+                let mut others = Vec::new();
+                for question in open_questions {
+                    if let Some(login) = &question.asked_of_other {
+                        others.push(format!("{login} to answer {question}"));
+                    } else {
+                        yours.push(question.to_string());
+                    }
+                }
+                f.write_str("every queued unit waits on a need")?;
+                if *in_flight == 0 && others.is_empty() {
+                    f.write_str(" that only a person can meet now: ")?;
+                    if !yours.is_empty() {
+                        write!(f, "answer or withdraw {}, or ", yours.join(", "))?;
+                    }
+                    return f.write_str("requeue, unpark or add the unit it needs, or ask someone who may merge to land that unit's pull request (tracker list shows what each waits on)");
+                }
+                if *in_flight > 0 {
+                    write!(
+                        f,
+                        ": {in_flight} units being worked or landed may meet some"
+                    )?;
+                }
+                if !yours.is_empty() {
+                    write!(f, "; waits on you: answer or withdraw {}", yours.join(", "))?;
+                }
+                if !others.is_empty() {
+                    write!(f, "; waits on others: {}", others.join(", "))?;
+                }
+                Ok(())
+            }
             Wait::OnlyOtherLabels { queued } => write!(
                 f,
                 "{queued} queued units or listed issues, none with labels this lane takes: a lane with other --only or --not works them"
             ),
             Wait::Waiting {
-                moving: 0,
+                moving,
                 on_the_owner,
-            } => write!(
-                f,
-                "nothing this lane takes is queued, and everything left waits for a person to act: {} (tracker list marks each waiting unit only a person can move)",
-                on_the_owner.join("; ")
-            ),
-            Wait::Waiting { moving, .. } => write!(
-                f,
-                "nothing this lane takes is queued: {moving} waiting units wait on work that can still finish without a person having to act"
-            ),
+                on_others,
+                unconfirmed,
+            } => {
+                let lines = on_the_owner
+                    .iter()
+                    .chain(on_others)
+                    .chain(unconfirmed)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                f.write_str("nothing this lane takes is queued")?;
+                if *moving > 0 {
+                    write!(
+                        f,
+                        ": {moving} waiting units wait on work that can still finish without a person having to act"
+                    )?;
+                    if !lines.is_empty() {
+                        write!(f, "; {lines}")?;
+                    }
+                } else if !lines.is_empty() {
+                    write!(
+                        f,
+                        ", and everything left waits for a person to act: {lines} (tracker list marks each waiting unit only a person can move)"
+                    )?;
+                }
+                Ok(())
+            }
             Wait::LeftRunning { waits } => write!(
                 f,
                 "a queued unit this lane takes waits for a job its last attempt left running, and is claimed once the job ends, at its limit at the latest: {}",
@@ -496,14 +566,6 @@ impl Display for Wait {
             ),
         }
     }
-}
-
-fn listed(open_questions: &[Asking]) -> String {
-    open_questions
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 pub const QUESTION_PREFIX: &str = "q:";
@@ -715,6 +777,8 @@ pub enum Needed {
         name: Option<String>,
         title: String,
         resolved: Option<Resolved>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        asked_of_other: Option<String>,
     },
     Probe {
         name: String,
@@ -820,7 +884,15 @@ impl Display for Needed {
                 name,
                 title,
                 resolved,
+                asked_of_other,
             } => {
+                if let Some(login) = asked_of_other {
+                    return write!(
+                        f,
+                        "others ({login}) to answer {title:?} ({})",
+                        question_ref(*id, name.as_deref())
+                    );
+                }
                 let resolved = resolved.map_or_else(|| String::from("open"), |r| r.to_string());
                 write!(
                     f,
@@ -1064,6 +1136,8 @@ pub struct Answer {
 pub struct Asking {
     pub question: QuestionRef,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_of_other: Option<String>,
 }
 
 impl Display for Asking {

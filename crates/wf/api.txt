@@ -104,6 +104,7 @@ enum Rebase, open
 enum Refusal, open
 enum Remedy, open
 enum Reply, open
+enum RequestedAction, open
 enum Reviewed, open
 enum Said, open
 enum SaidOrDid, open
@@ -591,6 +592,10 @@ field Probing::Met::detail: String
 field Probing::NeedsAPerson::why: String
 field Probing::NotYet::why: String
 field Probing::NothingReported::why: String
+field Probing::WaitsFor::action: RequestedAction
+field Probing::WaitsFor::people: Vec<String>
+field Probing::WaitsFor::why: String
+field Probing::WaitsFor::you: bool
 field PullRequest::after_review: Vec<Check>
 field PullRequest::base_moved: BaseMoved
 field PullRequest::body: String
@@ -747,6 +752,11 @@ field Stands::ProbeMet::detail: String
 field Stands::Stalled::note: String
 field Stands::Stalled::state: tracker::waits::StalledIn
 field Stands::TakesDefaultLater::when: String
+field Stands::WaitsFor::now: String
+field Stands::WaitsFor::people: Vec<String>
+field Stands::WaitsFor::requested_since: std::collections::BTreeMap<String, jiff::Timestamp>
+field Stands::WaitsFor::since: jiff::Timestamp
+field Stands::WaitsFor::you: bool
 field Stands::Withdrawn::note: String
 field Started::job: JobId
 field Started::name: String
@@ -813,12 +823,16 @@ field TakeWait::QueueFull::cap: QueueCap
 field TakeWait::QueueFull::held_by: QueueHeld
 field TakeWait::QueueFullOnTheOwner::cap: QueueCap
 field TakeWait::QueueFullOnTheOwner::held_by: QueueHeld
+field TakeWait::QueueFullOnTheOwner::on_others: Vec<String>
 field TakeWait::QueueFullOnTheOwner::on_the_owner: Vec<String>
+field TakeWait::QueueFullOnTheOwner::unconfirmed: Vec<String>
 field TakeWait::RunMoves::to: os::build::Build
 field TakeWait::UnderTheirLevel::queued: u32
 field TakeWait::UnderTheirLevel::why: String
 field TakeWait::Waiting::moving: u32
+field TakeWait::Waiting::on_others: Vec<String>
 field TakeWait::Waiting::on_the_owner: Vec<String>
+field TakeWait::Waiting::unconfirmed: Vec<String>
 field TellsReady::Command::0: Vec<String>
 field TellsReady::InstalledAsLocked::installed: String
 field TellsReady::InstalledAsLocked::lock: String
@@ -2542,6 +2556,7 @@ field tracker::told_messages::ToldMessage::unit: UnitId
 field tracker::told_messages::ToldMessage::why: String
 field tracker::types::AskedBy::attempt: u32
 field tracker::types::AskedBy::unit: UnitId
+field tracker::types::Asking::asked_of_other: Option<String>
 field tracker::types::Asking::question: QuestionRef
 field tracker::types::Asking::title: String
 field tracker::types::Candidate::attempt: u32
@@ -2573,6 +2588,7 @@ field tracker::types::Need::unit: UnitId
 field tracker::types::Needed::Probe::arg: String
 field tracker::types::Needed::Probe::name: String
 field tracker::types::Needed::Probe::probed: tracker::types::Probed
+field tracker::types::Needed::Question::asked_of_other: Option<String>
 field tracker::types::Needed::Question::id: QuestionId
 field tracker::types::Needed::Question::name: Option<String>
 field tracker::types::Needed::Question::resolved: Option<tracker::types::Resolved>
@@ -3238,6 +3254,8 @@ fn SessionTool::reads(self, impl IntoIterator<Item = impl Into<String>>) -> Sess
 fn Sought::count_in(&self, &str) -> usize, in impl Sought
 fn Sought::new(&str) -> Sought, in impl Sought
 fn Standing::for_the_owner(&self) -> String, in impl Standing
+fn Standing::unconfirmed_pull_request(&self) -> bool, in impl Standing
+fn Standing::waits_on_a_person(&self) -> bool, in impl Standing
 fn Standing::waits_on_the_owner(&self) -> bool, in impl Standing
 fn Stands::ended(&self) -> bool, in impl Stands
 fn Stands::stalled(&self) -> bool, in impl Stands
@@ -3258,6 +3276,8 @@ fn Take::is_of_a_wish(&mut self) -> Result<bool, tracker::error::Error>, in impl
 fn Take::now(&self) -> jiff::Timestamp, in impl<'a> Take<'a>
 fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
+fn TakeWait::only_the_owner_ends_it(&self) -> bool, in impl TakeWait
+fn TakeWait::waits_on_others(&self) -> bool, in impl TakeWait
 fn TestFiles::new(impl IntoIterator<Item = impl Into<String>>) -> anyhow::Result<TestFiles>, in impl TestFiles
 fn TestFiles::patterns(&self) -> &[String], in impl TestFiles
 fn ToolAnswer::new() -> ToolAnswer, in impl ToolAnswer
@@ -3905,6 +3925,9 @@ fn tracker::types::Question::resolution_text(&self) -> Option<String>, in impl t
 fn tracker::types::Resolution::resolved(&self) -> tracker::types::Resolved, in impl tracker::types::Resolution
 fn tracker::types::TakesDefault::left(&self) -> jiff::SignedDuration, in impl tracker::types::TakesDefault
 fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>>, in impl tracker::waits::Waiting
+fn tracker::waits::Waiting::people(&self) -> Vec<String>, in impl tracker::waits::Waiting
+fn tracker::waits::Waiting::people_since(&self) -> jiff::Timestamp, in impl tracker::waits::Waiting
+fn tracker::waits::Waiting::waits_on_others(&self) -> bool, in impl tracker::waits::Waiting
 fn tracker::waits::Waiting::woke(&self) -> Woke, in impl tracker::waits::Waiting
 fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
 fn wait_until_logged(std::time::Duration)
@@ -4044,6 +4067,7 @@ impl Clone for RefusedTry
 impl Clone for Remedy
 impl Clone for Replies
 impl Clone for Reply
+impl Clone for RequestedAction
 impl Clone for Resolver
 impl Clone for ReviewAsk
 impl Clone for Reviewed
@@ -4470,6 +4494,7 @@ impl Copy for Plan
 impl Copy for QuestionId
 impl Copy for QueueCap
 impl Copy for QueueHeld
+impl Copy for RequestedAction
 impl Copy for Revision
 impl Copy for SessionOnACopy
 impl Copy for Submitter
@@ -4744,6 +4769,7 @@ impl Eq for RefusedTry
 impl Eq for Remedy
 impl Eq for Replies
 impl Eq for Reply
+impl Eq for RequestedAction
 impl Eq for Resolver
 impl Eq for ReviewAsk
 impl Eq for Reviewed
@@ -5154,6 +5180,7 @@ impl Ord for On
 impl Ord for Plan
 impl Ord for QuestionId
 impl Ord for QuestionRef
+impl Ord for RequestedAction
 impl Ord for Tier
 impl Ord for UnitId
 impl Ord for jobs::machine_change::Limit
@@ -5290,6 +5317,7 @@ impl PartialEq for RefusedTry
 impl PartialEq for Remedy
 impl PartialEq for Replies
 impl PartialEq for Reply
+impl PartialEq for RequestedAction
 impl PartialEq for Resolver
 impl PartialEq for ReviewAsk
 impl PartialEq for Reviewed
@@ -5662,6 +5690,7 @@ impl PartialOrd for On
 impl PartialOrd for Plan
 impl PartialOrd for QuestionId
 impl PartialOrd for QuestionRef
+impl PartialOrd for RequestedAction
 impl PartialOrd for Tier
 impl PartialOrd for UnitId
 impl PartialOrd for jobs::machine_change::Limit
@@ -5736,6 +5765,7 @@ impl serde::Deserialize for Ran
 impl serde::Deserialize for Rebase
 impl serde::Deserialize for RedAtBase
 impl serde::Deserialize for Refusal
+impl serde::Deserialize for RequestedAction
 impl serde::Deserialize for ReviewAsk
 impl serde::Deserialize for Reviewed
 impl serde::Deserialize for Run
@@ -5859,6 +5889,7 @@ impl serde::Serialize for Rebase
 impl serde::Serialize for RedAtBase
 impl serde::Serialize for Refusal
 impl serde::Serialize for Reply
+impl serde::Serialize for RequestedAction
 impl serde::Serialize for ReviewAsk
 impl serde::Serialize for Reviewed
 impl serde::Serialize for Run
@@ -6174,6 +6205,7 @@ impl std::fmt::Debug for RefusedTry
 impl std::fmt::Debug for Remedy
 impl std::fmt::Debug for Replies
 impl std::fmt::Debug for Reply
+impl std::fmt::Debug for RequestedAction
 impl std::fmt::Debug for Resolver
 impl std::fmt::Debug for ReviewAsk
 impl std::fmt::Debug for Reviewed
@@ -7387,6 +7419,7 @@ variant NewsKind::StuckAgain, open
 variant NewsKind::UnitStuck, open
 variant NewsKind::UsageLimit, open
 variant NewsKind::UsagePause, open
+variant NewsKind::WaitingOnPeople, open
 variant On::Job(), open
 variant On::Probe {}, open
 variant On::Question(), open
@@ -7411,6 +7444,7 @@ variant Probing::Met {}, open
 variant Probing::NeedsAPerson {}, open
 variant Probing::NotYet {}, open
 variant Probing::NothingReported {}, open
+variant Probing::WaitsFor {}, open
 variant QuestionRef::Id(), open
 variant QuestionRef::Name(), open
 variant QueueCap::Factorys(), open
@@ -7431,6 +7465,9 @@ variant Remedy::Words(), open
 variant Reply::Answered {}, open
 variant Reply::Defaulted {}, open
 variant Reply::Withdrawn {}, open
+variant RequestedAction::Merge, open
+variant RequestedAction::Review, open
+variant RequestedAction::RunChecks, open
 variant Reviewed::AnotherApproach {}, open
 variant Reviewed::Fix {}, open
 variant Reviewed::NoVerdict {}, open
@@ -7460,6 +7497,7 @@ variant Stands::ProbeMet {}, open
 variant Stands::Stalled {}, open
 variant Stands::TakesDefaultLater {}, open
 variant Stands::TimeCame, open
+variant Stands::WaitsFor {}, open
 variant Stands::Withdrawn {}, open
 variant Stop::AllowanceUsedUp(), open
 variant Stop::Broken(), open
