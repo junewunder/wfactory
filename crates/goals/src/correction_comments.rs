@@ -76,6 +76,7 @@ impl Mark {
         };
         Some(OnGoal {
             id: Some(self.id),
+            reply: None,
             remark: remark.checked().ok()?,
             extended_from: self.extended_from,
         })

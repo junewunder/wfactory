@@ -13,6 +13,7 @@ mod owner_view;
 mod posted;
 mod progress;
 mod records;
+mod replies;
 mod report;
 mod run_summary;
 mod since;
@@ -38,6 +39,7 @@ pub use crate::posted::{CommentWrite, DIGEST_TARGET_FILE, DigestTarget, Posting,
 pub use crate::progress::{
     Demonstrated, Fact, Furthest, InTheRun, Landed, Progress, Proposed, Sources, landed_on,
 };
+pub use crate::replies::Reply;
 pub use crate::report::{
     Answered, Asked, Compared, Departure, Evidence, GoalReport, Group, Known, Merged, NotShown,
     Passed, PickedFor, Recorded, Report, Stuck, Uncertain, Unsure, Works, report,
