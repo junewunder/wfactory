@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use guards::switch_off::checkout_around;
 use wf::anyhow::{self, bail};
 use wf::clap::{self, Parser, builder::NonEmptyStringValueParser};
 use wf::{ExampleCrate, WfFrom};
@@ -62,7 +63,7 @@ fn main() -> ExitCode {
 
 fn write_factory(args: &Args) -> anyhow::Result<String> {
     let new = STARTER.as_harness(&args.name, wf_from(args)?)?;
-    if !args.repo.join(".git").exists() {
+    if checkout_around(&args.repo).as_ref() != Some(&args.repo) {
         bail!(
             "{} is not the top of a git checkout, where the factory's command looks for {}: give the directory that holds .git, or run git init there first",
             args.repo.display(),

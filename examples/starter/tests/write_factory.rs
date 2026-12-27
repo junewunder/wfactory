@@ -19,13 +19,25 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().canonicalize().unwrap().join("repo");
         std::fs::create_dir(&repo).unwrap();
-        let made = Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&repo)
-            .status()
+        let world = World { dir, repo };
+        world.git(&["init", "-q"]);
+        world
+    }
+
+    fn git(&self, args: &[&str]) {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .current_dir(&self.repo)
+            .output()
             .unwrap();
-        assert!(made.success());
-        World { dir, repo }
+        assert!(output.status.success(), "{args:?}: {}", said(&output));
     }
 
     fn write(&self, name: &str, from: &[&str]) -> Output {
@@ -311,14 +323,36 @@ fn a_directory_that_is_not_the_top_of_a_checkout_is_refused() {
     let world = World::new();
     let below = world.repo.join("below");
     std::fs::create_dir(&below).unwrap();
-    let output = write_factory(&below, "sample", &FROM_GIT);
-    assert!(!output.status.success());
-    assert!(
-        said(&output).contains("is not the top of a git checkout"),
-        "{}",
-        said(&output)
-    );
-    assert!(!below.join("harness").exists());
+    assert_not_a_checkout(&below);
+}
+
+#[test]
+fn an_empty_git_directory_does_not_make_a_checkout() {
+    let world = World::new();
+    let below = world.repo.join("below");
+    std::fs::create_dir_all(below.join(".git")).unwrap();
+    assert_not_a_checkout(&below);
+}
+
+fn assert_not_a_checkout(folder: &Path) {
+    let output = write_factory(folder, "sample", &FROM_GIT);
+    let told = said(&output);
+    assert!(!output.status.success(), "{told}");
+    assert!(told.contains("is not the top of a git checkout"), "{told}");
+    assert!(told.contains("run git init"), "{told}");
+    assert!(!folder.join("harness").exists());
+}
+
+#[test]
+fn a_linked_worktree_gets_its_own_factory() {
+    let world = World::new();
+    world.git(&["commit", "--allow-empty", "-qm", "initial"]);
+    world.git(&["worktree", "add", "-q", "--detach", "../linked"]);
+    let linked = world.dir.path().join("linked");
+    let output = write_factory(&linked, "sample", &FROM_GIT);
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(linked.join("harness/Cargo.toml").is_file());
+    assert!(!world.harness().exists());
 }
 
 #[test]
