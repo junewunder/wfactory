@@ -10,10 +10,16 @@ use support::{git, wfactory};
 use tracker::{Claim, HandOff, Outside, Tracker};
 use wf::{Value, json};
 
+const FIRST_LISTING: &str = "api repos/o/r/issues?state=all&sort=updated&direction=desc&per_page=1\nissue list\napi graphql\n";
 const FAKE_GH: &str = r#"#!/bin/sh
 cd "$(dirname "$0")"
 echo "$1 $2" >> calls
 case "$1 $2" in
+"api repos/o/r/issues?"*)
+    case "$*" in
+        *'If-None-Match: "first"'*) printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; echo 'gh: HTTP 304' >&2; exit 1 ;;
+        *) printf 'HTTP/2.0 200 OK\r\nETag: "first"\r\n\r\n[{"updated_at":"2026-01-01T00:00:00Z"}]\n' ;;
+    esac ;;
 "issue list")
     page="listed-$(grep -c '^issue list' calls)"
     if [ -f "$page" ]; then cat "$page"; else cat listed; fi ;;
@@ -257,8 +263,8 @@ fn waiting_issues_are_listed_with_the_files_units_in_flight_changed() {
     );
     assert_eq!(
         std::fs::read_to_string(world.at("bin/calls")).unwrap(),
-        "issue list\napi graphql\n",
-        "one queue listing is the list and one query for its records"
+        FIRST_LISTING,
+        "a first look probes the repository, lists the queue and asks once for its records"
     );
     let (one, two) = (uncommitted.unit.id, ready.unit.id);
     assert_eq!(
@@ -339,6 +345,11 @@ fn a_listing_cut_at_its_limit_of_pages_is_said_in_words() {
     assert!(said.contains("stopped at its limit of 30 pages"), "{said}");
     std::fs::remove_file(world.at("bin/calls")).unwrap();
     assert_eq!(world.report()["listing_cut"], true);
+    assert_eq!(
+        std::fs::read_to_string(world.at("bin/calls")).unwrap(),
+        FIRST_LISTING.lines().next().unwrap().to_owned() + "\n",
+        "reuse the incomplete listing on a 304 without calling it complete"
+    );
 }
 
 #[test]
@@ -566,7 +577,7 @@ fn another_machines_pull_request_is_named_with_its_files_and_an_unread_branch_as
     assert_eq!(report["unread"][0]["pull_request"], 8);
     assert_eq!(
         std::fs::read_to_string(world.at("bin/calls")).unwrap(),
-        "issue list\napi graphql\n",
+        FIRST_LISTING,
         "the queue's own listing names the open pull requests"
     );
     let said = world.overlap(&[]);

@@ -2375,6 +2375,25 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
 }
 
 #[test]
+fn status_dates_even_an_empty_listing_from_the_last_confirmation() {
+    let db = Db::new();
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&[], 8)],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut db.store(), at(25), &seen).unwrap();
+    let mut text = String::new();
+    queue.human(&mut text);
+    assert!(
+        text.contains("GitHub last confirmed the wf listing for o/r 17s ago"),
+        "{text}"
+    );
+    let shown = serde_json::to_value(queue).unwrap();
+    assert_eq!(shown["listed"][0]["age_seconds"], 17);
+    assert_eq!(shown["listed"][0]["at"], json!(at(8)));
+}
+
+#[test]
 fn status_shows_issues_in_the_order_lanes_take_them() {
     let db = Db::new();
     let mut store = db.store();

@@ -6638,6 +6638,105 @@ fn a_lane_reads_on_only_until_a_page_gives_it_an_issue_to_take() {
     }
 }
 
+fn conditional_gh(harness: &Harness, fake: &FakeGh) -> Gh {
+    let mut gh = fake.shared();
+    gh.program = harness.dir.path().join("conditional-gh");
+    os::write_program(&gh.program, format!(r#"#!/bin/sh
+case "$1 $2" in
+    "api repos/o/r/issues?"*)
+        case "$*" in
+            *'If-None-Match: "first"'*) printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; echo 'gh: HTTP 304' >&2; exit 1 ;;
+            *) printf 'HTTP/2.0 200 OK\r\nETag: "first"\r\n\r\n[]\n' ;;
+        esac ;;
+    *) exec '{}' "$@" ;;
+esac
+"#, fake.program.display())).unwrap();
+    gh
+}
+
+#[test]
+fn status_continues_a_partial_listing_only_within_its_first_minute() {
+    for (seconds, pages) in [(5, 2), (60, 3)] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        ready_by_second(&fake, &one_a_second(101), &[1]);
+        let gh = conditional_gh(&harness, &fake);
+        assert_eq!(works_ready_once(&harness, &gh).len(), 1);
+        assert_eq!(fake.called("issue list"), 1);
+        harness.clock.advance(SignedDuration::from_secs(seconds));
+        let listing = shown_from(&harness, &gh);
+        assert!(listing.complete);
+        assert_eq!(listing.issues.len(), 101);
+        assert_eq!(listing.at, harness.clock.now());
+        assert_eq!(
+            fake.called("issue list"),
+            pages,
+            "resume only a recent partial listing"
+        );
+    }
+}
+
+#[test]
+fn taking_from_the_first_page_shares_it_before_checking_factory_holds() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_by_second(&fake, &one_a_second(101), &[1, 2, 101]);
+    let gh = conditional_gh(&harness, &fake);
+    let queue = lane::IssueQueue {
+        holds: Some(|listed| {
+            let dir = listed.checkout.parent().unwrap().join("gh");
+            let mut locks = 0;
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.to_string_lossy().contains(".issues-")
+                    && path.extension().is_some_and(|ext| ext == "lock")
+                {
+                    let lock = std::fs::File::open(path).unwrap();
+                    lock.try_lock()
+                        .expect("release the shared queue lock before checking factory holds");
+                    locks += 1;
+                }
+            }
+            assert!(locks >= 2, "check both the page and queue locks");
+            Ok(BTreeMap::new())
+        }),
+        ..READY_QUEUE
+    };
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = gh;
+    setup.kind = Some(LaneKind::issues("issues", queue));
+    for (number, pages) in [(1, 1), (2, 1), (101, 2)] {
+        let settled = lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+        assert_eq!(settled.len(), 1);
+        assert_eq!(
+            Machine::first(&harness).unit_under(number).unwrap().state,
+            State::Done
+        );
+        assert_eq!(
+            fake.called("issue list"),
+            pages,
+            "share page one and continue only when needed"
+        );
+        assert_eq!(
+            fake.calls()
+                .iter()
+                .filter(|call| call.contains("i50:issue("))
+                .count(),
+            1,
+            "share the records on page one"
+        );
+        assert!(
+            fake.calls()
+                .iter()
+                .any(|call| call.contains(&format!("i{number}:issue("))
+                    && !call.contains("i50:issue(")
+                    && !call.contains("--cache")),
+            "verify each claim afresh"
+        );
+    }
+}
+
 #[test]
 fn issues_created_in_one_second_across_a_page_edge_are_listed_once_each() {
     let at_the_edge = |number: u64| if number < 99 { number as i64 } else { 99 };
