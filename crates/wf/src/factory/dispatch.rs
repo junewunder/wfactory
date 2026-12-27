@@ -100,6 +100,20 @@ impl Factory {
             Ok(cli) => cli,
             Err(error) => error.exit(),
         };
+        if cli.command.manages_factory()
+            && let Some(top) = crate::logging::serving_superproject()
+        {
+            let here = if matches!(cli.command, FactoryCommand::Wf(Command::Setup(_))) {
+                " For a private harness of the submodule's own, run `wf setup --private` here."
+            } else {
+                ""
+            };
+            return crate::exit_code(Err(anyhow::anyhow!(
+                "{} belongs to {}. Run this command from that checkout.{here}",
+                self.name,
+                top.display()
+            )));
+        }
         let doctor = std::env::var_os(os::DOCTOR_STATE_DIR);
         if matches!(cli.command, FactoryCommand::Mcp(_))
             && let Some(temporary) = &doctor

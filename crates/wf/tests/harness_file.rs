@@ -187,6 +187,7 @@ impl Checkout {
     fn mcp_in(&self, folder: &Path) -> Mcp {
         let mut child = self
             .command_in(folder, &["mcp"])
+            .env("PWD", folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -522,6 +523,28 @@ fn a_submodule_uses_the_nearest_harness_and_runs_its_checks_at_that_top() {
         );
     }
     assert!(middle.join(".wf/log.db").exists());
+    assert!(!inner.join(".wf").exists());
+}
+
+#[test]
+fn a_symlink_in_pwd_at_the_submodules_top_still_finds_the_outer_check() {
+    let checkout = Checkout::accepted(AT_TOP);
+    let inner = add_submodule(&checkout.root);
+    let parent = checkout.root.parent().unwrap();
+    let link = parent.join("link");
+    std::os::unix::fs::symlink(parent, &link).unwrap();
+    let from = link.join(inner.strip_prefix(parent).unwrap());
+    let mut mcp = checkout.mcp_in(&from);
+    assert!(
+        mcp.instructions.contains(checkout.root.to_str().unwrap()),
+        "use the physical checkout path to find the superproject: {}",
+        mcp.instructions
+    );
+    let checks = choices(&mcp.tools(), "run_check", "check");
+    assert!(
+        checks.as_array().unwrap().contains(&json!("here")),
+        "{checks}"
+    );
     assert!(!inner.join(".wf").exists());
 }
 

@@ -363,7 +363,7 @@ fn checkouts_to_search(here: &Path) -> Option<Vec<PathBuf>> {
 
     let script = format!(
         r#"{FIND_HARNESS}
-top=$PWD
+top=$(pwd -P) || exit 1
 list_checkout() {{ printf '%s\0' "$top"; return 1; }}
 find_harness list_checkout
 "#
@@ -426,7 +426,7 @@ pub(crate) fn look_for_harness(manifest: Option<&str>) -> Option<String> {
         Some(Err(missing)) => return Some(missing),
         None => superproject_without_git(manifest)?,
     };
-    if !crate::cli::FactoryCli::manages_this_checkouts_harness() {
+    if !crate::cli::FactoryCli::manages_this_checkouts_harness(manifest.is_some()) {
         let _ = SERVING_SUPERPROJECT.set(top);
     }
     None

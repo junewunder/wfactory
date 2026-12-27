@@ -161,17 +161,18 @@ impl Cli {
 }
 
 impl FactoryCli {
-    pub(crate) fn manages_this_checkouts_harness() -> bool {
+    pub(crate) fn manages_this_checkouts_harness(compiled_factory: bool) -> bool {
+        let Ok(cli) = Self::try_parse() else {
+            return false;
+        };
+        if cli.command.manages_factory() {
+            return !compiled_factory;
+        }
         matches!(
-            Self::try_parse().map(|cli| cli.command),
-            Ok(FactoryCommand::Wf(
-                Command::Setup(_)
-                    | Command::WriteLauncher(_)
-                    | Command::WriteCrate(_)
-                    | Command::Remove(_)
-            ) | FactoryCommand::Update(_)
-                | FactoryCommand::Install
-                | FactoryCommand::Mcp(McpArgs { install: true, .. }))
+            cli.command,
+            FactoryCommand::Wf(
+                Command::Setup(_) | Command::WriteLauncher(_) | Command::WriteCrate(_)
+            )
         )
     }
 
@@ -202,6 +203,16 @@ impl FactoryCli {
 }
 
 impl FactoryCommand {
+    pub(crate) fn manages_factory(&self) -> bool {
+        matches!(
+            self,
+            Self::Update(_)
+                | Self::Install
+                | Self::Mcp(McpArgs { install: true, .. })
+                | Self::Wf(Command::Remove(_) | Command::Setup(SetupAsked { private: true, .. }))
+        )
+    }
+
     pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
         let (action, note) = match self {
             FactoryCommand::Up(args) if args.back => (OwnerAction::MoveBack, &args.note),
