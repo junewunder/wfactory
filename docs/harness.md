@@ -20,8 +20,8 @@ The operator may have either permission, both or neither.
   A **kind of lane** is a name and a function that says what a lane works next.
 - **Program**: the Rust function that works one kind of unit.
   Each step is journaled, so a killed program replays to where it stopped: read what a step depends on with `cx.observe`, or the replay may see something else.
-- **Session**: a step in a program, as running a command is.
-  The program decides what it is asked, what it is handed to read, which checks and jobs it may run, and what happens to what it hands in.
+- **Session**: an agent at work, started by a person or as a step in a program.
+  A program sets its session's task, inputs, checks and jobs, and decides what to do with the result.
 - **Check**: a command whose exit status judges the work.
   A session's word never does.
 - **Lane**: a process that takes one unit at a time and runs its program in a git work tree of its own.
@@ -116,7 +116,7 @@ With wf installed, steps 1 to 3 need no Rust or service manager, and a repo can 
 Move on to a Rust factory when the operator wants programs to work units and lanes to run them unattended.
 That costs a crate to maintain and a Rust toolchain wherever it is built.
 On macOS and Linux without systemd, sessions you start yourself can use tools, checks, jobs, guides and guards.
-They can also take a unit.
+With a Rust factory they can take a unit.
 wf's supervisor runs the jobs.
 Lanes and landers need Linux with a systemd user session so they can restart after a crash and outlive a logout.
 That includes the stack lander and the commands `up` and `down`.
@@ -208,7 +208,7 @@ A session someone opened should get what a lane's does.
 Today it does not, in these ways:
 
 - **Its checks are the ones named for it.**
-  With no unit, `run_check` runs only what `Factory::owner_check` names.
+  With no unit, `run_check` uses checks from `wf.toml` or `Factory::owner_check`.
 - **Its calls are logged late, and some never**: those made while no server ran, or before a server that was killed, and those of a session in plain Codex.
 - **Its waits need a command in the background.**
   wf cannot continue a session a person opened, so the answer to `submit` or `start_job` gives a command whose end wakes it.
