@@ -24,8 +24,14 @@ impl World {
         world
     }
 
-    fn git(&self, args: &[&str]) {
-        let output = Command::new("git")
+    fn git(&self, args: &[&str]) -> String {
+        let mut command = Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"GIT_") {
+                command.env_remove(name);
+            }
+        }
+        let output = command
             .args([
                 "-c",
                 "user.name=test",
@@ -33,11 +39,14 @@ impl World {
                 "user.email=test@example.invalid",
             ])
             .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("XDG_CONFIG_HOME", self.dir.path())
             .current_dir(&self.repo)
             .output()
             .unwrap();
         assert!(output.status.success(), "{args:?}: {}", said(&output));
+        said(&output)
     }
 
     fn write(&self, name: &str, from: &[&str]) -> Output {
@@ -186,16 +195,8 @@ fn git_lists_what_was_written_and_the_lock_file_but_nothing_of_the_build() {
     std::fs::create_dir(world.harness().join("target")).unwrap();
     std::fs::write(world.harness().join("target/built"), "").unwrap();
     std::fs::write(world.harness().join("Cargo.lock"), "").unwrap();
-    let status = Command::new("git")
-        .args(["status", "--porcelain", "--untracked-files=all"])
-        .current_dir(&world.repo)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("XDG_CONFIG_HOME", world.dir.path())
-        .output()
-        .unwrap();
-    assert!(status.status.success(), "{}", said(&status));
     assert_eq!(
-        said(&status),
+        world.git(&["status", "--porcelain", "--untracked-files=all"]),
         "?? harness/.gitignore\n?? harness/Cargo.lock\n?? harness/Cargo.toml\n?? harness/src/main.rs\n"
     );
 }
@@ -323,7 +324,7 @@ fn a_directory_that_is_not_the_top_of_a_checkout_is_refused() {
     let world = World::new();
     let below = world.repo.join("below");
     std::fs::create_dir(&below).unwrap();
-    assert_not_a_checkout(&below);
+    assert_not_a_checkout(&below, write_factory(&below, "sample", &FROM_GIT));
 }
 
 #[test]
@@ -331,11 +332,25 @@ fn an_empty_git_directory_does_not_make_a_checkout() {
     let world = World::new();
     let below = world.repo.join("below");
     std::fs::create_dir_all(below.join(".git")).unwrap();
-    assert_not_a_checkout(&below);
+    assert_not_a_checkout(&below, write_factory(&below, "sample", &FROM_GIT));
 }
 
-fn assert_not_a_checkout(folder: &Path) {
-    let output = write_factory(folder, "sample", &FROM_GIT);
+#[test]
+fn an_unreadable_empty_git_directory_does_not_make_a_checkout() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let git = repo.join(".git");
+    std::fs::create_dir_all(&git).unwrap();
+    let original = git.metadata().unwrap().permissions();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let output = write_factory(&repo, "sample", &FROM_GIT);
+    std::fs::set_permissions(&git, original).unwrap();
+    assert_not_a_checkout(&repo, output);
+}
+
+fn assert_not_a_checkout(folder: &Path, output: Output) {
     let told = said(&output);
     assert!(!output.status.success(), "{told}");
     assert!(told.contains("is not the top of a git checkout"), "{told}");
@@ -353,6 +368,32 @@ fn a_linked_worktree_gets_its_own_factory() {
     assert!(output.status.success(), "{}", said(&output));
     assert!(linked.join("harness/Cargo.toml").is_file());
     assert!(!world.harness().exists());
+}
+
+#[test]
+fn the_linked_worktree_fixture_leaves_the_callers_repository_alone() {
+    let caller = World::new();
+    caller.git(&["commit", "--allow-empty", "-qm", "initial"]);
+    std::fs::write(caller.repo.join("staged"), "keep staged").unwrap();
+    caller.git(&["add", "staged"]);
+    let git = caller.repo.join(".git");
+    let head = caller.git(&["rev-parse", "HEAD"]);
+    let index = std::fs::read(git.join("index")).unwrap();
+    let trees = caller.git(&["worktree", "list", "--porcelain"]);
+
+    let output = command_in_world(os::executable().unwrap(), caller.dir.path())
+        .args(["--exact", "a_linked_worktree_gets_its_own_factory"])
+        .env("GIT_DIR", &git)
+        .env("GIT_WORK_TREE", &caller.repo)
+        .env("GIT_COMMON_DIR", &git)
+        .env("GIT_INDEX_FILE", git.join("index"))
+        .output()
+        .unwrap();
+    assert_eq!(caller.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(std::fs::read(git.join("index")).unwrap(), index);
+    assert_eq!(caller.git(&["worktree", "list", "--porcelain"]), trees);
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(said(&output).contains("1 passed"), "{}", said(&output));
 }
 
 #[test]

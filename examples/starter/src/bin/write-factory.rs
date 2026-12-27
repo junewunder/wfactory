@@ -1,7 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use guards::switch_off::checkout_around;
 use wf::anyhow::{self, bail};
 use wf::clap::{self, Parser, builder::NonEmptyStringValueParser};
 use wf::{ExampleCrate, WfFrom};
@@ -63,7 +62,7 @@ fn main() -> ExitCode {
 
 fn write_factory(args: &Args) -> anyhow::Result<String> {
     let new = STARTER.as_harness(&args.name, wf_from(args)?)?;
-    if checkout_around(&args.repo).as_ref() != Some(&args.repo) {
+    if !is_checkout_root(&args.repo) {
         bail!(
             "{} is not the top of a git checkout, where the factory's command looks for {}: give the directory that holds .git, or run git init there first",
             args.repo.display(),
@@ -78,6 +77,14 @@ fn write_factory(args: &Args) -> anyhow::Result<String> {
         new.install.name,
         repo = args.repo.display(),
     ))
+}
+
+fn is_checkout_root(repo: &Path) -> bool {
+    let git = repo.join(".git");
+    git.is_file()
+        || git
+            .read_dir()
+            .is_ok_and(|mut entries| matches!(entries.next(), Some(Ok(_))))
 }
 
 fn wf_from(args: &Args) -> anyhow::Result<WfFrom<'_>> {
