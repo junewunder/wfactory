@@ -141,7 +141,16 @@ fn without_a_service_manager_up_lane_lander_and_job_start_say_which_kind_of_none
     const LINGERING: &str = "loginctl enable-linger";
     let toy = Toy::unfiled(&RIGHT);
     let bin = a_path_with_only(&toy, &["bash", "cp", "env", "git", "python3", "sh"]);
-    let on_that_path = |args: &[&str]| toy.toy(args).env("PATH", &bin).output().unwrap();
+    let config = toy.root.join("config");
+    std::fs::create_dir_all(config.join("wf")).unwrap();
+    std::fs::write(config.join("wf/machine.toml"), "job_runner = \"systemd\"\n").unwrap();
+    let on_that_path = |args: &[&str]| {
+        toy.toy(args)
+            .env("PATH", &bin)
+            .env("XDG_CONFIG_HOME", &config)
+            .output()
+            .unwrap()
+    };
     let all_refuse = |says: &[&str], never: &str| {
         for (args, did_nothing) in COMMANDS {
             let refused = on_that_path(args);
@@ -151,6 +160,10 @@ fn without_a_service_manager_up_lane_lander_and_job_start_say_which_kind_of_none
                 assert!(said.contains(part), "{args:?}: {part}: {said}");
             }
             assert!(!said.contains(never), "{args:?}: {said}");
+            assert!(
+                !said.contains("wf runs its work as systemd"),
+                "{args:?}: {said}"
+            );
         }
     };
     let state = toy.repo.join(".wf/state.db");
@@ -2092,6 +2105,7 @@ impl OwnersSession {
     fn open(toy: &Toy) -> OwnersSession {
         let mut server = toy
             .toy(&["mcp"])
+            .env("XDG_CONFIG_HOME", toy.root.join("config"))
             .env_remove("WF_UNIT")
             .env_remove("WF_ATTEMPT")
             .env_remove("WF_EFFECT")
@@ -2122,6 +2136,16 @@ impl OwnersSession {
         serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
     }
 
+    fn submit_slugify(&mut self, toy: &Toy) -> String {
+        let tree = toy.repo.join(".wf/work/unit-1-a1");
+        std::fs::write(tree.join("src/toy/slugify.py"), RIGHT[0].1).unwrap();
+        git(&tree, &["commit", "-q", "-am", "slugify"]);
+        self.answered(
+            "submit",
+            &serde_json::json!({"outcome": "done", "report": "wrote slugify", "wait_seconds": 120}),
+        )
+    }
+
     fn answered(&mut self, tool: &str, arguments: &Value) -> String {
         let params = serde_json::json!({"name": tool, "arguments": arguments});
         let result = self.request("tools/call", &params)["result"].take();
@@ -2138,17 +2162,36 @@ impl Drop for OwnersSession {
 }
 
 #[test]
+fn a_session_under_the_supervisor_hears_at_take_that_the_lander_cannot_land_its_work_here() {
+    let toy = Toy::unfiled(&RIGHT);
+    toy.json(&["tracker", "add", "--kind", toy::UNDOES, "Restore slugify"]);
+    let config = toy.root.join("config/wf");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("machine.toml"), "job_runner = \"supervisor\"\n").unwrap();
+    let mut session = OwnersSession::open(&toy);
+    let asked = session.answered("take", &serde_json::json!({"unit": 1, "wait_seconds": 60}));
+    assert!(
+        asked.contains("Its program asks")
+            && asked.contains("cannot land here through wf's lander")
+            && asked.contains("Linux with a systemd user session"),
+        "{asked}"
+    );
+    let ended = session.submit_slugify(&toy);
+    assert!(
+        ended.contains("handed off")
+            && ended.contains("cannot land here")
+            && !ended.contains("Run `lander`"),
+        "{ended}"
+    );
+}
+
+#[test]
 fn an_owners_session_hears_at_the_hand_off_that_no_lander_runs() {
     let toy = Toy::new(&RIGHT);
     let mut session = OwnersSession::open(&toy);
-    session.answered("take", &serde_json::json!({"unit": 1, "wait_seconds": 60}));
-    let tree = toy.repo.join(".wf/work/unit-1-a1");
-    std::fs::write(tree.join("src/toy/slugify.py"), RIGHT[0].1).unwrap();
-    git(&tree, &["commit", "-q", "-am", "slugify"]);
-    let ended = session.answered(
-        "submit",
-        &serde_json::json!({"outcome": "done", "report": "wrote slugify", "wait_seconds": 120}),
-    );
+    let asked = session.answered("take", &serde_json::json!({"unit": 1, "wait_seconds": 60}));
+    assert!(!asked.contains("cannot land here"), "{asked}");
+    let ended = session.submit_slugify(&toy);
     assert!(
         ended.contains("unit 1 at attempt 1: handed off")
             && ended.contains("1 unit waits to land on main since ")

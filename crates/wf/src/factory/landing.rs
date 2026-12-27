@@ -15,14 +15,14 @@ use crate::steps::LANDER_IDLES_EVENT;
 impl Factory {
     pub(super) fn land(
         &self,
+        os: &dyn os::Os,
         args: &LanderArgs,
         state_dir: &Path,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let of = lane::LanderOf::chosen(self.scoped.as_ref(), args.scope.as_deref())?;
-        let os = jobs::job_runner()?;
         if let Some(refused) =
-            crate::up::no_manager_for_the_jobs_of(&*os, crate::up::Starting::Lander)
+            crate::up::no_manager_for_the_jobs_of(os, crate::up::Starting::Lander)
         {
             anyhow::bail!(refused);
         }
@@ -39,7 +39,7 @@ impl Factory {
         let mut store = open_store(state_dir, clock.now())?;
         let mut setup = Setup {
             store: &mut store,
-            os: &*os,
+            os,
             clock: &clock,
             worker: &**self.worker,
             named_workers: self.named_workers.clone(),

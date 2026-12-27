@@ -79,6 +79,7 @@ impl Factory {
                 .map(|kind| KindShown {
                     kind: unprinted.prose(kind),
                     has_program: programs.contains(kind),
+                    hands_off_to_lander: self.programs_with_lander.contains(kind),
                     lanes: lanes_where(&|lane| match lane.unit_kinds() {
                         Some(taken) => taken.iter().any(|taken| taken == kind),
                         None => lane.work_is_listed(),

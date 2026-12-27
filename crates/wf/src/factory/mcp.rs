@@ -961,7 +961,7 @@ impl Factory {
                         landing_limit,
                         fetched_base: None,
                     };
-                    let no_lander = no_lander_for_its_work(&mut store, &landers, &settled)
+                    let no_lander = no_lander_for_its_work(&mut store, &*os, &landers, &settled)
                         .map(|says| format!("{says} "))
                         .unwrap_or_default();
                     handover.set(lane::Handing::Ended {
@@ -1073,6 +1073,7 @@ impl Factory {
             handover: std::sync::Arc::new(lane::Handover::new()),
             program: None,
             no_program: ids.parent.as_deref().map(taking_belongs_to),
+            programs_with_lander: self.programs_with_lander.clone(),
             kinds: self.lane_kinds(),
             repo: self.repo(main_checkout),
             git_limit: lane::DEFAULT_GIT_LIMIT,
@@ -1188,11 +1189,15 @@ fn read_before(held: Option<&str>, handed: &Option<HandedOver>) -> Vec<u8> {
 
 fn no_lander_for_its_work(
     store: &mut store::Store,
+    os: &dyn os::Os,
     landers: &crate::status::Landers<'_>,
     settled: &lane::Settled,
 ) -> Option<String> {
     if !matches!(settled.settle, lane::Settle::HandedOff { .. }) {
         return None;
+    }
+    if os.runner_name() == os::JOB_SUPERVISOR {
+        return Some(crate::owner_take::NO_LOCAL_LANDER.to_owned());
     }
     crate::status::no_lander_for(store, landers, settled.unit).unwrap_or_else(|error| {
         tracing::warn!(

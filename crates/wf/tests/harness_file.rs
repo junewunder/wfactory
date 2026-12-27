@@ -618,6 +618,29 @@ fn a_file_with_mistakes_stops_what_needs_it_with_the_readers_words_and_nothing_e
 }
 
 #[test]
+fn a_file_alone_on_a_machine_with_the_supervisor_needs_both_a_crate_and_systemd_to_run_lanes() {
+    let checkout = Checkout::accepted(CHECKS_AND_JOBS);
+    let config = checkout.dir.path().join("config");
+    std::fs::create_dir_all(config.join("wf")).unwrap();
+    std::fs::write(
+        config.join("wf/machine.toml"),
+        "job_runner = \"supervisor\"\n",
+    )
+    .unwrap();
+    let refused = checkout
+        .command_in(&checkout.root, &["up", "--dry-run"])
+        .env("XDG_CONFIG_HOME", config)
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let why = said(&refused);
+    assert!(
+        why.contains("Rust crate") && why.contains("lanes and landers need Linux with systemd"),
+        "{why}"
+    );
+}
+
+#[test]
 fn commands_that_work_units_say_a_crate_is_needed_and_leave_no_run_open() {
     let checkout = Checkout::accepted(CHECKS_AND_JOBS);
     checkout.json(&["tracker", "add", "a lamp"]);

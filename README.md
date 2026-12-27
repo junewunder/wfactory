@@ -7,9 +7,13 @@ The command's exit status tells you whether the work passed.
 ## Start a harness
 
 Try one file, `wf.toml`, in any Git repository without committing anything.
-Start at the top of the main checkout on Linux (x86_64 or aarch64).
-Once a [release](https://github.com/junewunder/wfactory/releases) has your
-build, install `wf` without Rust and see what checks it proposes.
+Start at the top of the main checkout. On macOS, install wf with Rust
+using `cargo install --git https://github.com/junewunder/wfactory --root ~/.local plain-wf`
+and run `~/.local/bin/wf setup`.
+
+On Linux (x86_64 or aarch64), once a
+[release](https://github.com/junewunder/wfactory/releases) has your build,
+install `wf` without Rust and see what checks it proposes.
 
 ```bash
 (
@@ -145,10 +149,16 @@ own Rust.
 
 ## Status
 
-Early, and Linux only: it needs a systemd user session, though a session's
-tools, checks and jobs do without one. In a container with no service manager
-they run under wf's own job supervisor, and the machine file can pick it
-elsewhere (the help of `job room` says how). Lanes, landers,
+On macOS and Linux, sessions you start yourself can use MCP tools, checks,
+jobs, guides and guards. On macOS and on Linux without a user service
+manager, wf runs jobs under its own supervisor. See `job room --help`
+for how to choose the runner.
+
+Lanes and landers need Linux with a systemd user session, as do `up` and
+`down`. A session can still take a unit without systemd. If its program
+hands work to wf's lander, the work waits to land.
+
+The project is young. Lanes, landers,
 scopes (parts of the repo that each land under their own checks), review
 sessions, questions to the owner, jobs and child units a unit waits on,
 landing through pull requests, GitHub issues as a tracker, usage pauses and

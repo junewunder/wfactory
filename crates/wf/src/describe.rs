@@ -96,6 +96,7 @@ pub struct Kinds {
 pub struct KindShown {
     pub kind: Printable,
     pub has_program: bool,
+    pub hands_off_to_lander: bool,
     pub lanes: Vec<Printable>,
     pub lanes_that_may_take_it: Vec<Printable>,
     pub expected_to_take: Option<Time>,
@@ -482,6 +483,9 @@ impl KindShown {
         }
         if self.mends_updates {
             says.push_str("; update --queue adds units of it");
+        }
+        if self.hands_off_to_lander {
+            says.push_str("; hands work to the lander");
         }
         if !self.has_program {
             says.push_str("; the factory has no program for it");

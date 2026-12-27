@@ -2,6 +2,8 @@ use std::path::Path;
 
 use os::{NoManager, Os};
 
+use crate::cli::FactoryCommand;
+
 pub fn warn_about_older_wf() {
     let Some(ran) = os::version_on_path("wf") else {
         return;
@@ -176,36 +178,44 @@ pub fn no_manager(os: &dyn Os) -> Option<String> {
 }
 
 pub fn no_manager_for_the_jobs_of(os: &dyn Os, starting: Starting) -> Option<String> {
-    needs_systemd(os, starting).or_else(|| {
-        no_manager_for_jobs(
-            os,
-            starting.command(),
-            starting.did_nothing(),
-            starting.asks_the_manager_to(),
-        )
-    })
+    no_manager_for_jobs(
+        os,
+        starting.command(),
+        starting.did_nothing(),
+        starting.asks_the_manager_to(),
+    )
 }
 
-pub fn needs_systemd(os: &dyn Os, starting: Starting) -> Option<String> {
-    let supervised = os.runner_name() == os::JOB_SUPERVISOR;
-    let picked = supervised.then(|| jobs::job_runner_and_why(os::READ_LIMITS).ok());
-    let why = picked?.map(|(_, picked)| picked.why);
-    Some(supervised_and_not_systemd(starting, why.as_ref()))
+pub fn service_runner_for(command: &FactoryCommand) -> anyhow::Result<Option<os::JobRunner>> {
+    let nothing = match command {
+        FactoryCommand::Up(_) => Starting::Run.did_nothing(),
+        FactoryCommand::Down(_) => "down stopped nothing",
+        FactoryCommand::Lane(_) => Starting::Lane.did_nothing(),
+        FactoryCommand::Lander(_) | FactoryCommand::StackLander(_) => {
+            Starting::Lander.did_nothing()
+        }
+        _ => return Ok(None),
+    };
+    let (runner, picked) = jobs::job_runner_and_why(os::READ_LIMITS)?;
+    if runner.runner_name() == os::JOB_SUPERVISOR {
+        anyhow::bail!("{nothing}: {}", supervised_and_not_systemd(&picked.why));
+    }
+    Ok(Some(runner))
 }
 
-fn supervised_and_not_systemd(starting: Starting, why: Option<&jobs::WhyThisRunner>) -> String {
+fn supervised_and_not_systemd(why: &jobs::WhyThisRunner) -> String {
     let advice = match why {
-        Some(jobs::WhyThisRunner::NoUserManager { seen }) => format!(
-            "This user has no service manager here ({seen}). On Linux with systemd, log in as this user through ssh or a console, or run loginctl enable-linger for this user"
+        jobs::WhyThisRunner::NoUserManager { seen } => format!(
+            " This user has no service manager here ({seen}). On Linux with systemd, log in as this user through ssh or a console, or run loginctl enable-linger for this user."
         ),
-        _ => format!(
-            "On Linux with a systemd user session, take job_runner out of {}",
-            jobs::machine_file().display()
+        jobs::WhyThisRunner::MachineFile { file } => format!(
+            " On Linux with a systemd user session, take job_runner out of {}.",
+            file.display()
         ),
+        jobs::WhyThisRunner::UsualHere | jobs::WhyThisRunner::PickedByThisProgram => String::new(),
     };
     format!(
-        "{}: up, lanes and landers need Linux with systemd, and jobs on this machine run under {}. {advice}",
-        starting.did_nothing(),
+        "up, lanes and landers need Linux with systemd to restart after a crash and keep running after logout. Everything a session you start yourself uses works here, with jobs under {}.{advice}",
         os::JOB_SUPERVISOR
     )
 }
@@ -231,7 +241,7 @@ pub fn no_manager_for(
     let why = match os.manager_answers().err()? {
         NoManager::Missing { why } => {
             return Some(format!(
-                "{did_nothing}: wf runs its work as systemd user services, so it needs Linux with a systemd user session, and this machine has none ({why})"
+                "{did_nothing}: running {command} through systemd needs Linux with a systemd user session, and this machine has none ({why})"
             ));
         }
         NoManager::Refused(os::Unreachable { why, .. })
@@ -264,7 +274,10 @@ mod tests {
         };
         let missing = os::Systemd::new().with_systemctl(dir.path().join("nowhere"));
         let said = super::no_manager(&missing).unwrap();
-        assert!(said.contains("up started nothing: wf runs"), "{said}");
+        assert!(
+            said.contains("up started nothing: running up through systemd"),
+            "{said}"
+        );
         assert!(said.contains("needs Linux with a systemd user session"));
         assert!(!said.contains("linger"), "{said}");
         for (os, why) in [
@@ -287,26 +300,22 @@ mod tests {
     }
 
     #[test]
-    fn up_a_lane_and_a_lander_refuse_the_job_supervisor_with_what_to_change() {
-        for (starting, nothing) in [
-            (Starting::Run, "up started nothing"),
-            (Starting::Lane, "the lane claimed nothing"),
-            (Starting::Lander, "the lander landed nothing"),
-        ] {
-            let supervised = test_services::Scripted::called(os::JOB_SUPERVISOR);
-            let said = super::needs_systemd(&supervised, starting).unwrap();
-            assert!(said.starts_with(nothing), "{said}");
-            let said = super::supervised_and_not_systemd(starting, None);
-            assert!(said.contains("take job_runner out of"), "{said}");
-            let nobody = jobs::WhyThisRunner::NoUserManager {
-                seen: String::from("none was seen"),
-            };
-            let said = super::supervised_and_not_systemd(starting, Some(&nobody));
-            assert!(said.contains("(none was seen)"), "{said}");
-            assert!(!said.contains("job_runner"), "{said}");
-            let systemd = test_services::Scripted::new();
-            assert_eq!(super::needs_systemd(&systemd, starting), None);
-        }
+    fn the_advice_for_a_supervised_machine_depends_on_why_it_runs_the_supervisor() {
+        let said = super::supervised_and_not_systemd(&jobs::WhyThisRunner::MachineFile {
+            file: "machine.toml".into(),
+        });
+        assert!(
+            said.contains("take job_runner out of machine.toml"),
+            "{said}"
+        );
+        let nobody = jobs::WhyThisRunner::NoUserManager {
+            seen: String::from("none was seen"),
+        };
+        let said = super::supervised_and_not_systemd(&nobody);
+        assert!(said.contains("(none was seen)"), "{said}");
+        assert!(!said.contains("job_runner"), "{said}");
+        let usual = super::supervised_and_not_systemd(&jobs::WhyThisRunner::UsualHere);
+        assert!(!usual.contains("job_runner"), "{usual}");
     }
 
     #[test]

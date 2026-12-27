@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::{self, Display};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,6 +50,8 @@ pub const WAITS_REFUSED: &str =
     "waits is refused, so nothing was submitted and the unit is still this session's";
 pub const WAITS_NEEDS_THE_LOCK: &str = "waits is refused: only the server that holds this session's lock can let its unit wait on a job, and this one does not hold it";
 
+pub(crate) const NO_LOCAL_LANDER: &str = "This unit cannot land here through wf's lander. The lander needs Linux with a systemd user session.";
+
 const AN_ANSWER_IS_FRESH_FOR: SignedDuration = SignedDuration::from_secs(5);
 
 const LOOKS_WHETHER_IT_WAS_TOLD_EVERY: Duration = Duration::from_millis(100);
@@ -61,6 +64,7 @@ pub struct Taking {
     pub handover: Arc<Handover>,
     pub program: Option<Sender<Claim>>,
     pub no_program: Option<String>,
+    pub programs_with_lander: BTreeSet<String>,
     pub kinds: Vec<LaneKind>,
     pub repo: Repo,
     pub git_limit: Duration,
@@ -954,7 +958,7 @@ impl Server<'_> {
             } => (*unit, *attempt) != target || !out_of_reach.is_still_out_of_reach_of(self.os),
             Handing::Running { .. } | Handing::Nothing => true,
         });
-        match now {
+        let says = match now {
             Handing::Prompt(prompted)
                 if (prompted.unit.id, prompted.attempt) == target
                     && Some(prompted.effect) != after =>
@@ -972,7 +976,7 @@ impl Server<'_> {
                 unit, attempt, how, ..
             } if (unit, attempt) == target => {
                 taking.handover.hear_ending(unit, attempt);
-                how
+                return how;
             }
             now => {
                 let step = lane::step_in_flight(&self.store, claim.unit.id, claim.attempt)
@@ -997,6 +1001,14 @@ impl Server<'_> {
                     claim.unit.id
                 )
             }
+        };
+        if after.is_none()
+            && taking.programs_with_lander.contains(&claim.unit.kind)
+            && self.os.runner_name() == os::JOB_SUPERVISOR
+        {
+            format!("{NO_LOCAL_LANDER}\n\n{says}")
+        } else {
+            says
         }
     }
 

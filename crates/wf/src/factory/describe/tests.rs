@@ -19,6 +19,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
         ..f
     }),
     ("programs", |f| f.program("fold", works_nothing)),
+    ("programs_with_lander", |f| {
+        f.program_with_lander("fold", works_nothing)
+    }),
     ("named_workers", |f| {
         f.named_worker("second", lane::Codex::new("m"))
     }),
@@ -574,6 +577,23 @@ fn a_workers_effort_and_permission_mode_name_the_variable_that_holds_the_same_wo
     let human = human_of(&worker(Factory::new("f")));
     let fixed = "effort high, permission mode accept_edits\n";
     assert!(human.contains(fixed), "{human}");
+}
+
+#[test]
+fn only_the_program_now_registered_for_a_kind_says_if_it_hands_work_to_the_lander() {
+    let factory = Factory::new("f").program_with_lander("fold", works_nothing);
+    let hands_off = |factory: &Factory, expected: bool| {
+        assert_eq!(
+            json_of(factory)["kinds"][0]["hands_off_to_lander"],
+            expected
+        );
+        assert_eq!(
+            human_of(factory).contains("hands work to the lander"),
+            expected
+        );
+    };
+    hands_off(&factory, true);
+    hands_off(&factory.program("fold", works_nothing), false);
 }
 
 #[test]
