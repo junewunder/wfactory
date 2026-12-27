@@ -7,7 +7,7 @@ use crate::Error;
 use crate::check::RunCheck;
 use crate::finished_check::FinishedCheck;
 use crate::listed_targets::{ListedTargets, NoTarget, with_more};
-use crate::needed_checks::OwnerCheck;
+use crate::needed_checks::OperatorCheck;
 
 pub(crate) const ONLY_THE_TARGET: &str = "Only the target was run: the rest of the check has not been run, and this never counts for the whole check.";
 
@@ -39,7 +39,7 @@ pub(super) struct ToRun {
 
 impl ToRun {
     pub(super) fn of(
-        check: &OwnerCheck,
+        check: &OperatorCheck,
         target: Option<&str>,
         checkout: &Path,
     ) -> Result<ToRun, Error> {
@@ -107,7 +107,7 @@ impl ToRun {
 pub(super) struct NotYetListed<'a>(Cell<Option<&'a ListedTargets>>);
 
 impl<'a> NotYetListed<'a> {
-    pub(super) fn of(check: &'a OwnerCheck) -> NotYetListed<'a> {
+    pub(super) fn of(check: &'a OperatorCheck) -> NotYetListed<'a> {
         NotYetListed(Cell::new(check.listed_targets()))
     }
 

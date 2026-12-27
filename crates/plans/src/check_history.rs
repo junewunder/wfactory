@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use jiff::Timestamp;
-use wf::{CheckVerdict, ChecksAt, Hand, OwnerCheck, RunCheck};
+use wf::{CheckVerdict, ChecksAt, Hand, OperatorCheck, RunCheck};
 
 use crate::tip::{Tip, short};
 
@@ -40,13 +40,13 @@ pub enum PassedBefore {
 pub struct CheckHistory<'t> {
     tip: &'t Tip,
     root: &'t Path,
-    offered: Vec<OwnerCheck>,
-    runs_at_the_tip: BTreeMap<String, Vec<OwnerCheck>>,
+    offered: Vec<OperatorCheck>,
+    runs_at_the_tip: BTreeMap<String, Vec<OperatorCheck>>,
     at: BTreeMap<usize, ChecksAt>,
 }
 
 impl<'t> CheckHistory<'t> {
-    pub fn new(tip: &'t Tip, root: &'t Path, offered: Vec<OwnerCheck>) -> CheckHistory<'t> {
+    pub fn new(tip: &'t Tip, root: &'t Path, offered: Vec<OperatorCheck>) -> CheckHistory<'t> {
         CheckHistory {
             tip,
             root,

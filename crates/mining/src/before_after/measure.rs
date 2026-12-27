@@ -132,7 +132,7 @@ impl<'a> Known<'a> {
             .any(|measure| matches!(measure, Measure::Friction(_)))
         {
             let owner_jobs: Vec<String> = hand
-                .owner_jobs()
+                .operator_jobs()
                 .iter()
                 .map(|job| job.name.clone())
                 .collect();

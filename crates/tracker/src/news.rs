@@ -51,6 +51,8 @@ pub enum NewsKind {
     RunEnded,
     LandingStalled,
     StackCheckFailed,
+    #[deprecated(note = "use NewsKind::AllWaitOnTheOperator")]
+    #[serde(rename = "all_wait_on_the_owner")]
     AllWaitOnTheOwner,
     WaitingOnPeople,
     HeldLong,
@@ -82,6 +84,13 @@ pub enum Tier {
 }
 
 impl NewsKind {
+    #[expect(
+        deprecated,
+        non_upper_case_globals,
+        reason = "keep the old variant importable by factories that import NewsKind::AllWaitOnTheOwner directly"
+    )]
+    pub const AllWaitOnTheOperator: Self = Self::AllWaitOnTheOwner;
+
     pub const ALL: [NewsKind; NewsKind::COUNT] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
@@ -91,7 +100,7 @@ impl NewsKind {
         NewsKind::RunEnded,
         NewsKind::LandingStalled,
         NewsKind::StackCheckFailed,
-        NewsKind::AllWaitOnTheOwner,
+        NewsKind::AllWaitOnTheOperator,
         NewsKind::WaitingOnPeople,
         NewsKind::HeldLong,
         NewsKind::PlannedCommandFailed,
@@ -124,7 +133,7 @@ impl NewsKind {
             | NewsKind::RunEnded
             | NewsKind::LandingStalled
             | NewsKind::StackCheckFailed
-            | NewsKind::AllWaitOnTheOwner
+            | NewsKind::AllWaitOnTheOperator
             | NewsKind::WaitingOnPeople
             | NewsKind::HeldLong
             | NewsKind::PlannedCommandFailed
@@ -162,7 +171,7 @@ impl NewsKind {
             NewsKind::RunEnded => "run_ended",
             NewsKind::LandingStalled => "landing_stalled",
             NewsKind::StackCheckFailed => "stack_check_failed",
-            NewsKind::AllWaitOnTheOwner => "all_wait_on_the_owner",
+            NewsKind::AllWaitOnTheOperator => "all_wait_on_the_owner",
             NewsKind::WaitingOnPeople => "waiting_on_people",
             NewsKind::HeldLong => "held_long",
             NewsKind::PlannedCommandFailed => "planned_command_failed",
@@ -208,7 +217,7 @@ impl NewsKind {
             NewsKind::StackCheckFailed => {
                 "a check of the stack lander fails on a group of pull requests or on one: told by the run that keeps the stack lander, with the pull requests in it, the tests that failed or the first error, and where its output is; the same failure is told once while the group is split, and again only when another test or error shows or once those pull requests passed, went back or changed"
             }
-            NewsKind::AllWaitOnTheOwner => {
+            NewsKind::AllWaitOnTheOperator => {
                 "every unit left waits for a person to act, and some of them wait on you"
             }
             NewsKind::WaitingOnPeople => {
@@ -1971,7 +1980,7 @@ fn long_waits(
 }
 
 fn probe_wake(waiting: &Waiting) -> Option<(Timestamp, bool)> {
-    if waiting.only_the_owner_moves().is_none() && !waiting.waits_on_others() {
+    if waiting.only_the_operator_moves().is_none() && !waiting.waits_on_others() {
         return None;
     }
     waiting
@@ -2010,7 +2019,7 @@ fn probe_in_news(thing: &crate::Standing, at: Timestamp, you: bool) -> Option<St
         return None;
     }
     if you {
-        return Some(thing.for_the_owner());
+        return Some(thing.for_the_operator());
     }
     let due: Vec<_> = people
         .iter()
@@ -2022,7 +2031,7 @@ fn probe_in_news(thing: &crate::Standing, at: Timestamp, you: bool) -> Option<St
         .map(String::as_str)
         .collect();
     if due.len() == people.len() {
-        Some(thing.for_the_owner())
+        Some(thing.for_the_operator())
     } else if due.is_empty() {
         None
     } else {
@@ -2125,7 +2134,7 @@ fn waits_told_apart(
                 {
                     apart.insert(unit);
                 }
-                _ if thing.stands.stalled() || thing.waits_on_the_owner() => {
+                _ if thing.stands.stalled() || thing.waits_on_the_operator() => {
                     yours.insert(unit);
                 }
                 _ => {}
@@ -2213,7 +2222,7 @@ pub(crate) fn all_wait_on_the_owner(
         .optional()?
         .flatten();
     Ok(Some(NewsItem::new(
-        NewsKind::AllWaitOnTheOwner,
+        NewsKind::AllWaitOnTheOperator,
         at.map_or(Ok(now), |at| time("transition", "at", at))?,
         says,
     )))

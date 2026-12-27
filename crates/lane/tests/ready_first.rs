@@ -6,7 +6,7 @@ use std::path::Path;
 
 use jiff::SignedDuration;
 use lane::{
-    AllNeededAsk, AllNeededRun, CheckAnswer, CheckTarget, EachPackage, Judged, OwnerCheck,
+    AllNeededAsk, AllNeededRun, CheckAnswer, CheckTarget, EachPackage, Judged, OperatorCheck,
     OwnerCheckRun, READY_LIMIT_AT_MOST, Readiness, Remedy, Repo, RunAsk, WhatToDo,
 };
 use support::owner_session::{GATE, NOTES, OwnerSession, passed};
@@ -20,8 +20,8 @@ fn shell(script: &str, remedy: Remedy) -> Readiness {
     Readiness::told_by(["sh", "-c", script], remedy)
 }
 
-fn gate(readiness: Readiness) -> OwnerCheck {
-    OwnerCheck::from(run_check(GATE, GATE))
+fn gate(readiness: Readiness) -> OperatorCheck {
+    OperatorCheck::from(run_check(GATE, GATE))
         .only_when_ready(readiness)
         .unwrap()
 }
@@ -35,14 +35,14 @@ fn harness() -> Harness {
     harness
 }
 
-fn session(harness: &Harness, checks: impl IntoIterator<Item = OwnerCheck>) -> OwnerSession<'_> {
+fn session(harness: &Harness, checks: impl IntoIterator<Item = OperatorCheck>) -> OwnerSession<'_> {
     let mut session = OwnerSession::of(harness);
     session.scope = session.scope.with_checks(checks);
     session.scope.may_start[0].name = String::from(INSTALL);
     session
 }
 
-fn needs_the_job() -> OwnerCheck {
+fn needs_the_job() -> OperatorCheck {
     gate(shell(SAYS_SO, Remedy::job(INSTALL)))
 }
 
@@ -211,7 +211,7 @@ fn a_target_of_a_check_that_is_not_ready_is_not_started_either() {
 fn all_the_needed_checks_stop_at_one_that_is_not_ready_and_go_on_past_it_when_asked() {
     let harness = harness();
     harness.check_ends("other", vec![exited(0)]);
-    let other = || OwnerCheck::from(run_check("other", "other"));
+    let other = || OperatorCheck::from(run_check("other", "other"));
     let mut session = session(&harness, [needs_the_job(), other()]);
     let run = all_needed(&mut session, false);
     assert_eq!((run.not_ready.len(), run.ended.len()), (1, 0));
@@ -256,7 +256,7 @@ fn a_check_for_each_package_asks_in_the_name_of_its_package() {
     install(&harness.root.join("crates/a"));
     let mut check = run_check("tests", GATE);
     check.command.push(String::from("{package}"));
-    let check = OwnerCheck::from(check)
+    let check = OperatorCheck::from(check)
         .for_each_package(EachPackage::of_cargo())
         .unwrap()
         .only_when_ready(Readiness::told_by(
@@ -328,7 +328,7 @@ fn what_tells_that_a_check_is_ready_is_refused_when_it_cannot_be_asked_or_names_
             "more than 0s",
         ),
     ] {
-        let refused = OwnerCheck::from(run_check(GATE, GATE))
+        let refused = OperatorCheck::from(run_check(GATE, GATE))
             .only_when_ready(readiness)
             .unwrap_err()
             .to_string();

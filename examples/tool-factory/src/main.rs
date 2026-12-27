@@ -53,7 +53,7 @@ const SHOW_TITLE: wf::Personal<bool> = wf::Personal {
 fn main() -> ExitCode {
     let factory = Factory::new("tool-factory")
         .built_from("examples/tool-factory/Cargo.toml", env!("CARGO_BIN_NAME"))
-        .owner_check(has_notes());
+        .operator_check(has_notes());
     if std::env::var_os(CHECKS_ONLY_ENV).is_some() {
         return factory
             .tells_a_session_what_it_still_holds()
@@ -101,9 +101,9 @@ fn main() -> ExitCode {
             }),
             call: ToolFn::Anywhere(show_file),
         })
-        .owner_job(shell_run("count_notes", "wc -l < notes.txt", SignedDuration::from_mins(1)))
-        .owner_job(shell_run("count_slowly", "sleep 30", SignedDuration::from_mins(1)))
-        .owner_job(shell_run("count_too_long", "sleep 30", SignedDuration::from_secs(1)))
+        .operator_job(shell_run("count_notes", "wc -l < notes.txt", SignedDuration::from_mins(1)))
+        .operator_job(shell_run("count_slowly", "sleep 30", SignedDuration::from_mins(1)))
+        .operator_job(shell_run("count_too_long", "sleep 30", SignedDuration::from_secs(1)))
         .job_target(JobTarget {
             job: String::from(COUNT_IN),
             description: String::from("a file in the work tree"),
@@ -138,7 +138,7 @@ fn main() -> ExitCode {
                 memory_needed: 1 << 20,
                 time_limit: SignedDuration::from_mins(5),
             })
-            .owner_check(shell_check(
+            .operator_check(shell_check(
                 WAITS_FOR_GO,
                 "for tenth in $(seq 500); do [ -e go ] && exit 0; sleep 0.1; done; exit 1",
             )),
@@ -198,9 +198,9 @@ fn proves_new_tests(factory: Factory) -> Factory {
         ..shell_check(name, "")
     };
     factory
-        .owner_check(runs(RUN_TESTS, "sh"))
-        .owner_check(runs(STARTS_NOTHING, "no-such-program"))
-        .owner_check(shell_check(FAILS_SOME, "sh fails_some.sh"))
+        .operator_check(runs(RUN_TESTS, "sh"))
+        .operator_check(runs(STARTS_NOTHING, "no-such-program"))
+        .operator_check(shell_check(FAILS_SOME, "sh fails_some.sh"))
         .job_target(JobTarget {
             job: String::from(RUN_TESTS),
             description: String::from("the script that runs the tests"),

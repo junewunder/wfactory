@@ -288,7 +288,7 @@ fn holds_the_run_after_each(name: &str, steps: &[(Option<Result<Probing, String>
             asked(&mut store, name, said, minute);
         }
         let waiting = Tracker::new(&mut store).wait_of(id, at(minute)).unwrap();
-        let shown_as_the_owners = waiting.unwrap().only_the_owner_moves().is_some();
+        let shown_as_the_owners = waiting.unwrap().only_the_operator_moves().is_some();
         looks(&mut store, &run, 1, minute);
         let ended = ends(&mut store, &run, minute);
         assert_eq!(ended.is_none(), holds, "at {minute}, {said:?}");

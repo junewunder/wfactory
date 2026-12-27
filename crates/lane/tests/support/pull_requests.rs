@@ -182,7 +182,7 @@ pub fn gated(harness: &Harness, check: &str) -> Vec<String> {
 }
 
 pub fn owner_merges(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    lands_by_pull_request(cx, unit, Merges::Owner)
+    lands_by_pull_request(cx, unit, Merges::Project)
 }
 
 pub fn factory_merges(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {

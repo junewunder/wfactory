@@ -111,7 +111,7 @@ use crate::output::Output;
 pub use crate::asked_review::FreshReviewer;
 pub use crate::backup::KEPT_REFS;
 pub use crate::checked_tree::{TreeChecked, TreeToCheck, TreeVerdict};
-pub use crate::checks::{ChecksAt, LatestOwnerCheck, LatestStackGate};
+pub use crate::checks::{ChecksAt, LatestOperatorCheck, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};
 pub use crate::declared_names::DeclaredNames;
@@ -158,8 +158,8 @@ pub use lane::{
     Judged, KEPT_DIR, Keeps, Keyed, LabelsFrom, Landed, Lander, LanderOf, LaneKind, LatestCall,
     LeftToCi, ListedIssues, MOVED_BASE_ROUNDS, MadeAgain, MayChange, Measured, MergeMethod,
     MergedFiles, Merges, MustRunTests, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS,
-    OpenPullRequest, Outcome, OwnerCheck, Pause, PermissionMode, Personal, Placed, Plan, Prepare,
-    PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran,
+    OpenPullRequest, OperatorCheck, Outcome, Pause, PermissionMode, Personal, Placed, Plan,
+    Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran,
     Readiness, ReadyWhen, Rebase, RedAtBase, Refusal, RefusedTry, Remedy, ResolveFn, Resolver,
     ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf, Scopes,
     Script, SessionEntry, SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands,
@@ -186,6 +186,12 @@ pub use tracker::{
     Hours, Message, MessageKind, MessageOption, NewsKind, QuietHours, Replies, Tier,
 };
 pub use tracker::{ProbeFn, Probing, RequestedAction};
+
+#[deprecated(note = "use LatestOperatorCheck")]
+pub type LatestOwnerCheck = LatestOperatorCheck;
+
+#[deprecated(note = "use OperatorCheck")]
+pub type OwnerCheck = OperatorCheck;
 
 #[macro_export]
 macro_rules! revision {

@@ -455,7 +455,7 @@ impl Trial<'_> {
             (UnitState::Waiting, Some(waiting), _) => {
                 (questions_the_owner_left_open(waiting), true)
             }
-            (UnitState::Stuck, _, Some(Cause::NeedsOwner)) => (
+            (UnitState::Stuck, _, &Some(Cause::NeedsOperator)) => (
                 world.asked_as_its_last_session_stopped(unit, stands.attempt)?,
                 false,
             ),
@@ -559,7 +559,7 @@ fn a_lane_moves_it_on(state: UnitState, attempt: u32, waiting: Option<&Waiting>)
             true
         }
         UnitState::Waiting => {
-            waiting.is_some_and(|waiting| waiting.only_the_owner_moves().is_none())
+            waiting.is_some_and(|waiting| waiting.only_the_operator_moves().is_none())
         }
         UnitState::ReadyToLand
         | UnitState::Landing
@@ -572,7 +572,7 @@ fn a_lane_moves_it_on(state: UnitState, attempt: u32, waiting: Option<&Waiting>)
 }
 
 fn questions_the_owner_left_open(waiting: &Waiting) -> Vec<On> {
-    let left: Vec<&Standing> = waiting.only_the_owner_moves().unwrap_or_default();
+    let left: Vec<&Standing> = waiting.only_the_operator_moves().unwrap_or_default();
     left.into_iter()
         .map(|standing| standing.on.clone())
         .filter(|on| matches!(on, On::Question(_)))

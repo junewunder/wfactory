@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use jiff::SignedDuration;
 use jobs::JobId;
 use lane::{
-    AllNeededAsk, Began, CheckFix, Clock, FollowedWith, JobNow, JobStart, OwnerCheck, Repo, Run,
+    AllNeededAsk, Began, CheckFix, Clock, FollowedWith, JobNow, JobStart, OperatorCheck, Repo, Run,
 };
 use os::JobSpec;
 use support::owner_session::{GATE, OwnerSession, RUNNING, passed};
@@ -26,8 +26,8 @@ fn on(patterns: &[&str]) -> CheckFix {
         .unwrap()
 }
 
-fn gate() -> OwnerCheck {
-    OwnerCheck::from(run_check(GATE, GATE))
+fn gate() -> OperatorCheck {
+    OperatorCheck::from(run_check(GATE, GATE))
 }
 
 fn on_a_branch() -> Harness {
@@ -42,7 +42,7 @@ fn on_a_branch() -> Harness {
     harness
 }
 
-fn session(harness: &Harness, check: OwnerCheck) -> OwnerSession<'_> {
+fn session(harness: &Harness, check: OperatorCheck) -> OwnerSession<'_> {
     let mut session = OwnerSession::of(harness);
     session.scope = session.scope.with_checks([check]);
     session

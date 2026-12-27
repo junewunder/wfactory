@@ -66,7 +66,7 @@ pub fn register(factory: Factory) -> Factory {
 fn show(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     let Show { name } = Show::from_arg_matches(matches)?;
     let text = text_of(hand.root()?, &name)?;
-    let plan = Plan::read(&text, hand.owner_checks()).map_err(|mistakes| {
+    let plan = Plan::read(&text, hand.operator_checks()).map_err(|mistakes| {
         anyhow::anyhow!("{}", listed(&path_of_plan(&name), &mistakes).join("\n"))
     })?;
     let shown = Shown::of(plan, hand)?;
@@ -89,7 +89,7 @@ fn check(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> 
     let mut code = ExitCode::SUCCESS;
     for name in names {
         let path = path_of_plan(&name);
-        let mistakes = Plan::read(&text_of(root, &name)?, hand.owner_checks())
+        let mistakes = Plan::read(&text_of(root, &name)?, hand.operator_checks())
             .err()
             .unwrap_or_default();
         if mistakes.is_empty() {

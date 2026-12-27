@@ -81,7 +81,7 @@ pub struct DecisionsAsked {
     #[arg(
         long,
         value_name = "NAME",
-        help = "Only what this one decided, such as overseer-2, or `owner` for the operator's own decisions"
+        help = "Only what this one decided, such as overseer-2, or `operator` for the operator's own decisions"
     )]
     pub by: Option<String>,
     #[arg(long, help = "Include what the operator decided")]

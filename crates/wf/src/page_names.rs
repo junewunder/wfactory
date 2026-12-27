@@ -93,8 +93,8 @@ fn the_pages_name_only_what_wf_has_and_a_page_that_names_more_is_refused() {
 
 fn refuses_what_wf_lacks(api: &Api) {
     for (phrase, why) in [
-        ("Factory::owner_jobs", "Factory has no public"),
-        ("Hand::owner_job", "Hand has no public"),
+        ("Factory::operator_jobs", "Factory has no public"),
+        ("Hand::operator_job", "Hand has no public"),
         ("cx.gathers", "Cx has no public"),
         ("cx.gathers(&unit)", "Cx has no public"),
         ("wf::Cached", "wf exports no Cached"),

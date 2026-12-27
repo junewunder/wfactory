@@ -46,7 +46,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     }),
     ("lease", |f| f.lease(SignedDuration::from_secs(76))),
     ("owner_lease", |f| {
-        f.owner_lease(SignedDuration::from_secs(77))
+        f.operator_lease(SignedDuration::from_secs(77))
     }),
     ("lander", |f| f.lander(lane::serial)),
     ("session_tools", |f| f.session_tools(false)),
@@ -75,7 +75,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.fetches_the_branch_every(SignedDuration::from_secs(92))
     }),
     ("owner_jobs", |f| {
-        f.owner_job(lane::Run::from(&check("fold")))
+        f.operator_job(lane::Run::from(&check("fold")))
     }),
     ("checkout_jobs", |f| {
         f.checkout_job(lane::Run::from(&check("fold")))
@@ -83,7 +83,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("dev_servers", |f| {
         f.dev_server(lane::DevServer::new("fold", ["fold"], 1 << 30).port("FOLD_PORT", 4000..=4099))
     }),
-    ("owner_checks", |f| f.owner_check(check("folded"))),
+    ("owner_checks", |f| f.operator_check(check("folded"))),
     ("builds_make_again", |f| {
         f.builds_make_again(lane::MadeAgain::new(["fold"]).unwrap())
     }),
@@ -108,7 +108,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("starts_without_a_draft", Factory::starts_without_a_draft),
     ("job_targets", |f| f.job_target(target("fold"))),
     ("job_variables", |f| {
-        f.owner_job(lane::Run::from(&check("fold")))
+        f.operator_job(lane::Run::from(&check("fold")))
             .job_variables(crate::JobVariables::of("fold").needs(["FOLD_TOKEN"]))
     }),
     ("env", |f| f.env("FOLD_MODE", "tight")),
@@ -381,6 +381,142 @@ fn human_of(factory: &Factory) -> String {
 }
 
 #[test]
+fn the_old_calls_warn_and_declare_the_same_factory() {
+    use crate::cli::FactoryCli;
+    use clap::CommandFactory;
+
+    let job = || crate::Run::from(&check("press"));
+    let ttl = SignedDuration::from_mins(12);
+    #[expect(deprecated, reason = "the old check type must point to OperatorCheck")]
+    let old_check = crate::OwnerCheck::from(check("fold"));
+    #[expect(deprecated, reason = "the old job call must point to operator_job")]
+    let old = Factory::new("paper").owner_job(job());
+    #[expect(deprecated, reason = "the old check call must point to operator_check")]
+    let old = old.owner_check(old_check);
+    #[expect(deprecated, reason = "the old lease call must point to operator_lease")]
+    let old = old.owner_lease(ttl);
+    #[expect(
+        deprecated,
+        reason = "old factories can import the news variant directly"
+    )]
+    use crate::NewsKind::AllWaitOnTheOwner;
+    #[expect(
+        deprecated,
+        reason = "the old news kind must point to AllWaitOnTheOperator"
+    )]
+    let old = old.news_tier(AllWaitOnTheOwner, crate::Tier::Summary);
+    let new = Factory::new("paper")
+        .operator_job(job())
+        .operator_check(crate::OperatorCheck::from(check("fold")))
+        .operator_lease(ttl)
+        .news_tier(crate::NewsKind::AllWaitOnTheOperator, crate::Tier::Summary);
+    assert_eq!(json_of(&old), json_of(&new));
+    let help = |factory: &Factory| {
+        let help = factory
+            .asked(
+                FactoryCli::command(),
+                FactoryCli::command,
+                ["paper".into(), "--help".into()],
+            )
+            .unwrap_err();
+        assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+        help.to_string()
+    };
+    assert_eq!(help(&old), help(&new));
+    let dir = tempfile::tempdir().unwrap();
+    let hand = new.hand(dir.path(), &crate::now, crate::output::Output::of(false));
+    #[expect(deprecated, reason = "the old accessor must point to operator_jobs")]
+    let jobs = hand.owner_jobs();
+    #[expect(deprecated, reason = "the old accessor must point to operator_checks")]
+    let checks = hand.owner_checks();
+    assert_eq!(jobs, hand.operator_jobs());
+    assert_eq!(checks, hand.operator_checks());
+}
+
+#[test]
+fn operator_news_keeps_its_name_in_settings_messages_and_json() {
+    use crate::{NewsKind, QuietHours};
+
+    let kind = NewsKind::AllWaitOnTheOperator;
+    let stored = "all_wait_on_the_owner";
+    assert_eq!(kind.name(), stored);
+    assert_eq!(kind.to_string(), stored);
+    assert_eq!(json!(kind), stored);
+    assert_eq!(NewsKind::named(stored), Some(kind));
+    let mut quiet = QuietHours::new("22:00-07:00".parse().unwrap());
+    quiet.ring_anyway.insert(kind);
+    assert!(
+        quiet
+            .ring_anyway
+            .contains(&NewsKind::named(stored).unwrap())
+    );
+}
+
+#[test]
+fn the_old_wait_methods_and_cause_warn_and_mean_the_same_thing() {
+    use crate::{Cause, On, QuestionRef, Standing, Stands};
+
+    let thing = Standing {
+        on: On::Question(QuestionRef::Name("paper".into())),
+        title: "Which size?".into(),
+        stands: Stands::Going { now: "open".into() },
+    };
+    #[expect(deprecated, reason = "On must point to waits_on_the_operator")]
+    let on = thing.on.waits_on_the_owner();
+    #[expect(deprecated, reason = "Standing must point to waits_on_the_operator")]
+    let waits = thing.waits_on_the_owner();
+    #[expect(deprecated, reason = "Standing must point to for_the_operator")]
+    let message = thing.for_the_owner();
+    assert!(on && waits);
+    assert_eq!(on, thing.on.waits_on_the_operator());
+    assert_eq!(waits, thing.waits_on_the_operator());
+    assert_eq!(message, thing.for_the_operator());
+    #[expect(deprecated, reason = "old factories can import the cause directly")]
+    use crate::Cause::NeedsOwner;
+    #[expect(deprecated, reason = "the old cause must point to NeedsOperator")]
+    let old = NeedsOwner;
+    assert_eq!(old, Cause::NeedsOperator);
+    assert_eq!(json!(Cause::NeedsOperator), "needs_owner");
+    assert_eq!(
+        serde_json::from_value::<Cause>(json!("needs_owner")).unwrap(),
+        Cause::NeedsOperator
+    );
+}
+
+#[test]
+fn operator_checks_keep_the_same_result_and_json_field() {
+    #[expect(
+        deprecated,
+        reason = "the old result must point to LatestOperatorCheck"
+    )]
+    let old: Vec<crate::LatestOwnerCheck> = Vec::new();
+    let latest: Vec<crate::LatestOperatorCheck> = old;
+    let at = crate::ChecksAt {
+        asked: "HEAD".into(),
+        commit: "abc".into(),
+        checks: Vec::new(),
+        stack_gates: Vec::new(),
+        owner_checks: latest,
+    };
+    assert_eq!(json!(at)["owner_checks"], json!([]));
+}
+
+#[test]
+fn the_project_merges_under_the_same_name_in_old_and_new_records() {
+    use crate::Merges;
+    #[expect(deprecated, reason = "old factories can import the variant directly")]
+    use crate::Merges::Owner;
+    #[expect(deprecated, reason = "the old merge policy must point to Project")]
+    let old = Owner;
+    assert_eq!(old, Merges::Project);
+    assert_eq!(
+        serde_json::from_value::<Merges>(json!("owner")).unwrap(),
+        Merges::Project
+    );
+    assert_eq!(json!(Merges::Project), "owner");
+}
+
+#[test]
 fn every_setting_of_a_factory_changes_what_describe_says_or_is_listed_with_a_reason() {
     let fields = fields_of_factory();
     let answered: BTreeSet<String> = EXAMPLES
@@ -615,8 +751,8 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
         .program("alone", works_nothing)
         .queued_lane("folds", &["fold", "unprogrammed"])
         .lane("outside", |_| Ok(lane::Took::Nothing(tracker::Wait::Empty)))
-        .owner_check(check("folded"))
-        .owner_job(lane::Run::from(&check("press")))
+        .operator_check(check("folded"))
+        .operator_job(lane::Run::from(&check("press")))
         .checkout_job(lane::Run::from(&check("load")))
         .job_variables(
             crate::JobVariables::of("press")
@@ -682,7 +818,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
 #[test]
 fn a_target_that_new_tests_needs_is_shown_with_its_check_and_not_as_a_job() {
     let factory = Factory::new("f")
-        .owner_check(check("folded"))
+        .operator_check(check("folded"))
         .job_target(target("folded"))
         .proves_new_tests();
     let said = json_of(&factory);
@@ -695,11 +831,11 @@ fn a_target_that_new_tests_needs_is_shown_with_its_check_and_not_as_a_job() {
 
 #[test]
 fn a_target_that_run_check_can_take_is_shown_with_its_check() {
-    let folded = lane::OwnerCheck::from(check("folded")).on_a_target(lane::CheckTarget {
+    let folded = lane::OperatorCheck::from(check("folded")).on_a_target(lane::CheckTarget {
         description: String::from("a map. Any map does."),
         args: |_, _| Ok(Vec::new()),
     });
-    let factory = Factory::new("f").owner_check(folded);
+    let factory = Factory::new("f").operator_check(folded);
     let said = json_of(&factory);
     assert_eq!(said["checks"][0]["target"], "a map.");
     let human = human_of(&factory);
@@ -709,10 +845,10 @@ fn a_target_that_run_check_can_take_is_shown_with_its_check() {
 
 #[test]
 fn the_paths_a_check_covers_are_shown_with_it() {
-    let folded = lane::OwnerCheck::from(check("folded"))
+    let folded = lane::OperatorCheck::from(check("folded"))
         .covers(["maps/**", "*.fold"])
         .unwrap();
-    let factory = Factory::new("f").owner_check(folded);
+    let factory = Factory::new("f").operator_check(folded);
     assert_eq!(
         json_of(&factory)["checks"][0]["covers"],
         json!(["maps/**", "*.fold"])
@@ -738,10 +874,10 @@ fn what_tells_that_a_check_can_run_is_shown_with_what_to_do_when_it_cannot() {
             "Dry the paper.",
         ),
     ] {
-        let folded = lane::OwnerCheck::from(check("folded"))
+        let folded = lane::OperatorCheck::from(check("folded"))
             .only_when_ready(lane::Readiness::told_by(["is-dry"], remedy))
             .unwrap();
-        let factory = Factory::new("f").owner_check(folded);
+        let factory = Factory::new("f").operator_check(folded);
         assert_eq!(
             json_of(&factory)["checks"][0]["only_when_ready"],
             json!({
@@ -759,7 +895,7 @@ fn what_tells_that_a_check_can_run_is_shown_with_what_to_do_when_it_cannot() {
 
 #[test]
 fn a_check_shows_the_paths_it_does_not_cover_and_the_files_that_tell_it_can_run() {
-    let folded = lane::OwnerCheck::from(check("folded"))
+    let folded = lane::OperatorCheck::from(check("folded"))
         .does_not_cover(["*.md"])
         .and_then(|folded| {
             folded.only_when_ready(lane::Readiness::installed_as_locked(
@@ -768,7 +904,7 @@ fn a_check_shows_the_paths_it_does_not_cover_and_the_files_that_tell_it_can_run(
                 lane::Remedy::job("press"),
             ))
         });
-    let factory = Factory::new("f").owner_check(folded.unwrap());
+    let factory = Factory::new("f").operator_check(folded.unwrap());
     let shown = json_of(&factory)["checks"][0].take();
     assert_eq!(shown["does_not_cover"], json!(["*.md"]));
     assert_eq!(
@@ -798,13 +934,13 @@ fn the_fix_of_a_check_is_shown_with_it_and_gives_an_owners_session_start_job() {
     };
     let starts_jobs = |factory: &Factory| gives(factory, "start_job");
     assert!(!gives(&Factory::new("f"), "job"));
-    let none = Factory::new("f").owner_check(check("folded"));
+    let none = Factory::new("f").operator_check(check("folded"));
     assert!(!starts_jobs(&none) && gives(&none, "job"));
     let fix = lane::CheckFix::from(press)
         .on_changed_files(["*.map"])
         .unwrap();
     let factory =
-        Factory::new("f").owner_check(lane::OwnerCheck::from(check("folded")).fixed_by(fix));
+        Factory::new("f").operator_check(lane::OperatorCheck::from(check("folded")).fixed_by(fix));
     assert!(starts_jobs(&factory));
     assert_eq!(
         json_of(&factory)["checks"][0]["fix"],
@@ -819,10 +955,10 @@ fn the_fix_of_a_check_is_shown_with_it_and_gives_an_owners_session_start_job() {
 fn a_check_for_each_package_is_shown_as_one() {
     let mut folded = check("folded");
     folded.command.push(String::from("{package}"));
-    let folded = lane::OwnerCheck::from(folded)
+    let folded = lane::OperatorCheck::from(folded)
         .for_each_package(lane::EachPackage::of_cargo())
         .unwrap();
-    let factory = Factory::new("f").owner_check(folded);
+    let factory = Factory::new("f").operator_check(folded);
     assert_eq!(json_of(&factory)["checks"][0]["for_each_package"], true);
     let human = human_of(&factory);
     assert!(
@@ -835,10 +971,10 @@ fn a_check_for_each_package_is_shown_as_one() {
 fn a_check_whose_pass_holds_by_its_packages_files_says_so() {
     let mut folded = check("folded");
     folded.command.push(String::from("{package}"));
-    let folded = lane::OwnerCheck::from(folded)
+    let folded = lane::OperatorCheck::from(folded)
         .for_each_package(lane::EachPackage::of_cargo().pass_holds_by_its_files())
         .unwrap();
-    let factory = Factory::new("f").owner_check(folded);
+    let factory = Factory::new("f").operator_check(folded);
     let shown = &json_of(&factory)["checks"][0];
     assert_eq!(shown["pass_holds_by_its_packages_files"], true);
     let human = human_of(&factory);
@@ -851,7 +987,7 @@ fn a_check_whose_pass_holds_by_its_packages_files_says_so() {
 #[test]
 fn a_check_that_runs_on_a_copy_says_so() {
     let factory =
-        Factory::new("f").owner_check(lane::OwnerCheck::from(check("folded")).on_a_copy());
+        Factory::new("f").operator_check(lane::OperatorCheck::from(check("folded")).on_a_copy());
     assert_eq!(json_of(&factory)["checks"][0]["on_a_copy"], true);
     let human = human_of(&factory);
     assert!(
@@ -961,8 +1097,8 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
             },
         )
         .remote(&format!("https://me:{value}@example.com/r.git"), short)
-        .owner_check(holds("owners"))
-        .owner_job(lane::Run::from(&holds("job")))
+        .operator_check(holds("owners"))
+        .operator_job(lane::Run::from(&holds("job")))
         .stack_lander(holds("stack"), &format!("gate {short}"))
         .stack_lander_quick_check(holds("quick"))
         .stack_lander_takes_passes_of(holds("same"))

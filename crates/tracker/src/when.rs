@@ -312,7 +312,7 @@ impl Foresight<'_> {
                     || thing.waits_on_a_person()
                     || matches!(thing.stands, Stands::TakesDefaultLater { .. }) =>
                 {
-                    on.push(thing.for_the_owner());
+                    on.push(thing.for_the_operator());
                 }
                 On::Unit(id) => match self.what_holds(*id)? {
                     None => done.push(*id),

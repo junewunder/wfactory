@@ -136,7 +136,7 @@ fn command_of(run: &CheckRun, hand: &Hand<'_, ()>) -> Command {
 
 fn command_named(name: &str, folder: Option<&Path>, hand: &Hand<'_, ()>) -> Option<String> {
     if let Some(job) = name.strip_prefix(OF_A_JOB) {
-        return hand.owner_jobs().iter().find_map(|known| {
+        return hand.operator_jobs().iter().find_map(|known| {
             let target = job.strip_prefix(known.name.as_str())?;
             let is_it = target.is_empty() || target.starts_with(' ');
             is_it.then(|| format!("{}{target}", lane::shell_join(&known.command)))
@@ -147,7 +147,7 @@ fn command_named(name: &str, folder: Option<&Path>, hand: &Hand<'_, ()>) -> Opti
         None => (name, None),
     };
     let check = hand
-        .owner_checks()
+        .operator_checks()
         .iter()
         .find(|check| check.is_asked_for_by(name))?;
     let mut command = check.run.command.clone();
@@ -304,7 +304,7 @@ fn never_ran(lines: &[Line], hand: &Hand<'_, ()>) -> Vec<NeverRan> {
                 .any(|known| known == name || known == command)
         })
     };
-    hand.owner_checks()
+    hand.operator_checks()
         .iter()
         .map(|check| NeverRan {
             name: check.name_to_ask_for(),

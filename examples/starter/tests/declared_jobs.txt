@@ -1,5 +1,5 @@
 wf::Factory::new("declares")
-.owner_job(wf::Run {
+.operator_job(wf::Run {
     // 1 argument left out, written as LEFT_OUT: put back what looks like a secret or lies in a home folder.
     // The memory is not known, as wf has recorded no run of this as a job. This measures it:
     // starter job run -- deploy --key LEFT_OUT
@@ -10,7 +10,7 @@ wf::Factory::new("declares")
     memory_needed: None,
     slots: Vec::new(),
 })
-.owner_job(wf::Run {
+.operator_job(wf::Run {
     // The memory is not known, as wf has recorded no run of this as a job. This measures it:
     // starter job run -- sh -c 'cd ./web && env LEVEL=2 npm test -- '\''a
     // b'\'''
@@ -21,7 +21,7 @@ wf::Factory::new("declares")
     memory_needed: None,
     slots: Vec::new(),
 })
-.owner_job(wf::Run {
+.operator_job(wf::Run {
     // The memory is not known, as wf has recorded no run of this as a job. This measures it:
     // starter job run -- make 'it'\''s' 'the "whole" \ thing'
     name: String::from("make"),

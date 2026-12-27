@@ -241,7 +241,7 @@ fn a_unit_with_a_question_needs_the_owner_whatever_its_program_named() {
         },
         1,
     );
-    assert_eq!(causes_of(&harness, unit), [tracker::Cause::NeedsOwner]);
+    assert_eq!(causes_of(&harness, unit), [tracker::Cause::NeedsOperator]);
 }
 
 const SESSION_RESULT: &str = "UPDATE OF result ON main.effect WHEN NEW.kind = 'session'";

@@ -92,7 +92,7 @@ impl TimedStep {
 
     pub fn waited_for(&self) -> Option<WaitedFor> {
         let on = self.waits_on.as_deref()?;
-        Some(if on.iter().any(On::waits_on_the_owner) {
+        Some(if on.iter().any(On::waits_on_the_operator) {
             WaitedFor::Owner
         } else if on.iter().any(waits_on_github) {
             WaitedFor::Github

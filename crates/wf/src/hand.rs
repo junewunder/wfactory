@@ -23,7 +23,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) root: Option<PathBuf>,
     pub(crate) gh: lane::Gh,
     pub(crate) scopes: Option<lane::Scopes>,
-    pub(crate) owner_checks: Vec<lane::OwnerCheck>,
+    pub(crate) owner_checks: Vec<lane::OperatorCheck>,
     pub(crate) checks_by_eye: Vec<lane::CheckByEye>,
     pub(crate) deciding_files: Option<lane::DecidingFiles>,
     pub(crate) issue_queues: Vec<lane::IssueQueue>,
@@ -132,7 +132,12 @@ impl<S> Hand<'_, S> {
         self.scopes.as_ref()
     }
 
-    pub fn owner_checks(&self) -> &[lane::OwnerCheck] {
+    #[deprecated(note = "use Hand::operator_checks")]
+    pub fn owner_checks(&self) -> &[lane::OperatorCheck] {
+        self.operator_checks()
+    }
+
+    pub fn operator_checks(&self) -> &[lane::OperatorCheck] {
         &self.owner_checks
     }
 
@@ -158,7 +163,12 @@ impl<S> Hand<'_, S> {
         &self.guards
     }
 
+    #[deprecated(note = "use Hand::operator_jobs")]
     pub fn owner_jobs(&self) -> &[lane::Run] {
+        self.operator_jobs()
+    }
+
+    pub fn operator_jobs(&self) -> &[lane::Run] {
         &self.owner_jobs
     }
 

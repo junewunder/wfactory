@@ -412,9 +412,9 @@ mod tests {
         guard.name = String::from("heavy");
         guard.advice.instead =
             String::from("Call run_check with check style or start_job with name clean.");
-        let style = lane::OwnerCheck::from(run).covers(["old/**"]).unwrap();
+        let style = lane::OperatorCheck::from(run).covers(["old/**"]).unwrap();
         let line = line!() + 1;
-        let factory = Factory::new("x").owner_check(style);
+        let factory = Factory::new("x").operator_check(style);
         let job_line = line!() + 1;
         let factory = factory.checkout_job(job);
         let guard_line = line!() + 1;
@@ -450,13 +450,13 @@ mod tests {
                 "node_modules/.package-lock.json",
                 lane::Remedy::words(words),
             );
-            let check = lane::OwnerCheck::from(style())
+            let check = lane::OperatorCheck::from(style())
                 .only_when_ready(ready)
                 .unwrap();
             let tools = line!() + 1;
             let factory = Factory::new("x").script_tools("scripts/tools");
             let at = line!() + 1;
-            let factory = factory.owner_check(check);
+            let factory = factory.operator_check(check);
             let mut report = Report::default();
             report.rust(&factory, &checkout).unwrap();
             assert_eq!(report.not_judged, 0, "{words}");
@@ -514,9 +514,9 @@ mod tests {
                 command: ["just", "{target}"].map(String::from).into(),
                 ..style()
             };
-            let check = lane::OwnerCheck::from(run).on_a_listed_target(targets);
+            let check = lane::OperatorCheck::from(run).on_a_listed_target(targets);
             let line = line!() + 1;
-            let factory = Factory::new("x").owner_check(check);
+            let factory = Factory::new("x").operator_check(check);
             let mut report = Report::default();
             report.rust(&factory, &checkout).unwrap();
             assert_eq!(report.not_judged, 1);
@@ -531,7 +531,7 @@ mod tests {
 
     #[test]
     fn guard_advice_checks_short_and_generated_wording_and_counts_unclear_calls() {
-        let factory = Factory::new("x").owner_check(style());
+        let factory = Factory::new("x").operator_check(style());
         for (text, kind) in [
             ("Call run_check with gone.", "check"),
             ("call start_job with gone", "job"),

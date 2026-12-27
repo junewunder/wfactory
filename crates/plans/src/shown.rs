@@ -76,7 +76,7 @@ impl Shown {
     pub fn of(plan: Plan, hand: &mut Hand<'_>) -> anyhow::Result<Shown> {
         let repo = hand.default_branch()?;
         let tip = Tip::of(&repo)?;
-        let mut checks = CheckHistory::new(&tip, &repo.root, hand.owner_checks().to_vec());
+        let mut checks = CheckHistory::new(&tip, &repo.root, hand.operator_checks().to_vec());
         let mut github = OnGithub::new(hand.gh(), &repo.root, hand.state_dir());
         let mut steps: Vec<ShownStep> = Vec::new();
         for step in plan.steps {

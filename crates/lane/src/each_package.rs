@@ -12,7 +12,7 @@ use crate::check::{Globs, RunCheck};
 use crate::files_here::{git_tree_of, with_submodules_of};
 use crate::git::Git;
 use crate::listed_targets::TARGET_PLACE;
-use crate::needed_checks::OwnerCheck;
+use crate::needed_checks::OperatorCheck;
 use crate::ready_first::Readiness;
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
@@ -249,7 +249,7 @@ fn in_its_place(word: &str, place: &str, started: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CalledFor {
     pub(crate) offered: usize,
-    pub(crate) check: OwnerCheck,
+    pub(crate) check: OperatorCheck,
     pub(crate) package: Option<String>,
     pub(crate) package_files: Option<String>,
     pub(crate) covers: Option<Vec<String>>,
@@ -292,7 +292,7 @@ pub(crate) struct Calls {
 }
 
 pub(crate) fn calls_of(
-    checks: &[OwnerCheck],
+    checks: &[OperatorCheck],
     checkout: &Path,
     (from, to): (&str, &str),
     changed: &[String],

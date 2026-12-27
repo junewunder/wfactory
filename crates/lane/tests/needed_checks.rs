@@ -4,19 +4,19 @@ mod support;
 
 use std::path::Path;
 
-use lane::{Clock, NeededChecks, OnTheseFiles, OwnerCheck, OwnerChecks, OwnerScope, Repo};
+use lane::{Clock, NeededChecks, OnTheseFiles, OperatorCheck, OwnerChecks, OwnerScope, Repo};
 use support::{GREETING, Harness, git, run_check};
 
 const DOCS: &str = "docs";
 const SRC: &str = "src";
 
-fn covering(name: &str, pattern: &str) -> OwnerCheck {
-    OwnerCheck::from(run_check(name, name))
+fn covering(name: &str, pattern: &str) -> OperatorCheck {
+    OperatorCheck::from(run_check(name, name))
         .covers([pattern])
         .unwrap()
 }
 
-fn docs_and_src() -> Vec<OwnerCheck> {
+fn docs_and_src() -> Vec<OperatorCheck> {
     vec![covering(DOCS, "docs/**"), covering(SRC, "src/**")]
 }
 
@@ -44,7 +44,7 @@ fn on_a_branch_after(files: &[&str]) -> Harness {
     harness
 }
 
-fn asked(harness: &Harness, checks: Vec<OwnerCheck>) -> NeededChecks {
+fn asked(harness: &Harness, checks: Vec<OperatorCheck>) -> NeededChecks {
     OwnerScope::new(harness.root.clone(), Vec::new(), None)
         .with_checks(checks)
         .needed_checks(
@@ -133,9 +133,9 @@ fn a_factory_that_names_no_paths_gets_every_check_for_any_change_and_none_for_no
     let harness = on_a_branch_after(&[]);
     let every = || {
         let none: [&str; 0] = [];
-        let named_none = OwnerCheck::from(run_check("lint", "lint")).covers(none);
+        let named_none = OperatorCheck::from(run_check("lint", "lint")).covers(none);
         vec![
-            OwnerCheck::from(run_check("gate", "gate")),
+            OperatorCheck::from(run_check("gate", "gate")),
             named_none.unwrap(),
         ]
     };
@@ -158,11 +158,11 @@ fn a_factory_that_names_no_paths_gets_every_check_for_any_change_and_none_for_no
 #[test]
 fn a_path_a_check_does_not_cover_never_calls_for_it() {
     let harness = on_a_branch_after(&[]);
-    let but_prose = |check: OwnerCheck| check.does_not_cover(["**/*.md"]).unwrap();
+    let but_prose = |check: OperatorCheck| check.does_not_cover(["**/*.md"]).unwrap();
     let checks = || {
         vec![
             but_prose(covering(SRC, "src/**")),
-            but_prose(OwnerCheck::from(run_check("rest", "rest"))),
+            but_prose(OperatorCheck::from(run_check("rest", "rest"))),
         ]
     };
     writes(&harness.root, "src/notes.md", "new\n");
@@ -202,7 +202,7 @@ fn what_the_default_branch_gained_and_the_branch_merged_is_not_its_change() {
 
 #[test]
 fn a_pattern_that_does_not_parse_is_refused_with_the_name_of_its_check() {
-    let refused = OwnerCheck::from(run_check(DOCS, DOCS))
+    let refused = OperatorCheck::from(run_check(DOCS, DOCS))
         .covers(["docs/{a"])
         .unwrap_err()
         .to_string();

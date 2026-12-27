@@ -99,7 +99,7 @@ fn a_unit_stuck_at_two_is_named_by_one_message_at_eight_and_nothing_is_sent_befo
     let tiers = BTreeMap::new();
     let mut courier = factory.courier(&tiers, factory.sender(|_| Ok(())));
     courier.carry();
-    factory.stick("Name the maps", Cause::NeedsOwner);
+    factory.stick("Name the maps", Cause::NeedsOperator);
     factory.carries_until(&mut courier, "2026-12-02T07:59:59");
     assert_eq!(factory.sent(), []);
     factory.carries_until(&mut courier, "2026-12-02T12:00");
@@ -128,7 +128,7 @@ fn quiet_hours_cross_midnight_at_the_wall_clocks_times_also_when_the_clocks_chan
         let tiers = BTreeMap::new();
         let mut courier = factory.courier(&tiers, factory.sender(|_| Ok(())));
         courier.carry();
-        factory.stick("Name the maps", Cause::NeedsOwner);
+        factory.stick("Name the maps", Cause::NeedsOperator);
         factory.carries_until(&mut courier, &format!("{evening}T22:59"));
         assert_eq!(
             factory.lines_sent(),
@@ -136,7 +136,7 @@ fn quiet_hours_cross_midnight_at_the_wall_clocks_times_also_when_the_clocks_chan
             "{evening}"
         );
         factory.carries_until(&mut courier, &format!("{evening}T23:00"));
-        factory.stick("Colour the maps", Cause::NeedsOwner);
+        factory.stick("Colour the maps", Cause::NeedsOperator);
         factory.carries_until(&mut courier, &format!("{morning}T07:59"));
         assert_eq!(factory.sent().len(), 1, "{evening}");
         factory.carries_until(&mut courier, &format!("{morning}T08:00"));
@@ -230,7 +230,7 @@ fn a_unit_that_got_stuck_twice_in_the_night_is_counted_once_and_titles_stop_at_e
     let tiers = BTreeMap::new();
     let mut courier = factory.courier(&tiers, factory.sender(|_| Ok(())));
     courier.carry();
-    let twice = factory.stick("Name the maps", Cause::NeedsOwner);
+    let twice = factory.stick("Name the maps", Cause::NeedsOperator);
     factory.carries_until(&mut courier, "2026-12-02T03:00");
     factory.requeues(twice);
     let now = factory.clock.now();
@@ -238,10 +238,10 @@ fn a_unit_that_got_stuck_twice_in_the_night_is_counted_once_and_titles_stop_at_e
     let mut tracker = Tracker::new(&mut store);
     let again = tracker.claim("lane-2", LEASE, now).unwrap().unwrap();
     tracker
-        .escalate_with_cause(twice, again.attempt, "again", Cause::NeedsOwner, now)
+        .escalate_with_cause(twice, again.attempt, "again", Cause::NeedsOperator, now)
         .unwrap();
     for number in 2..=10 {
-        factory.stick(&format!("Map {number}"), Cause::NeedsOwner);
+        factory.stick(&format!("Map {number}"), Cause::NeedsOperator);
     }
     factory.carries_until(&mut courier, "2026-12-02T08:00");
     let (_, message) = factory.only_message();
@@ -263,7 +263,7 @@ fn a_broken_branch_is_sent_at_once_unless_the_operator_named_other_kinds() {
         let tiers = BTreeMap::new();
         let mut courier = factory.courier(&tiers, factory.sender(|_| Ok(())));
         courier.carry();
-        let unit = factory.stick("Name the maps", Cause::NeedsOwner);
+        let unit = factory.stick("Name the maps", Cause::NeedsOperator);
         factory.finds_the_branch_broken(unit);
         factory.carries_until(&mut courier, "2026-12-02T02:01");
         assert_eq!(factory.kinds_sent(), [MessageKind::News(sent_at_night)]);
@@ -281,7 +281,7 @@ fn a_run_that_ends_in_the_quiet_hours_sends_all_that_is_held_with_its_last_messa
     let factory = Factory::since_the_last_evening("02:00");
     let ends_at = factory.began + SignedDuration::from_mins(5);
     let path = factory.path();
-    factory.stick("Name the maps", Cause::NeedsOwner);
+    factory.stick("Name the maps", Cause::NeedsOperator);
     factory.asks("Which names?");
     factory.clock.on_sleep(move |now| {
         if now >= ends_at {
@@ -312,7 +312,7 @@ fn a_message_the_sender_refused_before_the_hours_is_held_and_is_no_fault_until_t
     let refuses = factory.sender(|_| Err(String::from("no route")));
     let mut courier = factory.courier(&tiers, refuses);
     courier.carry();
-    factory.stick("Name the maps", Cause::NeedsOwner);
+    factory.stick("Name the maps", Cause::NeedsOperator);
     factory.carries_until(&mut courier, "2026-12-02T22:59");
     assert!(factory.fault().is_some());
     let tried = factory.sent().len();

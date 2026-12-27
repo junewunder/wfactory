@@ -132,11 +132,11 @@ impl Factory {
         let names: Vec<String> = self
             .owner_checks
             .iter()
-            .map(lane::OwnerCheck::name_to_ask_for)
+            .map(lane::OperatorCheck::name_to_ask_for)
             .collect();
         anyhow::ensure!(
             !names.is_empty(),
-            "this factory names no check to run here: add one to its program with Factory::owner_check"
+            "this factory names no check to run here: add one to its program with Factory::operator_check"
         );
         anyhow::ensure!(
             self.owner_checks

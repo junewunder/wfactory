@@ -396,10 +396,10 @@ fn a_wait_on_a_stuck_unit_holds_until_the_owner_moves_it_and_says_what_it_waits_
         .unwrap()
         .unwrap();
     let owner: Vec<String> = wait
-        .only_the_owner_moves()
+        .only_the_operator_moves()
         .unwrap()
         .iter()
-        .map(|thing| thing.for_the_owner())
+        .map(|thing| thing.for_the_operator())
         .collect();
     assert_eq!(
         owner,

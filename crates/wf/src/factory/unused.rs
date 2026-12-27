@@ -109,6 +109,12 @@ impl Factory {
             "checks_merge_method" => self.merge_method.is_some(),
             "check_by_eye" => !self.checks_by_eye.is_empty(),
             "checkout_job" => !self.checkout_jobs.is_empty(),
+            "operator_check" => !self.owner_checks.is_empty(),
+            "operator_job" => self
+                .owner_jobs
+                .iter()
+                .any(|job| !self.checkout_jobs.contains(&job.name)),
+            "operator_lease" => by_factory(&self.owner_lease),
             "personal" => !self.personal.is_empty(),
             "job_variables" => !self.job_variables.is_empty(),
             "dev_server" => !self.dev_servers.is_empty(),
@@ -289,6 +295,13 @@ mod tests {
         }),
         ("checkout_job", |f| {
             f.checkout_job(lane::Run::from(&check()))
+        }),
+        ("operator_check", |f| f.operator_check(check())),
+        ("operator_job", |f| {
+            f.operator_job(lane::Run::from(&check()))
+        }),
+        ("operator_lease", |f| {
+            f.operator_lease(SignedDuration::from_mins(30))
         }),
         ("personal", |f| {
             f.personal(crate::Personal {

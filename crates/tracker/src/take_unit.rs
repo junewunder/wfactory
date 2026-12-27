@@ -132,7 +132,7 @@ impl Tracker<'_> {
                                 .things
                                 .iter()
                                 .filter(|thing| !thing.stands.ended())
-                                .map(crate::Standing::for_the_owner)
+                                .map(crate::Standing::for_the_operator)
                                 .collect(),
                         }));
                     }

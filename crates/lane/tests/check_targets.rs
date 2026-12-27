@@ -5,7 +5,7 @@ mod support;
 use jiff::SignedDuration;
 use lane::{
     AllNeededAsk, BeforeAsk, CheckTarget, FilesCopies, FollowedWith, Judged, ListedTargets,
-    MustRunTests, NO_TEST_RAN, OnTheseFiles, OwnerCheck, OwnerCheckRun, Repo, Restart, RunAsk,
+    MustRunTests, NO_TEST_RAN, OnTheseFiles, OperatorCheck, OwnerCheckRun, Repo, Restart, RunAsk,
     TESTS_NOT_COUNTED, TargetsOf,
 };
 use os::{JobSpec, Observed, RunsWithInput};
@@ -18,8 +18,8 @@ const NONE_SUCH: &str = "none such";
 const WHOLE: &str = "whole";
 const LONG: SignedDuration = SignedDuration::from_mins(5);
 
-fn takes_a_target() -> OwnerCheck {
-    OwnerCheck::from(run_check(GATE, GATE)).on_a_target(CheckTarget {
+fn takes_a_target() -> OperatorCheck {
+    OperatorCheck::from(run_check(GATE, GATE)).on_a_target(CheckTarget {
         description: String::from("good or bad"),
         args: |_, target| match target {
             GOOD | BAD => Ok(vec![String::from("--only"), target.to_owned()]),
@@ -379,7 +379,8 @@ fn a_check_that_runs_only_on_a_target_is_called_for_by_no_change_and_never_runs_
     check.command.push(String::from(lane::TARGET_PLACE));
     check.must_run_tests = MustRunTests::Never;
     let of = TargetsOf::Check(String::from(GATE));
-    let on_files = OwnerCheck::from(check).on_a_listed_target(ListedTargets::matching(of, "*.txt"));
+    let on_files =
+        OperatorCheck::from(check).on_a_listed_target(ListedTargets::matching(of, "*.txt"));
     session.scope = session.scope.clone().with_checks([on_files]);
     session.writes("notes.txt", "changed\n");
     let repo = Repo::new(&harness.root);
@@ -425,14 +426,14 @@ impl Listing {
         times.unwrap_or_default().lines().count()
     }
 
-    fn check(&self) -> OwnerCheck {
+    fn check(&self) -> OperatorCheck {
         let mut check = run_check(GATE, GATE);
         check.command.push(String::from(lane::TARGET_PLACE));
         check.must_run_tests = MustRunTests::Never;
         let folder = self.0.path().to_str().unwrap();
         let script = "echo listed >> \"$1/times\"; cat \"$1/targets\"";
         let command = ["sh", "-c", script, "sh", folder].map(String::from);
-        OwnerCheck::from(check).on_a_listed_target(ListedTargets::printed_by(
+        OperatorCheck::from(check).on_a_listed_target(ListedTargets::printed_by(
             TargetsOf::Check(String::from(GATE)),
             command.to_vec(),
             &RunsWithInput::default(),

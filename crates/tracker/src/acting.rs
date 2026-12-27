@@ -88,7 +88,12 @@ impl Acting {
         &self.name
     }
 
+    #[deprecated(note = "use is_operator")]
     pub fn is_owner(&self) -> bool {
+        self.is_operator()
+    }
+
+    pub fn is_operator(&self) -> bool {
         self.name == OWNER_ACTOR
     }
 

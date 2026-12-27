@@ -334,7 +334,7 @@ impl LandsBy<'_> {
             Self::PullRequest(_) => "Remove .checks_merge_method(...) and use",
             Self::Undeclared => "Use",
         };
-        format!("{how} cx.land_by_pull_request(...) with Merges::Owner")
+        format!("{how} cx.land_by_pull_request(...) with Merges::Project")
     }
 
     fn check_methods(self, methods: &[String], refused: &mut Vec<String>, notes: &mut Vec<String>) {

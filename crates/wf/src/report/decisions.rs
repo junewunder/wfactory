@@ -55,6 +55,7 @@ pub fn decisions(
         Some(id) => Some(runs.span(RunId(id))?),
         None => runs.latest_span()?,
     };
+    let by = asked.by.as_deref().map(crate::cli::stored_actor);
     let mut decisions = Vec::new();
     if let Some(run) = &run {
         let filter = logdb::Filter {
@@ -64,7 +65,7 @@ pub fn decisions(
         };
         for row in reader.events(&filter)? {
             let decision = Decision::read(row)?;
-            if decision.is_in(run) && decision.is_asked_for(asked) {
+            if decision.is_in(run) && decision.is_asked_for(by, asked.all) {
                 decisions.push(decision);
             }
         }
@@ -72,7 +73,7 @@ pub fn decisions(
     Ok(Decisions {
         run,
         decisions,
-        by: asked.by.clone(),
+        by: by.map(str::to_owned),
     })
 }
 
@@ -95,10 +96,10 @@ impl Decision {
         }
     }
 
-    fn is_asked_for(&self, asked: &DecisionsAsked) -> bool {
-        match &asked.by {
-            Some(by) => self.acted.actor == *by,
-            None => asked.all || self.acted.actor != OWNER_ACTOR,
+    fn is_asked_for(&self, by: Option<&str>, all: bool) -> bool {
+        match by {
+            Some(by) => self.acted.actor == by,
+            None => all || self.acted.actor != OWNER_ACTOR,
         }
     }
 }

@@ -22,11 +22,11 @@ pub struct ChecksAt {
     pub commit: String,
     pub checks: Vec<LatestCheck>,
     pub stack_gates: Vec<LatestStackGate>,
-    pub owner_checks: Vec<LatestOwnerCheck>,
+    pub owner_checks: Vec<LatestOperatorCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LatestOwnerCheck {
+pub struct LatestOperatorCheck {
     pub check: String,
     pub command: Vec<String>,
     pub verdict: CheckVerdict,
@@ -123,12 +123,12 @@ pub(crate) fn checks_at(
 fn latest_owner_checks(
     runs: Vec<JudgedOwnerCheck>,
     newest_first: &[CommitTree<'_>],
-) -> anyhow::Result<Vec<LatestOwnerCheck>> {
+) -> anyhow::Result<Vec<LatestOperatorCheck>> {
     let mut first_with: HashMap<&str, (usize, &str)> = HashMap::new();
     for (back, at) in newest_first.iter().enumerate() {
         first_with.entry(at.tree).or_insert((back, at.commit));
     }
-    let mut latest: BTreeMap<(String, Vec<String>), LatestOwnerCheck> = BTreeMap::new();
+    let mut latest: BTreeMap<(String, Vec<String>), LatestOperatorCheck> = BTreeMap::new();
     for run in runs {
         let Some((back, holds_at)) = first_with.get(run.tree.as_str()).copied() else {
             continue;
@@ -142,7 +142,7 @@ fn latest_owner_checks(
         if newer {
             latest.insert(
                 asked,
-                LatestOwnerCheck {
+                LatestOperatorCheck {
                     check: run.check,
                     command: run.command,
                     verdict: run.verdict,

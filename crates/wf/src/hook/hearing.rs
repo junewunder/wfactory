@@ -30,7 +30,7 @@ pub struct Surroundings {
     pub root: Option<PathBuf>,
     pub gh: lane::Gh,
     pub scopes: Option<lane::Scopes>,
-    pub owner_checks: Vec<lane::OwnerCheck>,
+    pub owner_checks: Vec<lane::OperatorCheck>,
     pub checks_by_eye: Vec<lane::CheckByEye>,
     pub deciding_files: Option<lane::DecidingFiles>,
     pub issue_queues: Vec<lane::IssueQueue>,

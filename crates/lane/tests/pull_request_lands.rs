@@ -55,10 +55,10 @@ fn landed_by_the_owner(method: &str) {
     let waiting = tracker::wait_of(&harness.sql(), id, harness.clock.now())
         .unwrap()
         .unwrap();
-    let owner = waiting.only_the_owner_moves().unwrap();
+    let owner = waiting.only_the_operator_moves().unwrap();
     assert!(
         owner[0]
-            .for_the_owner()
+            .for_the_operator()
             .contains("waits on you (anyone who may merge)"),
         "{owner:?}"
     );
@@ -171,7 +171,7 @@ fn a_lane_stops_asking_once_a_function_comes_round_again() {
         .unwrap()
         .unwrap();
     assert!(
-        waiting.only_the_owner_moves().is_none(),
+        waiting.only_the_operator_moves().is_none(),
         "check permissions before attributing a merge to the operator"
     );
     assert_eq!(
@@ -1429,7 +1429,7 @@ fn owner_merges_after_another_first_step(cx: &mut Cx<'_>, unit: &Unit) -> Result
     };
     match cx.check(&workspace, &candidate, &greeting_checks())? {
         lane::Verdict::Pass(checked) => {
-            cx.land_by_pull_request(&workspace, checked, &pull_request(Merges::Owner))
+            cx.land_by_pull_request(&workspace, checked, &pull_request(Merges::Project))
         }
         other => Ok(Outcome::Cant {
             why: format!("{other:?}"),
@@ -1776,7 +1776,7 @@ fn a_person_merging_does_not_mean_the_signed_in_account_can_move_the_pull_reques
     let others = waiting();
     assert_eq!(others.people(), ["colleague", "keeper"]);
     assert!(others.waits_on_others(), "a team slug is not a login");
-    assert!(others.only_the_owner_moves().is_none());
+    assert!(others.only_the_operator_moves().is_none());
 
     std::fs::write(
         gh.pr(1).join("review_requests"),
@@ -1785,7 +1785,7 @@ fn a_person_merging_does_not_mean_the_signed_in_account_can_move_the_pull_reques
     .unwrap();
     let you = waiting();
     assert_eq!(you.people(), ["colleague", "Keeper", "o/team"]);
-    assert!(you.only_the_owner_moves().is_some());
+    assert!(you.only_the_operator_moves().is_some());
     assert!(!you.waits_on_others());
 
     gh.viewer_has("READ");
@@ -1794,10 +1794,10 @@ fn a_person_merging_does_not_mean_the_signed_in_account_can_move_the_pull_reques
     let merge = waiting();
     assert_eq!(merge.people(), ["anyone who may merge"]);
     assert!(merge.waits_on_others(), "read access cannot merge");
-    assert!(merge.only_the_owner_moves().is_none());
+    assert!(merge.only_the_operator_moves().is_none());
 
     gh.viewer_has("MAINTAIN");
-    assert!(waiting().only_the_owner_moves().is_some());
+    assert!(waiting().only_the_operator_moves().is_some());
 }
 
 #[test]
@@ -1829,7 +1829,7 @@ fn a_review_requested_from_a_team_waits_on_its_members_who_can_approve() {
     let you = waiting();
     assert_eq!(you.people(), ["o/keepers"]);
     assert!(
-        you.only_the_owner_moves().is_some(),
+        you.only_the_operator_moves().is_some(),
         "check every page of the viewer's memberships"
     );
     std::fs::write(&author, "Keeper").unwrap();
@@ -1840,13 +1840,13 @@ fn a_review_requested_from_a_team_waits_on_its_members_who_can_approve() {
     );
     assert_eq!(others.people(), ["o/keepers"]);
     assert!(
-        others.waits_on_others() && others.only_the_owner_moves().is_none(),
+        others.waits_on_others() && others.only_the_operator_moves().is_none(),
         "a team member cannot approve their own pull request"
     );
     std::fs::write(&author, "writer").unwrap();
     std::fs::write(&requests, r#"[{"slug":"keepers"}]"#).unwrap();
     assert!(
-        waiting().only_the_owner_moves().is_some(),
+        waiting().only_the_operator_moves().is_some(),
         "a bare slug belongs to the repository's organization"
     );
 
@@ -1862,7 +1862,7 @@ fn a_review_requested_from_a_team_waits_on_its_members_who_can_approve() {
         "{said}"
     );
     assert!(
-        stale.only_the_owner_moves().is_some(),
+        stale.only_the_operator_moves().is_some(),
         "keep the last known membership on error"
     );
     gh.viewer_has("READ");

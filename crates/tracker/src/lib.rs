@@ -1575,7 +1575,7 @@ impl WaitLines {
             } else {
                 &mut self.on_the_owner
             };
-            lines.push(format!("{prefix}{}", thing.for_the_owner()));
+            lines.push(format!("{prefix}{}", thing.for_the_operator()));
         }
     }
 }

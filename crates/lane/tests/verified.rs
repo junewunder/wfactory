@@ -5,7 +5,7 @@ mod support;
 use jiff::SignedDuration;
 use lane::{
     Ask, AskedAbout, CheckRun, CheckedLine, Clock, Cx, DecidingFiles, Error, MustRunTests,
-    NO_TEST_RAN, OwnerCheck, PATH_OUTSIDE_THE_CHECKOUT, Places, Repo, RunAsk, VERIFIED_PARTS,
+    NO_TEST_RAN, OperatorCheck, PATH_OUTSIDE_THE_CHECKOUT, Places, Repo, RunAsk, VERIFIED_PARTS,
     Verified, VerifiedLine, VerifiedPart, session_scope,
 };
 use serde_json::{Value, json};
@@ -284,7 +284,7 @@ fn the_pull_request_form_holds_no_path_outside_the_repository() {
     let harness = Harness::new();
     let mut session = OwnerSession::of(&harness);
     session.scope.may_run = vec![
-        OwnerCheck::from(run_check(GATE, GATE))
+        OperatorCheck::from(run_check(GATE, GATE))
             .covers([NOTES])
             .unwrap(),
     ];
@@ -928,7 +928,7 @@ fn session_with_checks<'a>(harness: &'a Harness, names: &[&str]) -> OwnerSession
     session.scope.may_run = names
         .iter()
         .map(|name| {
-            OwnerCheck::from(run_check(name, name))
+            OperatorCheck::from(run_check(name, name))
                 .covers([NOTES])
                 .unwrap()
         })

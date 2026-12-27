@@ -8,7 +8,7 @@ use std::path::Path;
 use jiff::SignedDuration;
 use lane::{
     AllNeededAsk, Ask, BeforeAsk, BeforeRun, Check, CheckTarget, Clock, Cx, EachPackage,
-    FilesCopies, HoldsBy, MustRunTests, NeededChecks, OnTheseFiles, OwnerCheck, OwnerCheckRun,
+    FilesCopies, HoldsBy, MustRunTests, NeededChecks, OnTheseFiles, OperatorCheck, OwnerCheckRun,
     OwnerScope, PARTS_AT_A_STOP, Repo, RunAsk, RunCheck, Said, Unanswered, Verdict, session_scope,
 };
 use support::owner_session::{OwnerSession, RUNNING};
@@ -53,19 +53,19 @@ fn tests_with(command: &[&str]) -> RunCheck {
     }
 }
 
-fn tests() -> OwnerCheck {
-    OwnerCheck::from(tests_with(&["tests-of", "{package}"]))
+fn tests() -> OperatorCheck {
+    OperatorCheck::from(tests_with(&["tests-of", "{package}"]))
         .for_each_package(EachPackage::of_cargo())
         .unwrap()
 }
 
-fn session(harness: &Harness, checks: Vec<OwnerCheck>) -> OwnerSession<'_> {
+fn session(harness: &Harness, checks: Vec<OperatorCheck>) -> OwnerSession<'_> {
     let mut session = OwnerSession::of(harness);
     session.scope = session.scope.with_checks(checks);
     session
 }
 
-fn needed(harness: &Harness, checks: Vec<OwnerCheck>) -> NeededChecks {
+fn needed(harness: &Harness, checks: Vec<OperatorCheck>) -> NeededChecks {
     let session = session(harness, checks);
     session
         .scope
@@ -142,7 +142,7 @@ fn the_lockfile_calls_for_every_package_unless_the_factory_names_other_files() {
         ["tests:a", "tests:b", "tests:c"]
     );
     let each = EachPackage::of_cargo().reached_from_outside_by(["Cargo.toml"]);
-    let narrower = OwnerCheck::from(tests_with(&["tests-in", "{directory}"]))
+    let narrower = OperatorCheck::from(tests_with(&["tests-in", "{directory}"]))
         .for_each_package(each)
         .unwrap();
     let none = needed(&harness, vec![narrower.clone()]);
@@ -253,7 +253,7 @@ fn each_package_runs_as_a_job_of_its_own_whose_verdict_is_its_alone() {
 
 #[test]
 fn a_command_with_no_place_for_a_package_is_refused_with_the_places_it_can_have() {
-    let refused = OwnerCheck::from(tests_with(&["cargo", "test"]))
+    let refused = OperatorCheck::from(tests_with(&["cargo", "test"]))
         .for_each_package(EachPackage::of_javascript())
         .unwrap_err()
         .to_string();
@@ -275,8 +275,8 @@ fn starts_of_b(harness: &Harness) -> usize {
         .count()
 }
 
-fn by_package() -> OwnerCheck {
-    OwnerCheck::from(tests_with(&["tests-of", "{package}"]))
+fn by_package() -> OperatorCheck {
+    OperatorCheck::from(tests_with(&["tests-of", "{package}"]))
         .for_each_package(EachPackage::of_cargo().pass_holds_by_its_files())
         .unwrap()
 }

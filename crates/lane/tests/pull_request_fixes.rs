@@ -597,7 +597,7 @@ fn a_fix_session_that_changes_nothing_ends_the_unit_instead_of_asking_github_aga
 
 fn names_a_cause_then_waits_on_the_owner(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     cx.name_cause("gate failed");
-    lands_by_pull_request(cx, unit, Merges::Owner)
+    lands_by_pull_request(cx, unit, Merges::Project)
 }
 
 #[test]
@@ -1055,7 +1055,7 @@ fn asks_every_session_for_a_call(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, S
     };
     let pull_request = lane::PullRequest {
         fix: ask,
-        ..pull_requests::pull_request(Merges::Owner)
+        ..pull_requests::pull_request(Merges::Project)
     };
     cx.land_by_pull_request(&workspace, checked, &pull_request)
 }

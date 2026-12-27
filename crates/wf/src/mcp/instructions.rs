@@ -77,7 +77,7 @@ pub struct OwnerRules<'a> {
     pub state_dir: &'a Path,
     pub command: &'a str,
     pub jobs: &'a [lane::Run],
-    pub checks: &'a [lane::OwnerCheck],
+    pub checks: &'a [lane::OperatorCheck],
     pub by_eye: &'a [lane::CheckByEye],
     pub ground_rules: &'a [String],
     pub tools: &'a [SessionTool],
@@ -343,7 +343,7 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
         let names: Vec<String> = rules
             .checks
             .iter()
-            .map(lane::OwnerCheck::name_to_ask_for)
+            .map(lane::OperatorCheck::name_to_ask_for)
             .collect();
         used_first.push(String::from(
             "To judge a change made outside any unit, call run_check, which runs a check on this checkout as it stands.",
@@ -458,7 +458,7 @@ mod tests {
                 ..job()
             })
             .collect();
-        let checks: Vec<lane::OwnerCheck> = (0..80)
+        let checks: Vec<lane::OperatorCheck> = (0..80)
             .map(|at| {
                 let mut check = gate();
                 check.name = format!("a_check_{at}");

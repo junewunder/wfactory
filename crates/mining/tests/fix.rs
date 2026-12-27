@@ -18,7 +18,7 @@ use mining::{
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use wf::{Factory, OwnerCheck, Timestamp, UnitId};
+use wf::{Factory, OperatorCheck, Timestamp, UnitId};
 
 const WORK_TREE: &str = "/w";
 const FORCED: &str = "git push --force";
@@ -194,7 +194,7 @@ fn the_drafted_check_guard_and_tool_compile_in_a_factory() {
 
     let factory = Factory::new("drafted")
         .guard(guard::guard())
-        .owner_check(OwnerCheck::from(check::check()))
+        .operator_check(OperatorCheck::from(check::check()))
         .tool(tool::tool());
     assert!(
         factory

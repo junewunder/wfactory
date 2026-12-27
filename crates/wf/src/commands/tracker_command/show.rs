@@ -177,7 +177,7 @@ fn wait_lines(
             },
         ));
     } else {
-        if let Some(owner) = waiting.only_the_owner_moves() {
+        if let Some(owner) = waiting.only_the_operator_moves() {
             let who = if waiting.people().is_empty() {
                 "only a person can move it"
             } else {
@@ -187,7 +187,7 @@ fn wait_lines(
                 "{who}: {}",
                 owner
                     .iter()
-                    .map(|thing| standing_locally(thing, times).for_the_owner())
+                    .map(|thing| standing_locally(thing, times).for_the_operator())
                     .collect::<Vec<_>>()
                     .join("; ")
             ));

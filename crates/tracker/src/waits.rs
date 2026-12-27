@@ -221,21 +221,31 @@ impl Standing {
     }
 
     pub fn waits_on_a_person(&self) -> bool {
-        matches!(self.stands, Stands::WaitsFor { .. }) || self.waits_on_the_owner()
+        matches!(self.stands, Stands::WaitsFor { .. }) || self.waits_on_the_operator()
     }
 
+    #[deprecated(note = "use waits_on_the_operator")]
     pub fn waits_on_the_owner(&self) -> bool {
+        self.waits_on_the_operator()
+    }
+
+    pub fn waits_on_the_operator(&self) -> bool {
         match self.stands {
             Stands::WaitsFor { you, .. } => you,
             Stands::NeedsAPerson { .. } => true,
             Stands::Going { .. } => {
-                self.on.waits_on_the_owner() && !self.unconfirmed_pull_request()
+                self.on.waits_on_the_operator() && !self.unconfirmed_pull_request()
             }
             _ => false,
         }
     }
 
+    #[deprecated(note = "use for_the_operator")]
     pub fn for_the_owner(&self) -> String {
+        self.for_the_operator()
+    }
+
+    pub fn for_the_operator(&self) -> String {
         match &self.stands {
             Stands::Stalled { state, note } if note.is_empty() => {
                 format!("{} {:?} is {state}", self.on, self.title)
@@ -261,7 +271,7 @@ impl Standing {
             {
                 format!("{} waits on someone who may merge ({now})", self.on)
             }
-            Stands::Going { now } if self.waits_on_the_owner() => {
+            Stands::Going { now } if self.waits_on_the_operator() => {
                 format!("{} waits on the operator ({now})", self.on)
             }
             Stands::NeedsAPerson { now } => {
@@ -342,9 +352,14 @@ impl Waiting {
             .then_some(left)
     }
 
+    #[deprecated(note = "use only_the_operator_moves")]
     pub fn only_the_owner_moves(&self) -> Option<Vec<&Standing>> {
+        self.only_the_operator_moves()
+    }
+
+    pub fn only_the_operator_moves(&self) -> Option<Vec<&Standing>> {
         let mut left = self.waits_on_people()?;
-        left.retain(|thing| thing.stands.stalled() || thing.waits_on_the_owner());
+        left.retain(|thing| thing.stands.stalled() || thing.waits_on_the_operator());
         (!left.is_empty()).then_some(left)
     }
 
@@ -652,7 +667,7 @@ pub(crate) fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Sta
                             since,
                         },
                         MovedBy::APerson => Stands::NeedsAPerson { now },
-                        MovedBy::Itself if on.waits_on_the_owner() => {
+                        MovedBy::Itself if on.waits_on_the_operator() => {
                             Stands::GoesOnWithoutTheOwner { now }
                         }
                         MovedBy::Itself | MovedBy::NotSaid => Stands::Going { now },

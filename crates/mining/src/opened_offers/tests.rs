@@ -2,7 +2,7 @@ use std::path::Path;
 
 use facts::OpenedTranscripts;
 use jiff::{SignedDuration, Timestamp};
-use lane::{EachPackage, OwnerCheck, Run, RunCheck};
+use lane::{EachPackage, OperatorCheck, Run, RunCheck};
 use serde_json::{Value, json};
 
 use super::{Enough, OfferedToOpened, PieceUse, Standing};
@@ -13,8 +13,8 @@ use crate::repo_pieces::{PieceKind, RepoPieces};
 const SESSIONS: usize = 10;
 const WORK_TREE: &str = "/w";
 
-fn check(name: &str, command: &[&str]) -> OwnerCheck {
-    OwnerCheck::from(RunCheck {
+fn check(name: &str, command: &[&str]) -> OperatorCheck {
+    OperatorCheck::from(RunCheck {
         name: name.to_owned(),
         command: command.iter().map(|word| (*word).to_owned()).collect(),
         time_limit: SignedDuration::from_mins(1),
@@ -27,7 +27,7 @@ fn check(name: &str, command: &[&str]) -> OwnerCheck {
     })
 }
 
-fn of_each_package(name: &str, command: &[&str]) -> OwnerCheck {
+fn of_each_package(name: &str, command: &[&str]) -> OperatorCheck {
     check(name, command)
         .for_each_package(EachPackage::of_javascript())
         .unwrap()
@@ -95,7 +95,7 @@ fn is_offered(state: &Path, session: &str, here: &RepoPieces) {
     }
 }
 
-fn ten_sessions_that(call: &Value, said: &str, checks: &[OwnerCheck]) -> OfferedToOpened {
+fn ten_sessions_that(call: &Value, said: &str, checks: &[OperatorCheck]) -> OfferedToOpened {
     let state = tempfile::tempdir().unwrap();
     wf::add_unit(state.path(), "one", "", "fix").unwrap();
     let (_, guard) = logdb::open(
@@ -134,7 +134,7 @@ fn standing(found: &OfferedToOpened, kind: PieceKind, name: &str) -> Standing {
     found.pieces.iter().find(is_it).unwrap().standing
 }
 
-fn standings(call: &Value, checks: &[OwnerCheck]) -> Vec<Standing> {
+fn standings(call: &Value, checks: &[OperatorCheck]) -> Vec<Standing> {
     let found = ten_sessions_that(call, "", checks);
     checks
         .iter()

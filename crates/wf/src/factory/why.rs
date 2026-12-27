@@ -150,7 +150,7 @@ fn waits_of(tracker: &Tracker<'_>, unit: &Unit, now: Timestamp) -> anyhow::Resul
                 (_, Some(gives_up)) => Lasts::Until(gives_up),
                 (on, None)
                     if thing.stands.stalled()
-                        || on.waits_on_the_owner()
+                        || on.waits_on_the_operator()
                         || thing.waits_on_a_person() =>
                 {
                     Lasts::UntilSomeoneActs
@@ -167,7 +167,7 @@ fn waits_of(tracker: &Tracker<'_>, unit: &Unit, now: Timestamp) -> anyhow::Resul
                 format!(
                     "attempt {} waits: {}",
                     waiting.attempt,
-                    thing.for_the_owner()
+                    thing.for_the_operator()
                 ),
                 ends_when,
             )
@@ -197,7 +197,7 @@ fn unmet(needed: &Needed) -> Held {
             format!("{} is answered or withdrawn", needed.on()),
         ),
         Needed::Probe { .. } => (
-            if needed.on().waits_on_the_owner() {
+            if needed.on().waits_on_the_operator() {
                 Lasts::UntilSomeoneActs
             } else {
                 Lasts::WhileOthersWork

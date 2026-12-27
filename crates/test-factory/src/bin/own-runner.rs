@@ -196,7 +196,7 @@ fn main() -> ExitCode {
             command: vec![String::from("true")],
         })
         .program("unit", works_nothing)
-        .owner_job(Run {
+        .operator_job(Run {
             name: String::from("build"),
             command: vec![String::from("asked-by-the-tool-server")],
             time_limit: SignedDuration::from_mins(1),
@@ -204,7 +204,7 @@ fn main() -> ExitCode {
             memory_needed: None,
             slots: Vec::new(),
         })
-        .owner_job(Run {
+        .operator_job(Run {
             name: String::from("heavy"),
             command: vec![String::from("asked-while-there-was-no-room")],
             time_limit: SignedDuration::from_mins(30),
@@ -212,7 +212,7 @@ fn main() -> ExitCode {
             memory_needed: Some(1 << 30),
             slots: Vec::new(),
         })
-        .owner_job(Run {
+        .operator_job(Run {
             name: String::from("deploy"),
             command: ["sh", "-c", SAYS_ITS_VARIABLES].map(String::from).to_vec(),
             time_limit: SignedDuration::from_mins(1),

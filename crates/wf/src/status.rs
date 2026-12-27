@@ -1379,7 +1379,7 @@ fn shared_causes(stuck: &[StuckLine]) -> Vec<(&tracker::Cause, Vec<&StuckLine>)>
     for line in stuck.iter().filter(|line| line.incident.is_none()) {
         if matches!(
             line.cause,
-            tracker::Cause::Unclassified | tracker::Cause::NeedsOwner
+            tracker::Cause::Unclassified | tracker::Cause::NeedsOperator
         ) {
             continue;
         }
@@ -2035,7 +2035,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
         .waits(now)?
         .into_iter()
         .map(|waiting| {
-            let owner = waiting.only_the_owner_moves();
+            let owner = waiting.only_the_operator_moves();
             let mut others = BTreeMap::new();
             let mut on = Vec::new();
             let mut yours = WaitDetails {
@@ -2045,7 +2045,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
             let named = waiting.waits_on_others();
             for thing in waiting.things.iter().filter(|thing| !thing.stands.ended()) {
                 let description = if owner.is_some() || named {
-                    thing.for_the_owner()
+                    thing.for_the_operator()
                 } else {
                     thing.to_string()
                 };
@@ -2332,7 +2332,7 @@ pub fn status(
         let needs = needs_the_owner(
             store,
             stranded_run,
-            disk.needs_owner(),
+            disk.needs_operator(),
             no_lander,
             &mut waits.questions_for_others,
         )?;
@@ -3003,7 +3003,7 @@ fn wait_until_news_or_superseded(
         if left <= SignedDuration::ZERO
             || changed
             || next_timed.is_some_and(|due| now >= due)
-            || (wakes(NewsKind::AllWaitOnTheOwner)
+            || (wakes(NewsKind::AllWaitOnTheOperator)
                 && looked
                     .newly_waiting_on_owner(conn, after, now, posts_questions)?
                     .is_some())

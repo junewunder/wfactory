@@ -300,7 +300,7 @@ fn to_finish(conn: &Connection, run: &Run, now: Timestamp) -> Result<ToFinish, E
             on: waiting
                 .iter()
                 .flat_map(|waiting| &waiting.things)
-                .map(Standing::for_the_owner)
+                .map(Standing::for_the_operator)
                 .collect(),
         };
         if goes_on {

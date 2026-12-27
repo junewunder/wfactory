@@ -665,7 +665,7 @@ esac
             (
                 r#"[{"type":"required_signatures"}]"#,
                 "unsigned",
-                "Merges::Owner",
+                "Merges::Project",
             ),
             (
                 r#"[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci/gate"},{"context":"other"}]}}]"#,
@@ -902,7 +902,7 @@ esac
                 None => {
                     assert!(
                         why.contains("Remove .checks_merge_method(...)")
-                            && why.contains("Merges::Owner"),
+                            && why.contains("Merges::Project"),
                         "{why}"
                     );
                     for_checkout(dir.path()).pull_requests(jiff::SignedDuration::from_mins(1))

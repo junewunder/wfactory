@@ -97,7 +97,7 @@ fn describe_says_everything_the_toy_declares() {
         .collect();
     assert_eq!(checks, written);
 
-    for method in ["owner_check", "owner_job", "job_target", "tool"] {
+    for method in ["operator_check", "operator_job", "job_target", "tool"] {
         assert_eq!(
             calls_in_the_source(method),
             0,

@@ -1,0 +1,3 @@
+What it gives: A job a session can start without taking a unit. It waits for room and stops when the session ends.
+Worth it for: builds and other heavy commands the operator runs while working in the checkout.
+Shortest call: .operator_job(run)

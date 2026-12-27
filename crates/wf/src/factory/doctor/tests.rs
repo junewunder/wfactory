@@ -57,7 +57,7 @@ impl World {
         Factory::new("x")
             .built_from(MANIFEST, "x")
             .env("PATH", &self.bin().display().to_string())
-            .owner_check(lane::RunCheck {
+            .operator_check(lane::RunCheck {
                 name: String::from("lint"),
                 command: check.iter().map(|word| (*word).to_owned()).collect(),
                 time_limit: jiff::SignedDuration::from_mins(1),

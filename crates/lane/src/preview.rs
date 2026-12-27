@@ -311,7 +311,7 @@ fn previewed(
     let now = setup.clock.now();
     let waits_on_owner = Tracker::new(setup.store)
         .wait_of(claim.unit.id, now)?
-        .is_some_and(|waiting| waiting.only_the_owner_moves().is_some());
+        .is_some_and(|waiting| waiting.only_the_operator_moves().is_some());
     tracing::info!(
         name: "preview.unit",
         unit = claim.unit.id.0,

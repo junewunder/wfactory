@@ -25,7 +25,7 @@ fn main() -> ExitCode {
             }),
             call: ToolFn::Anywhere(where_work_stands),
         })
-        .owner_job(Run {
+        .operator_job(Run {
             name: String::from("verify_objects"),
             command: ["git", "fsck", "--full", "--no-progress"]
                 .map(String::from)

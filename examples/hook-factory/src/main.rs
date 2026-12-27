@@ -16,7 +16,7 @@ use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
 use wf::last_look;
 use wf::start::{LEFT, Says, Start, StartLine};
 use wf::{
-    CheckByEye, Cx, Factory, Hand, MustRunTests, On, Outcome, OwnerCheck, Run, RunCheck, Script,
+    CheckByEye, Cx, Factory, Hand, MustRunTests, On, OperatorCheck, Outcome, Run, RunCheck, Script,
     SignedDuration, Stop, Unit, Wait, WhatToLookAt, json,
 };
 
@@ -72,22 +72,22 @@ fn main() -> ExitCode {
         ["types", "browser tests"]
             .map(check_of_the_checkout)
             .into_iter()
-            .fold(factory, Factory::owner_check)
+            .fold(factory, Factory::operator_check)
             .tells_the_person_what_was_checked()
     } else {
         factory
     };
     let factory = if std::env::var_os("HOOK_LEFT_UNCHECKED").is_some() {
         factory
-            .owner_check(check_covering("types", "src/**"))
-            .owner_check(check_covering("pages", "docs/**"))
+            .operator_check(check_covering("types", "src/**"))
+            .operator_check(check_covering("pages", "docs/**"))
             .tells_a_session_what_it_left_unchecked()
     } else {
         factory
     };
     let factory = match (std::env::var_os("HOOK_BY_EYE"), page_look()) {
         (Some(_), Ok(look)) => factory
-            .owner_check(check_covering("types", "src/**"))
+            .operator_check(check_covering("types", "src/**"))
             .check_by_eye(look),
         _ => factory,
     };
@@ -116,7 +116,7 @@ fn main() -> ExitCode {
     };
     let factory = if std::env::var_os("HOOK_HIDDEN_BY_A_PIPE").is_some() {
         factory
-            .owner_check(OwnerCheck::from(RunCheck {
+            .operator_check(OperatorCheck::from(RunCheck {
                 command: ["cargo", "test"].map(String::from).to_vec(),
                 ..check_of_the_checkout("tests")
             }))
@@ -190,8 +190,8 @@ fn main() -> ExitCode {
         ["folds", "lints"]
             .map(script_of_the_checkout)
             .into_iter()
-            .fold(factory, Factory::owner_check)
-            .owner_job(Run::from(&script_of_the_checkout("builds")))
+            .fold(factory, Factory::operator_check)
+            .operator_job(Run::from(&script_of_the_checkout("builds")))
     } else {
         factory
     };
@@ -771,8 +771,8 @@ fn check_of_the_checkout(name: &str) -> RunCheck {
     }
 }
 
-fn check_covering(name: &str, files: &str) -> OwnerCheck {
-    let check = OwnerCheck::from(script_of_the_checkout(name));
+fn check_covering(name: &str, files: &str) -> OperatorCheck {
+    let check = OperatorCheck::from(script_of_the_checkout(name));
     check.clone().covers([files]).unwrap_or(check)
 }
 

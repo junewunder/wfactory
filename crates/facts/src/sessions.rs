@@ -175,7 +175,7 @@ pub struct Sessions {
 impl Sessions {
     pub fn find<S>(hand: &Hand<'_, S>, folders: &[PathBuf]) -> anyhow::Result<Sessions> {
         let checks = hand
-            .owner_checks()
+            .operator_checks()
             .iter()
             .map(|check| check.run.command.clone());
         Sessions::of_checkout(hand.root(), hand.state_dir(), checks, folders)

@@ -22,7 +22,7 @@ const NESTED_REPOSITORY_ENDS: &[u8] = b"/";
 
 pub fn give_back_builds(jobs: &Jobs<'_>, git_limit: Duration) -> Result<Vec<PathBuf>, Error> {
     let mut gave_back = Vec::new();
-    if !jobs.disk().needs_owner() {
+    if !jobs.disk().needs_operator() {
         return Ok(gave_back);
     }
     let state_dir = jobs.store().state_dir();
@@ -38,7 +38,7 @@ pub fn give_back_builds(jobs: &Jobs<'_>, git_limit: Duration) -> Result<Vec<Path
             }
             let _trees = hold_trees(state_dir)?;
             let before = jobs.disk();
-            if !before.needs_owner() {
+            if !before.needs_operator() {
                 return Ok(gave_back);
             }
             let still_waits = tracker::waiting_since(jobs.store().sql()?)?.contains(&waiting);

@@ -122,7 +122,7 @@ pub struct Factory {
     owner_jobs: Vec<lane::Run>,
     checkout_jobs: BTreeSet<String>,
     dev_servers: Vec<lane::DevServer>,
-    owner_checks: Vec<lane::OwnerCheck>,
+    owner_checks: Vec<lane::OperatorCheck>,
     places: verify::Places,
     checks_by_eye: Vec<lane::CheckByEye>,
     left_to_ci: Vec<lane::LeftToCi>,
@@ -912,8 +912,14 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    #[deprecated(note = "use Factory::operator_job")]
     #[track_caller]
-    pub fn owner_job(mut self, run: lane::Run) -> Factory {
+    pub fn owner_job(self, run: lane::Run) -> Factory {
+        self.operator_job(run)
+    }
+
+    #[track_caller]
+    pub fn operator_job(mut self, run: lane::Run) -> Factory {
         self.places
             .jobs
             .insert(run.name.clone(), std::panic::Location::caller());
@@ -924,7 +930,7 @@ A declaration that cannot be used is named as the server starts, and the other t
     #[track_caller]
     pub fn checkout_job(mut self, run: lane::Run) -> Factory {
         self.checkout_jobs.insert(run.name.clone());
-        self.owner_job(run)
+        self.operator_job(run)
     }
 
     pub fn job_variables(mut self, variables: crate::JobVariables) -> Factory {
@@ -938,7 +944,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             let is_offered = self.owner_jobs.iter().any(|run| run.name == *job);
             if !is_offered && self.refused_file().is_ok() {
                 return Err(format!(
-                    "job_variables names the job {job:?}, and no such job is offered: add it with owner_job, or correct the name"
+                    "job_variables names the job {job:?}, and no such job is offered: add it with operator_job, or correct the name"
                 ));
             }
             if self.job_variables[..n]
@@ -980,8 +986,14 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    #[deprecated(note = "use Factory::operator_check")]
     #[track_caller]
-    pub fn owner_check(mut self, check: impl Into<lane::OwnerCheck>) -> Factory {
+    pub fn owner_check(self, check: impl Into<lane::OperatorCheck>) -> Factory {
+        self.operator_check(check)
+    }
+
+    #[track_caller]
+    pub fn operator_check(mut self, check: impl Into<lane::OperatorCheck>) -> Factory {
         let check = check.into();
         let named_at = (check.run.name.clone(), std::panic::Location::caller());
         self.places.checks.push(named_at);
@@ -1090,7 +1102,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             };
             if !self.owner_jobs.iter().any(|run| run.name == *job) {
                 return Err(format!(
-                    "the check {name:?} names the job {job:?} as what to do when it is not ready, and no such job is offered: add it with owner_job, or say what to do with Remedy::words"
+                    "the check {name:?} names the job {job:?} as what to do when it is not ready, and no such job is offered: add it with operator_job, or say what to do with Remedy::words"
                 ));
             }
             if self.job_targets.iter().any(|target| target.job == *job) {
@@ -1112,7 +1124,7 @@ A declaration that cannot be used is named as the server starts, and the other t
                 .all(|check| check.runs_for_each_package() || !check.runs_whole())
         {
             return Err(String::from(
-                "the factory sets proves_new_tests and names no check to run the tests with, one for each package or with targets of a wf.toml not counted: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
+                "the factory sets proves_new_tests and names no check to run the tests with, one for each package or with targets of a wf.toml not counted: add .operator_check(check) with the command that runs them, or drop proves_new_tests",
             ));
         }
         for (n, check) in self.owner_checks.iter().map(|check| &check.run).enumerate() {
@@ -1124,12 +1136,12 @@ A declaration that cannot be used is named as the server starts, and the other t
             }
             if check.keyed.is_some() {
                 return Err(format!(
-                    "the check {name:?} sets keyed, and this check runs in the session's checkout, not in a tree of its own: set keyed to None in the check given to owner_check"
+                    "the check {name:?} sets keyed, and this check runs in the session's checkout, not in a tree of its own: set keyed to None in the check given to operator_check"
                 ));
             }
             if check.red_at_base.is_some() {
                 return Err(format!(
-                    "the check {name:?} sets red_at_base, and a session with no unit has no base to compare with: set red_at_base to None in the check given to owner_check"
+                    "the check {name:?} sets red_at_base, and a session with no unit has no base to compare with: set red_at_base to None in the check given to operator_check"
                 ));
             }
             if self.owner_checks[..n]
@@ -1338,7 +1350,12 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
-    pub fn owner_lease(mut self, ttl: SignedDuration) -> Factory {
+    #[deprecated(note = "use Factory::operator_lease")]
+    pub fn owner_lease(self, ttl: SignedDuration) -> Factory {
+        self.operator_lease(ttl)
+    }
+
+    pub fn operator_lease(mut self, ttl: SignedDuration) -> Factory {
         self.owner_lease = Chosen::by_factory(ttl);
         self
     }
@@ -1785,14 +1802,14 @@ mod tests {
         let refused = |checks: Vec<lane::RunCheck>| {
             checks
                 .into_iter()
-                .fold(Factory::new("f"), Factory::owner_check)
+                .fold(Factory::new("f"), Factory::operator_check)
                 .refused_owner_checks()
         };
         assert_eq!(refused(vec![plain.clone()]), Ok(()));
         let proves = Factory::new("f").proves_new_tests();
         let why = proves.refused_owner_checks().err().unwrap_or_default();
-        assert!(why.contains("add .owner_check(check)"), "{why}");
-        let proves = proves.owner_check(plain.clone());
+        assert!(why.contains("add .operator_check(check)"), "{why}");
+        let proves = proves.operator_check(plain.clone());
         assert_eq!(proves.refused_owner_checks(), Ok(()));
         let named_as_the_word = lane::RunCheck {
             name: String::from(lane::ALL_NEEDED),
@@ -1826,19 +1843,21 @@ mod tests {
             red_at_base: None,
             must_run_tests: lane::MustRunTests::OnATarget,
         };
-        let types = lane::OwnerCheck::from(run("types"))
+        let types = lane::OperatorCheck::from(run("types"))
             .only_when_ready(lane::Readiness::told_by(
                 ["ready"],
                 lane::Remedy::job("install"),
             ))
             .unwrap();
-        let factory = Factory::new("f").owner_check(types);
+        let factory = Factory::new("f").operator_check(types);
         let why = factory.refused_owner_checks().unwrap_err();
         assert!(
-            why.contains("\"types\"") && why.contains("\"install\"") && why.contains("owner_job"),
+            why.contains("\"types\"")
+                && why.contains("\"install\"")
+                && why.contains("operator_job"),
             "{why}"
         );
-        let offered = factory.owner_job(lane::Run::from(&run("install")));
+        let offered = factory.operator_job(lane::Run::from(&run("install")));
         assert_eq!(offered.refused_owner_checks(), Ok(()));
         let with_a_target = offered.job_target(crate::JobTarget {
             job: String::from("install"),
@@ -1860,7 +1879,7 @@ mod tests {
             slots: Vec::new(),
         };
         let fixed = |check: &str, fix: lane::Run| {
-            lane::OwnerCheck::from(lane::RunCheck {
+            lane::OperatorCheck::from(lane::RunCheck {
                 name: check.to_owned(),
                 command: vec![check.to_owned()],
                 time_limit: jiff::SignedDuration::from_mins(1),
@@ -1873,16 +1892,16 @@ mod tests {
             })
             .fixed_by(fix)
         };
-        let factory = || Factory::new("f").owner_check(fixed("style", run("format", "fmt")));
+        let factory = || Factory::new("f").operator_check(fixed("style", run("format", "fmt")));
         assert_eq!(factory().refused_owner_checks(), Ok(()));
         for (refused, says) in [
-            (factory().owner_job(run("format", "fmt")), "rename one"),
+            (factory().operator_job(run("format", "fmt")), "rename one"),
             (
-                factory().owner_check(fixed("lints", run("format", "lint"))),
+                factory().operator_check(fixed("lints", run("format", "lint"))),
                 "rename one",
             ),
             (
-                Factory::new("f").owner_check(fixed("style", run("format", "{package}"))),
+                Factory::new("f").operator_check(fixed("style", run("format", "{package}"))),
                 "on_changed_files",
             ),
         ] {
@@ -1897,7 +1916,7 @@ mod tests {
 
         let deploy = || JobVariables::of("deploy").needs(["TOKEN"]);
         let offers = || {
-            Factory::new("f").owner_job(lane::Run {
+            Factory::new("f").operator_job(lane::Run {
                 name: String::from("deploy"),
                 command: vec![String::from("deploy-it")],
                 time_limit: jiff::SignedDuration::from_mins(1),
@@ -1948,15 +1967,15 @@ mod tests {
             must_run_tests: lane::MustRunTests::OnATarget,
         };
         let each = |name: &str| {
-            lane::OwnerCheck::from(named(name))
+            lane::OperatorCheck::from(named(name))
                 .for_each_package(lane::EachPackage::of_cargo())
                 .unwrap()
         };
-        let plain = |name: &str| lane::OwnerCheck::from(named(name));
-        let refused = |checks: [lane::OwnerCheck; 2]| {
+        let plain = |name: &str| lane::OperatorCheck::from(named(name));
+        let refused = |checks: [lane::OperatorCheck; 2]| {
             checks
                 .into_iter()
-                .fold(Factory::new("f"), Factory::owner_check)
+                .fold(Factory::new("f"), Factory::operator_check)
                 .refused_owner_checks()
         };
         for taken in [
@@ -1986,7 +2005,7 @@ mod tests {
             };
             let look = lane::CheckByEye::new(name, look, ["pages/**"]).unwrap();
             Factory::new("f")
-                .owner_check(each("test"))
+                .operator_check(each("test"))
                 .check_by_eye(look)
                 .refused_checks_by_eye()
         };

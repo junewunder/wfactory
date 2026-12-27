@@ -165,7 +165,7 @@ fn wait_at_down(
     let on = waiting
         .iter()
         .flat_map(|waiting| &waiting.things)
-        .map(tracker::Standing::for_the_owner)
+        .map(tracker::Standing::for_the_operator)
         .collect();
     let a_lane_takes_it = downed.wanted_lanes().any(|lane| {
         !downed.left_down.contains_key(&lane) && downed.labels_of(lane).takes(&unit.labels)

@@ -154,7 +154,7 @@ impl Endings {
             .rev()
             .find(|given| given.outcome == *outcome);
         match outcome {
-            Outcome::Needs { .. } => Cause::NeedsOwner,
+            Outcome::Needs { .. } => Cause::NeedsOperator,
             Outcome::Cant { .. } | Outcome::HandedBack { .. } => match given {
                 Some(Given {
                     cause,

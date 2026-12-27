@@ -20,7 +20,9 @@ pub const BASH_TOOL: &str = "Bash";
 pub const UNKNOWN_KIND: &str = "unknown";
 pub const TRANSCRIPT_KIND: &str = "transcript";
 pub const SUBAGENT_KIND: &str = "subagent";
-pub const OWNER_KIND: &str = "owner-session";
+#[deprecated(note = "use OPERATOR_KIND")]
+pub const OWNER_KIND: &str = OPERATOR_KIND;
+pub const OPERATOR_KIND: &str = "owner-session";
 const SUBAGENTS_FOLDER: &str = "subagents";
 const EXAMPLE_CHARS: usize = 400;
 const SHOWN_CHARS: usize = 100;
@@ -216,7 +218,7 @@ impl Sources {
             SessionKey::OfTranscript {
                 by_subagent: true, ..
             } => SUBAGENT_KIND,
-            SessionKey::OfOwner { .. } => OWNER_KIND,
+            SessionKey::OfOwner { .. } => OPERATOR_KIND,
             SessionKey::OfSubagent { .. } => SUBAGENT_KIND,
         }
     }
@@ -633,8 +635,12 @@ pub const TOOL_EVENT: &str = "session.tool";
 pub const SESSION_EVENT: &str = "session.ended";
 pub const REVIEW_TOOL_EVENT: &str = "review.tool";
 pub const REVIEW_EVENT: &str = "review.ended";
-pub const OWNER_TOOL_EVENT: &str = "owner_session.tool";
-pub const OWNER_ENDED_EVENT: &str = "owner_session.ended";
+#[deprecated(note = "use OPERATOR_TOOL_EVENT")]
+pub const OWNER_TOOL_EVENT: &str = OPERATOR_TOOL_EVENT;
+pub const OPERATOR_TOOL_EVENT: &str = "owner_session.tool";
+#[deprecated(note = "use OPERATOR_ENDED_EVENT")]
+pub const OWNER_ENDED_EVENT: &str = OPERATOR_ENDED_EVENT;
+pub const OPERATOR_ENDED_EVENT: &str = "owner_session.ended";
 
 const SUBAGENT_FIELD: &str = "subagent";
 
@@ -778,20 +784,29 @@ pub fn load(
     Ok(sources)
 }
 
+#[deprecated(note = "use add_operator_sessions")]
 pub fn add_owner_sessions(
     sources: &mut Sources,
     reader: &logdb::Reader,
     since_micros: Option<i64>,
 ) -> Result<(), logdb::Error> {
+    add_operator_sessions(sources, reader, since_micros)
+}
+
+pub fn add_operator_sessions(
+    sources: &mut Sources,
+    reader: &logdb::Reader,
+    since_micros: Option<i64>,
+) -> Result<(), logdb::Error> {
     let mut calls_by_holder: BTreeMap<String, Vec<logdb::EventRow>> = BTreeMap::new();
-    for row in reader.events(&named(OWNER_TOOL_EVENT, since_micros))? {
+    for row in reader.events(&named(OPERATOR_TOOL_EVENT, since_micros))? {
         calls_by_holder
             .entry(text(&row.fields, "holder"))
             .or_default()
             .push(row);
     }
     let checkouts: HashMap<String, PathBuf> = reader
-        .events(&named(OWNER_ENDED_EVENT, None))?
+        .events(&named(OPERATOR_ENDED_EVENT, None))?
         .into_iter()
         .map(|row| {
             (

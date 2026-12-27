@@ -33,7 +33,12 @@ impl DiskSpace {
         }
     }
 
+    #[deprecated(note = "use needs_operator")]
     pub fn needs_owner(&self) -> bool {
+        self.needs_operator()
+    }
+
+    pub fn needs_operator(&self) -> bool {
         matches!(self, Self::Known { free, warn_below, .. } if free < warn_below)
     }
 
@@ -78,7 +83,7 @@ impl Display for DiskSpace {
                     bytes_in_words(*free),
                     bytes_in_words(*total)
                 )?;
-                if self.needs_owner() {
+                if self.needs_operator() {
                     write!(
                         f,
                         ", below the {} warning floor",

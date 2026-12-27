@@ -232,7 +232,7 @@ struct ListedWait {
 
 impl ListedWait {
     fn of(waiting: &UnitWait) -> ListedWait {
-        let owner = waiting.only_the_owner_moves();
+        let owner = waiting.only_the_operator_moves();
         let people = waiting.people();
         ListedWait {
             since: waiting.since,
@@ -258,19 +258,19 @@ impl ListedWait {
         } else if let Some(since) = self.people_since {
             let on = left(|thing| {
                 if thing.stands.stalled()
-                    || (thing.waits_on_the_owner()
+                    || (thing.waits_on_the_operator()
                         && !matches!(thing.stands, tracker::Stands::WaitsFor { .. }))
                 {
-                    format!("waits on you: {}", thing.for_the_owner())
+                    format!("waits on you: {}", thing.for_the_operator())
                 } else {
-                    thing.for_the_owner()
+                    thing.for_the_operator()
                 }
             });
             format!("    since {since}: {on}")
         } else if self.only_the_owner_moves {
             format!(
                 "    only a person can move it: {}",
-                left(Standing::for_the_owner)
+                left(Standing::for_the_operator)
             )
         } else {
             let left = left(ToString::to_string);

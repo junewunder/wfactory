@@ -111,7 +111,7 @@ fn is_merged(store: &mut Store) {
 fn waits_only_on_the_owner(store: &Store) -> bool {
     let news = tracker::news(store.sql().unwrap(), tracker::Cursor::START, at(4), "none").unwrap();
     let mut items = news.items.iter();
-    items.any(|item| item.kind == tracker::NewsKind::AllWaitOnTheOwner)
+    items.any(|item| item.kind == tracker::NewsKind::AllWaitOnTheOperator)
 }
 
 #[test]

@@ -1,12 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use plans::{DoneWhen, Judged, Plan, Said};
-use wf::{EachPackage, MustRunTests, OwnerCheck, RunCheck, SignedDuration};
+use wf::{EachPackage, MustRunTests, OperatorCheck, RunCheck, SignedDuration};
 
 const GOAL: &str = "goal = \"The lamp can be dimmed\"\n";
 
-fn checks() -> Vec<OwnerCheck> {
-    let on_each = |check: OwnerCheck| check.for_each_package(EachPackage::of_cargo()).unwrap();
+fn checks() -> Vec<OperatorCheck> {
+    let on_each = |check: OperatorCheck| check.for_each_package(EachPackage::of_cargo()).unwrap();
     vec![
         check(&["suite"]),
         on_each(check(&["tests", "{package}"])),
@@ -14,8 +14,8 @@ fn checks() -> Vec<OwnerCheck> {
     ]
 }
 
-fn check(command: &[&str]) -> OwnerCheck {
-    OwnerCheck::from(RunCheck {
+fn check(command: &[&str]) -> OperatorCheck {
+    OperatorCheck::from(RunCheck {
         name: command[0].to_owned(),
         command: command.iter().map(|word| (*word).to_owned()).collect(),
         time_limit: SignedDuration::from_mins(1),

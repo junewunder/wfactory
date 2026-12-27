@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use harness_file::{Command, Glob, HarnessFile, Ready, Runs, Targets, ToldBy};
-use lane::{ListedTargets, OwnerCheck, Readiness, Remedy, TargetsOf, shell_join};
+use lane::{ListedTargets, OperatorCheck, Readiness, Remedy, TargetsOf, shell_join};
 
 pub(super) use harness_file::FILE;
 
@@ -348,7 +348,7 @@ impl Factory {
 
     fn with_the_checks_and_jobs_of(
         mut self,
-        checks: Vec<OwnerCheck>,
+        checks: Vec<OperatorCheck>,
         read: HarnessFile,
         file: &Path,
         tools: ToolsOfAFile,
@@ -654,7 +654,7 @@ fn serves_a_session_wf_started(args: &McpArgs) -> bool {
 fn owner_checks_of(
     file: &HarnessFile,
     ended_with_the_session: &os::RunsWithInput,
-) -> Result<Vec<OwnerCheck>, String> {
+) -> Result<Vec<OperatorCheck>, String> {
     let checks = file.checks.iter();
     let checks = checks.map(|check| owner_check_of(check, ended_with_the_session));
     let checks: Result<_, _> = checks.collect();
@@ -664,9 +664,9 @@ fn owner_checks_of(
 fn owner_check_of(
     check: &harness_file::Check,
     ended_with_the_session: &os::RunsWithInput,
-) -> Result<OwnerCheck, lane::Error> {
+) -> Result<OperatorCheck, lane::Error> {
     let runs = &check.runs;
-    let owners = OwnerCheck::from(lane::RunCheck {
+    let owners = OperatorCheck::from(lane::RunCheck {
         name: check.name.clone(),
         command: command_with_its_env(runs),
         time_limit: runs.time_limit,
@@ -741,7 +741,7 @@ fn with_the_env_of(runs: &Runs, command: &Command) -> Vec<String> {
 mod tests {
     use std::path::Path;
 
-    use lane::{OwnerCheck, Readiness, Remedy};
+    use lane::{OperatorCheck, Readiness, Remedy};
 
     use super::{FILE, Factory};
 
@@ -788,24 +788,27 @@ mod tests {
     fn a_rust_factory_adds_to_what_the_file_names_and_a_name_given_twice_is_refused() {
         let top = holding(ONE_CHECK);
         let loaded = || Factory::new("x").with_the_file_of(top.path());
-        let more = loaded().owner_check(lane::RunCheck {
+        let more = loaded().operator_check(lane::RunCheck {
             name: String::from("tests"),
             ..lint_of_its_own()
         });
         assert_eq!(check_names(&more), ["lint", "tests"]);
         assert_eq!(refused(more), "");
-        let twice = refused(loaded().owner_check(lint_of_its_own()));
+        let twice = refused(loaded().operator_check(lint_of_its_own()));
         let named_at =
             "two of the checks for sessions someone opened are named \"lint\", at wf.toml:3 and ";
         assert!(twice.contains(named_at), "{twice}");
         let in_rust = twice.split_once(named_at).unwrap().1;
         assert!(in_rust.contains("harness_file.rs:"), "{twice}");
-        let clashes = loaded().owner_check(lint_of_its_own()).checked().unwrap();
+        let clashes = loaded()
+            .operator_check(lint_of_its_own())
+            .checked()
+            .unwrap();
         assert_eq!(check_names(&clashes), ["lint"]);
         assert!(clashes.refused_file().is_err());
         let twice_in_rust = Factory::new("x")
-            .owner_check(lint_of_its_own())
-            .owner_check(lint_of_its_own())
+            .operator_check(lint_of_its_own())
+            .operator_check(lint_of_its_own())
             .with_the_file_of(top.path());
         assert!(twice_in_rust.checked().is_err());
         let no_crate = loaded().install().unwrap_err().to_string();
@@ -843,7 +846,7 @@ instead = "Call run_check with check gone."
         assert_eq!(read.refused_file(), Ok(()));
         let named = |name: &str| {
             let command = ["sh", "-c", "true"].map(String::from).to_vec();
-            OwnerCheck::from(lane::RunCheck {
+            OperatorCheck::from(lane::RunCheck {
                 name: name.to_owned(),
                 command,
                 ..lint_of_its_own()

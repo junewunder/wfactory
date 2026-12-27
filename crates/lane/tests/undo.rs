@@ -114,7 +114,7 @@ fn two_sessions(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn owner_merges(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    sessions_then(cx, unit, 2, Some(Merges::Owner))
+    sessions_then(cx, unit, 2, Some(Merges::Project))
 }
 
 fn sessions_then(

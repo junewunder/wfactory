@@ -56,7 +56,7 @@ fn need_in_mib(memory: u64) -> u64 {
         * (MEMORY_STEP / MIB)
 }
 
-pub fn owner_check(script: &Script, took: SignedDuration, memory: Option<u64>) -> String {
+pub fn operator_check(script: &Script, took: SignedDuration, memory: Option<u64>) -> String {
     let words: Vec<String> = argv(script)
         .iter()
         .map(|word| format!("{word:?}"))
@@ -66,7 +66,7 @@ pub fn owner_check(script: &Script, took: SignedDuration, memory: Option<u64>) -
         |memory| format!("Some({} << 20)", need_in_mib(memory)),
     );
     format!(
-        ".owner_check(wf::RunCheck {{
+        ".operator_check(wf::RunCheck {{
     name: String::from({:?}),
     command: [{}].map(String::from).to_vec(),
     time_limit: wf::SignedDuration::from_mins({}),

@@ -298,12 +298,21 @@ struct AskedReviewer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Merges {
+    #[deprecated(note = "use Merges::Project")]
+    #[serde(rename = "owner")]
     Owner,
     Factory,
     StackLander,
 }
 
 impl Merges {
+    #[expect(
+        deprecated,
+        non_upper_case_globals,
+        reason = "keep the original variant importable by factories that use Merges::Owner directly"
+    )]
+    pub const Project: Self = Self::Owner;
+
     fn when_opened(self) -> Merges {
         match self {
             Merges::StackLander => Merges::Factory,
@@ -313,7 +322,7 @@ impl Merges {
 
     pub fn probe(self) -> &'static str {
         match self {
-            Merges::Owner => OWNER_PR_PROBE,
+            Merges::Project => OWNER_PR_PROBE,
             Merges::Factory => PR_PROBE,
             Merges::StackLander => STACK_LANDER_PR_PROBE,
         }
@@ -929,7 +938,7 @@ pub fn ask_github(
             .map(|_| PrSaid::HoldsLostCommits);
     }
     let mut queue_wait = None;
-    if merges == Merges::Owner
+    if merges == Merges::Project
         && viewed.state.eq_ignore_ascii_case("OPEN")
         && viewed.head_ref_oid == head
         && matches!(
@@ -991,7 +1000,7 @@ fn waiting_at_github(
     number: u64,
     merges: Merges,
 ) -> Result<tracker::Probing, String> {
-    if merges == Merges::Owner
+    if merges == Merges::Project
         && let Some(why) =
             goes_on_at_github(gh, dir, viewed, number).map_err(|error| error.to_string())?
     {
@@ -1004,7 +1013,7 @@ fn waiting_at_github(
     let held_check = standings
         .iter()
         .any(|standing| matches!(standing, Standing::Cancelled | Standing::NeedsApproval));
-    let needs_person = merges == Merges::Owner
+    let needs_person = merges == Merges::Project
         || (!standings.contains(&Standing::Pending)
             && viewed.mergeable.eq_ignore_ascii_case("MERGEABLE")
             && (held_check || (viewed.awaits_a_review() && every_check_passed(&standings))));
@@ -1272,7 +1281,7 @@ fn goes_on_at_github(
     if !running.is_empty() {
         return Ok(Some(format!(
             "{}; these checks still run: {}",
-            not_yet(viewed, number, Merges::Owner),
+            not_yet(viewed, number, Merges::Project),
             running.join(", ")
         )));
     }
@@ -1415,7 +1424,7 @@ fn awaited_review(
 pub(crate) fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
     let checks = latest_of(&viewed.status_check_rollup);
     let (once_one_passes, once_all_pass) = match merges {
-        Merges::Owner => {
+        Merges::Project => {
             let need_a_person: Vec<String> = checks
                 .iter()
                 .filter(|check| {
@@ -1490,7 +1499,7 @@ pub(crate) fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
 }
 
 pub fn pull_request_probes(gh: &Gh, repo: &Repo, every: SignedDuration) -> Vec<Probe> {
-    [Merges::Factory, Merges::Owner, Merges::StackLander]
+    [Merges::Factory, Merges::Project, Merges::StackLander]
         .into_iter()
         .map(|merges| {
             let gh = gh.impatient();
@@ -1772,7 +1781,7 @@ impl Cx<'_> {
             .into());
         }
         let left_to_the_project = self.repo.fork.is_some().then(|| PullRequest {
-            merges: Merges::Owner,
+            merges: Merges::Project,
             ..pull_request.clone()
         });
         let pull_request = left_to_the_project.as_ref().unwrap_or(pull_request);
@@ -1854,7 +1863,7 @@ impl Cx<'_> {
                 }
             }
             let merges = if queued.is_some() {
-                Merges::Owner
+                Merges::Project
             } else {
                 pull_request.merges
             };
@@ -2708,7 +2717,7 @@ impl Cx<'_> {
             None => asks(merges),
         };
         if merges == Merges::StackLander || queued.is_some() {
-            for before in [asks(Merges::Factory), asks(Merges::Owner), queue("")] {
+            for before in [asks(Merges::Factory), asks(Merges::Project), queue("")] {
                 let begun = tracker::WaitInput {
                     on: vec![before.clone()],
                     wake_on_stalled: false,
@@ -3230,7 +3239,7 @@ impl Cx<'_> {
             }
             Ok(MergeStepEnded::Asked(match merges {
                 Merges::StackLander => ask.ended_without_asking()?,
-                Merges::Owner | Merges::Factory => {
+                Merges::Project | Merges::Factory => {
                     let body = Contribution::of(&cx.unit).map(|original| original.squash_body());
                     ask.ended_with_body(body.as_deref())?
                 }
@@ -3873,7 +3882,7 @@ mod tests {
             ..open("abc")
         };
         assert_eq!(said(&viewed, Merges::Factory), Some(PrSaid::ChecksPassed));
-        assert_eq!(said(&viewed, Merges::Owner), None);
+        assert_eq!(said(&viewed, Merges::Project), None);
     }
 
     #[test]
@@ -3971,7 +3980,7 @@ mod tests {
             status_check_rollup: vec![run(Some("FAILURE")), status("ERROR")],
             ..open("abc")
         };
-        let Some(PrSaid::ChecksFailed { checks, .. }) = said(&viewed, Merges::Owner) else {
+        let Some(PrSaid::ChecksFailed { checks, .. }) = said(&viewed, Merges::Project) else {
             unreachable!("{viewed:?}");
         };
         assert_eq!(checks[0].name, "test");
@@ -4000,13 +4009,13 @@ mod tests {
             reviews: vec![request("old")],
             ..open("abc")
         };
-        assert_eq!(said(&viewed, Merges::Owner), None);
+        assert_eq!(said(&viewed, Merges::Project), None);
         let viewed = Viewed {
             reviews: vec![request("abc"), review(Some("owner"), "APPROVED", "", "old")],
             ..open("abc")
         };
         assert_eq!(
-            said(&viewed, Merges::Owner),
+            said(&viewed, Merges::Project),
             Some(PrSaid::ChangesRequested {
                 reviews: vec![String::from("owner: rename it")]
             })
@@ -4064,7 +4073,7 @@ mod tests {
                 ..open("abc")
             };
             assert_eq!(
-                said(&viewed, Merges::Owner),
+                said(&viewed, Merges::Project),
                 Some(PrSaid::ChangesRequested {
                     reviews: vec![
                         String::from("someone: rename it"),
@@ -4087,7 +4096,7 @@ mod tests {
             ..open("abc")
         };
         assert_eq!(
-            said(&viewed, Merges::Owner),
+            said(&viewed, Merges::Project),
             Some(PrSaid::Merged {
                 commit: String::from("m1")
             })
@@ -4097,7 +4106,7 @@ mod tests {
             ..open("abc")
         };
         assert_eq!(
-            said(&viewed, Merges::Owner),
+            said(&viewed, Merges::Project),
             Some(PrSaid::Closed {
                 comment: String::new()
             })
@@ -4111,7 +4120,7 @@ mod tests {
             ..open("abc")
         };
         assert_eq!(
-            pr_said(&viewed, "abc", Merges::Owner),
+            pr_said(&viewed, "abc", Merges::Project),
             Err(String::from(MERGED_WITHOUT_COMMIT))
         );
     }
@@ -4119,7 +4128,7 @@ mod tests {
     #[test]
     fn a_head_someone_else_pushed_and_a_conflict_are_told_apart() {
         assert_eq!(
-            said(&open("theirs"), Merges::Owner),
+            said(&open("theirs"), Merges::Project),
             Some(PrSaid::Moved {
                 head: String::from("theirs")
             })
@@ -4128,7 +4137,10 @@ mod tests {
             mergeable: String::from("CONFLICTING"),
             ..open("abc")
         };
-        assert_eq!(said(&viewed, Merges::Owner), Some(PrSaid::CONFLICTS_ALONE));
+        assert_eq!(
+            said(&viewed, Merges::Project),
+            Some(PrSaid::CONFLICTS_ALONE)
+        );
     }
 
     #[test]

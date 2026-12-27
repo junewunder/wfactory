@@ -71,7 +71,7 @@ fn command(assignment_files: &[&str]) -> Command {
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let here = InThisFactory {
         owner_jobs: hand
-            .owner_jobs()
+            .operator_jobs()
             .iter()
             .map(|job| job.name.clone())
             .collect(),

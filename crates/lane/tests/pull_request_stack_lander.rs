@@ -69,7 +69,7 @@ fn a_finished_unit_waits_for_the_stack_lander_and_not_the_owner_and_ends_landed_
     let waiting = tracker::wait_of(&harness.sql(), id, harness.clock.now())
         .unwrap()
         .unwrap();
-    assert_eq!(waiting.only_the_owner_moves(), None);
+    assert_eq!(waiting.only_the_operator_moves(), None);
     passes_the_gate(&gh);
     harness.clock.advance(EVERY);
     lane.ask_github();

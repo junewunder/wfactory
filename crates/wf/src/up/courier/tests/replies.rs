@@ -137,7 +137,7 @@ fn a_reader_that_hangs_holds_up_neither_the_keeper_nor_a_message() {
         .courier(&tiers, factory.sender(|_| Ok(())))
         .reading_replies_with(Some(reads));
     courier.carry();
-    factory.stick("Name the maps", Cause::NeedsOwner);
+    factory.stick("Name the maps", Cause::NeedsOperator);
     factory.carry_all(&mut courier);
     assert_eq!(
         factory.lines_sent(),
