@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::check_reports::{A_RUN_LEFT_NOTHING, left_by_job};
 use crate::job_log::{in_the_log, whole_log_of};
-use crate::labels_from::{Approval, Approvers, Edits, Labelings};
+use crate::labels_from::{Approval, Approvers, Edits, Labelings, missing_label};
 use crate::pull_request::may_be_read_later;
 use crate::{Error, Gh, May, Roles, ToolAnswer, ToolError};
 
@@ -373,10 +373,12 @@ impl Gh {
                     && node["repository"]["nameWithOwner"]
                         .as_str()
                         .is_some_and(|repo| repo.eq_ignore_ascii_case(&at.repo))
-                    && node["labels"]["nodes"]
-                        .as_array()
-                        .is_some_and(|labels| labels.iter().any(|item| item["name"] == *label))
+                    && let Some(labels) = node["labels"]["nodes"].as_array()
                 {
+                    if !labels.iter().any(|item| item["name"] == *label) {
+                        trusted.issue = Some((id.to_owned(), Approval::Held(missing_label(label))));
+                        continue;
+                    }
                     let issues = crate::Issues::new(self, dir, &at.repo);
                     let edits = Edits::deserialize(node)?;
                     let latest = Option::<Labelings>::deserialize(&node["labelings"])?;

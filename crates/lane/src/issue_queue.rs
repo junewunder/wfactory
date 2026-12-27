@@ -13,7 +13,7 @@ use tracker::{
 
 use crate::issue_titles::Titles;
 use crate::issues::{KEEP_LISTING, OfferedBy, issue_key, issue_of_key};
-use crate::labels_from::{Approval, Approvers, Edits, Labelings, LabelsFrom};
+use crate::labels_from::{Approval, Approvers, Edits, Labelings, LabelsFrom, missing_label};
 use crate::words::{Account, NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WordsFrom};
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
 
@@ -516,8 +516,9 @@ impl IssueQueue {
         let fresh = read_for.is_fresh();
         let mut listing = IssueListing::default();
         let mut people = None;
+        let checks_approvers = issues.gh.labels_from != LabelsFrom::Anyone;
         let with_labelings = match read_for {
-            ReadFor::Listing | ReadFor::Verify => issues.gh.labels_from != LabelsFrom::Anyone,
+            ReadFor::Listing | ReadFor::Verify => checks_approvers,
             ReadFor::Take | ReadFor::OptionalApproval(_) => true,
         };
         let mut approvers = with_labelings.then(|| Approvers::of(issues, self.label, fresh));
@@ -538,6 +539,19 @@ impl IssueQueue {
                                 at: closed.at,
                             }),
                     );
+                let checks_label = checks_approvers && issue.has_label(self.label);
+                if fresh && issue.is_open() && !record.trusted && !checks_label {
+                    let why = if checks_approvers {
+                        missing_label(self.label)
+                    } else {
+                        NOT_THE_FACTORYS_WORDS.to_owned()
+                    };
+                    return Err(crate::Error::IssueByOthers {
+                        key: issue_key(issues.repo(), n),
+                        why,
+                    }
+                    .into());
+                }
                 match read_for {
                     ReadFor::OptionalApproval(_) if !issue.is_open() => {
                         return Err(format!(
@@ -553,17 +567,7 @@ impl IssueQueue {
                     ReadFor::Listing if !self.admits(issue) => continue,
                     _ => {}
                 }
-                let checks_label =
-                    issues.gh.labels_from != LabelsFrom::Anyone && issue.has_label(self.label);
                 if !record.trusted && !checks_label {
-                    if fresh {
-                        let key = issue_key(issues.repo(), n);
-                        return Err(crate::Error::IssueByOthers {
-                            key,
-                            why: NOT_THE_FACTORYS_WORDS.to_owned(),
-                        }
-                        .into());
-                    }
                     listing
                         .factory_holds
                         .insert(n, NOT_THE_FACTORYS_WORDS.to_owned().into());

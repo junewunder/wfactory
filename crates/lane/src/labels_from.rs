@@ -71,11 +71,11 @@ struct Rename {
 
 impl Edits {
     fn hold_after(&self, at: Timestamp) -> Option<&'static str> {
-        if self.body.is_some_and(|edited| edited > at)
+        if self.body.is_some_and(|edited| edited >= at)
             || self
                 .renames
                 .as_ref()
-                .is_some_and(|titles| titles.nodes.iter().any(|title| title.at > at))
+                .is_some_and(|titles| titles.nodes.iter().any(|title| title.at >= at))
         {
             Some(EDITED_AFTER_APPROVAL)
         } else if self.renames.is_none() || (self.editor.is_some() && self.body.is_none()) {
@@ -97,6 +97,10 @@ enum Latest {
 pub(crate) enum Approval {
     By(String),
     Held(String),
+}
+
+pub(crate) fn missing_label(label: &str) -> String {
+    format!("an account that may approve work must read the issue and apply {label}")
 }
 
 pub(crate) struct Approvers<'a> {

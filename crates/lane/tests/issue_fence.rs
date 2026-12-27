@@ -4745,6 +4745,51 @@ fn writer(fake: &FakeGh, id: &str, node: &serde_json::Value) {
 }
 
 #[test]
+fn work_start_uses_the_approved_title_and_suggests_the_queue_only_until_an_edit() {
+    let held = reports_by_strangers();
+    let harness = &held.harness;
+    let answer: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(held.fake.state.join("fresh")).unwrap()).unwrap();
+    let queue = held.kind.issue_queue().unwrap();
+    let starting = lane::Starting {
+        issue_queues: vec![
+            lane::IssueQueue {
+                label: "other",
+                ..queue
+            },
+            queue,
+        ],
+        ..lane::Starting::of(Repo::new(&harness.root))
+    };
+    for (number, draft, title, kind) in [
+        (61, 1, "issue 61", Some(ISSUE_KIND)),
+        (62, 2, "Work on o/r#62", None),
+    ] {
+        let report = &answer["data"]["repository"][format!("i{number}")];
+        writer(&held.fake, &format!("I_{number}"), report);
+        let mut shown = issue(number);
+        shown.labels.push(lane::IssueLabel { name: READY.into() });
+        std::fs::write(
+            held.fake.state.join(format!("issue_text-{number}")),
+            serde_json::to_string(&shown).unwrap(),
+        )
+        .unwrap();
+        let started = lane::WorkStart {
+            starting: &starting,
+            root: &harness.root,
+            state_dir: &harness.state_dir,
+            gh: &held.gh(),
+            on: lane::StartOn::Issue(number),
+            in_a_new_tree: false,
+        }
+        .begin()
+        .unwrap();
+        assert_eq!(held.fake.pr_file(draft, "title"), title);
+        assert_eq!(started.would_be_taken_as.as_deref(), kind);
+    }
+}
+
+#[test]
 fn a_fresh_view_needs_the_label_its_approver_and_the_edit_history() {
     let held = reports_by_strangers();
     let mut gh = held.gh();
@@ -4753,19 +4798,34 @@ fn a_fresh_view_needs_the_label_its_approver_and_the_edit_history() {
     let answer: serde_json::Value =
         serde_json::from_slice(&std::fs::read(held.fake.state.join("fresh")).unwrap()).unwrap();
     let report = &answer["data"]["repository"]["i61"];
-    let refused = |report| {
+    let refused = |report: &serde_json::Value| {
         writer(&held.fake, "I_61", report);
         issues.view(61).unwrap_err().to_string()
     };
     let mut edited = report.clone();
     edited["lastEditedAt"] = MINUTE_LATER.into();
     assert!(refused(&edited).contains(EDITED));
+    let approved_at = &report["labelings"]["nodes"][0]["createdAt"];
+    edited["lastEditedAt"] = approved_at.clone();
+    assert!(
+        refused(&edited).contains(EDITED),
+        "the body edit could be later in the same second"
+    );
+    let mut renamed = report.clone();
+    renamed["renames"]["nodes"] = serde_json::json!([{"createdAt": approved_at}]);
+    assert!(
+        refused(&renamed).contains(EDITED),
+        "the rename could be later in the same second"
+    );
     let mut incomplete = report.clone();
     incomplete["renames"] = serde_json::Value::Null;
     assert!(refused(&incomplete).contains("edit history"));
     let mut removed = report.clone();
     removed["labels"]["nodes"] = serde_json::json!([]);
-    assert!(refused(&removed).contains(lane::NOT_THE_FACTORYS_WORDS));
+    assert!(
+        refused(&removed)
+            .contains("an account that may approve work must read the issue and apply wf-ready")
+    );
     held.fake.gives_role("mai", "read", "read");
     assert!(refused(report).contains("mai has the role read"));
 }

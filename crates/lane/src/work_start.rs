@@ -323,13 +323,26 @@ impl WorkStart<'_> {
                 .map_err(|_| StartRefused::NoRepository(repo.remote.clone()))?,
         };
         let at = IssueRef { repo: name, number };
-        let issues = Issues::new(self.gh, self.root, &at.repo);
-        let (title, would_be_taken_as) = match issues.view(number) {
+        let mut issues = Issues::new(self.gh, self.root, &at.repo);
+        let here =
+            |queue: &IssueQueue| (queue.repository)(self.root).is_ok_and(|repo| repo == at.repo);
+        let mut approvals = queues
+            .iter()
+            .enumerate()
+            .filter(|(i, queue)| self.gh.checks_approval_for_text() && (*i == 0 || here(queue)))
+            .map(|(_, queue)| (at.clone(), queue.label))
+            .peekable();
+        let view = loop {
+            issues.gh.approval_for = approvals.next();
+            match issues.view(number) {
+                Err(Error::IssueByOthers { .. }) if approvals.peek().is_some() => continue,
+                view => break view,
+            }
+        };
+        let (title, would_be_taken_as) = match view {
             Ok(issue) => {
                 let takes = queues.iter().find(|queue| {
-                    queue.admits(&issue)
-                        && (queue.repository)(self.root).is_ok_and(|repo| repo == at.repo)
-                        && queue.verify(&issues, number).is_ok()
+                    queue.admits(&issue) && here(queue) && queue.verify(&issues, number).is_ok()
                 });
                 (issue.title, takes.map(|queue| queue.kind.to_owned()))
             }
