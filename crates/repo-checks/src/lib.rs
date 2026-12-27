@@ -18,7 +18,6 @@ mod tools;
 mod whose;
 mod wrappers;
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::Serialize;
@@ -34,6 +33,7 @@ pub use crate::covered::{
     Asked, Doubt, NotRun, Offered, Unrun, Verdict, not_run_by, not_run_by_as_on,
 };
 pub use crate::effects::{Command, Effect};
+pub use crate::files::ListedFiles;
 pub use crate::lints::Lints;
 pub use crate::names::{build_word_in, says_it_checks};
 pub use crate::whose::{LeftOut, Named, Why};
@@ -186,9 +186,9 @@ pub fn list(folder: &Path) -> anyhow::Result<Listing> {
     list_named(folder, &Named::default())
 }
 
-pub fn list_with_files(folder: &Path) -> anyhow::Result<(Listing, BTreeSet<String>)> {
+pub fn list_with_files(folder: &Path) -> anyhow::Result<(Listing, ListedFiles)> {
     let files = files::Files::of(folder, &Named::default())?;
-    Ok((listed(&files, System::HERE), files.into_names()))
+    Ok((listed(&files, System::HERE), files.into_listed()))
 }
 
 pub fn list_named(folder: &Path, named: &Named) -> anyhow::Result<Listing> {

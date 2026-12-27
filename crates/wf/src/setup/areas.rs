@@ -1,12 +1,30 @@
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 #[derive(Default)]
-pub struct Row {
+pub struct Link {
+    pub target: String,
+    label: String,
+    code: bool,
+}
+
+impl Link {
+    pub fn path_label(&self) -> Option<&str> {
+        (self.code || self.label.contains('/')).then(|| self.label.trim())
+    }
+}
+
+pub struct Cell {
     pub names: Vec<String>,
     pub paths: Vec<String>,
-    pub links: Vec<String>,
+    pub needs_path: bool,
+    pub links: Vec<Link>,
+}
+
+#[derive(Default)]
+pub struct Row {
+    cells: Vec<Cell>,
+    column: Option<usize>,
     pub table: bool,
-    pub separated: bool,
 }
 
 #[derive(Default)]
@@ -29,24 +47,25 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-impl Row {
+impl Cell {
     fn word(&mut self, word: &str, code: bool) {
         let path = word.split(['#', '?']).next().unwrap_or_default();
         if markdown(path) {
-            self.links.push(word.to_owned());
+            self.links.push(Link {
+                target: word.to_owned(),
+                ..Link::default()
+            });
         } else if code || word.contains('/') {
             self.paths.push(word.to_owned());
-        } else if let Some(cell) = self.names.last_mut() {
-            if !cell.is_empty() {
-                cell.push(' ');
+        } else if let Some(name) = self.names.last_mut() {
+            if !name.is_empty() {
+                name.push(' ');
             }
-            cell.push_str(word);
+            name.push_str(word);
         }
     }
 
     fn text(&mut self, text: &str) {
-        self.separated |=
-            text.contains([':', '—', '–', '→']) || text.split_whitespace().any(|word| word == "-");
         for (index, part) in text.split(',').enumerate() {
             if index > 0 {
                 self.names.push(String::new());
@@ -56,17 +75,89 @@ impl Row {
             }
         }
     }
+}
+
+impl Row {
+    fn start_cell(&mut self) {
+        self.cells.push(Cell {
+            names: vec![String::new()],
+            paths: Vec::new(),
+            needs_path: self.table,
+            links: Vec::new(),
+        });
+    }
+
+    fn text(&mut self, text: &str) {
+        let mut rest = text;
+        if !self.table
+            && let [area] = self.cells.as_mut_slice()
+            && let Some((before, after)) = separator(text)
+        {
+            area.text(before);
+            area.needs_path = true;
+            self.start_cell();
+            rest = after;
+        }
+        if let Some(cell) = self.cells.last_mut() {
+            cell.text(rest);
+        }
+    }
+
+    fn area_column(&self) -> Option<usize> {
+        const HEADINGS: &[&str] = &[
+            "area",
+            "areas",
+            "path",
+            "paths",
+            "folder",
+            "folders",
+            "directory",
+            "directories",
+        ];
+        self.cells.iter().position(|cell| {
+            cell.names
+                .iter()
+                .any(|name| HEADINGS.contains(&name.to_ascii_lowercase().as_str()))
+        })
+    }
+
+    pub fn links(&self) -> impl Iterator<Item = &Link> {
+        self.cells.iter().flat_map(|cell| &cell.links)
+    }
+
+    pub fn area(&self, folder_link: impl Fn(&str) -> bool) -> Option<&Cell> {
+        if let Some(column) = self.column {
+            return self.cells.get(column);
+        }
+        self.cells.iter().find(|cell| {
+            !cell.paths.is_empty()
+                || !cell.names.is_empty()
+                || cell.links.iter().any(|link| {
+                    link.path_label().is_some()
+                        || link.target.ends_with('/')
+                        || folder_link(&link.target)
+                })
+        })
+    }
 
     fn finish(mut self) -> Option<Row> {
-        if self.links.is_empty() {
-            return None;
+        self.links().next()?;
+        for cell in &mut self.cells {
+            cell.names.retain(|name| !name.is_empty());
         }
-        for name in &mut self.names {
-            *name = name.trim_matches([' ', '-', '—', '–', '→', '>']).to_owned();
-        }
-        self.names.retain(|name| !name.is_empty());
-        (!self.names.is_empty() || !self.paths.is_empty() || self.links.len() > 1).then_some(self)
+        Some(self)
     }
+}
+
+fn separator(text: &str) -> Option<(&str, &str)> {
+    text.match_indices([':', '—', '–', '→', '-'])
+        .find_map(|(at, mark)| {
+            let before = &text[..at];
+            let after = &text[at + mark.len()..];
+            let standalone = (before.is_empty() || before.ends_with(char::is_whitespace))
+                && (after.is_empty() || after.starts_with(char::is_whitespace));
+            (mark != "-" || standalone).then_some((before, after))
+        })
 }
 
 pub fn in_document(text: &str) -> Mentions {
@@ -78,7 +169,8 @@ pub fn in_document(text: &str) -> Mentions {
     let mut depth = 0;
     let mut first = false;
     let mut saw_paragraph = false;
-    let mut in_link = false;
+    let mut link = None;
+    let mut column = None;
     let mut code_block = false;
     for event in Parser::new_ext(text, options) {
         match &event {
@@ -89,37 +181,56 @@ pub fn in_document(text: &str) -> Mentions {
             Event::End(TagEnd::Paragraph) => first = false,
             Event::Start(Tag::CodeBlock(_)) => code_block = true,
             Event::End(TagEnd::CodeBlock) => code_block = false,
-            Event::Start(Tag::TableRow | Tag::Item) => rows.push(Row {
-                names: vec![String::new()],
-                table: matches!(event, Event::Start(Tag::TableRow)),
+            Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Row {
+                table: true,
+                column,
                 ..Row::default()
             }),
+            Event::End(TagEnd::TableHead) => {
+                column = rows.pop().and_then(|head| head.area_column());
+            }
+            Event::Start(Tag::Item) => {
+                let mut row = Row::default();
+                row.start_cell();
+                rows.push(row);
+            }
             Event::Start(Tag::TableCell) => {
                 if let Some(row) = rows.last_mut() {
-                    row.names.push(String::new());
+                    row.start_cell();
                 }
             }
             Event::End(TagEnd::TableRow | TagEnd::Item) => {
                 found.rows.extend(rows.pop().and_then(Row::finish));
             }
             Event::Start(Tag::Link { dest_url, .. }) => {
-                in_link = true;
+                link = Some(Link {
+                    target: dest_url.to_string(),
+                    ..Link::default()
+                });
                 if first {
                     found.first.extend(instructions::file_linked(dest_url));
-                } else if let Some(row) = rows.last_mut() {
-                    row.links.push(dest_url.to_string());
                 }
             }
-            Event::End(TagEnd::Link) => in_link = false,
-            Event::Code(path) if !in_link => {
-                if first {
+            Event::End(TagEnd::Link) => {
+                let cell = rows.last_mut().and_then(|row| row.cells.last_mut());
+                if let (Some(cell), Some(link)) = (cell, link.take()) {
+                    cell.links.push(link);
+                }
+            }
+            Event::Code(path) => {
+                if let Some(link) = &mut link {
+                    link.label.push_str(path);
+                    link.code = true;
+                } else if first {
                     found.first.push(path.to_string());
-                } else if let Some(row) = rows.last_mut() {
-                    row.word(path, true);
+                } else if let Some(cell) = rows.last_mut().and_then(|row| row.cells.last_mut()) {
+                    cell.word(path, true);
                 }
             }
-            Event::Text(said) if !code_block && !in_link => {
-                if first {
+            Event::Text(said) if !code_block => {
+                if let Some(link) = &mut link {
+                    link.label.push_str(said);
+                } else if first {
                     found.first.extend(
                         words(said)
                             .filter(|word| word.contains('/'))

@@ -404,13 +404,124 @@ fn contents_changelog_and_ordinary_lists_offer_no_guides_or_missing_areas() {
     let repo = Repo::new();
     repo.track(&[
         ("README.md", "- [Install](#install)\n- [Some library](https://outside.invalid)\n- [Reference](reference.md)\n- See [notes](reference.md)\n- Browse [examples](examples/)\n\n## Install\n"),
-        ("CHANGELOG.md", "- Fixed layout in [#42](https://outside.invalid/pull/42)\n- [Old](#old) — previous version\n"),
+        ("CHANGELOG.md", "- Fixed layout in [#42](https://outside.invalid/pull/42)\n- [Old](#old) — previous version\n- Added `wf setup`, see [docs](docs/setup.md)\n"),
+        ("CONTRIBUTING.md", "- Run `cargo test` as in [testing](docs/testing.md)\n- Use tabs and/or spaces, see [style](docs/style.md)\n- [`apps/gone`](reference.md)\n- [install/setup](#install)\n"),
+        ("docs/setup.md", "Getting started."),
+        ("docs/testing.md", "Run the suite."),
+        ("docs/style.md", "Use spaces."),
         ("reference.md", "How to run the tests before a release."),
         ("tests/main", ""),
     ]);
     let shown = repo.json(&["--all"]);
     assert_eq!(shown["proposals"], serde_json::json!([]), "{shown}");
     assert_eq!(shown["guides_left_out"], serde_json::json!([]), "{shown}");
+}
+
+#[test]
+fn area_cells_and_list_separators_keep_descriptions_out_of_guides() {
+    let repo = Repo::new();
+    repo.track(&[
+        (
+            "AGENTS.md",
+            "| Area | Description | Read |
+|---|---|---|
+| `apps/web` | run `npm test` | [Layout](docs/layout.md) |
+| `apps/web` | Forms, tests, scripts | [Layout](docs/layout.md) |
+| `apps/web`, Scripts | run `tests` | [Build](docs/build.md) |
+
+| Description | Read | Path |
+|---|---|---|
+| Forms, tests, scripts | [Forms](docs/forms.md) | [Web](apps/web/) |
+
+| Component | Notes | Document |
+|---|---|---|
+| [Web](apps/web) | Forms, tests, scripts | [Forms](docs/forms.md) |
+
+- `apps/web`: run `npm test` as in [testing](docs/testing.md)
+- `apps/gone` — [Layout](docs/layout.md)
+- [Release](docs/release.md) — `apps/web`
+",
+        ),
+        ("docs/layout.md", "Align labels."),
+        ("docs/build.md", "Build before releasing."),
+        ("docs/testing.md", "Run the suite."),
+        ("docs/forms.md", "Form inputs."),
+        ("docs/release.md", "Make a release."),
+        ("apps/web/main", ""),
+        ("scripts/build", ""),
+        ("tests/main", ""),
+    ]);
+    let shown = repo.json(&["--all"]);
+    let guides = shown["proposals"].as_array().unwrap();
+    assert_eq!(guides.len(), 6, "{shown}");
+    for (from, path) in [
+        ("docs/layout.md", "apps/web/**"),
+        ("docs/build.md", "apps/web/**"),
+        ("docs/build.md", "scripts/**"),
+        ("docs/testing.md", "apps/web/**"),
+        ("docs/forms.md", "apps/web/**"),
+        ("docs/release.md", "apps/web/**"),
+    ] {
+        assert!(
+            guides
+                .iter()
+                .any(|guide| guide["from"] == from && guide["paths"][0] == path),
+            "{shown}"
+        );
+    }
+    let missing = shown["guides_left_out"].as_array().unwrap();
+    assert_eq!(missing.len(), 1, "{shown}");
+    assert_eq!(missing[0]["why"], "apps/gone needs a path from a person");
+}
+
+#[test]
+fn a_document_link_can_name_a_tracked_folder_in_its_label() {
+    let repo = Repo::new();
+    repo.track(&[
+        ("AGENTS.md", "- [`apps/web`](docs/code.md)\n- [apps/web](docs/path.md)\n- [`tests`](docs/testing.md)\n\n| Area | Description |\n|---|---|\n| [`apps/web`](docs/layout.md) | Layout rules |\n"),
+        ("docs/code.md", "Code."),
+        ("docs/path.md", "Paths."),
+        ("docs/testing.md", "Testing."),
+        ("docs/layout.md", "Layout."),
+        ("apps/web/main", ""),
+        ("tests/main", ""),
+    ]);
+    let shown = repo.json(&[]);
+    assert_eq!(shown["guides_left_out"], serde_json::json!([]), "{shown}");
+    let guides = shown["proposals"].as_array().unwrap();
+    assert_eq!(guides.len(), 4, "{shown}");
+    for guide in guides {
+        let folder = if guide["from"] == "docs/testing.md" {
+            "tests/**"
+        } else {
+            "apps/web/**"
+        };
+        assert_eq!(guide["paths"][0], folder, "{shown}");
+    }
+}
+
+#[test]
+fn a_generated_document_can_be_linked_without_scanning_it_for_areas() {
+    let repo = Repo::new();
+    std::os::unix::fs::symlink("docs/api.md", repo.root.join("alias.md")).unwrap();
+    repo.track(&[
+        (".gitattributes", "docs/api.md linguist-generated\n"),
+        (
+            "AGENTS.md",
+            "| Area | Read |\n|---|---|\n| `apps/web` | [API](docs/api.md) |",
+        ),
+        (
+            "docs/api.md",
+            "See `tests`.\n\n- `apps/web`: [Missing](gone.md)",
+        ),
+        ("apps/web/main", ""),
+        ("tests/main", ""),
+    ]);
+    let shown = repo.json(&[]);
+    assert_eq!(shown["guides_left_out"], serde_json::json!([]), "{shown}");
+    assert_eq!(shown["proposals"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["proposals"][0]["from"], "docs/api.md");
+    assert_eq!(shown["proposals"][0]["paths"][0], "apps/web/**");
 }
 
 #[test]
