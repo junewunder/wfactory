@@ -114,3 +114,39 @@ pub fn write(file: &Path, text: &str) -> anyhow::Result<()> {
     whole.persist(&real).with_context(cannot)?;
     Ok(())
 }
+
+pub fn save<'a>(
+    file: &Path,
+    text: Option<&str>,
+    guides: impl Iterator<Item = &'a super::guides::Guide>,
+) -> anyhow::Result<()> {
+    let top = file.parent().context("no checkout for the guides")?;
+    let mut created = Vec::new();
+    let result = (|| {
+        for guide in guides {
+            let path = top.join(&guide.destination);
+            let folder = path.parent().context("no folder for the guide")?;
+            if folder.is_symlink() {
+                bail!(
+                    "{} is a symbolic link: give the guides a folder in this checkout",
+                    folder.display()
+                );
+            }
+            std::fs::create_dir_all(folder)?;
+            let mut new = std::fs::File::create_new(&path)
+                .with_context(|| format!("cannot create {}", path.display()))?;
+            created.push(path);
+            new.write_all(guide.text().as_bytes())?;
+        }
+        if let Some(text) = text {
+            write(file, text)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for path in created {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    result
+}

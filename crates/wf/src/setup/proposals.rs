@@ -7,7 +7,7 @@ use toml_edit::Value;
 use crate::repo_checks_view::from;
 use crate::try_checks::declared::argv;
 
-const SHOWN_OF_EACH: usize = 6;
+pub(super) const SHOWN_OF_EACH: usize = 6;
 const REWRITES_BY_NAME: &[&str] = &["fix", "write"];
 const KEEPS_RUNNING_BY_NAME: &[&str] = &["watch"];
 const COMPARES_BY_NAME: &[&str] = &["check", "checks", "ci", "diff", "verify"];

@@ -18,6 +18,20 @@ pub struct Files {
     unreadable_names: Vec<String>,
 }
 
+pub struct ListedFiles(Files);
+
+impl ListedFiles {
+    pub fn own(&self) -> &BTreeSet<String> {
+        &self.0.names
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.0.names.contains(name)
+            || self.0.others.contains_key(name)
+            || self.0.not_on_disk.contains(name)
+    }
+}
+
 impl Files {
     pub fn of(folder: &Path, named: &Named) -> anyhow::Result<Files> {
         let answer = git::answer(folder, &["rev-parse", "--show-toplevel"])?;
@@ -85,6 +99,10 @@ impl Files {
 
     pub fn into_names(self) -> BTreeSet<String> {
         self.names
+    }
+
+    pub fn into_listed(self) -> ListedFiles {
+        ListedFiles(self)
     }
 
     pub fn unreadable_names(&self) -> &[String] {

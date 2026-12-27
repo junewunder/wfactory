@@ -35,6 +35,7 @@ pub use crate::covered::{
     Asked, Doubt, NotRun, Offered, Unrun, Verdict, not_run_by, not_run_by_as_on,
 };
 pub use crate::effects::{Command, Effect};
+pub use crate::files::ListedFiles;
 pub use crate::lints::Lints;
 pub use crate::names::{build_word_in, says_it_checks};
 pub use crate::references::References;
@@ -194,6 +195,12 @@ pub fn list(folder: &Path) -> anyhow::Result<Listing> {
     list_named(folder, &Named::default())
 }
 
+pub fn list_with_files(folder: &Path) -> anyhow::Result<(Listing, ListedFiles)> {
+    let files = files::Files::of(folder, &Named::default())?;
+    let (listing, _) = listed(&files, System::HERE);
+    Ok((listing, files.into_listed()))
+}
+
 pub fn list_named(folder: &Path, named: &Named) -> anyhow::Result<Listing> {
     Ok(inventory(folder, named, System::HERE)?.listing)
 }
@@ -204,17 +211,26 @@ pub fn list_as_on(folder: &Path, here: System) -> anyhow::Result<Listing> {
 
 pub fn inventory(folder: &Path, named: &Named, here: System) -> anyhow::Result<Inventory> {
     let tracked = files::Files::of(folder, named)?;
-    let mut found = sources::read(&tracked);
+    let (listing, unlisted_commands) = listed(&tracked, here);
+    Ok(Inventory {
+        listing,
+        files: tracked.into_names(),
+        unlisted_commands,
+    })
+}
+
+fn listed(tracked: &files::Files, here: System) -> (Listing, Vec<String>) {
+    let mut found = sources::read(tracked);
     let index = judge::Index::of(&found.entries);
     let already_run: Vec<Followed> = judge::listed_as_checks(&index)
         .into_iter()
-        .flat_map(|check| Follower::new(&index, &tracked).run_by(check))
+        .flat_map(|check| Follower::new(&index, tracked).run_by(check))
         .collect();
-    let usual = conventions::read(&tracked, &already_run, here);
+    let usual = conventions::read(tracked, &already_run, here);
     found.entries.extend(usual.entries);
     let index = judge::Index::of(&found.entries);
-    let mut ci = ci::read(&tracked, &index, here);
-    let guides = guides::read(&tracked, &index, &mut ci.jobs);
+    let mut ci = ci::read(tracked, &index, here);
+    let guides = guides::read(tracked, &index, &mut ci.jobs);
     found.entries.extend(guides.entries);
     let index = judge::Index::of(&found.entries);
     let (checks, not_checks) = judge::sorted(&index, &guides.said_of);
@@ -241,9 +257,5 @@ pub fn inventory(folder: &Path, named: &Named, here: System) -> anyhow::Result<I
             unlisted_commands.extend(entry.declared.runs);
         }
     }
-    Ok(Inventory {
-        listing,
-        files: tracked.into_names(),
-        unlisted_commands,
-    })
+    (listing, unlisted_commands)
 }
