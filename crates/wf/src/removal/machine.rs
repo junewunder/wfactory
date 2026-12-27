@@ -106,7 +106,7 @@ impl Plan {
     }
 
     fn commands_for_the_repositories(&mut self) -> anyhow::Result<()> {
-        let this = std::env::current_exe()?;
+        let this = os::executable()?.canonicalize()?;
         let goes = self
             .files
             .keys()
