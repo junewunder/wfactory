@@ -67,6 +67,7 @@ impl HeldBack {
 
 impl Factory {
     pub fn reads_wf_toml(self) -> Factory {
+        crate::logging::look_for_harness(self.crate_built_from().map(|(manifest, _)| manifest));
         match crate::logging::toplevel_by_files_or_git() {
             Some(top) => self.with_the_file_of(&top),
             None => self.refusing_the_file(format!(

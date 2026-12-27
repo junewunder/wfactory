@@ -59,13 +59,24 @@ fn folder_for(
 }
 
 pub(crate) fn file_here() -> Option<PathBuf> {
-    let folder = folder_for(SurelyFound::here(), || main_checkout().ok())?;
+    private_file(folder_for(SurelyFound::here(), || main_checkout().ok())?)
+}
+
+pub(crate) fn file_in(checkout: &Path) -> Option<PathBuf> {
+    private_file(folder_in(checkout)?)
+}
+
+fn private_file(folder: PathBuf) -> Option<PathBuf> {
     Some(folder.join(harness_file::FILE)).filter(|file| file.symlink_metadata().is_ok())
 }
 
-pub fn private_guides(checkout: &Path) -> Option<PathBuf> {
+fn folder_in(checkout: &Path) -> Option<PathBuf> {
     let found = SurelyFound::around(checkout);
-    let folder = folder_for(found, || main_checkout_of(checkout).ok())?;
+    folder_for(found, || main_checkout_of(checkout).ok())
+}
+
+pub fn private_guides(checkout: &Path) -> Option<PathBuf> {
+    let folder = folder_in(checkout)?;
     Some(folder.join(GUIDES)).filter(|guides| guides.is_dir())
 }
 

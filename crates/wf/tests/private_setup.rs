@@ -271,6 +271,33 @@ fn a_private_setup_changes_nothing_git_sees_and_serves_every_worktree_and_no_oth
 }
 
 #[test]
+fn a_submodule_can_use_the_private_harness_of_its_superproject() {
+    let world = World::new();
+    world.set_up_with(MINE);
+    git(
+        &world.repo(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            "../other",
+            "inner",
+        ],
+    );
+    let inner = world.repo().join("inner");
+    let tools = world.offered_by(world.entry_of_codex(), &inner);
+    assert!(
+        tools.iter().any(|tool| tool["name"] == "run_check"),
+        "{tools:?}"
+    );
+    let ran = world.wf_in(&inner, &["run-check", "mine"]);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(!inner.join(".wf").exists());
+}
+
+#[test]
 fn remove_takes_out_one_repositorys_entries_and_with_the_last_everything() {
     let world = World::new();
     world.set_up_with(MINE);

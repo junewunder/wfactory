@@ -30,7 +30,10 @@ impl SurelyFound {
         if is_led_elsewhere {
             return None;
         }
-        SurelyFound::around(&std::env::current_dir().ok()?)
+        match crate::logging::serving_superproject() {
+            Some(top) => SurelyFound::around(top),
+            None => SurelyFound::around(&std::env::current_dir().ok()?),
+        }
     }
 
     pub fn around(folder: &Path) -> Option<SurelyFound> {

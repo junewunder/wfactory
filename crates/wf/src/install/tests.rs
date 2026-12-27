@@ -1009,6 +1009,75 @@ fn the_entry_serves_from_its_own_checkout_at_the_top_two_folders_down_and_in_a_w
 }
 
 #[test]
+fn a_session_and_the_shim_in_a_submodule_find_the_factory_of_its_superproject() {
+    let launched = Launched::new();
+    let main = launched.main().canonicalize().unwrap();
+    let bin = launched.dir.path().join("bin");
+    gbaa().install_shim(&bin, None).unwrap();
+    let shim = |at: &Path| {
+        Command::new(bin.join("gbaa"))
+            .args(["--running", "status"])
+            .current_dir(at)
+            .output()
+            .unwrap()
+    };
+    git_in(&main, &["init", "-q", "module"]);
+    let module = main.join("module");
+    git_in(&module, &["commit", "-qm", "seed", "--allow-empty"]);
+    git_in(
+        &main,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            "./module",
+            "module",
+        ],
+    );
+    launched.built(RUNS_COPY, "[ \"$1\" = job ] && exit 0\npwd", 0);
+    let from = two_folders_down(&module);
+    assert_eq!(
+        launched.starts(&from),
+        (
+            format!("{}\n{RUNS_COPY} mcp heard hello\n", main.display()),
+            String::new()
+        )
+    );
+    let ran = shim(&from);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(
+        ran.stdout.starts_with(main.as_os_str().as_encoded_bytes()),
+        "{ran:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&ran.stderr).contains(main.to_str().unwrap()),
+        "{ran:?}"
+    );
+    assert!(!module.join(".wf").exists());
+    git_in(&main, &["submodule", "absorbgitdirs", "module"]);
+    std::fs::create_dir(module.join("harness")).unwrap();
+    std::fs::write(module.join("harness/Cargo.toml"), "").unwrap();
+    launched.built(&format!("module/{RUNS_COPY}"), OPENS, 0);
+    let local = shim(&from);
+    assert!(local.status.success(), "{local:?}");
+    assert_eq!(
+        String::from_utf8(local.stdout).unwrap(),
+        format!("module/{RUNS_COPY} status heard \n")
+    );
+    std::fs::remove_file(module.join("harness/Cargo.toml")).unwrap();
+    std::fs::remove_file(main.join("harness/Cargo.toml")).unwrap();
+    let refused = shim(&from);
+    let why = String::from_utf8(refused.stderr).unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        why.contains(&format!("{}, {}", module.display(), main.display())),
+        "{why}"
+    );
+}
+
+#[test]
 #[cfg_attr(
     not(target_os = "linux"),
     ignore = "builds behind flock and setsid, which macOS lacks"

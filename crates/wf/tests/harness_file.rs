@@ -456,6 +456,140 @@ fn without_the_file_plain_wf_is_no_factory() {
     assert_eq!(checkout.json(&["tracker", "list"]), without);
 }
 
+fn add_submodule(top: &Path) -> PathBuf {
+    let source = tempfile::tempdir().unwrap();
+    git(source.path(), &["init", "-q"]);
+    git(source.path(), &["commit", "-qm", "seed", "--allow-empty"]);
+    git(
+        top,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.path().to_str().unwrap(),
+            "vendor/a module",
+        ],
+    );
+    top.join("vendor/a module")
+}
+
+const AT_TOP: &str = "format = 1\n[check.here]\ncommand = \"test -f marker\"\ntime = \"1m\"\n";
+
+#[test]
+fn a_submodule_uses_the_nearest_harness_and_runs_its_checks_at_that_top() {
+    let checkout = Checkout::accepted(AT_TOP);
+    let outer = &checkout.root;
+    let middle = add_submodule(outer);
+    let inner = add_submodule(&middle);
+    let below = inner.join("below");
+    std::fs::create_dir(&below).unwrap();
+    std::fs::write(outer.join("marker"), "").unwrap();
+    for from in [&outer.join("vendor"), &middle, &below] {
+        let mut mcp = checkout.mcp_in(from);
+        assert!(
+            mcp.instructions.contains(outer.to_str().unwrap()),
+            "{}",
+            mcp.instructions
+        );
+        let checks = choices(&mcp.tools(), "run_check", "check");
+        assert!(
+            checks.as_array().unwrap().contains(&json!("here")),
+            "{checks}"
+        );
+        if from == &below {
+            let passed = mcp.call("run_check", &json!({"check": "here"}));
+            assert!(passed.contains("passed"), "{passed}");
+        }
+    }
+    assert!(!inner.join(".wf").exists());
+    assert!(!middle.join(".wf").exists());
+    std::fs::write(middle.join("wf.toml"), ONE_OTHER_CHECK).unwrap();
+    checkout.accepts_in(&middle);
+    for from in [&middle, &below] {
+        let mut mcp = checkout.mcp_in(from);
+        let offered = choices(&mcp.tools(), "run_check", "check");
+        let checks = offered.as_array().unwrap();
+        assert!(
+            checks.contains(&json!("of-the-tree")) && !checks.contains(&json!("here")),
+            "{checks:?}"
+        );
+        assert!(
+            mcp.instructions.contains(middle.to_str().unwrap()),
+            "{}",
+            mcp.instructions
+        );
+    }
+    assert!(middle.join(".wf/log.db").exists());
+    assert!(!inner.join(".wf").exists());
+}
+
+#[test]
+fn the_superprojects_linked_tree_supplies_the_check_and_its_main_checkout_the_state() {
+    let checkout = Checkout::holding(LINT);
+    commit(&checkout.root, LINT);
+    git(&checkout.root, &["worktree", "add", "-q", "../tree"]);
+    let tree = checkout.root.with_file_name("tree");
+    std::fs::write(tree.join("wf.toml"), AT_TOP).unwrap();
+    std::fs::write(tree.join("marker"), "").unwrap();
+    let inner = add_submodule(&tree);
+    checkout.accepts_in(&tree);
+    let ran = checkout
+        .command_in(&inner, &["run-check", "here"])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(!inner.join(".wf").exists());
+    assert!(!tree.join(".wf").exists());
+    assert!(
+        !checkout
+            .json(&["job", "list"])
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn plain_wf_uses_the_state_of_the_installed_factory_around_a_submodule() {
+    let checkout = Checkout::without_the_file();
+    let inner = add_submodule(&checkout.root);
+    let factory = wf::Install::new("factory", "tools/Cargo.toml", "factory").unwrap();
+    checkout.put("tools/Cargo.toml", "");
+    factory.write_mcp_json(&checkout.root).unwrap();
+    let ran = checkout
+        .command_in(&inner, &["tracker", "add", "a lamp"])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(!inner.join(".wf").exists());
+    assert!(checkout.root.join(".wf/log.db").exists());
+}
+
+#[test]
+fn a_missing_harness_names_each_checkout_but_an_independent_clone_does_not_look_outside() {
+    let checkout = Checkout::without_the_file();
+    let inner = add_submodule(&checkout.root);
+    let ran = checkout.command_in(&inner, &["mcp"]).output().unwrap();
+    assert!(!ran.status.success());
+    let why = said(&ran);
+    assert!(
+        why.contains(inner.to_str().unwrap())
+            && why.matches(checkout.root.to_str().unwrap()).count() == 2,
+        "{why}"
+    );
+    checkout.write(LINT);
+    let independent = checkout.root.join("other");
+    git(&checkout.root, &["init", "-q", "other"]);
+    let ran = checkout
+        .command_in(&independent, &["mcp"])
+        .output()
+        .unwrap();
+    assert!(!ran.status.success(), "{ran:?}");
+    assert!(said(&ran).contains("unrecognized subcommand"));
+}
+
 const DECLARED: &str = "description = \"Say a word\"\ntime = \"20s\"\n";
 const WORD: &str = "input.word]\ntype = \"string\"\ndescription = \"The word\"\n";
 const SAYS: &str = "#!/bin/sh\nprintf '%s|' \"$INPUT_WORD\"; cat; pwd\n";

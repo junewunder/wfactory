@@ -61,6 +61,33 @@ impl Repo {
 const THEIRS: &str = "# mine\nmodel   = 'x' # why\n\n[mcp_servers.zed]\ncommand = \"npx\"\nargs = [ \"-y\",\n  \"zed\" ]\n\n[a]\nb.c = 1";
 
 #[test]
+fn the_first_submodule_calls_for_new_start_lines_in_both_apps() {
+    let repo = Repo::holding("");
+    repo.installs();
+    let now = gbaa().mcp_entry()["args"][1].as_str().unwrap().to_owned();
+    let earlier = r#"top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "gbaa: its harness did not start: git finds no checkout around this folder" >&2; exit 1; }; exec sh "$top/harness/mcp.sh""#;
+    let file = repo.top().join(MCP_JSON);
+    let json = std::fs::read_to_string(&file).unwrap();
+    let quoted = |s: &str| serde_json::to_string(s).unwrap();
+    std::fs::write(&file, json.replace(&quoted(&now), &quoted(earlier))).unwrap();
+    std::fs::write(repo.config(), repo.text().replace(&now, earlier)).unwrap();
+    assert_eq!(repo.installs(), Some(Written::Unchanged));
+    std::fs::write(
+        repo.top().join(".gitmodules"),
+        "[submodule \"a\"]\npath = a\n",
+    )
+    .unwrap();
+    assert_eq!(repo.drift(), Some(Found::Differs));
+    assert_eq!(
+        gbaa().mcp_json_drift(repo.top()).unwrap().found,
+        Found::Differs
+    );
+    assert_eq!(repo.installs(), Some(Written::Updated));
+    assert_eq!(repo.entry()["args"][1], now);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), json);
+}
+
+#[test]
 fn an_install_adds_its_table_after_every_byte_of_the_file_and_a_second_changes_nothing() {
     for before in [
         String::new(),

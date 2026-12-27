@@ -2,7 +2,7 @@ use std::io::{ErrorKind, IsTerminal, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -19,6 +19,8 @@ use crate::steps::Steps;
 pub const STATE_DIR_NAME: &str = ".wf";
 pub const LOG_FILE: &str = "log.db";
 pub const IGNORE_FILE: &str = ".gitignore";
+pub(crate) const FIND_HARNESS: &str = include_str!("install/find_harness.sh");
+static SERVING_SUPERPROJECT: OnceLock<PathBuf> = OnceLock::new();
 const READABLE_BY_ALL: u32 = 0o644;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,7 +155,7 @@ pub fn find_state_dir_in_time(flag_or_env: Option<&Path>) -> anyhow::Result<Stat
         None => std::env::current_dir()
             .ok()
             .filter(|_| std::env::var_os("GIT_DIR").is_none())
-            .and_then(|from| state_dir_without_git(&from))
+            .and_then(|from| state_dir_without_git(serving_superproject().unwrap_or(&from)))
             .map(|dir| StateDirFound {
                 dir,
                 chosen_by: ChosenBy::MainCheckout,
@@ -193,7 +195,7 @@ pub enum NoMainCheckout {
 }
 
 pub fn main_checkout() -> Result<PathBuf, NoMainCheckout> {
-    main_checkout_of(Path::new("."))
+    main_checkout_of(serving_superproject().unwrap_or(Path::new(".")))
 }
 
 pub fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
@@ -352,11 +354,82 @@ fn git_lines(dir: &Path, args: &[&str]) -> Option<Vec<String>> {
     Some(text.lines().map(str::to_owned).collect())
 }
 
+pub(crate) fn serving_superproject() -> Option<&'static Path> {
+    SERVING_SUPERPROJECT.get().map(PathBuf::as_path)
+}
+
+fn checkouts_to_search(here: &Path) -> Option<Vec<PathBuf>> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let script = format!(
+        r#"{FIND_HARNESS}
+top=$1
+list_checkout() {{ printf '%s\0' "$top"; return 1; }}
+find_harness list_checkout
+"#
+    );
+    let asked = Command::new("sh")
+        .args(["-c", &script, "sh"])
+        .arg(here)
+        .output()
+        .ok()?;
+    Some(
+        asked
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|bytes| PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+            .collect(),
+    )
+}
+
+fn has_harness(top: &Path, manifest: Option<&str>) -> bool {
+    match manifest {
+        Some(manifest) => top.join(manifest).is_file(),
+        None => {
+            top.join(harness_file::FILE).symlink_metadata().is_ok()
+                || crate::own_harness::file_in(top).is_some()
+                || crate::install::Install::that_wrote_the_entry_in(top)
+                    .is_some_and(|install| top.join(install.manifest).is_file())
+        }
+    }
+}
+
+pub(crate) fn look_for_harness(manifest: Option<&str>) -> Option<String> {
+    let from = std::env::current_dir().ok()?;
+    let mut enclosing = from.ancestors().filter(|dir| dir.join(".git").exists());
+    enclosing.nth(1)?;
+    let here = toplevel_by_files_or_git()?;
+    if has_harness(&here, manifest) {
+        return None;
+    }
+    let checkouts = checkouts_to_search(&here)?;
+    if let Some(top) = checkouts
+        .iter()
+        .skip(1)
+        .find(|top| has_harness(top, manifest))
+    {
+        let _ = SERVING_SUPERPROJECT.set(top.clone());
+        return None;
+    }
+    (checkouts.len() > 1).then(|| {
+        let file = manifest.unwrap_or(harness_file::FILE);
+        let looked = checkouts
+            .iter()
+            .map(|top| top.display().to_string())
+            .collect::<Vec<_>>();
+        format!("No {file} was found in {}", looked.join(", "))
+    })
+}
+
 pub fn toplevel_by_files_or_git() -> Option<PathBuf> {
     SurelyFound::here().map_or_else(git_toplevel, |found| Some(found.top))
 }
 
 pub fn git_toplevel() -> Option<PathBuf> {
+    if let Some(top) = serving_superproject() {
+        return Some(top.to_owned());
+    }
     let output = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()

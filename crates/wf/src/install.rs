@@ -143,6 +143,7 @@ impl Install {
 
     pub fn shim(&self) -> String {
         self.filled(include_str!("install/shim.sh"))
+            .replace("@FIND_HARNESS@", crate::logging::FIND_HARNESS)
             .replace("@MARK@", SHIM_MARK)
             .replace("@BUILT_FROM@", BUILT_FROM_ENV)
             .replace("@STAND_IN@", crate::cli::STAND_IN)

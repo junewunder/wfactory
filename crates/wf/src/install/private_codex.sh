@@ -6,13 +6,18 @@
 common_dir() {
   git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null
 }
-here=$(common_dir .)
+@FIND_HARNESS@
 serves() {
   if [ -n "$here" ] && [ -f "$1/wf.sh" ] && [ "$(common_dir "$1")" = "$here" ]; then
     exec sh "$1/wf.sh" mcp
   fi
 }
+has_private_harness() {
+  here=$(common_dir "$top")
 @SERVES@
+  [ -e "$top/wf.toml" ] || [ -L "$top/wf.toml" ]
+}
+top=$(git rev-parse --show-toplevel 2>/dev/null) && find_harness has_private_harness
 
 @STAND_IN@
 text=

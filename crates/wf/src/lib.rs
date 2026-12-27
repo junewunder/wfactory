@@ -200,6 +200,7 @@ const REVISION_IN_TESTS: &str = "0123456789abcdef0123456789abcdef01234567";
 pub fn plain_main(revision: Revision, gives_guides: Option<GivesGuides>) -> ExitCode {
     revision.names_this_program();
     pinned_version::names_this_program();
+    let missing = logging::look_for_harness(None);
     match pinned_version::hand_over() {
         Ok(None) => {}
         Ok(Some(code)) => return code,
@@ -212,7 +213,14 @@ pub fn plain_main(revision: Revision, gives_guides: Option<GivesGuides>) -> Exit
         .and_then(|matches| Cli::from_arg_matches(&matches))
     {
         Ok(cli) => cli,
-        Err(error) => error.exit(),
+        Err(error) => {
+            if error.use_stderr()
+                && let Some(why) = missing
+            {
+                output::step(&why);
+            }
+            error.exit()
+        }
     };
     let acting = match cli.acting() {
         Ok(acting) => acting,

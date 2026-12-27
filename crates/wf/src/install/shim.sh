@@ -4,10 +4,19 @@ top=$(git rev-parse --show-toplevel 2>/dev/null) || {
   echo "@NAME@: run it inside a checkout of the factory's repo, main or a worktree: this directory is not in a git checkout" >&2
   exit 1
 }
-[ -f "$top/@MANIFEST@" ] || {
-  echo "@NAME@: run it inside a checkout of the factory's repo, main or a worktree: $top has no @MANIFEST@" >&2
+@FIND_HARNESS@
+has_manifest() { [ -f "$top/@MANIFEST@" ]; }
+here=$top
+find_harness has_manifest || {
+  missing="$top has no @MANIFEST@"
+  [ "$here" = "$top" ] || missing="no @MANIFEST@ in $looked"
+  printf '%s\n' "@NAME@: run it inside a checkout of the factory's repo, main or a worktree: $missing" >&2
   exit 1
 }
+if [ "$top" != "$here" ]; then
+  CDPATH= cd -- "$top" || exit 1
+  printf '%s\n' "@NAME@: using the harness in $top" >&2
+fi
 
 @WHOSE@
 if [ "$1" = --running ]; then

@@ -143,6 +143,38 @@ fn said(output: &Output) -> String {
 }
 
 #[test]
+fn a_factory_started_in_a_submodule_reads_the_file_beside_its_own_code() {
+    let world = World::holding(&ONE_CHECK.replace("true", "test -f wf.toml"));
+    std::fs::create_dir_all(world.repo().join("examples/hook-factory")).unwrap();
+    world.put("examples/hook-factory/Cargo.toml", "");
+    world.git(&["init", "-q", "module"]);
+    world.git(&[
+        "-C",
+        "module",
+        "-c",
+        "user.name=a",
+        "-c",
+        "user.email=a@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "seed",
+        "--allow-empty",
+    ]);
+    world.git(&["submodule", "add", "-q", "./module", "module"]);
+    let module = world.repo().join("module");
+    let ran = world
+        .command(FACTORY, &["run-check", "lint"])
+        .current_dir(&module)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(world.repo().join(".wf/log.db").exists());
+    assert!(!module.join(".wf").exists());
+}
+
+#[test]
 fn a_guard_refuses_through_hook_whatever_is_wrong_with_the_file_and_the_session_hears_it_once() {
     let types_of_its_own = [("HOOK_LEFT_UNCHECKED", "1")];
     for (world, set, mistake) in [

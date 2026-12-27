@@ -130,7 +130,12 @@ whose() {
 }
 
 main_checkout() {
-  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && (CDPATH= cd -- "$common/.." && pwd)
+  common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return
+  if [ -f "$top/.git" ] && [ "$(git -C "$top" rev-parse --absolute-git-dir)" = "$common" ]; then
+    printf '%s\n' "$top"
+  else
+    (CDPATH= cd -- "$common/.." && pwd)
+  fi
 }
 
 # A branch can bring files that git ignores elsewhere, a run's copy among them.

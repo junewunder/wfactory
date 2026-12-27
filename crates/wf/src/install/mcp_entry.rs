@@ -20,9 +20,20 @@ pub(crate) fn session_entry(top: &Path) -> anyhow::Result<Option<Value>> {
     Ok(Form::Json.value_at(&text, &ENTRY)?)
 }
 
-fn start_line(name: &str, launcher: &str) -> String {
+fn start_line(name: &str, launcher: &str, submodules: bool) -> String {
+    let lookup = if submodules {
+        let find = crate::logging::FIND_HARNESS
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            r#"{find}; has_launcher() {{ [ -f "$top/{launcher}" ]; }}; find_harness has_launcher || {{ echo "{name}: no {launcher} in $looked" >&2; exit 1; }}; "#
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "top=$(git rev-parse --show-toplevel 2>/dev/null) || {{ echo \"{name}: its harness did not start: git finds no checkout around this folder\" >&2; exit 1; }}; exec sh \"$top/{launcher}\""
+        "top=$(git rev-parse --show-toplevel 2>/dev/null) || {{ echo \"{name}: its harness did not start: git finds no checkout around this folder\" >&2; exit 1; }}; {lookup}exec sh \"$top/{launcher}\""
     )
 }
 
@@ -39,7 +50,11 @@ fn name_and_launcher(line: &str) -> Option<(&str, &str)> {
         .rsplit_once("\"$top/")
         .and_then(|(_, rest)| rest.strip_suffix('"'));
     let (name, launcher) = name.zip(launcher)?;
-    let is_one = plain(name) && is_a_launchers_path(launcher) && line == start_line(name, launcher);
+    let is_one = plain(name)
+        && is_a_launchers_path(launcher)
+        && [true, false]
+            .into_iter()
+            .any(|submodules| line == start_line(name, launcher, submodules));
     is_one.then_some((name, launcher))
 }
 
@@ -98,8 +113,22 @@ impl Install {
     }
 
     pub fn mcp_entry(&self) -> Value {
+        self.entry_for_submodules(true)
+    }
+
+    fn entry_for_submodules(&self, submodules: bool) -> Value {
         let launcher = self.launcher_path().display().to_string();
-        json!({ "command": "sh", "args": ["-c", start_line(&self.name, &launcher)] })
+        json!({ "command": "sh", "args": ["-c", start_line(&self.name, &launcher, submodules)] })
+    }
+
+    pub(super) fn entry_for_checkout(&self, top: &Path, held: &Value) -> Value {
+        if !top.join(".gitmodules").exists() {
+            let earlier = self.entry_for_submodules(false);
+            if held["args"] == earlier["args"] {
+                return earlier;
+            }
+        }
+        self.mcp_entry()
     }
 
     pub(super) fn wrote(&self, top: &Path, entry: &Value) -> bool {
@@ -162,8 +191,9 @@ impl Install {
             }
         };
         let refused = |unfit| refused(&path, ENTRY[0], unfit);
-        let entry = self.mcp_entry();
-        let done = match Form::Json.value_at(&text, &ENTRY).map_err(refused)? {
+        let held = Form::Json.value_at(&text, &ENTRY).map_err(refused)?;
+        let entry = self.entry_for_checkout(top, held.as_ref().unwrap_or(&Value::Null));
+        let done = match held {
             None => Written::Added,
             Some(found) if found == entry => Written::Unchanged,
             Some(found) if self.wrote(top, &found) || starts_a_plain_wf(&found) => Written::Updated,
@@ -202,7 +232,7 @@ impl Install {
                 Err(Unfit::NotAnObject { .. } | Unfit::NotAList { .. }) | Ok(None) => {
                     Found::NoEntry
                 }
-                Ok(Some(entry)) if entry == self.mcp_entry() => {
+                Ok(Some(entry)) if entry == self.entry_for_checkout(top, &entry) => {
                     if std::fs::read(top.join(self.launcher_path()))
                         .is_ok_and(|held| held == self.launcher().as_bytes())
                     {
