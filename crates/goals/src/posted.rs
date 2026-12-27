@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use lane::issue_comments::{Comment, own_comments};
+use lane::issue_comments::{Comment, all_comments};
 use serde::{Deserialize, Serialize};
 use wf::Gh;
 use wf::anyhow::{self, Context};
@@ -11,6 +11,7 @@ use wf::anyhow::{self, Context};
 use crate::digest::{MOST_CHARS, Options};
 use crate::listing::{read_if_kept, write_whole};
 use crate::owner_needs::OpenQuestion;
+use crate::replies::Reply;
 use crate::report::Report;
 
 pub const DIGEST_TARGET_FILE: &str = "goals-digest.json";
@@ -95,6 +96,7 @@ impl DigestTarget {
         Ok(true)
     }
 
+    #[tracing::instrument(skip_all, fields(repo = self.repo, issue = self.issue))]
     pub fn post(
         &self,
         gh: &Gh,
@@ -107,9 +109,13 @@ impl DigestTarget {
         let _one_at_a_time = File::create(&lock)
             .and_then(|file| file.lock().map(|()| file))
             .with_context(|| format!("cannot lock {}", lock.display()))?;
-        let own = own_comments(gh, root, &self.repo, self.issue)?;
-        let writes = self.writes(&own, report, factory);
-        if !writes.is_empty() && posting != Posting::OnlyShows {
+        let comments = all_comments(gh, root, &self.repo, self.issue)?;
+        let (writes, after) = self.writes(&comments, report, factory);
+        if posting == Posting::OnlyShows {
+            return Ok(writes);
+        }
+        Reply::keep(self, state_dir, root, after)?;
+        if !writes.is_empty() {
             use lane::issue_comments::Filing;
             let filing = if posting == Posting::Command {
                 Filing::Command
@@ -130,22 +136,34 @@ impl DigestTarget {
         Ok(writes)
     }
 
-    fn writes(&self, own: &[Comment], report: &Report, factory: &str) -> Vec<CommentWrite> {
+    fn writes<'a>(
+        &self,
+        comments: &'a [Comment],
+        report: &Report,
+        factory: &str,
+    ) -> (Vec<CommentWrite>, &'a [Comment]) {
         let questions = &report.needs_the_owner.questions;
         let body = marked(DIGEST_OPENS, questions.iter(), &report.digest(factory).text);
+        let own = comments
+            .iter()
+            .enumerate()
+            .filter(|(_, comment)| comment.viewer_did_author);
         let standing = own
-            .iter()
-            .find_map(|comment| Some((comment, marked_in(DIGEST_OPENS, &comment.body)?)));
-        let Some((comment, in_the_last)) = standing else {
-            return vec![CommentWrite {
-                what: Wrote::NewDigest,
-                comment: None,
-                body,
-            }];
+            .clone()
+            .find_map(|(index, comment)| Some((index, marked_in(DIGEST_OPENS, &comment.body)?)));
+        let Some((index, in_the_last)) = standing else {
+            return (
+                vec![CommentWrite {
+                    what: Wrote::NewDigest,
+                    comment: None,
+                    body,
+                }],
+                &[],
+            );
         };
+        let comment = &comments[index];
         let told: BTreeSet<&str> = own
-            .iter()
-            .filter_map(|comment| marked_in(DECISIONS_OPEN, &comment.body))
+            .filter_map(|(_, comment)| marked_in(DECISIONS_OPEN, &comment.body))
             .flatten()
             .chain(in_the_last)
             .collect();
@@ -167,7 +185,10 @@ impl DigestTarget {
             comment: Some(comment.full_database_id.clone()),
             body,
         });
-        notice.into_iter().chain(edit).collect()
+        (
+            notice.into_iter().chain(edit).collect(),
+            &comments[index + 1..],
+        )
     }
 
     fn write(&self, gh: &Gh, root: &Path, write: &CommentWrite) -> anyhow::Result<()> {

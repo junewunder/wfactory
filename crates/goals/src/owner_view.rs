@@ -15,6 +15,7 @@ use crate::correction_comments::Comments;
 use crate::free_text::{FreeText, Places};
 use crate::grouped::{Goal, Goals};
 use crate::listing::Listing;
+use crate::replies::{Note, Reply};
 use crate::work::{UnitWork, Work, opened};
 
 #[derive(Debug, thiserror::Error)]
@@ -87,6 +88,8 @@ pub struct Correction<Text = String> {
 pub struct OnGoal<Text = String> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
     #[serde(flatten)]
     pub remark: Remark<Text>,
     pub extended_from: Option<u64>,
@@ -95,6 +98,8 @@ pub struct OnGoal<Text = String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Seen {
     pub goal: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
     pub already: bool,
     pub closed: Vec<Correction>,
 }
@@ -164,6 +169,7 @@ impl Correction {
             at: self.at,
             recorded: OnGoal {
                 id: self.recorded.id.clone(),
+                reply: self.recorded.reply.clone(),
                 remark: Remark {
                     misunderstood: told(&remark.misunderstood),
                     wanted: remark.wanted.as_ref().map(told),
@@ -490,6 +496,7 @@ pub struct OwnerView<'a> {
     listing: &'a Listing,
     now: Timestamp,
     comments: Option<Comments<'a>>,
+    reply: Option<String>,
 }
 
 impl<'a> OwnerView<'a> {
@@ -499,7 +506,16 @@ impl<'a> OwnerView<'a> {
             listing,
             now,
             comments: None,
+            reply: None,
         }
+    }
+
+    pub fn with_reply(mut self, reply: Option<String>) -> anyhow::Result<Self> {
+        if let Some(url) = &reply {
+            Reply::check(self.state_dir, url)?;
+        }
+        self.reply = reply;
+        Ok(self)
     }
 
     pub fn on_github(mut self, gh: &'a Gh, root: &'a Path) -> Self {
@@ -535,27 +551,44 @@ impl<'a> OwnerView<'a> {
             };
             seen.push(Seen {
                 goal,
+                reply: self.reply.clone(),
                 already: work.owner_views.view(goals.kept_here(goal)?) == State::Seen,
                 closed,
             });
         }
         let mut change = store.change()?;
         let views = settle(&mut change, &goals, self.now)?;
+        let mut already_seen = Vec::new();
         for &goal in numbers {
             let from = views.recorded(goal);
-            if from != State::Seen {
+            if from == State::Seen {
+                already_seen.push(views.by_goal[&goal].last);
+            } else {
+                let detail = match &self.reply {
+                    Some(url) => json!({"reply": url}),
+                    None => json!({}),
+                };
                 moves(
                     &mut change,
                     goal,
                     from,
                     Event::See,
                     OWNER_ACTOR,
-                    json!({}),
+                    detail,
                     self.now,
                 )?;
             }
         }
         change.commit()?;
+        if let Some(url) = &self.reply
+            && !already_seen.is_empty()
+        {
+            Note::AlreadySeen {
+                at: self.now,
+                transitions: already_seen,
+            }
+            .keep(self.state_dir, url)?;
+        }
         Ok(seen)
     }
 
@@ -587,6 +620,7 @@ impl<'a> OwnerView<'a> {
             None => OWNER_ACTOR.to_owned(),
         };
         let mut recorded = OnGoal {
+            reply: self.reply.clone(),
             id: self
                 .comments
                 .as_ref()

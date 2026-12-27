@@ -11,8 +11,14 @@ const NOTHING: &str = "Nothing needs the operator: no question is open and no un
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NeedsTheOwner {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unrecorded_replies: usize,
     pub questions: Vec<OpenQuestion>,
     pub stuck: Vec<ToRequeue>,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +100,7 @@ impl Asking<'_> {
     pub(crate) fn read(&self, questions: &[Question]) -> Result<NeedsTheOwner, tracker::Error> {
         let graph = WaitGraph::read(self.conn)?;
         Ok(NeedsTheOwner {
+            unrecorded_replies: 0,
             questions: questions
                 .iter()
                 .filter(|question| question.resolution.is_none())
@@ -233,7 +240,19 @@ impl NeedsTheOwner {
     }
 
     pub(crate) fn lines(&self) -> Vec<String> {
-        let mut lines = vec![self.heading()];
+        let mut lines = Vec::new();
+        match self.unrecorded_replies {
+            0 => {}
+            1 => lines.push(String::from(
+                "1 unrecorded reply to the digest. Run goals replies",
+            )),
+            n => lines.push(format!(
+                "{n} unrecorded replies to the digest. Run goals replies"
+            )),
+        }
+        if lines.is_empty() || !self.questions.is_empty() || !self.stuck.is_empty() {
+            lines.push(self.heading());
+        }
         lines.extend(self.questions.iter().flat_map(OpenQuestion::lines));
         lines.extend(self.stuck.iter().flat_map(ToRequeue::lines));
         lines
