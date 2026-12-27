@@ -175,8 +175,10 @@ impl Checkout {
         for name in of_a_session.iter().chain(wf::SET_BY_AN_AGENT_APP) {
             command.env_remove(name);
         }
-        command.env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_WF);
-        command.env("XDG_CONFIG_HOME", self.dir.path().join("config"));
+        command
+            .env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_WF)
+            .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
+            .env("CLAUDE_CONFIG_DIR", self.dir.path().join("no-sessions-yet"));
         command
     }
 
