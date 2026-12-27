@@ -208,6 +208,8 @@ impl Restore<'_> {
         };
         store::copy_to(&self.backup.join(LOG_FILE), &staging.path().join(LOG_FILE))
             .context("restored nothing: cannot copy the log of the backup")?;
+        crate::backup::copy_pictures(self.backup, staging.path())
+            .context("restored nothing: cannot copy the pictures of the backup")?;
         Ok(Prepared {
             _one_at_a_time: one_at_a_time,
             staging,

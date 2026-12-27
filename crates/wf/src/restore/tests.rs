@@ -556,3 +556,25 @@ fn what_is_no_backup_of_this_factory_is_refused_with_the_way_on() {
     assert!(refused.contains("a backup of other"), "{refused}");
     assert!(!to.database().exists());
 }
+
+#[test]
+fn restore_a_picture_attached_to_queued_work_without_the_original_state() {
+    let world = World::new();
+    let picture = b"\x89PNG\r\n\x1a\nexample";
+    let name = lane::keep_picture(&world.old.state(), picture).unwrap();
+    let link = lane::picture_link(&name, "before");
+    Tracker::new(&mut world.old.store())
+        .add("fix it", &link, "unit", hour(0))
+        .unwrap();
+    let backup = world.backs_up(hour(1));
+    std::fs::remove_dir_all(world.old.state()).unwrap();
+    let to = world.another();
+    world
+        .restores(&backup, &to, (false, true), hour(2))
+        .unwrap();
+    let file = to.state().join(lane::PICTURES_DIR).join(name);
+    assert_eq!(
+        std::fs::read(file).expect("restore the queued picture from the backup"),
+        picture
+    );
+}

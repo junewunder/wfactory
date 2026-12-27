@@ -362,6 +362,9 @@ fn only_the_oldest_of_this_factorys_own_scheduled_backups_go() {
 #[test]
 fn too_little_space_is_refused_with_the_size_needed_before_anything_is_written() {
     let world = World::new();
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.resize(4 * 1024 * 1024, 0);
+    lane::keep_picture(&world.state(), &bytes).unwrap();
     world.os.set_disk(Ok(Disk {
         free: 10,
         total: 1 << 40,
@@ -388,6 +391,10 @@ fn too_little_space_is_refused_with_the_size_needed_before_anything_is_written()
     };
     assert!(free(needed - 1).is_err());
     let made = free(needed).unwrap();
+    assert!(
+        made.bytes > bytes.len() as u64,
+        "count the pictures in the backup size"
+    );
     assert!(made.bytes <= needed, "{} of {needed}", made.bytes);
 
     let unmounted = world.dir.path().join("no-disk/backups");

@@ -1,0 +1,2 @@
+What changed: Backups include the pictures kept for queued units and count their bytes when checking free space. Restore puts them back.
+What to do: Make a new backup to include pictures. Older backups still restore without them.
