@@ -439,18 +439,13 @@ impl Display for Wait {
             Wait::Blocked {
                 in_flight: 0,
                 open_questions,
-            } if open_questions.is_empty() => write!(
-                f,
-                "every queued unit waits on a need that only the operator can meet now: requeue, unpark or add the unit it needs (tracker list shows what each waits on)"
-            ),
-            Wait::Blocked {
-                in_flight: 0,
-                open_questions,
-            } => write!(
-                f,
-                "every queued unit waits on a need that only the operator can meet now: answer or withdraw {}, or requeue, unpark or add the unit it needs (tracker list shows what each waits on)",
-                listed(open_questions)
-            ),
+            } => {
+                f.write_str("every queued unit waits on a need that only a person can meet now: ")?;
+                if !open_questions.is_empty() {
+                    write!(f, "answer or withdraw {}, or ", listed(open_questions))?;
+                }
+                f.write_str("requeue, unpark or add the unit it needs, or ask someone who may merge to land that unit's pull request (tracker list shows what each waits on)")
+            }
             Wait::Blocked {
                 in_flight,
                 open_questions,
@@ -480,7 +475,7 @@ impl Display for Wait {
             ),
             Wait::Waiting { moving, .. } => write!(
                 f,
-                "nothing this lane takes is queued: {moving} waiting units wait on work that can still end without the operator"
+                "nothing this lane takes is queued: {moving} waiting units wait on work that can still finish without a person having to act"
             ),
             Wait::LeftRunning { waits } => write!(
                 f,

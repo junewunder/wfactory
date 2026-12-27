@@ -314,11 +314,21 @@ fn a_run_with_nothing_decided_for_the_owner_says_so() {
     );
     assert_eq!(
         fixture.said(&["report", "decisions", "--by", SECOND]),
-        "no decision was made for the operator by overseer-2 in run 1\n"
+        "overseer-2 made no decision in run 1\n"
     );
     let refused = wf(fixture.temp.path(), &["report", "decisions", "--run", "9"]);
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains('9'));
+}
+
+#[test]
+fn an_empty_report_of_the_operators_own_decisions_names_the_operator() {
+    let mut fixture = Fixture::new();
+    fixture.up(0, FIRST, "start the run");
+    assert_eq!(
+        fixture.said(&["report", "decisions", "--by", OWNER_ACTOR]),
+        "the operator made no decision in run 1\n"
+    );
 }
 
 #[test]
