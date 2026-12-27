@@ -322,7 +322,11 @@ impl PauseLevel {
             .unwrap_or_default();
         Some(PauseLevel {
             percent: *percent,
-            from: format!("set for {}{of} by {}", setting.place, setting.by),
+            from: format!(
+                "set for {}{of} by {}",
+                setting.place,
+                tracker::actor_in_words(&setting.by)
+            ),
         })
     }
 }

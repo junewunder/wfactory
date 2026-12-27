@@ -389,9 +389,7 @@ impl Of<'_, '_> {
     fn output(&mut self, ran: &PastSession, worker: Option<&dyn Worker>) -> io::Result<()> {
         let Some(output) = &ran.output else {
             return self.note(match ran.by_the_owners_session {
-                true => {
-                    "a session the owner opened did this step, so wf has no output of it to read"
-                }
+                true => "a session someone opened did this step, so wf has no output of it to read",
                 false => "no job of this step is recorded, so there is no output to read",
             });
         };

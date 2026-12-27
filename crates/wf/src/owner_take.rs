@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::{self, Display};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,11 +44,13 @@ pub const NO_SESSION_ID: &str = "take needs to know which session this is, to ho
 pub const TAKE_A_UNIT_FIRST: &str =
     "is for a session that holds a unit: call take with a unit's id or key first";
 pub const HANDED_BACK_BY_THE_OWNERS_SESSION: &str =
-    "the owner's session handed it back, which says nothing about the work";
-pub const NOT_OFFERED_TO_THE_OWNER: &str = "is not offered to an owner's session: ask the owner in the thread, and to walk away from the unit, submit hands_back";
+    "the session someone opened handed it back, which says nothing about the work";
+pub const NOT_OFFERED_TO_THE_OWNER: &str = "is not offered to a session someone opened: ask the operator in the thread, and to walk away from the unit, submit hands_back";
 pub const WAITS_REFUSED: &str =
     "waits is refused, so nothing was submitted and the unit is still this session's";
 pub const WAITS_NEEDS_THE_LOCK: &str = "waits is refused: only the server that holds this session's lock can let its unit wait on a job, and this one does not hold it";
+
+pub(crate) const NO_LOCAL_LANDER: &str = "This unit cannot land here through wf's lander. The lander needs Linux with a systemd user session.";
 
 const AN_ANSWER_IS_FRESH_FOR: SignedDuration = SignedDuration::from_secs(5);
 
@@ -61,6 +64,7 @@ pub struct Taking {
     pub handover: Arc<Handover>,
     pub program: Option<Sender<Claim>>,
     pub no_program: Option<String>,
+    pub programs_with_lander: BTreeSet<String>,
     pub kinds: Vec<LaneKind>,
     pub repo: Repo,
     pub git_limit: Duration,
@@ -264,7 +268,7 @@ pub fn waited(seconds: Option<u64>, shape: &str) -> Result<SignedDuration, Strin
 
 pub(crate) fn held_for_usage(named: &str, why: &str) -> String {
     format!(
-        "unit {named} is not taken: this factory holds an owner's take while its lanes are paused for the plan's usage. {why}. Call take again then, or sooner if a new reading leaves room"
+        "unit {named} is not taken: this factory holds a take from a session someone opened while its lanes are paused for the plan's usage. {why}. Call take again then, or sooner if a new reading leaves room"
     )
 }
 
@@ -314,7 +318,7 @@ pub fn owners_submit_tool() -> Value {
                 "outcome": {
                     "type": "string",
                     "enum": ["done", "cant", "hands_back", "waits"],
-                    "description": "done: the work is done and committed; the head of the tree is judged. cant: it cannot be done, and the unit goes to the owner as stuck. hands_back: give the unit back to the lanes, not counted as an attempt. waits: nothing is left to do until the job named by job ends; the job runs on, the unit waits for it and this session holds no unit. The answer gives a command to run in the background: it ends with the job and says whether to take the unit again."
+                    "description": "done: the work is done and committed; the head of the tree is judged. cant: it cannot be done, and the unit goes to the operator as stuck. hands_back: give the unit back to the lanes, not counted as an attempt. waits: nothing is left to do until the job named by job ends; the job runs on, the unit waits for it and this session holds no unit. The answer gives a command to run in the background: it ends with the job and says whether to take the unit again."
                 },
                 "report": {
                     "type": "string",
@@ -954,7 +958,7 @@ impl Server<'_> {
             } => (*unit, *attempt) != target || !out_of_reach.is_still_out_of_reach_of(self.os),
             Handing::Running { .. } | Handing::Nothing => true,
         });
-        match now {
+        let says = match now {
             Handing::Prompt(prompted)
                 if (prompted.unit.id, prompted.attempt) == target
                     && Some(prompted.effect) != after =>
@@ -972,7 +976,7 @@ impl Server<'_> {
                 unit, attempt, how, ..
             } if (unit, attempt) == target => {
                 taking.handover.hear_ending(unit, attempt);
-                how
+                return how;
             }
             now => {
                 let step = lane::step_in_flight(&self.store, claim.unit.id, claim.attempt)
@@ -997,6 +1001,14 @@ impl Server<'_> {
                     claim.unit.id
                 )
             }
+        };
+        if after.is_none()
+            && taking.programs_with_lander.contains(&claim.unit.kind)
+            && self.os.runner_name() == os::JOB_SUPERVISOR
+        {
+            format!("{NO_LOCAL_LANDER}\n\n{says}")
+        } else {
+            says
         }
     }
 
@@ -1414,7 +1426,10 @@ mod tests {
                 let super::Untaken::Refused(why) = why else {
                     panic!("{why:?}");
                 };
-                assert!(why.contains("holds an owner's take while"), "{why}");
+                assert!(
+                    why.contains("holds a take from a session someone opened while"),
+                    "{why}"
+                );
                 assert!(why.contains("of the 5-hour window is left"), "{why}");
                 assert!(
                     lane::unit_with_key(&server.store, "task-7")

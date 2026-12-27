@@ -177,7 +177,7 @@ fn wait_lines(
         ));
     } else if let Some(owner) = waiting.only_the_owner_moves() {
         lines.push(format!(
-            "only the owner can move it: {}",
+            "only a person can move it: {}",
             owner
                 .iter()
                 .map(|thing| standing_locally(thing, times).for_the_owner())

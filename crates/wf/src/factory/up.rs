@@ -16,6 +16,19 @@ use crate::up::Upped;
 
 pub(super) const REPLAYS_BEFORE_UP_GIVES_UP: u32 = 10;
 
+fn branch_rules_after_failed_preview(
+    state_dir: &Path,
+    check_rules: impl FnOnce(bool) -> anyhow::Result<Vec<String>>,
+) -> anyhow::Result<Vec<String>> {
+    let live = state_dir.join(crate::commands::DATABASE_FILE);
+    match store::Store::open_run_keeps_stack_lander(&live) {
+        Ok(keep) => check_rules(keep),
+        Err(why) => Ok(vec![format!(
+            "warning: could not compare branch rules with this run because wf could not read whether it keeps the stack lander: {why}"
+        )]),
+    }
+}
+
 fn was_taken_since_the_replay(error: &anyhow::Error) -> bool {
     let of_the_tracker =
         |error: &tracker::Error| matches!(error, tracker::Error::TakenSinceTheReplay { .. });
@@ -37,6 +50,7 @@ impl Factory {
         state_dir: &Path,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
+        let _starting = crate::removal::while_in_use(state_dir)?;
         let root = crate::logging::main_checkout().context(UP_NEEDS_THE_MAIN_CHECKOUT)?;
         if args.back {
             let line = self.back_on(
@@ -57,11 +71,6 @@ impl Factory {
         }
         let os = crate::up::systemd();
         if let Some(refused) = crate::up::no_manager(&os) {
-            anyhow::bail!(refused);
-        }
-        if let Some(refused) =
-            crate::up::needs_systemd(&*jobs::job_runner()?, crate::up::Starting::Run)
-        {
             anyhow::bail!(refused);
         }
         let ignored = if args.keep_settings || args.like_last {
@@ -204,10 +213,29 @@ impl Factory {
         if let Some(refused) = crate::up::no_manager(os) {
             anyhow::bail!(refused);
         }
+        let signs_commits = if let commits @ lane::Commits::Operator { .. } = self.commits() {
+            let mut env = os.environment().context(
+                "up started nothing because it could not read the lanes' environment to check operator commits",
+            )?;
+            env.extend(self.env_of_its_jobs(os));
+            lane::Git::limited_to(lane::DEFAULT_GIT_LIMIT)
+                .with_commits(&commits)
+                .check_commits_in(root, &env)
+                .context(
+                    "check git user.name, user.email and the signing key for operator commits in the lanes' environment. The lanes do not get variables set only in this shell, such as SSH_AUTH_SOCK, GNUPGHOME or GIT_CONFIG_GLOBAL",
+                )?
+        } else {
+            false
+        };
         let services_env = || os.environment().unwrap_or_default();
-        let sign_in_lost_at_reboot =
+        let github_sign_in =
             self.github_sign_in_for_up(root, services_env, || self.passed_env())?;
         self.refuse_a_stack_lander_not_set_up(args)?;
+        let check_rules = |keep| self.check_branch_rules(root, services_env, keep, signs_commits);
+        let checked = match args.stack_lander {
+            None if self.stack_lander.is_some() => None,
+            keep => Some(check_rules(keep.unwrap_or(false))?),
+        };
         let lingering = os.lingering();
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
@@ -264,12 +292,13 @@ impl Factory {
                 .context(crate::up::PREVIEW_FAILED),
         };
         let looked_at = clock.now();
-        let first = match look_or_hand_back(settings.changes.clone())? {
-            (first, true) => {
-                allowed(&first, looked_at)?;
-                first
-            }
-            (unknown, false) => unknown,
+        let (first, known) = look_or_hand_back(settings.changes.clone())?;
+        let permitted = known.then(|| allowed(&first, looked_at)).transpose()?;
+        let branch_rules = match (checked, permitted, starts_from) {
+            (Some(notes), _, _) => notes,
+            (None, Some(plan), _) => check_rules(plan.settings.stack_lander)?,
+            (None, None, Some(last)) => check_rules(last.stack_lander)?,
+            (None, None, None) => branch_rules_after_failed_preview(&state_dir, check_rules)?,
         };
         let claims = std::cell::RefCell::new(None::<lane::ClaimHold<'_>>);
         let look_again = || {
@@ -320,6 +349,9 @@ impl Factory {
         };
         let foreseen = |mut in_flight: crate::up::InFlight, now| -> anyhow::Result<_> {
             let settings = allowed(&in_flight, now)?.settings;
+            let outside_mine = self
+                .lanes_for_up()
+                .outside_mine(&settings, in_flight.run.as_ref());
             let sign_ins = sign_ins_until(settings.until, now);
             let was_set = std::mem::take(&mut in_flight.session_settings);
             let asked = match &in_flight.run {
@@ -335,16 +367,18 @@ impl Factory {
                     settings,
                 }),
             };
-            let line = in_flight
+            let mut line = in_flight
                 .line(
                     asked,
                     build.clone(),
                     lingering.clone(),
-                    sign_in_lost_at_reboot.clone(),
+                    github_sign_in.clone(),
                     sign_ins,
                     now,
                 )
                 .telling_session_settings(&up.session_settings, &was_set);
+            line.branch_rules = branch_rules.clone();
+            line.outside_mine = outside_mine;
             Ok(line)
         };
         if args.dry_run {
@@ -485,13 +519,16 @@ impl Factory {
             moves: !opened.new && !opened.run.on_build(&build),
             restarts: opened.run.on_build(&build) && !opened.run.passes_on(&environment),
             no_stack_lander: self.lacks_a_stack_lander(opened.run.stack_lander),
+            outside_mine: self
+                .lanes_for_up()
+                .outside_mine(&opened.run.settings(), Some(&opened.run)),
             run: opened.run,
             new: opened.new,
             taken_over,
             keeper: name.to_string(),
             installed: crate::up::installed_name(started.installed),
             lingering,
-            sign_in_lost_at_reboot,
+            github_sign_in,
             build,
             unit_scopes: self.unit_scopes(),
             session_settings: self.settings_shown(session_settings),
@@ -500,6 +537,7 @@ impl Factory {
             ignored_settings: Vec::new(),
             in_flight: in_flight.units,
             sign_ins,
+            branch_rules,
             way_back,
             no_way_back,
             now,
@@ -511,6 +549,22 @@ impl Factory {
             anyhow::bail!(crate::stack_lander::NOT_SET_UP);
         }
         Ok(())
+    }
+
+    pub(super) fn lanes_for_up(&self) -> tracker::LaneKinds {
+        tracker::LaneKinds {
+            first: self
+                .kinds
+                .first()
+                .map_or(lane::QUEUE_KIND, lane::LaneKind::name)
+                .to_owned(),
+            with_issue_queue: self
+                .kinds
+                .iter()
+                .filter(|kind| kind.issue_queue().is_some())
+                .map(|kind| kind.name().to_owned())
+                .collect(),
+        }
     }
 
     pub(super) fn up_asked(
@@ -542,6 +596,8 @@ impl Factory {
             hours: args.hours.unwrap_or_default(),
             queue_cap: args.queue_cap.unwrap_or_default(),
             only,
+            mine: args.mine,
+            lane_kinds: Some(self.lanes_for_up()),
             grace: args.grace,
             stack_lander: args.stack_lander,
             session_settings: self.new_settings(
@@ -576,6 +632,21 @@ pub(super) mod tests {
 
     pub(in crate::factory) fn asks_no_worker() -> Factory {
         Factory::new("f").env("PATH", "/no-worker-here")
+    }
+
+    #[test]
+    fn hand_back_warns_when_it_cannot_read_whether_the_run_keeps_the_stack_lander() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = super::branch_rules_after_failed_preview(dir.path(), |_| {
+            panic!("do not guess which machine lands")
+        })
+        .unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|line| line.contains("warning: could not compare branch rules with this run")),
+            "{notes:?}"
+        );
     }
 
     #[test]
@@ -677,6 +748,111 @@ pub(super) mod tests {
         tracker::Runs::new(&mut store).open_run().unwrap()
     }
 
+    pub(in crate::factory) fn operator_services() -> Scripted {
+        let os = Scripted::new();
+        os.set_environment(Default::default());
+        for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap()) {
+            os.add_to_every_path(dir);
+        }
+        os
+    }
+
+    #[test]
+    fn operator_commits_need_git_identity_and_a_working_signer_before_up_opens_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = lane::Git::limited_to(lane::DEFAULT_GIT_LIMIT);
+        let run = |args: &[&str]| git.run(root, args).unwrap();
+        run(&["init", "-q", "-b", "main"]);
+        run(&[
+            &lane::AUTHOR[..],
+            &["commit", "--allow-empty", "-m", "base"],
+        ]
+        .concat());
+        let os = operator_services();
+        let factory = asks_no_worker()
+            .env("HOME", root.to_str().unwrap())
+            .commits_as_operator(true)
+            .worker(lane::ClaudeCode::new("configured"));
+        let up = || up_of(&factory, &os, root, &["--lanes", "1"]);
+        let refused = |reason: &str| {
+            let error = up().unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            assert!(
+                !root.join("state").exists(),
+                "check operator commits before creating the run"
+            );
+        };
+        run(&["config", "user.name", ""]);
+        run(&["config", "user.email", ""]);
+        refused("set user.name");
+        run(&["config", "user.name", "Operator"]);
+        refused("set user.email");
+        run(&["config", "user.email", "operator@example.test"]);
+        run(&["config", "commit.gpgsign", "true"]);
+        run(&["config", "gpg.format", "ssh"]);
+        run(&["config", "user.signingkey", "missing-key"]);
+        refused("commit-tree -S");
+        run(&["config", "commit.gpgsign", "false"]);
+        up().unwrap();
+        assert_eq!(
+            factory.repo(root.to_owned()).commits,
+            lane::Commits::Operator {
+                model: String::from("configured"),
+                sign_off: true
+            }
+        );
+    }
+
+    #[test]
+    fn up_refuses_an_operator_identity_available_only_in_the_shell() {
+        if std::env::var_os("TEST_OPERATOR_SHELL").is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("shell.gitconfig");
+            std::fs::write(
+                &config,
+                "[user]\nname = Operator\nemail = operator@example.test\n",
+            )
+            .unwrap();
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let test = "up_refuses_an_operator_identity_available_only_in_the_shell";
+            let ran = std::process::Command::new(os::executable().unwrap())
+                .args(["--exact", &format!("{module}::{test}")])
+                .env("TEST_OPERATOR_SHELL", "1")
+                .env("HOME", dir.path())
+                .env("GIT_CONFIG_GLOBAL", config)
+                .output()
+                .unwrap();
+            assert!(
+                ran.status.success() && String::from_utf8_lossy(&ran.stdout).contains("1 passed"),
+                "{ran:?}"
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = lane::Git::limited_to(lane::DEFAULT_GIT_LIMIT);
+        git.run(root, &["init", "-q", "-b", "main"]).unwrap();
+        let factory = asks_no_worker().commits_as_operator(false);
+        factory
+            .commits()
+            .check(root)
+            .expect("the shell has the identity");
+        let os = operator_services();
+        let up = || up_of(&factory, &os, root, &["--lanes", "1"]);
+        let refused = up().unwrap_err();
+        assert!(
+            refused.contains("set user.name")
+                && refused.contains("lanes do not get")
+                && refused.contains("GIT_CONFIG_GLOBAL"),
+            "{refused}"
+        );
+        assert!(!root.join("state").exists());
+        let config = std::env::var("GIT_CONFIG_GLOBAL").unwrap();
+        os.set_environment([(String::from("GIT_CONFIG_GLOBAL"), config)].into());
+        up().expect("the lanes get the identity from the service manager");
+    }
+
     #[test]
     fn up_and_its_dry_run_name_the_logout_a_run_does_not_outlive_only_while_lingering_is_not_on() {
         let dir = tempfile::tempdir().unwrap();
@@ -733,6 +909,86 @@ pub(super) mod tests {
         assert_eq!(raised, expected);
         up_said(&os, dir.path(), &["--queue-cap", "factory"]).unwrap();
         assert_eq!(open_run(dir.path()).unwrap().queue_cap, None);
+    }
+
+    fn with_issues(factory: Factory) -> Factory {
+        let mut factory = factory.issue_lane(
+            "issues",
+            lane::IssueQueue {
+                repository: |_| Ok(String::from("o/r")),
+                label: "ready",
+                kind: "issue",
+                prerequisites: None,
+                holds: None,
+            },
+        );
+        factory.needs_github_sign_in = false;
+        factory
+    }
+
+    #[test]
+    fn mine_requires_an_issue_queue_among_the_selected_lanes_even_when_inherited() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let custom =
+            asks_no_worker().lane("custom", |_| Ok(lane::Took::Nothing(tracker::Wait::Empty)));
+        let refuses = |factory: &Factory, words: &[&str]| {
+            let refused = up_of(factory, &os, dir.path(), words).unwrap_err();
+            assert!(
+                refused.contains("--mine") && refused.contains("Factory::issue_lane"),
+                "{words:?}: {refused}"
+            );
+        };
+        refuses(&custom, &["--mine", "--lanes", "1"]);
+        let factory = with_issues(custom);
+        refuses(&factory, &["--mine", "--lanes", "1", "--dry-run"]);
+        assert_eq!(open_run(dir.path()), None);
+        let up = |words: &[&str]| up_of(&factory, &os, dir.path(), words).unwrap();
+        let mixed = up(&["--mine", "--kind", "custom=2", "--kind", "issues=1"]);
+        for line in [mixed, up(&["--dry-run"])] {
+            assert!(
+                line.contains("--mine does not limit lanes of kind custom"),
+                "{line}"
+            );
+        }
+        let run = open_run(dir.path()).unwrap();
+        refuses(&factory, &["--kind", "custom=1"]);
+        refuses(&factory, &["--lanes", "2"]);
+        assert_eq!(open_run(dir.path()).unwrap(), run);
+        let now = jiff::Timestamp::UNIX_EPOCH;
+        let mut store = crate::commands::open_store(&dir.path().join("state"), now).unwrap();
+        assert!(tracker::Runs::new(&mut store).close(&run, || now).unwrap());
+        drop(store);
+        refuses(&factory, &["--like-last", "--kind", "custom=1"]);
+        assert_eq!(open_run(dir.path()), None);
+        up(&["--like-last", "--kind", "custom=1", "--mine=false"]);
+        assert!(!open_run(dir.path()).unwrap().mine);
+    }
+
+    #[test]
+    fn up_keeps_mine_and_the_label_filter_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let factory = with_issues(asks_no_worker());
+        let up = |words: &[&str]| up_of(&factory, &os, dir.path(), words).unwrap();
+        let run = || open_run(dir.path()).unwrap();
+        let first = up(&["--lanes", "1", "--only", "docs"]);
+        assert!(!run().mine && !first.contains("--mine"), "{first}");
+        let preview = up(&["--dry-run", "--mine"]);
+        assert!(
+            preview.contains("any approved issue in the run"),
+            "{preview}"
+        );
+        assert!(!run().mine);
+        let changed = up(&["--mine"]);
+        assert!(run().mine && changed.contains("--mine"), "{changed}");
+        assert_eq!(run().only, ["docs"]);
+        up(&["--only", "all"]);
+        assert!(run().mine);
+        assert!(run().only.is_empty());
+        up(&["--mine=false"]);
+        assert!(!run().mine);
+        assert!(FactoryCli::try_parse_from(["toy", "up", "--back", "--mine"]).is_err());
     }
 
     #[test]

@@ -29,9 +29,17 @@ pub struct Listed {
     pub label: String,
     pub kind: String,
     pub listing: lane::Listing,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by_others: Option<BTreeSet<u64>>,
 }
 
 impl Listed {
+    pub fn passed_over(&self, number: u64) -> bool {
+        self.approved_by_others
+            .as_ref()
+            .is_some_and(|others| others.contains(&number))
+    }
+
     pub fn is_of(&self, queue: &lane::IssueQueue) -> bool {
         self.label == queue.label && self.kind == queue.kind
     }
@@ -55,9 +63,59 @@ pub struct QueueSeen {
     pub listed: Vec<Listed>,
     pub unknown: Vec<String>,
     pub held: Vec<HeldSeen>,
+    pub assigned_elsewhere: BTreeMap<String, HeldSeen>,
     pub issue_kinds: Vec<String>,
     pub from_earlier: bool,
     pub held_by_level: HeldByLevel,
+}
+
+impl QueueSeen {
+    pub(crate) fn work_continues(
+        &self,
+        store: &Store,
+        unit: &tracker::Unit,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(key) = unit.key.as_deref() else {
+            return Ok(None);
+        };
+        let Some(why) = self
+            .assigned_elsewhere
+            .get(key)
+            .and_then(|held| held.why.as_ref())
+        else {
+            return Ok(None);
+        };
+        let continues = match unit.state {
+            State::Claimed | State::Waiting | State::ReadyToLand | State::Landing => true,
+            State::Queued => tracker::has_issue_claim(store.sql()?, unit.id)?,
+            _ => false,
+        };
+        Ok(continues.then(|| format!("{key} is {why}. Work on unit {} continues.", unit.id)))
+    }
+
+    pub(super) fn check_assignments(&mut self, viewer: Option<&str>) {
+        for listed in &self.listed {
+            for issue in &listed.listing.issues {
+                let Some(why) = issue.assigned_elsewhere(viewer) else {
+                    continue;
+                };
+                let key = lane::issue_key(&listed.repo, issue.number);
+                self.assigned_elsewhere.insert(
+                    key.clone(),
+                    HeldSeen {
+                        key,
+                        pull_request: None,
+                        url: None,
+                        head: None,
+                        permission_unknown: None,
+                        why: Some(why),
+                        by: "status".to_owned(),
+                        at: listed.listing.at,
+                    },
+                );
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
@@ -220,7 +278,7 @@ pub(crate) fn said_of_parked(parked: &ParkedIssue) -> String {
     };
     format!(
         "parked on this machine by {} since {}, {until}{why}",
-        parked.by,
+        tracker::actor_in_words(&parked.by),
         minute(parked.at)
     )
 }
@@ -391,7 +449,7 @@ impl ExemptLine {
         };
         format!(
             "by {} since {}: {}{not_listed}",
-            self.exemption.by,
+            tracker::actor_in_words(&self.exemption.by),
             self.exemption
                 .at
                 .to_zoned_datetime(TimeZone::system())
@@ -416,10 +474,17 @@ impl ExemptLine {
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Queue {
     pub queued: QueuedCounts,
+    #[serde(
+        skip_serializing_if = "BTreeMap::is_empty",
+        serialize_with = "only_count"
+    )]
+    pub(super) approved_by_others: BTreeMap<String, Option<UnitId>>,
     pub takeable: Vec<TakeableLine>,
     pub next: Vec<IssuesInOrder>,
     pub waiting: Vec<UnitId>,
     pub held_elsewhere: Vec<HeldLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub work_continues: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub under_their_level: Vec<UnderLevelLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -445,6 +510,13 @@ pub struct Queue {
     pub(super) from_earlier: bool,
     #[serde(skip)]
     pub(super) not_all_read: bool,
+}
+
+fn only_count<S: serde::Serializer>(
+    issues: &BTreeMap<String, Option<UnitId>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    issues.len().serialize(serializer)
 }
 
 fn counted(count: usize, one: &str, many: &str) -> String {
@@ -542,6 +614,17 @@ impl Queue {
             .count()
     }
 
+    pub(super) fn others_line(&self) -> Option<String> {
+        let count = self.approved_by_others.len();
+        (count > 0).then(|| {
+            counted(
+                count,
+                "issue approved by others",
+                "issues approved by others",
+            )
+        })
+    }
+
     pub fn idle_because(&self, labels: &LabelFilter) -> String {
         let Takeable { units, issues } = self.under(labels);
         let held_issues = self
@@ -582,6 +665,7 @@ impl Queue {
                 ));
             }
         }
+        parts.extend(self.others_line());
         let held = self.queued.held_elsewhere as usize + held_issues;
         if held > 0 {
             parts.push(format!("{held} held elsewhere"));
@@ -626,6 +710,12 @@ impl Queue {
 
     pub fn human(&self, text: &mut String) {
         self.units_and_issues(text);
+        for notice in &self.work_continues {
+            text.push_str(&format!("  {notice}\n"));
+        }
+        if let Some(line) = self.others_line() {
+            text.push_str(&format!("{line}\n"));
+        }
         for held in &self.to_land_under_their_level {
             text.push_str(&held.line("waits to land, passed over for its pause level"));
         }
@@ -791,7 +881,15 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     };
     let all = lane::in_lane_order(Tracker::new(store).list(None)?, &seen.issue_kinds);
     let mut people = BTreeMap::new();
+    let mut work_continues = Vec::new();
+    let mut continuing = BTreeSet::new();
     for unit in &all {
+        if let Some(key) = &unit.key
+            && let Some(notice) = seen.work_continues(store, unit)?
+        {
+            work_continues.push(notice);
+            continuing.insert(key);
+        }
         if matches!(unit.state, State::Queued | State::ReadyToLand)
             && unit.attempt > 0
             && let Some(found) =
@@ -811,6 +909,11 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     let held: BTreeMap<&str, &HeldSeen> = seen
         .held
         .iter()
+        .chain(
+            seen.assigned_elsewhere
+                .values()
+                .filter(|held| !continuing.contains(&held.key)),
+        )
         .map(|held| (held.key.as_str(), held))
         .collect();
     let listing_of = |unit: &tracker::Unit| {
@@ -834,8 +937,24 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
         by: held.by.clone(),
         seen_at: held.at,
     };
+    let mut others = BTreeSet::new();
+    for listed in &seen.listed {
+        if let Some(numbers) = &listed.approved_by_others {
+            others.extend(numbers.iter().map(|n| lane::issue_key(&listed.repo, *n)));
+        }
+    }
+    if !others.is_empty() {
+        for listed in &seen.listed {
+            for issue in &listed.listing.issues {
+                if !listed.passed_over(issue.number) {
+                    others.remove(&lane::issue_key(&listed.repo, issue.number));
+                }
+            }
+        }
+    }
     let mut takeable_issues = Vec::new();
     let mut shown = Queue {
+        work_continues,
         factory_holds_since: factory_holds.iter().map(|hold| hold.since).min(),
         to_land_under_their_level: all
             .iter()
@@ -849,6 +968,12 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     };
     for unit in all.iter().filter(|unit| unit.state == State::Queued) {
         let key = unit.key.as_deref();
+        if let Some(key) = key.filter(|key| others.contains(*key)) {
+            shown
+                .approved_by_others
+                .insert(key.to_owned(), Some(unit.id));
+            continue;
+        }
         let is_listed = listing_of(unit).is_some_and(|(at, listed)| {
             let mut issues = listed.listing.issues.iter();
             issues.any(|issue| issue.number == at.number)
@@ -935,7 +1060,13 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             open: listed.listing.issues.len(),
             complete: listed.listing.complete,
         });
-        if !listed.listing.complete {
+        if !listed.listing.complete && listed.approved_by_others.is_some() {
+            shown.not_all_read = true;
+            shown.unknown.push(format!(
+                "wf could check approvals and assignments for only part of the open issues labelled {} in {}, so the queue and the count approved by others may be incomplete",
+                listed.label, listed.repo
+            ));
+        } else if !listed.listing.complete {
             shown.unknown.push(format!(
                 "wf read the oldest {} open issues labelled {} in {} and stopped at its limit of {} pages, so lanes do not see newer ones and an issue missing from the list may still be open",
                 listed.listing.issues.len(),
@@ -948,6 +1079,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             .iter()
             .filter(|(at, unit)| {
                 at.repo == listed.repo
+                    && !listed.passed_over(at.number)
                     && (unit.labels.contains(&listed.label)
                         || listed
                             .listing
@@ -968,6 +1100,12 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
         for issue in &listed.listing.issues {
             let key = lane::issue_key(&listed.repo, issue.number);
             if keys.contains(key.as_str()) {
+                continue;
+            }
+            if listed.passed_over(issue.number) {
+                if others.contains(&key) {
+                    shown.approved_by_others.insert(key, None);
+                }
                 continue;
             }
             if let Some(parked) = parked.get(&key) {
@@ -1045,7 +1183,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     shown.stale.sort_by_key(|stale| stale.unit);
     shown.unknown.extend(seen.unknown.iter().cloned());
     shown.from_earlier = seen.from_earlier;
-    shown.not_all_read = !seen.unknown.is_empty();
+    shown.not_all_read |= !seen.unknown.is_empty();
     shown.lists_all_work = seen.lists_all_work && shown.unknown.is_empty();
     Ok(shown)
 }

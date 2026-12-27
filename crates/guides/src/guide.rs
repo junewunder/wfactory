@@ -11,11 +11,10 @@ use crate::document::Named;
 use crate::examples::{Block, blocks_in, without_marks};
 use crate::quotes::{self, Quote};
 
-pub const BODY_MAX_WORDS: usize = 200;
+pub use crate::document::{BODY_MAX_WORDS, FENCE};
 pub const INSTRUCTIONS: &str = "Instructions kept beside the code they are about.";
 pub const PERSONS_OWN: &str =
     "A preference of the person who opened this session, from a guide of their own:\n\n";
-pub const FENCE: &str = "+++";
 const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"], commands = [\"git worktree add\"], reads = [\"vendor/**\"], uses = [\"streams@3\"], finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] } or failed = { check = \"tests\", output = \"some text it printed\" }, one or more of them, then another line +++ and the body, or from = \"docs/a.md#a-heading\" among them and no body";
 const AREAS_FORM: &str = "write [[areas]], then paths = [\"src/**\"] and from = \"docs/a.md#a-heading\", once for each area";
 
@@ -186,8 +185,8 @@ impl Guide {
         keeper: Keeper,
     ) -> Result<(Guide, Vec<Written>), Vec<String>> {
         let text = text.replace("\r\n", "\n");
-        let (front, body) =
-            split(&text).ok_or_else(|| vec![format!("it has no front matter: {FORM}")])?;
+        let (front, body) = crate::document::split_guide(&text)
+            .ok_or_else(|| vec![format!("it has no front matter: {FORM}")])?;
         let front: Front = toml::from_str(front).map_err(|error| {
             vec![format!(
                 "its front matter cannot be read: {}. To mend it, {FORM}",
@@ -404,12 +403,6 @@ fn given_and_blocks(named: &Named<'_>, text: &str) -> Result<(String, Vec<Block>
     let given = named.given_from(&without_marks(text))?;
     let part = named.part_of(text).unwrap_or(0..text.len());
     Ok((given, blocks_in(named.path(), text, &part)))
-}
-
-fn split(text: &str) -> Option<(&str, &str)> {
-    let rest = text.strip_prefix(FENCE)?.strip_prefix('\n')?;
-    let (front, body) = rest.split_once(&format!("\n{FENCE}"))?;
-    (body.is_empty() || body.starts_with('\n')).then_some((front, body))
 }
 
 pub fn is_name(name: &str) -> bool {

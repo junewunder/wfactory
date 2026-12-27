@@ -183,9 +183,13 @@ fn a_goal_in_another_repo_takes_no_view_under_the_number_it_shares() {
     ]);
     let everyone = WordsFrom::Everyone;
     let listing = listed(dir.path(), issues, json!([]), everyone, 10).unwrap();
-    let refused = goals::see(dir.path(), &listing, &[4].into(), at()).unwrap_err();
+    let refused = goals::OwnerView::local(dir.path(), &listing, at())
+        .see(&[4].into())
+        .unwrap_err();
     assert!(refused.to_string().contains("another repo"), "{refused}");
-    goals::see(dir.path(), &listing, &[3].into(), at()).unwrap();
+    goals::OwnerView::local(dir.path(), &listing, at())
+        .see(&[3].into())
+        .unwrap();
     let places = Places::of(dir.path(), None).unwrap();
     let goals = Goals::of(&listing, &Work::read(dir.path()).unwrap(), &places);
     let views: Vec<Option<&str>> = goals

@@ -80,7 +80,7 @@ impl Plan {
 impl Citation {
     fn answers(&self, since_then: &SinceThen<'_>, unit_answers: &[Answer]) -> bool {
         match (&self.answered_by, since_then) {
-            (Some(Source::OwnerComment(url)), SinceThen::OwnerSpokeAfter(comments)) => {
+            (Some(Source::OwnerComment(url)), SinceThen::ApproverSpokeAfter(comments)) => {
                 comments.iter().any(|comment| comment.url == *url)
             }
             (Some(Source::Question(id)), _) => unit_answers.iter().any(|answer| {
@@ -93,7 +93,7 @@ impl Citation {
 
 fn refusal(reserved: &ReservedDecision<'_>, why: &str) -> String {
     format!(
-        "The issue reserves `{}` for the owner.\n“{}”\n{why}. List it by key and cite the owner's later comment or one of this unit's answers if it settles the choice. Otherwise, leave it to the owner and plan the part that does not depend on it.",
+        "The issue reserves `{}` for the project.\n“{}”\n{why}. List it by key and cite a project approver's later comment or one of this unit's answers if it settles the choice. Otherwise, leave it to the project and plan the part that does not depend on it.",
         reserved.key, reserved.passage
     )
 }

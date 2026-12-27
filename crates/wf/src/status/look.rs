@@ -12,18 +12,26 @@ const LISTINGS_FILE: &str = "status-listings.json";
 enum Told {
     Checkout(Option<PathBuf>),
     Repositories(Vec<Result<String, String>>),
-    Listing(usize, Result<lane::Listing, String>),
+    Listing(usize, Result<Listed, String>),
 }
 
 pub struct Look {
     told: Receiver<Told>,
+    viewer: Option<Receiver<String>>,
     queues: Vec<lane::IssueQueue>,
     began: Instant,
     limit: Duration,
     checkout: Option<Option<PathBuf>>,
+    mine: bool,
 }
 
-fn looks(queues: &[lane::IssueQueue], gh: &lane::Gh, tell: &Sender<Told>) {
+fn looks(
+    queues: &[lane::IssueQueue],
+    gh: &lane::Gh,
+    mine: bool,
+    tell: &Sender<Told>,
+    viewer: Sender<String>,
+) {
     let git = tracing::info_span!(parent: None, "status.part", part = "git").entered();
     let checkout = crate::logging::git_toplevel();
     let _ = tell.send(Told::Checkout(checkout.clone()));
@@ -37,6 +45,14 @@ fn looks(queues: &[lane::IssueQueue], gh: &lane::Gh, tell: &Sender<Told>) {
     let _ = tell.send(Told::Repositories(repositories.clone()));
     drop(git);
     std::thread::scope(|scope| {
+        if gh.respect_assignees {
+            let root = &root;
+            scope.spawn(move || {
+                if let Ok(login) = gh.impatient().signed_in_login(root) {
+                    let _ = viewer.send(login);
+                }
+            });
+        }
         for (at, (queue, repo)) in queues.iter().zip(repositories).enumerate() {
             let Ok(repo) = repo else {
                 continue;
@@ -47,9 +63,24 @@ fn looks(queues: &[lane::IssueQueue], gh: &lane::Gh, tell: &Sender<Told>) {
                     tracing::info_span!(parent: None, "status.part", part = "github", repo);
                 let _entered = github.enter();
                 let issues = lane::Issues::new(gh, root, &repo);
-                let listing = queue
-                    .listed_to_show(&issues, LISTING_KEPT_FOR_STATUS)
-                    .map_err(|error| error.to_string());
+                let listing = if mine {
+                    queue
+                        .listed_for_operator(&issues, LISTING_KEPT_FOR_STATUS)
+                        .map(|(listing, others)| (listing, Some(others)))
+                        .map_err(|error| error.to_string())
+                } else {
+                    queue
+                        .listed_to_show(&issues, LISTING_KEPT_FOR_STATUS)
+                        .map(|listing| (listing, None))
+                        .map_err(|error| error.to_string())
+                }
+                .map(|(listing, approved_by_others)| Listed {
+                    repo,
+                    label: queue.label.to_owned(),
+                    kind: queue.kind.to_owned(),
+                    listing,
+                    approved_by_others,
+                });
                 let _ = tell.send(Told::Listing(at, listing));
             });
         }
@@ -60,6 +91,7 @@ impl Look {
     pub fn begin(
         queues: impl Iterator<Item = lane::IssueQueue>,
         gh: lane::Gh,
+        mine: bool,
         began: Instant,
         limit: Duration,
     ) -> Look {
@@ -73,14 +105,18 @@ impl Look {
             }
         }
         let (tell, told) = mpsc::channel();
+        let (login, viewer) = mpsc::channel();
+        let viewer = gh.respect_assignees.then_some(viewer);
         let queues = once.clone();
-        std::thread::spawn(move || looks(&once, &gh, &tell));
+        std::thread::spawn(move || looks(&once, &gh, mine, &tell, login));
         Look {
             told,
+            viewer,
             queues,
             began,
             limit,
             checkout: None,
+            mine,
         }
     }
 
@@ -104,6 +140,21 @@ impl Look {
         now: Timestamp,
         seen: &mut QueueSeen,
     ) -> Vec<NotRead> {
+        let not_read = self.read_listings(state_dir, now, seen);
+        if let Some(viewer) = self.viewer {
+            let left = self.limit.saturating_sub(self.began.elapsed());
+            let login = viewer.recv_timeout(left).ok();
+            seen.check_assignments(login.as_deref());
+        }
+        not_read
+    }
+
+    fn read_listings(
+        &mut self,
+        state_dir: &Path,
+        now: Timestamp,
+        seen: &mut QueueSeen,
+    ) -> Vec<NotRead> {
         let in_a_checkout = self.checkout().is_some();
         let Some(_) = &self.checkout else {
             return self.instead_of_every(Outside::Git, state_dir, now, seen);
@@ -120,7 +171,7 @@ impl Look {
         let Some(Told::Repositories(repositories)) = self.next() else {
             return self.instead_of_every(Outside::Git, state_dir, now, seen);
         };
-        let mut read: Vec<Option<Result<lane::Listing, String>>> =
+        let mut read: Vec<Option<Result<Listed, String>>> =
             self.queues.iter().map(|_| None).collect();
         for _ in repositories.iter().filter(|repo| repo.is_ok()) {
             if let Some(Told::Listing(at, listing)) = self.next() {
@@ -145,13 +196,7 @@ impl Look {
                 continue;
             }
             let why = match read {
-                Some(Ok(listing)) => {
-                    let listed = Listed {
-                        repo,
-                        label: queue.label.to_owned(),
-                        kind: queue.kind.to_owned(),
-                        listing,
-                    };
+                Some(Ok(listed)) => {
                     kept.keep(&listed);
                     seen.listed.push(listed);
                     continue;
@@ -162,7 +207,7 @@ impl Look {
                 ),
                 None => Outside::Github.gave_no_answer(self.limit),
             };
-            let last = kept.listings.iter().find(|listed| again(listed));
+            let last = kept.for_mode(self.mine).find(|listed| again(listed));
             not_read.push(instead(Outside::Github, why, last, now, seen));
         }
         kept.write(state_dir);
@@ -182,7 +227,7 @@ impl Look {
             .queues
             .iter()
             .map(|queue| {
-                let last = kept.listings.iter().find(|listed| listed.is_of(queue));
+                let last = kept.for_mode(self.mine).find(|listed| listed.is_of(queue));
                 instead(part, why.clone(), last, now, seen)
             })
             .collect();
@@ -220,7 +265,7 @@ struct Kept {
 impl Kept {
     fn read(state_dir: &Path) -> Kept {
         let path = state_dir.join(LISTINGS_FILE);
-        let listings = match std::fs::read(&path) {
+        let listings: Vec<Listed> = match std::fs::read(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(error) => Err(error.to_string()),
             Ok(text) => serde_json::from_slice(&text).map_err(|error| error.to_string()),
@@ -235,12 +280,20 @@ impl Kept {
         }
     }
 
+    fn for_mode(&self, mine: bool) -> impl Iterator<Item = &Listed> {
+        self.listings
+            .iter()
+            .filter(move |listed| listed.approved_by_others.is_some() == mine)
+    }
+
     fn keep(&mut self, new: &Listed) {
         if self.listings.contains(new) {
             return;
         }
-        self.listings
-            .retain(|old| (&old.repo, &old.label, &old.kind) != (&new.repo, &new.label, &new.kind));
+        self.listings.retain(|old| {
+            old.approved_by_others.is_some() != new.approved_by_others.is_some()
+                || (&old.repo, &old.label, &old.kind) != (&new.repo, &new.label, &new.kind)
+        });
         self.listings.push(new.clone());
         self.changed = true;
     }

@@ -382,6 +382,7 @@ fn another_approach_asked_of_a_fix_on_the_pull_request_starts_over_there_with_th
 {
     let watched = Watched::new();
     let requested = json!([{
+        "id": "PRR_1",
         "author": {"login": "keeper"},
         "body": RENAME,
         "state": "CHANGES_REQUESTED",

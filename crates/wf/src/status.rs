@@ -764,6 +764,8 @@ pub struct Status {
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside_mine: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub planned_commands: Vec<PlannedCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claims_held: Option<lane::ClaimsHeld>,
@@ -971,6 +973,20 @@ impl Status {
         let labels = self.labels_of_the_run();
         queue.runs_dry = self.runs_dry(&queue, &labels);
         queue.order_only(&labels);
+        if !queue.approved_by_others.is_empty() {
+            let others = &queue.approved_by_others;
+            self.waits
+                .issue_waits
+                .retain(|wait| !wait.key().is_some_and(|key| others.contains_key(&key)));
+            self.waits.issues = self
+                .waits
+                .issue_waits
+                .iter()
+                .map(|wait| wait.line.clone())
+                .collect();
+            let units: BTreeSet<_> = others.values().flatten().collect();
+            self.waits.needs.retain(|need| !units.contains(&need.unit));
+        }
         self.queue = queue;
         self.say_why_lanes_idle();
         self.judge_faults();
@@ -1003,7 +1019,7 @@ impl Status {
         let by_hand = self.held_by_hand.as_ref().map(|held| {
             format!(
                 "{} holds new claims {} ({})",
-                held.by,
+                tracker::actor_in_words(&held.by),
                 crate::up::until_go_on(held),
                 why_held(held)
             )
@@ -1186,7 +1202,9 @@ impl StuckLine {
         for tried in &self.tried {
             text.push_str(&format!(
                 "{indent}tried: {} by {} at {}",
-                tried.event, tried.actor, tried.at
+                tried.event,
+                tracker::actor_in_words(&tried.actor),
+                tried.at
             ));
             if !tried.note.is_empty() {
                 text.push_str(&format!(": {}", tried.note));
@@ -1327,9 +1345,9 @@ impl Render for Status {
                 && owner.no_lander.is_empty()
                 && owner.planned_commands.is_empty()
             {
-                "nothing waits on the owner\n"
+                "nothing waits on the operator\n"
             } else {
-                "waits on the owner:\n"
+                "waits on the operator:\n"
             },
         );
         if owner.low_disk {
@@ -1425,11 +1443,14 @@ impl Render for Status {
             )),
             None => text.push_str("no run is open\n"),
         }
+        if let Some(line) = crate::up::outside_mine_line(&self.outside_mine) {
+            text.push_str(&format!("{line}\n"));
+        }
         planned::to_come(&mut text, &self.planned_commands, self.evidence.now);
         if let Some(held) = &self.held_by_hand {
             text.push_str(&format!(
                 "  {} holds new claims {}, since {}: {}. What is started goes on and lands\n",
-                held.by,
+                tracker::actor_in_words(&held.by),
                 crate::up::until_go_on(held),
                 crate::up::local_time(held.since),
                 why_held(held)
@@ -1547,7 +1568,7 @@ impl Render for Status {
         }
         for line in &self.owner_sessions {
             text.push_str(&format!(
-                "  the owner's session {}: unit {} ({}) at attempt {}",
+                "  session {} someone opened: unit {} ({}) at attempt {}",
                 line.session, line.unit, line.title, line.attempt
             ));
             if let Some(step) = &line.step {
@@ -1629,7 +1650,7 @@ impl Render for Status {
             } else if line.ready {
                 String::from("is done waiting: a lane resumes it next")
             } else if line.only_the_owner_moves {
-                format!("only the owner can move it: {}", line.on.join("; "))
+                format!("only a person can move it: {}", line.on.join("; "))
             } else {
                 format!(
                     "waits since {} on {}",
@@ -2250,6 +2271,7 @@ pub fn status(
         scope_landers: running.scope_landers,
         stack_lander: running.stack_lander,
         no_stack_lander: false,
+        outside_mine: Vec::new(),
         sessions: Vec::new(),
         may_sleep: Vec::new(),
         job_runner: None,

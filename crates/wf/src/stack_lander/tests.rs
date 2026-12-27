@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,6 +18,7 @@ use lane::{
 use machines::job::State;
 use os::{End, How, Memory, Observed};
 use store::Store;
+use test_github::{FakeGh, Place};
 use test_services::{AnotherLooksFirst, MadeOnce, Scripted};
 use tracker::{RunId, Runs, STACK_LANDER_ACTOR, STACK_LANDER_SEAT, Up};
 use uuid::Uuid;
@@ -36,6 +37,7 @@ const MOMENT: SignedDuration = SignedDuration::from_millis(1);
 
 struct Fixture {
     dir: tempfile::TempDir,
+    github: OnceCell<FakeGh>,
     os: Scripted,
     check: RunCheck,
     quick_check: Option<RunCheck>,
@@ -81,6 +83,7 @@ impl Fixture {
         os.on_stop(|_| Some(ended(How::Signaled { signal: TERM })));
         Fixture {
             dir: tempfile::tempdir().unwrap(),
+            github: OnceCell::new(),
             os,
             check: RunCheck {
                 name: String::from("suite"),
@@ -151,23 +154,33 @@ impl Fixture {
             .unwrap()
     }
 
-    fn lander(&self, gh_says: &str) -> StackLander {
-        let gh = self.path("gh");
-        os::write_program(&gh, format!("#!/bin/sh\necho '{gh_says}'\n")).unwrap();
+    fn github(&self) -> &FakeGh {
+        self.github.get_or_init(|| {
+            FakeGh::new(Place {
+                dir: self.dir.path().to_owned(),
+                origin: self.path("origin"),
+                clock: Arc::new(lane::VirtualClock::new(now())),
+            })
+        })
+    }
+
+    fn lander(&self, bad_answer: Option<&str>) -> StackLander {
+        let mut gh = self.github().gh();
+        if let Some(answer) = bad_answer {
+            gh.program = self.path("bad-gh");
+            os::write_program(&gh.program, format!("#!/bin/sh\necho '{answer}'\n")).unwrap();
+        }
         StackLander::new(
-            lane::Gh {
-                program: gh,
-                ..lane::Gh::on(lane::VirtualClock::new(now()))
-            },
+            gh,
             lane::Repo::new(self.dir.path()),
             self.dir.path(),
             "gate",
         )
     }
 
-    fn lands(&self, gh_says: &str, once: bool) -> anyhow::Result<ExitCode> {
+    fn lands(&self, bad_answer: Option<&str>, once: bool) -> anyhow::Result<ExitCode> {
         land(
-            &mut self.lander(gh_says),
+            &mut self.lander(bad_answer),
             &mut self.jobs(&mut self.store(), &now),
             &StackLanderArgs {
                 once,
@@ -966,9 +979,9 @@ fn a_gate_that_outlived_its_failed_round_is_stopped_before_the_next_round_touche
     std::fs::create_dir_all(fixture.path("jobs")).unwrap();
     let (mut store, mut other_store) = (fixture.store(), fixture.store());
     let mut jobs = fixture.jobs(&mut store, &now);
-    assert!(jobs.round(&mut fixture.lander("not json")).is_err());
+    assert!(jobs.round(&mut fixture.lander(Some("not json"))).is_err());
     let left = gate_left_under(&fixture, &mut other_store, STACK_GATE_TAG);
-    assert!(jobs.round(&mut fixture.lander("[]")).unwrap().did_nothing());
+    assert!(jobs.round(&mut fixture.lander(None)).unwrap().did_nothing());
     assert_stopped(&fixture, &mut other_store, left, LEFT_BY_A_FAILED_ROUND);
 }
 
@@ -1001,8 +1014,8 @@ fn assert_stopped(fixture: &Fixture, store: &mut Store, gate: jobs::JobId, why: 
 
 #[test]
 fn once_makes_one_round_and_says_what_failed_it() {
-    assert_eq!(Fixture::new().lands("[]", true).unwrap(), ExitCode::SUCCESS);
-    let failed = Fixture::new().lands("no pull requests here", true);
+    assert_eq!(Fixture::new().lands(None, true).unwrap(), ExitCode::SUCCESS);
+    let failed = Fixture::new().lands(Some("no pull requests here"), true);
     assert!(
         failed
             .unwrap_err()
@@ -1014,7 +1027,7 @@ fn once_makes_one_round_and_says_what_failed_it() {
 #[test]
 fn a_round_with_nothing_to_land_lets_its_run_run_out_of_work_and_a_failed_one_does_not() {
     let later = || now() + SignedDuration::from_hours(1);
-    for (gh_says, ends) in [("[]", true), ("no pull requests here", false)] {
+    for (bad_answer, ends) in [(None, true), (Some("no pull requests here"), false)] {
         let mut fixture = Fixture::new();
         let mut store = fixture.store();
         let kept_by = kept_on(&mut store, &build('a'));
@@ -1032,12 +1045,12 @@ fn a_round_with_nothing_to_land_lets_its_run_run_out_of_work_and_a_failed_one_do
         fixture.kept_by = Some(kept_by);
         let round = fixture
             .jobs(&mut store, &later)
-            .round(&mut fixture.lander(gh_says));
+            .round(&mut fixture.lander(bad_answer));
         assert_eq!(round.is_ok(), ends, "{round:?}");
         let ended = Runs::new(&mut store)
             .end_once_out_of_work(&run, later)
             .unwrap();
-        assert_eq!(ended.is_some(), ends, "{gh_says}");
+        assert_eq!(ended.is_some(), ends, "{bad_answer:?}");
     }
 }
 
@@ -1046,7 +1059,7 @@ fn a_round_that_failed_leaves_the_lander_running_until_a_signal_ends_it() {
     let fixture = Fixture::new();
     fixture.signals.send(TERM).unwrap();
     assert_eq!(
-        fixture.lands("no pull requests here", false).unwrap(),
+        fixture.lands(Some("no pull requests here"), false).unwrap(),
         ExitCode::from(143)
     );
 }
@@ -1056,6 +1069,7 @@ fn a_factory_that_names_no_stack_gate_is_told_what_to_add() {
     let dir = tempfile::tempdir().unwrap();
     let refused = crate::Factory::new("toy")
         .land_stacks(
+            &test_services::Scripted::new(),
             &StackLanderArgs {
                 once: true,
                 idle: SignedDuration::from_mins(1),
@@ -1136,7 +1150,7 @@ fn a_restarted_stack_lander_says_so_once_its_first_round_is_over() {
             .unwrap()
     );
     assert!(!runs.looked_since(&asked, STACK_LANDER_SEAT).unwrap());
-    assert_eq!(fixture.lands("[]", true).unwrap(), ExitCode::SUCCESS);
+    assert_eq!(fixture.lands(None, true).unwrap(), ExitCode::SUCCESS);
     let runs = Runs::new(&mut store);
     assert!(runs.looked_since(&asked, STACK_LANDER_SEAT).unwrap());
 }
@@ -1218,12 +1232,12 @@ fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_restarts_it
         let kept_by = kept_on(&mut fixture.store(), &build('a'));
         fixture.kept_by = Some(kept_by.clone());
         assert_eq!(
-            fixture.lands("[]", true).unwrap(),
+            fixture.lands(None, true).unwrap(),
             ExitCode::SUCCESS,
             "a run that did not change keeps it"
         );
         change(&mut fixture.store());
-        assert_eq!(fixture.lands("[]", false).unwrap(), look_again);
+        assert_eq!(fixture.lands(None, false).unwrap(), look_again);
         let _by_hand = lane::hold_stack_lander(fixture.dir.path(), "main").unwrap();
         let held = hold(
             fixture.dir.path(),
@@ -1276,6 +1290,7 @@ fn the_command_the_keeper_starts_asks_the_run_it_names() {
     let ended = crate::Factory::new("toy")
         .stack_lander(fixture.check.clone(), "gate")
         .land_stacks(
+            &test_services::Scripted::new(),
             &StackLanderArgs {
                 once: false,
                 idle: MOMENT,
@@ -1362,30 +1377,21 @@ fn finished_in(dir: &Path, count: u64) {
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "seed"]);
     let origin = origin.to_str().unwrap();
-    let open: Vec<serde_json::Value> = (1..=count)
-        .map(|number| {
-            let branch = format!("wf/part-{number}");
-            git(&repo, &["checkout", "-q", "-b", &branch, "main"]);
-            std::fs::write(repo.join(format!("part-{number}.txt")), "text").unwrap();
-            git(&repo, &["add", "-A"]);
-            git(&repo, &["commit", "-q", "-m", &branch]);
-            serde_json::json!({
-                "number": number,
-                "title": branch,
-                "state": "OPEN",
-                "isDraft": false,
-                "isCrossRepository": false,
-                "headRefName": branch,
-                "headRefOid": git(&repo, &["rev-parse", "HEAD"]).trim(),
-                "statusCheckRollup": [{ "context": "gate", "state": "SUCCESS" }],
-            })
-        })
-        .collect();
+    for number in 1..=count {
+        let branch = format!("wf/part-{number}");
+        git(&repo, &["checkout", "-q", "-b", &branch, "main"]);
+        std::fs::write(repo.join(format!("part-{number}.txt")), "text").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", &branch]);
+    }
     git(&repo, &["clone", "-q", "--bare", ".", origin]);
     git(&repo, &["remote", "add", "origin", origin]);
     git(&repo, &["fetch", "-q", "origin"]);
-    let listed = serde_json::Value::from(open).to_string();
-    std::fs::write(dir.join("listed.json"), listed).unwrap();
+}
+
+fn finished_pull_request(github: &FakeGh, branch: &str) {
+    let number = github.opened(branch, branch);
+    github.has_status(&github.head_of(number), "gate", "success");
 }
 
 const MOST_FINISHED: usize = 8;
@@ -1395,19 +1401,13 @@ fn lander_of_finished(fixture: &Fixture, count: u64) -> StackLander {
     MADE[usize::try_from(count).unwrap()]
         .put_in(fixture.dir.path(), |dir| finished_in(dir, count))
         .unwrap();
-    let (repo, listed) = (fixture.path("repo"), fixture.path("listed.json"));
-    let gh = fixture.path("gh");
-    let says = format!(
-        "#!/bin/sh\nif [ \"$1\" = pr ]; then cat '{}'; fi\ncase \"$2\" in */comments) echo 'https://github.com/o/r/pull/1#issuecomment-1';; esac\n",
-        listed.display()
-    );
-    os::write_program(&gh, says).unwrap();
+    let github = fixture.github();
+    for number in 1..=count {
+        finished_pull_request(github, &format!("wf/part-{number}"));
+    }
     StackLander::new(
-        lane::Gh {
-            program: gh,
-            ..lane::Gh::on(lane::VirtualClock::new(now()))
-        },
-        lane::Repo::new(&repo),
+        github.gh(),
+        lane::Repo::new(fixture.path("repo")),
         fixture.dir.path(),
         "gate",
     )
@@ -1903,20 +1903,20 @@ fn a_change_another_machine_works_on_is_company_and_one_this_machine_left_is_not
     for (worked_on_here, waits) in [(false, true), (true, false)] {
         let fixture = Fixture::new();
         let mut lander = lander_of_finished(&fixture, 2).a_lone_change_waits(Some(COMPANY));
-        let listed = fixture.path("listed.json");
-        let mut open: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&listed).unwrap()).unwrap();
-        open[1]["isDraft"] = true.into();
+        let github = fixture.github();
+        let draft = github.pr(2);
+        std::fs::write(draft.join("draft"), "").unwrap();
         let mut store = fixture.store();
         lanes_run(&mut store);
         if worked_on_here {
             let claim = claims(&mut store, "another", "lane-1");
-            open[1]["headRefName"] = lane::unit_branch(&store, claim.unit.id).unwrap().into();
+            let branch = lane::unit_branch(&store, claim.unit.id).unwrap();
+            git(&github.origin, &["branch", &branch, &github.branch_of(2)]);
+            std::fs::write(draft.join("branch"), branch).unwrap();
             tracker::Tracker::new(&mut store)
                 .release(claim.unit.id, claim.attempt, "not now", now())
                 .unwrap();
         }
-        std::fs::write(&listed, open.to_string()).unwrap();
         fixture
             .os
             .on_start(|_| vec![ended(How::Exited { code: 0 })]);
@@ -2172,32 +2172,10 @@ fn a_signal_stops_the_job_that_settles_a_conflict_and_gives_no_verdict_on_it() {
     assert_eq!(jobs[0].state, State::Stopped);
 }
 
-fn commits_a_list(repo: &Path, text: &str) -> String {
+fn commits_a_list(repo: &Path, text: &str) {
     std::fs::write(repo.join("list.txt"), text).unwrap();
     git(repo, &["add", "-A"]);
     git(repo, &["commit", "-q", "-m", text.trim_end()]);
-    git(repo, &["rev-parse", "HEAD"]).trim_end().to_owned()
-}
-
-fn finished_pull_request(repo: &Path, number: u64) -> serde_json::Value {
-    let branch = [tracker::BRANCH_PREFIX, "pull-request-", &number.to_string()].concat();
-    git(repo, &["checkout", "-q", "-b", &branch, "main"]);
-    let head = commits_a_list(repo, &format!("first\n{number}\n"));
-    git(repo, &["push", "-q", "origin", &branch]);
-    git(repo, &["checkout", "-q", "main"]);
-    serde_json::json!({
-        "number": number,
-        "url": format!("https://github.com/o/r/pull/{number}"),
-        "title": branch,
-        "state": "OPEN",
-        "isDraft": false,
-        "isCrossRepository": false,
-        "headRefName": branch,
-        "headRefOid": head,
-        "mergeable": "MERGEABLE",
-        "statusCheckRollup": [{"__typename": "StatusContext", "context": "gate", "state": "SUCCESS"}],
-        "reviews": [],
-    })
 }
 
 #[test]
@@ -2206,27 +2184,28 @@ fn beside_the_lander_a_thread_settles_the_next_conflict_and_stops_its_job_when_t
     fixture.os.on_start(|_| vec![running()]);
     std::fs::create_dir_all(fixture.path("jobs")).unwrap();
     let left = gate_left_under(&fixture, &mut fixture.store(), CONFLICT_TAG);
-    let (root, origin) = (fixture.path("repo"), fixture.path("origin.git"));
+    let root = fixture.path("repo");
+    let github = fixture.github();
     git(
         fixture.dir.path(),
-        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        &["init", "-q", "--bare", "-b", "main", "origin"],
     );
     git(fixture.dir.path(), &["init", "-q", "-b", "main", "repo"]);
     git(
         &root,
-        &["remote", "add", "origin", origin.to_str().unwrap()],
+        &["remote", "add", "origin", github.origin.to_str().unwrap()],
     );
     commits_a_list(&root, "first\n");
     git(&root, &["push", "-q", "-u", "origin", "main"]);
-    let open = [1, 2].map(|number| finished_pull_request(&root, number));
-    std::fs::write(
-        fixture.path("open.json"),
-        serde_json::to_string(&open).unwrap(),
-    )
-    .unwrap();
-    let gh = fixture.path("gh");
-    let shows = format!("#!/bin/sh\ncat '{}'\n", fixture.path("open.json").display());
-    os::write_program(&gh, shows).unwrap();
+    for number in [1, 2] {
+        let branch = format!("{}pull-request-{number}", tracker::BRANCH_PREFIX);
+        git(&root, &["checkout", "-q", "-b", &branch, "main"]);
+        commits_a_list(&root, &format!("first\n{number}\n"));
+        git(&root, &["push", "-q", "origin", &branch]);
+        git(&root, &["checkout", "-q", "main"]);
+        finished_pull_request(github, &branch);
+    }
+    let gh = github.gh();
     let os = Arc::new(fixture.os);
     let beside = SettlesConflicts {
         os: os.clone(),
@@ -2234,10 +2213,7 @@ fn beside_the_lander_a_thread_settles_the_next_conflict_and_stops_its_job_when_t
             command: vec![String::from("settle")],
             ..fixture.check
         },
-        gh: lane::Gh {
-            program: gh,
-            ..lane::Gh::on(lane::VirtualClock::new(now()))
-        },
+        gh,
         repo: lane::Repo::new(&root),
         state_dir: fixture.dir.path().to_path_buf(),
         gate_status: String::from("gate"),
@@ -2340,7 +2316,7 @@ fn a_job_that_outlived_its_failed_look_is_stopped_before_the_next_look_touches_t
     let (mut store, mut other_store) = (fixture.store(), fixture.store());
     let mut jobs = fixture.jobs(&mut store, &now);
     let mut settler =
-        lane::ConflictSettler::new(fixture.lander("not json"), lane::Conflicts::new());
+        lane::ConflictSettler::new(fixture.lander(Some("not json")), lane::Conflicts::new());
     assert!(jobs.settles_the_next(&mut settler).is_err());
     let left = gate_left_under(&fixture, &mut other_store, CONFLICT_TAG);
     assert!(jobs.settles_the_next(&mut settler).is_err());
@@ -2440,7 +2416,7 @@ fn a_stack_lander_gives_back_its_builds_only_when_its_run_keeps_none_any_more() 
         let targets = built_in_its_trees(&fixture);
         let held = lane::hold_stack_lander(fixture.dir.path(), "main").unwrap();
         change(&mut store);
-        let mut lander = fixture.lander("[]").reads_disk_with(|_| {
+        let mut lander = fixture.lander(None).reads_disk_with(|_| {
             Ok(os::Disk {
                 free: 500 << 30,
                 total: 1000 << 30,

@@ -7,7 +7,7 @@ use crate::free_text::FreeText;
 use crate::grouped::{Goal, GoalIssue, Goals};
 use crate::names::{Name, Names, issue_id};
 
-const NOTHING: &str = "Nothing needs the owner: no question is open and no unit is stuck";
+const NOTHING: &str = "Nothing needs the operator: no question is open and no unit is stuck";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NeedsTheOwner {
@@ -229,7 +229,7 @@ impl NeedsTheOwner {
         if counts.is_empty() {
             return NOTHING.to_owned();
         }
-        format!("Needs the owner: {}", counts.join(" and "))
+        format!("Needs the operator: {}", counts.join(" and "))
     }
 
     pub(crate) fn lines(&self) -> Vec<String> {

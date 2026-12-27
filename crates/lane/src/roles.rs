@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::github::{hold_github, write_github};
 use crate::words::{BOT_SUFFIX, GITHUBS_NAME_FOR_A_DELETED_ACCOUNT};
@@ -18,7 +18,7 @@ const ANY_STATUS: &str = "(HTTP ";
 const GITHUBS_OWN_FAULT: &str = "Something went wrong while executing your query";
 const NO_ROLE: &str = "none";
 const BASE_ROLES_THAT_PUSH: [&str; 2] = ["admin", "write"];
-const VIEWER_PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
+pub(crate) const VIEWER_PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,7 +63,7 @@ struct Kept {
 
 type Known = BTreeMap<String, Kept>;
 
-const OWN_PERMISSION_HERE: &str = "query=query OwnPermission($owner:String!,$name:String!){viewer{login __typename} repository(owner:$owner,name:$name){viewerPermission}}";
+pub(crate) const OWN_PERMISSION_HERE: &str = "query=query OwnPermission($owner:String!,$name:String!){viewer{login __typename} repository(owner:$owner,name:$name){viewerPermission}}";
 
 #[derive(Deserialize)]
 struct Permission {
@@ -135,8 +135,7 @@ pub struct Roles<'a> {
 impl<'a> Roles<'a> {
     pub fn new(gh: &Gh, dir: &'a Path, repo: &'a str) -> Roles<'a> {
         let file = gh.backoff.file().map(|file| {
-            let mut key = Sha256::new();
-            key.update(gh.program.as_os_str().as_encoded_bytes());
+            let mut key = gh.sign_in_key();
             key.update([0]);
             key.update(repo.to_ascii_lowercase());
             file.with_added_extension(format!("roles-{:x}.json", key.finalize()))

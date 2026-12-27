@@ -157,7 +157,7 @@ impl WhenShown {
                 state: State::Parking | State::Dropping | State::Requeueing,
             } => String::from("no time: its attempt was called off and is being stopped"),
             Foreseen::AtRest { state } => {
-                format!("no time: it is {state}, and waits on the owner to put it back")
+                format!("no time: it is {state}, and waits on the operator to put it back")
             }
         }
     }

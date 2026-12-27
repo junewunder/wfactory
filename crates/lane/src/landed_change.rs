@@ -7,7 +7,7 @@ use store::Store;
 use tracker::{LandingStep, On, PULL_REQUEST_STEP, WAIT_STEP, WaitInput};
 
 use crate::Error;
-use crate::git::{AUTHOR, Git, ToolError, failed};
+use crate::git::{Git, ToolError, failed};
 use crate::pull_request::{
     MERGED_ALREADY_STEP, OWNER_PR_PROBE, PR_PROBE, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP,
     STACK_LANDER_PR_PROBE, is_ancestor, parse_pr_arg,
@@ -468,9 +468,8 @@ impl Landings<'_> {
         parent: &str,
         message: &str,
     ) -> Result<String, ToolError> {
-        let mut args = AUTHOR.to_vec();
-        args.extend(["commit-tree", tree, "-p", parent, "-m", message]);
-        self.git.run(self.root, &args)
+        self.git
+            .commit_tree(self.root, tree, &[parent], message, None)
     }
 
     fn first_parent(&self, commit: &str) -> Result<String, ToolError> {

@@ -21,6 +21,10 @@ pub(super) enum Kind {
     Ref,
     BuildFolder,
     Program,
+    Settings,
+    Readings,
+    JobRecords,
+    Cached,
     MachineList,
     FileTrust,
     State,
@@ -40,6 +44,10 @@ impl Kind {
             Kind::Ref => "refs of wf",
             Kind::BuildFolder => "output of builds, in the git directory",
             Kind::Program => "program on the PATH",
+            Kind::Settings => "machine settings",
+            Kind::Readings => "usage and GitHub readings",
+            Kind::JobRecords => "records of jobs on this machine",
+            Kind::Cached => "cached programs and build digests",
             Kind::MachineList => "entry in this machine's list of factories",
             Kind::FileTrust => "acceptance of the commands in wf.toml",
             Kind::State => "state directory",
@@ -58,6 +66,10 @@ pub(super) struct Item {
 #[derive(Debug, Default, Serialize)]
 pub(super) struct Removal {
     pub(super) removed: bool,
+    #[serde(skip)]
+    pub(super) machine: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) repositories: Vec<String>,
     pub(super) items: Vec<Item>,
     pub(super) in_the_way: Vec<String>,
     pub(super) stays: Vec<String>,
@@ -79,6 +91,11 @@ impl Removal {
     }
 
     fn of_each_kind(&self) -> String {
+        let limit = if self.machine {
+            usize::MAX
+        } else {
+            NAMED_OF_A_KIND
+        };
         self.items
             .chunk_by(|one, next| one.kind == next.kind)
             .map(|of_a_kind| {
@@ -97,10 +114,10 @@ impl Removal {
                 };
                 let named: String = of_a_kind
                     .iter()
-                    .take(NAMED_OF_A_KIND)
+                    .take(limit)
                     .map(|item| format!("    {}\n", item.what))
                     .collect();
-                let more = match of_a_kind.len().saturating_sub(NAMED_OF_A_KIND) {
+                let more = match of_a_kind.len().saturating_sub(limit) {
                     0 => String::new(),
                     more => format!("    and {more} more, which --json names\n"),
                 };
@@ -116,13 +133,17 @@ impl Removal {
 
 impl Render for Removal {
     fn human(&self) -> String {
+        let repositories = lines(
+            "repositories that keep their harness and how to remove it:",
+            &self.repositories,
+        );
         let stays = lines("stays:", &self.stays);
         if self.items.is_empty() && self.in_the_way.is_empty() {
-            return format!("there is nothing of wf to remove here\n{stays}");
+            return format!("{repositories}there is nothing of wf to remove here\n{stays}");
         }
         let found = self.of_each_kind();
         if self.removed {
-            return format!("removed:\n{found}{stays}");
+            return format!("{repositories}removed:\n{found}{stays}");
         }
         let in_the_way = lines(
             "in the way, so --yes removes nothing until it is settled:",
@@ -133,6 +154,6 @@ impl Render for Removal {
         } else {
             "nothing was changed\n"
         };
-        format!("would remove:\n{found}{stays}{in_the_way}{next}")
+        format!("{repositories}would remove:\n{found}{stays}{in_the_way}{next}")
     }
 }

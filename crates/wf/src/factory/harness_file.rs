@@ -83,6 +83,7 @@ impl HeldBack {
 
 impl Factory {
     pub fn reads_wf_toml(self) -> Factory {
+        crate::logging::look_for_harness(self.crate_built_from().map(|(manifest, _)| manifest));
         match crate::logging::toplevel_by_files_or_git() {
             Some(top) => self.with_the_file_of(&top),
             None => self.refusing_the_file(format!(
@@ -794,7 +795,8 @@ mod tests {
         assert_eq!(check_names(&more), ["lint", "tests"]);
         assert_eq!(refused(more), "");
         let twice = refused(loaded().owner_check(lint_of_its_own()));
-        let named_at = "two of the owner's checks are named \"lint\", at wf.toml:3 and ";
+        let named_at =
+            "two of the checks for sessions someone opened are named \"lint\", at wf.toml:3 and ";
         assert!(twice.contains(named_at), "{twice}");
         let in_rust = twice.split_once(named_at).unwrap().1;
         assert!(in_rust.contains("harness_file.rs:"), "{twice}");

@@ -15,6 +15,7 @@ mod base_on_remote;
 mod began;
 mod being_checked;
 mod blame;
+pub mod branch_rules;
 mod brings_back;
 mod brought;
 mod build;
@@ -368,15 +369,18 @@ pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
 pub use crate::fixes_asked::{FixAsked, fixes_asked};
 pub use crate::forge::Forge;
 pub use crate::forgotten::{FORGOTTEN_DIR, Forgetting, Forgotten, forgotten_on_request};
+pub use crate::further_findings::FurtherFindings;
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
 };
-pub use crate::git::{AUTHOR, GIT_PROTOCOLS_ENV, Git, ToolError, WFS_OWN_GIT, held_by_another_git};
+pub use crate::git::{
+    AUTHOR, Commits, GIT_PROTOCOLS_ENV, Git, ToolError, WFS_OWN_GIT, held_by_another_git,
+};
 pub use crate::github::{
-    Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
-    REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,
-    share_github_file,
+    Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GITHUB_JOB, GITHUB_SIGN_IN_EXIT,
+    GithubCalls, LONGEST_WAIT, PATIENCE, REFUSALS_FORGOTTEN_AFTER, Refused, github_file,
+    read_github, refused_for_rate_limit, run_github_job, share_github_file,
 };
 pub use crate::github_ask::{GithubAsk, ListedBy, WhichListed};
 pub use crate::github_repository::{github_repositories, github_repository};
@@ -419,7 +423,7 @@ pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
     TREE_MADE_FOR,
 };
-pub use crate::labels_from::{LabelsFrom, WAITS_FOR_AN_APPROVER};
+pub use crate::labels_from::{EDITED_AFTER_APPROVAL, LabelsFrom, WAITS_FOR_AN_APPROVER};
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::landed_change::landed_heads;
 pub use crate::lander::{
@@ -687,6 +691,7 @@ pub struct Repo {
     pub remote: String,
     pub branch: String,
     pub fork: Option<String>,
+    pub commits: Commits,
 }
 
 impl Repo {
@@ -696,6 +701,7 @@ impl Repo {
             remote: String::from("origin"),
             branch: String::from("main"),
             fork: None,
+            commits: Commits::Wf,
         }
     }
 
@@ -737,6 +743,7 @@ pub struct Settings {
     pub checks_run_again: u32,
     pub queue_cap: u32,
     pub tools_command: Option<Vec<String>>,
+    pub session_path: Option<String>,
     pub submit_grace: SignedDuration,
     pub memory_reserve: u64,
     pub machine_file: Option<PathBuf>,
@@ -757,6 +764,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    fn set_session_path(&self, vars: &mut BTreeMap<String, String>) {
+        if let Some(path) = &self.session_path {
+            vars.insert(String::from("PATH"), path.clone());
+        }
+    }
+
     pub fn new(
         holder: impl Into<String>,
         submit_command: Vec<String>,
@@ -780,6 +793,7 @@ impl Settings {
             checks_run_again: DEFAULT_CHECKS_RUN_AGAIN,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
             tools_command: None,
+            session_path: None,
             submit_grace: DEFAULT_SUBMIT_GRACE,
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             machine_file: None,
@@ -910,7 +924,7 @@ pub enum Stop {
         journal: String,
         program: String,
     },
-    #[error("the owner recalled this unit before it was pushed")]
+    #[error("the operator recalled this unit before it was pushed")]
     Recalled,
     #[error("gathering {name} failed: {why}")]
     GatherFailed {
@@ -1004,6 +1018,7 @@ impl Stop {
 }
 
 pub struct Cx<'a> {
+    gh: Gh,
     store: &'a mut Store,
     os: &'a dyn Os,
     clock: &'a dyn Clock,
@@ -1043,7 +1058,16 @@ pub struct Cx<'a> {
 
 impl<'a> Cx<'a> {
     pub fn new(setup: &'a mut Setup<'_>, claim: &Claim) -> Cx<'a> {
+        let mut gh = setup.settings.gh.clone();
+        if gh.checks_approval_for_text()
+            && let Some(queue) = setup.kind.as_ref().and_then(LaneKind::issue_queue)
+            && claim.unit.kind == queue.kind
+            && let Some(at) = claim.unit.key.as_deref().and_then(issue_of_key)
+        {
+            gh.approval_for = Some((at, queue.label));
+        }
         Cx {
+            gh,
             store: &mut *setup.store,
             os: setup.os,
             clock: setup.clock,
@@ -1092,6 +1116,7 @@ impl<'a> Cx<'a> {
 
     fn landing(setup: &'a mut Setup<'_>, entry: &Entry, lander: &LanderOf) -> Cx<'a> {
         Cx {
+            gh: setup.settings.gh.clone(),
             store: &mut *setup.store,
             os: setup.os,
             clock: setup.clock,
@@ -1195,7 +1220,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn gh(&self) -> &Gh {
-        &self.settings.gh
+        &self.gh
     }
 
     pub fn repo(&self) -> &Repo {
@@ -1211,11 +1236,9 @@ impl<'a> Cx<'a> {
     }
 
     fn git(&self) -> git::Git<'_> {
-        git::Git::limited_to(self.settings.git_limit).in_trees_of(
-            self.store,
-            self.unit.id,
-            self.attempt,
-        )
+        git::Git::limited_to(self.settings.git_limit)
+            .with_commits(&self.repo.commits)
+            .in_trees_of(self.store, self.unit.id, self.attempt)
     }
 
     fn tag(&self, seq: u32) -> String {

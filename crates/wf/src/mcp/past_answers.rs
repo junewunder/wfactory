@@ -11,7 +11,7 @@ use crate::tool_answer::Answer;
 
 pub(super) const TOOL: HarnessTool = HarnessTool {
     name: PAST_ANSWERS_TOOL,
-    says: "Search the questions the owner has already answered or withdrawn, and those that took their default because nobody answered, by words in their title, detail and note.",
+    says: "Search the questions the operator has already answered or withdrawn, and those that took their default because nobody answered, by words in their title, detail and note.",
     lanes_sessions: true,
     owners_sessions: |_| true,
     waits: false,
@@ -40,7 +40,7 @@ pub const PAST_ANSWERS_SHOWN: usize = 10;
 const GIVEN_TO_UNITS: &str = "Asked for units:";
 const GIVEN_IN_SESSIONS: &str =
     "Asked in sessions a person opened, the newest answer to each question first:";
-const DESCRIPTION: &str = "Search the questions the owner has already answered or withdrawn, and those that took their default because nobody answered, by words in their title, detail and note. A default taken is not a decision of the owner's, and its hit says so. Give the search terms as either words or query. Look here before asking the owner. The answer may already be given. Each hit names the unit that asked and says whether it is this session's: an answer given to another unit was about that unit's work.";
+const DESCRIPTION: &str = "Search the questions the operator has already answered or withdrawn, and those that took their default because nobody answered, by words in their title, detail and note. Each hit says when the factory took a default without an answer from the operator. Give the search terms as either words or query. Look here before asking the operator. The answer may already be given. Each hit names the unit that asked and says whether it is this session's: an answer given to another unit was about that unit's work.";
 const SEARCHES_SESSIONS_TOO: &str = "It also finds what a person answered in the sessions they opened here, and the calls they refused with a reason, in a part of their own with date and session. A question answered in different ways is shown with each answer, the newest first.";
 
 pub type SearchesSessions = fn(&Path, &Sought) -> anyhow::Result<Vec<String>>;
@@ -154,7 +154,7 @@ impl Server<'_> {
         let resolved = match &question.resolution {
             Some(Resolution::Withdrawn { .. }) => "question withdrawn for",
             Some(Resolution::Defaulted { .. }) => {
-                "no answer of the owner's, default taken by the factory for"
+                "no answer from the operator, default taken by the factory for"
             }
             Some(Resolution::Answered { .. }) | None => "answer given to",
         };

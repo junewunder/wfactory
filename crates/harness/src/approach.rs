@@ -23,9 +23,9 @@ const PUT_BACK: &str = " The work tree is as the base branch has it.";
 const ASKED_OF_THE_SESSION: &str = " The pull request was sent back in an earlier try, and what settled that is gone with the code: settle everything {account} says the pull request asked for in this try too.";
 const ASKED_OF_THE_REVIEWER: &str =
     " Check too that this try settles everything {account} says the pull request asked for.";
-const OWNER_SAID: &str = " In {previous}, owner_said is what the owner wrote about this unit, oldest first: follow it, and the newer note where two differ.";
+const OWNER_SAID: &str = " In {previous}, owner_said is what the operator wrote about this unit, oldest first: follow it, and the newer note where two differ.";
 const TO_THE_REVIEWER: &str = "Earlier tries at this issue were given up, and {account} tells what each one did, what reviews found in it and why. Check that this try does differently what the last of those reviews asked for. Do not ask for something an earlier review had sent back.";
-const NO_MORE: &str = "The unit has had every new approach it gets, so asking for another leaves it stuck for the owner.";
+const NO_MORE: &str = "The unit has had every new approach it gets, so asking for another leaves it stuck for the operator.";
 const STUCK: &str = "A review asked for another approach, and this unit has had the two it gets.";
 
 pub enum After {

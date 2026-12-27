@@ -4,13 +4,13 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::words::{Account, WRITTEN_FIELDS};
-use crate::{Error, Gh, Roles};
+use crate::{AccountRole, Error, Gh, Roles};
 
 const ISSUES_PER_QUERY: usize = 10;
 
 fn fields() -> String {
     format!(
-        "nodes{{fullDatabaseId body viewerDidAuthor url {WRITTEN_FIELDS}}} pageInfo{{hasNextPage endCursor}}"
+        "nodes{{fullDatabaseId createdAt body viewerDidAuthor url {WRITTEN_FIELDS}}} pageInfo{{hasNextPage endCursor}}"
     )
 }
 
@@ -54,6 +54,7 @@ struct PageInfo {
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
     pub full_database_id: String,
+    pub created_at: jiff::Timestamp,
     pub body: String,
     pub viewer_did_author: bool,
     pub url: String,
@@ -76,10 +77,17 @@ impl Comment {
         {
             return Ok(Err("the reply carries the factory's mark"));
         }
+        self.checked_writer(|login| Ok(roles.of_now(login)?.may_approve()))
+    }
+
+    pub fn checked_writer(
+        &self,
+        mut may_approve: impl FnMut(&str) -> Result<bool, Error>,
+    ) -> Result<Result<tracker::GithubReply, &'static str>, Error> {
         let Some(login) = self.author.clone().map(Account::login_to_ask_about) else {
             return Ok(Err("GitHub cannot identify the writer"));
         };
-        if !roles.of_now(&login)?.may_approve() {
+        if !may_approve(&login)? {
             return Ok(Err(
                 "the writer has no confirmed permission to approve work",
             ));
@@ -88,7 +96,7 @@ impl Comment {
             let Some(editor) = self.editor.clone().map(Account::login_to_ask_about) else {
                 return Ok(Err("GitHub cannot identify the last editor"));
             };
-            if !editor.eq_ignore_ascii_case(&login) && !roles.of_now(&editor)?.may_approve() {
+            if !editor.eq_ignore_ascii_case(&login) && !may_approve(&editor)? {
                 return Ok(Err(
                     "the last editor has no confirmed permission to approve work",
                 ));
@@ -214,4 +222,78 @@ pub fn all_comments(gh: &Gh, root: &Path, repo: &str, issue: u64) -> Result<Vec<
         return Err(invalid("gh did not return all the pages of comments"));
     }
     Ok(all)
+}
+
+#[derive(Clone, Copy)]
+pub enum Filing {
+    Automatic,
+    Command,
+}
+
+impl Filing {
+    pub fn authorize(
+        self,
+        gh: &Gh,
+        root: &Path,
+        repo: &str,
+        state_dir: &Path,
+        draft: &impl serde::Serialize,
+    ) -> Result<AccountRole, Error> {
+        use std::io::{IsTerminal, Write};
+        let terminal = matches!(self, Self::Command)
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal();
+        let (why, lookup_failed) = match Roles::new(gh, root, repo).signed_in(None) {
+            Ok(role) if terminal && !role.login.is_empty() => {
+                writeln!(
+                    std::io::stderr().lock(),
+                    "Writing to {repo} as @{}",
+                    role.login
+                )
+                .map_err(|source| Error::Io {
+                    what: "announce the signed-in account for",
+                    path: root.to_owned(),
+                    source,
+                })?;
+                return Ok(role);
+            }
+            Ok(role) if role.may_merge() => return Ok(role),
+            Ok(role) => (role.why, false),
+            Err(error) => (error.to_string(), true),
+        };
+        let path = keep_draft(state_dir, repo, draft).map_err(|source| Error::Io {
+            what: "keep the draft under",
+            path: state_dir.to_owned(),
+            source,
+        })?;
+        tracing::warn!(name: "issue.kept_local", repo, path = %path.display(), why, "issue.kept_local");
+        Err(Error::DraftKept {
+            repo: repo.to_owned(),
+            why,
+            path,
+            lookup_failed,
+        })
+    }
+}
+
+fn keep_draft(
+    state_dir: &Path,
+    repo: &str,
+    draft: &impl serde::Serialize,
+) -> std::io::Result<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let dir = state_dir.join("drafts");
+    std::fs::create_dir_all(&dir)?;
+    let bytes = serde_json::to_vec_pretty(draft)?;
+    let hash = Sha256::new()
+        .chain_update(repo)
+        .chain_update([0])
+        .chain_update(&bytes)
+        .finalize();
+    let path = dir.join(format!("{hash:x}.json"));
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(&bytes)?;
+    file.persist(&path)?;
+    Ok(path)
 }

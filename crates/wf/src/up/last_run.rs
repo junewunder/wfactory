@@ -82,6 +82,9 @@ impl TakenOver {
         if beside.only == Only::Keep && !run.only.is_empty() {
             take("only labels", run.only.join(", "));
         }
+        if beside.mine.is_none() && run.mine {
+            take("issues", super::answers::MINE.to_owned());
+        }
         if beside.until_empty.is_none() && run.until_empty {
             take("until empty", String::from("ends once out of work"));
         }

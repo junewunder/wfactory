@@ -148,6 +148,64 @@ mod tests {
         })
     }
 
+    fn posts_an_issue(source: &str) -> bool {
+        let compact = source.split_whitespace().collect::<String>();
+        let command = compact.contains(r#""issue","create""#)
+            || compact.contains(r#""issue","new""#)
+            || compact.contains(r#""issue").arg("create""#);
+        let api = compact.contains(r#""api""#)
+            && (compact.contains("/issues\"") || compact.contains(r#"path("issues")"#))
+            && (compact.contains("POST") || compact.contains("title="));
+        let script = !compact.contains(".map(Example::runs)")
+            && (compact.contains("ghissuecreate")
+                || compact.contains("ghapi")
+                    && compact.contains("/issues")
+                    && compact.contains("POST"));
+        command || api || script || compact.contains("createIssue(")
+    }
+
+    #[test]
+    fn only_the_tracker_writer_posts_an_issue() -> anyhow::Result<()> {
+        for call in [
+            r#"gh.run(root, &["issue", "create", "--title", title])"#,
+            r#"let path = format!("repos/{repo}/issues"); gh.run(root, &["api", "-X", "POST", &path])"#,
+            r#"gh.run(root, &["api", "repos/o/r/issues", "-f", "title=hello"])"#,
+            "mutation { createIssue(input: $issue) }",
+        ] {
+            assert!(posts_an_issue(call), "Recognize the issue write in {call}");
+        }
+        let sources: Vec<_> = folders_built_into_the_factory()?
+            .iter()
+            .map(|folder| format!("{folder}/src/*.rs"))
+            .collect();
+        let mut writers = Vec::new();
+        for file in tracked(&sources)? {
+            if proof::is_test_file(Path::new(&file)) {
+                continue;
+            }
+            let source = std::fs::read_to_string(root().join(&file))?;
+            if !posts_an_issue(&source) {
+                continue;
+            }
+            for function in source.split("fn ").filter(|body| posts_an_issue(body)) {
+                let changed = source.replacen(function, &format!("changed_{function}"), 1);
+                if !proof::differ_only_in_tests(&source, &changed) {
+                    let name = function.split('(').next().unwrap_or_default();
+                    writers.push(format!("{file}::{name}"));
+                }
+            }
+        }
+        assert_eq!(
+            writers,
+            [
+                "crates/harness/src/intake/issues.rs::create_draft",
+                "crates/harness/src/intake/issues.rs::create",
+            ],
+            "Create issues through intake::issues::Writer so a session without write access keeps a local draft"
+        );
+        Ok(())
+    }
+
     #[test]
     fn every_glob_of_the_harness_still_names_a_file() -> anyhow::Result<()> {
         let of_no_file = facts::harness::globs_of_no_file(PARTS, &tracked(&[])?)?;

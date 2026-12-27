@@ -177,7 +177,7 @@ impl Server<'_> {
                 scope.unit.id,
                 scope.attempt
             ),
-            Served::Owner(owner) => format!("the owner's session {}", owner.scope.server),
+            Served::Owner(owner) => format!("session {} someone opened", owner.scope.server),
         }
     }
 
@@ -767,13 +767,13 @@ mod tests {
                 lane_session(Submitter::Session, Vec::new()),
             ),
             ("a review", lane_session(Submitter::Review, Vec::new())),
-            ("an owner's session", owner_session(false)),
-            ("an owner's session that can take", owner_session(true)),
+            ("a session someone opened", owner_session(false)),
+            ("a session someone opened with take", owner_session(true)),
         ] {
             let server = serving(session, state.path(), &os);
             let listed = server.tool_list();
             let described = wf_tools(&OwnersSession {
-                takes_units: kind == "an owner's session that can take",
+                takes_units: kind == "a session someone opened with take",
                 has_checks: true,
                 has_whole_checks: true,
                 has_checks_by_eye: false,
@@ -782,12 +782,12 @@ mod tests {
                 reads_github: true,
                 proves_new_tests: true,
                 offers_reviews: true,
-                hands_over: kind == "an owner's session that can take",
+                hands_over: kind == "a session someone opened with take",
             });
             for tool in &described {
                 let said = match kind {
                     "a lane's session with jobs" => tool.lanes_sessions,
-                    "an owner's session" | "an owner's session that can take" => {
+                    "a session someone opened" | "a session someone opened with take" => {
                         tool.owners_sessions
                     }
                     _ => continue,

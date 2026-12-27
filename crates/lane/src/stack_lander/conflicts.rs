@@ -8,7 +8,7 @@ use machines::{Machine, settle_command, step};
 
 use super::kept_still::KeptStill;
 use super::solved_before::{AsBegun, InTree, SolvedBefore};
-use super::{Finished, LISTED_AT_MOST, Merged, Purpose, StackLander};
+use super::{Finished, Merged, Purpose, StackLander};
 use crate::Error;
 use crate::being_checked::Says;
 use crate::git::ToolError;
@@ -531,16 +531,13 @@ impl ConflictSettler {
     ) -> Result<Turn, E> {
         self.plans.keep_the_tree_within_its_bound();
         let (mut finished, not_finished) = self.plans.finished_and_not()?;
-        let all_are_listed = finished.len() + not_finished.len() < LISTED_AT_MOST;
-        if all_are_listed && let Some(solved_before) = &self.solved_before {
+        if let Some(solved_before) = &self.solved_before {
             let open = finished.iter().chain(&not_finished);
             solved_before.keeps_only(&open.map(Finished::number).collect());
         }
-        if all_are_listed {
-            let open = finished.iter().chain(&not_finished);
-            self.conflicts
-                .keeps_what_was_made_for(&open.map(Finished::key).collect());
-        }
+        let open = finished.iter().chain(&not_finished);
+        self.conflicts
+            .keeps_what_was_made_for(&open.map(Finished::key).collect());
         let waits_in_a_lane = not_finished.iter().filter(|one| {
             !one.is_cross_repository && one.head_ref_name.starts_with(tracker::BRANCH_PREFIX)
         });
@@ -549,8 +546,7 @@ impl ConflictSettler {
         let heads = finished.iter().map(Finished::key).collect();
         self.conflicts.keeps_only(&heads);
         if self.failed_looks < FAILED_LOOKS_BORNE {
-            self.conflicts
-                .settles(all_are_listed && !self.hands_conflicts_over());
+            self.conflicts.settles(!self.hands_conflicts_over());
         }
         let Some(LandsNext {
             tree,
@@ -784,7 +780,7 @@ impl ConflictSettler {
         settle: &mut dyn FnMut(&ToSettle<'_>) -> Result<Settling, E>,
     ) -> Result<Result<BothSides, Settling>, E> {
         let merge = Merge {
-            git: self.plans.git,
+            git: self.plans.git.with_commits(&self.plans.repo.commits),
             path: tree,
             head: one.head(),
             base: onto,

@@ -102,7 +102,8 @@ report="{answer}"
         assert_eq!(self.github.steps(), ["work"; 3], "{:#?}", world.calls());
         let wrote = |call: &String| {
             let reads = ["issue view ", "issue list ", "api graphql "];
-            !reads.iter().any(|read| call.starts_with(read))
+            call != "api repos/o/r/collaborators/keeper/permission"
+                && !reads.iter().any(|read| call.starts_with(read))
         };
         assert!(!world.gh_calls().iter().any(wrote), "{:#?}", world.calls());
     }
@@ -241,6 +242,6 @@ fn inside_a_units_session_no_reading_is_queued() {
     let refused = asks.env("WF_UNIT", "7").output().unwrap();
     assert!(!refused.status.success(), "{refused:?}");
     let why = String::from_utf8(refused.stderr).unwrap();
-    assert!(why.contains("ask the owner to run it"), "{why}");
+    assert!(why.contains("ask the operator to run it"), "{why}");
     assert_eq!(rehearsal.github.units(), [] as [Value; 0]);
 }

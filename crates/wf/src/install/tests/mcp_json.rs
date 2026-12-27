@@ -3,6 +3,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::super::json_in_place;
+use super::super::mcp_entry::pinned_entry;
 use super::super::{App, BeforeInstall, Found, Install, MCP_JSON, Written, take_out_of_a_checkout};
 use super::{gbaa, repo_with_manifest};
 
@@ -138,6 +139,7 @@ fn every_entry_an_earlier_wf_wrote_is_updated_where_it_stands() {
         before_a_move.mcp_entry(),
         json!({"command": "wf", "args": ["mcp"]}),
         json!({"command": "sh", "args": ["wf.sh", "mcp"]}),
+        pinned_entry(),
     ] {
         let file = |entry: &Value| {
             let entry = serde_json::to_string_pretty(entry)
@@ -154,6 +156,26 @@ fn every_entry_an_earlier_wf_wrote_is_updated_where_it_stands() {
         assert_eq!(repo.installs(), Written::Updated, "{older}");
         assert_eq!(repo.text(), file(&gbaa().mcp_entry()));
         assert_eq!(repo.drift(), None);
+    }
+}
+
+#[test]
+fn removing_either_pinned_start_keeps_the_other_servers() {
+    for entry in [
+        json!({"command": "sh", "args": ["wf.sh", "mcp"]}),
+        pinned_entry(),
+    ] {
+        let before = json!({"mcpServers": {"wf": entry, "other": {"command": "another"}}});
+        let repo = Repo::holding(&before.to_string());
+        let nothing_kept = BeforeInstall::kept_in(&repo.top().join("no-state"));
+        let taken_out = take_out_of_a_checkout(repo.top(), None, &nothing_kept).unwrap();
+        for change in &taken_out.changes {
+            change.make(repo.top()).unwrap();
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(&repo.text()).unwrap(),
+            json!({"mcpServers": {"other": {"command": "another"}}})
+        );
     }
 }
 

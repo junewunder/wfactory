@@ -1,3 +1,5 @@
+pub(crate) mod kept;
+
 use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
@@ -8,7 +10,7 @@ use tracker::{Claim, Fence, FencePullRequest, Tracker};
 use crate::claim_part::{ClaimStands, part, shown_login, telling, told_in};
 use crate::ending::EndedBy;
 use crate::fork::Head;
-use crate::git::{AUTHOR, Git};
+use crate::git::Git;
 use crate::pull_request::{LISTED_FOR_A_BRANCH, Listed, is_ancestor, open_for};
 use crate::remarks_heard::{
     forget_remarks_heard_or_warn, refspecs_to_forget_remarks, written_by_wf,
@@ -167,21 +169,22 @@ pub(crate) fn splice(
                 let Some(tree) = tree else {
                     return Ok(Spliced::Conflict);
                 };
-                let written = object.with(&tree, &parents);
-                let made = git
-                    .bytes(
-                        dir,
-                        &[
+                let made = match git.rewrite_signed(dir, commit, &tree, &parents, object.message)? {
+                    Some(signed) => signed,
+                    None => {
+                        let written = object.with(&tree, &parents);
+                        let args = [
                             "hash-object",
                             "-t",
                             "commit",
                             "--literally",
                             "-w",
                             "--stdin",
-                        ],
-                        Some(&written),
-                    )
-                    .map(|out| String::from_utf8_lossy(&out).trim().to_owned())?;
+                        ];
+                        let out = git.bytes(dir, &args, Some(&written))?;
+                        String::from_utf8_lossy(&out).trim().to_owned()
+                    }
+                };
                 if holds_onto {
                     holding_onto.insert(made.clone());
                 }
@@ -864,19 +867,19 @@ impl Site<'_> {
     }
 
     pub(crate) fn empty_commit(&self, base: &str, message: &str) -> Result<String, Error> {
-        let date = format!("@{} +0000", self.now.as_second());
         let tree = format!("{base}^{{tree}}");
-        let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["commit-tree", &tree, "-p", base, "-m", message]);
-        let env = [
-            ("GIT_AUTHOR_DATE", date.as_str()),
-            ("GIT_COMMITTER_DATE", date.as_str()),
-        ];
-        let ran = self.git.ran_with(self.dir(), &args, &env)?;
-        if ran.code != Some(0) {
-            return Err(crate::git::failed(self.dir(), &args, &ran).into());
-        }
-        Ok(ran.stdout.trim().to_owned())
+        self.dated_commit(&tree, &[base], message)
+    }
+
+    fn dated_commit(&self, tree: &str, parents: &[&str], message: &str) -> Result<String, Error> {
+        let date = format!("@{} +0000", self.now.as_second());
+        Ok(self.git.with_commits(&self.repo.commits).commit_tree(
+            self.dir(),
+            tree,
+            parents,
+            message,
+            Some(&date),
+        )?)
     }
 
     pub(crate) fn has_commit(&self, commit: &str) -> Result<bool, Error> {
@@ -1213,7 +1216,14 @@ impl Site<'_> {
                     why,
                 });
             }
-            let redated = self.redated(&fence.claim)?;
+            let kept = self.keep_tip(
+                key,
+                &fence.repo,
+                fence.issue,
+                &tip,
+                &[&self.base()?, &fence.claim],
+            )?;
+            let redated = self.redated(&fence.claim, kept.as_deref())?;
             if redated != fence.claim {
                 Tracker::new(store).fence_reclaimed(fence.unit, attempt, &redated)?;
                 tracing::info!(
@@ -1246,37 +1256,32 @@ impl Site<'_> {
         })
     }
 
-    fn redated(&self, claim: &str) -> Result<String, Error> {
+    fn redated(&self, claim: &str, kept: Option<&str>) -> Result<String, Error> {
         let shown = self
             .git
             .run(self.dir(), &["log", "-1", "--format=%P%x00%B", claim])?;
         let (parents, message) = shown.split_once('\0').unwrap_or((shown.as_str(), ""));
-        let date = format!("@{} +0000", self.now.as_second());
         let tree = format!("{claim}^{{tree}}");
-        let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["commit-tree", &tree]);
-        for parent in parents.split_whitespace() {
-            args.extend(["-p", parent]);
+        let mut message = kept::without_kept_tip(message.trim());
+        if let Some(kept) = kept {
+            message.push('\n');
+            message.push_str(kept);
         }
-        args.extend(["-m", message.trim()]);
-        let env = [
-            ("GIT_AUTHOR_DATE", date.as_str()),
-            ("GIT_COMMITTER_DATE", date.as_str()),
-        ];
-        let ran = self.git.ran_with(self.dir(), &args, &env)?;
-        if ran.code != Some(0) {
-            return Err(crate::git::failed(self.dir(), &args, &ran).into());
-        }
-        Ok(ran.stdout.trim().to_owned())
+        self.dated_commit(
+            &tree,
+            &parents.split_whitespace().collect::<Vec<_>>(),
+            &message,
+        )
     }
 
     pub(crate) fn draft_body(
         &self,
         repo: &str,
         issue: u64,
+        claim: &str,
         login: Option<&str>,
         beside: &[FencePullRequest],
-    ) -> String {
+    ) -> Result<String, Error> {
         let mut body = format!(
             "{}\n\n{}",
             closes_line(repo, issue),
@@ -1293,7 +1298,8 @@ impl Site<'_> {
                 body.push_str(&format!("\n- [#{}]({})", pull.number, pull.url));
             }
         }
-        body
+        self.note_kept_tip(&mut body, repo, issue, claim)?;
+        Ok(body)
     }
 
     pub(crate) fn open_draft(
@@ -1322,7 +1328,13 @@ impl Site<'_> {
                 "fence.login_unknown"
             );
         }
-        let body = self.draft_body(&fence.repo, fence.issue, login.ok().as_deref(), beside);
+        let body = self.draft_body(
+            &fence.repo,
+            fence.issue,
+            &fence.claim,
+            login.ok().as_deref(),
+            beside,
+        )?;
         let open = self.new_draft(&fence.branch, title, &body)?;
         if let Err(why) = self.holds(key, fence)? {
             return Ok(Err(why));

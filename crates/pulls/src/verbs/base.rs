@@ -52,6 +52,7 @@ impl Verb for Base {
 
 pub fn merge_in<'a>(checkout: &Checkout<'a>) -> BaseMerge<'a> {
     BaseMerge::in_checkout(checkout.root, &checkout.default_branch.resolvers)
+        .with_commits(&checkout.default_branch.commits)
 }
 
 pub fn base_undone(checkout: &Checkout<'_>) -> anyhow::Result<BaseUndone> {

@@ -272,6 +272,7 @@ impl WorkTree {
 }
 
 pub struct Moving<'a> {
+    pub commits: &'a lane::Commits,
     pub install: &'a Install,
     pub branch: &'a str,
     pub root: &'a Path,
@@ -705,9 +706,8 @@ impl Moving<'_> {
         add.extend(names.iter().map(AsRef::as_ref));
         let git = self.git();
         git.run(tree, &add)?;
-        let mut commit = lane::AUTHOR.to_vec();
-        commit.extend(["commit", "-q", "-m", message]);
-        git.run(tree, &commit)?;
+        git.with_commits(self.commits)
+            .commit_staged(tree, message)?;
         Ok(git.head(tree)?)
     }
 

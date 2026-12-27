@@ -59,13 +59,28 @@ fn folder_for(
 }
 
 pub(crate) fn file_here() -> Option<PathBuf> {
-    let folder = folder_for(SurelyFound::here(), || main_checkout().ok())?;
+    private_file(folder_for(SurelyFound::here(), || main_checkout().ok())?)
+}
+
+pub(crate) fn file_in(checkout: &Path) -> Option<PathBuf> {
+    private_file(folder_in(checkout)?)
+}
+
+pub(crate) fn private_file_of(found: &SurelyFound) -> Option<PathBuf> {
+    private_file(found.state_dir()?.join(FOLDER))
+}
+
+fn private_file(folder: PathBuf) -> Option<PathBuf> {
     Some(folder.join(harness_file::FILE)).filter(|file| file.symlink_metadata().is_ok())
 }
 
-pub fn private_guides(checkout: &Path) -> Option<PathBuf> {
+fn folder_in(checkout: &Path) -> Option<PathBuf> {
     let found = SurelyFound::around(checkout);
-    let folder = folder_for(found, || main_checkout_of(checkout).ok())?;
+    folder_for(found, || main_checkout_of(checkout).ok())
+}
+
+pub fn private_guides(checkout: &Path) -> Option<PathBuf> {
+    let folder = folder_in(checkout)?;
     Some(folder.join(GUIDES)).filter(|guides| guides.is_dir())
 }
 
@@ -177,7 +192,10 @@ pub(crate) fn setup(
         return crate::run(global, "setup", |_, _, out| shares.carry_out(out));
     }
     let plan = Plan::look(asked, &main, &top, folder, served_by)?;
-    crate::run(global, "setup", |_, _, out| plan.carry_out(out))
+    crate::run(global, "setup", |state_dir, clock, out| {
+        crate::commands::open_store(state_dir, clock())?;
+        plan.carry_out(out)
+    })
 }
 
 struct Plan {
@@ -221,7 +239,7 @@ impl Plan {
                 Serves::ByTheRepositorysFactory {
                     name,
                     written_before: OwnSettings::of_this_person()
-                        .without_the_server(main, &folder)?,
+                        .without_private_servers(Some(main))?,
                 }
             }
             None => Serves::FromSettings {

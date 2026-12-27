@@ -78,6 +78,7 @@ struct HandedCall<'a> {
 
 impl Factory {
     pub(super) fn mcp(&self, args: &McpArgs, state_dir: &Path) -> anyhow::Result<ExitCode> {
+        let _serving = crate::removal::while_in_use(state_dir)?;
         if let Some(review) = args.review {
             return self.serve_reviewer(review, state_dir);
         }
@@ -156,9 +157,16 @@ impl Factory {
         };
         let holder = match &session {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
-            Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
+            Served::Owner(owner) => format!("mcp of session {} someone opened", owner.scope.server),
         };
-        let settings = self.settings(&holder, Vec::new());
+        let mut settings = self.settings(&holder, Vec::new());
+        let mut gh = self.gh.impatient();
+        if matches!(session, Served::Owner(_)) {
+            gh.token_command = None;
+            if self.fresh_reviewer.is_some() {
+                settings.session_path = self.session_path(state_dir, &Factory::exe()?)?;
+            }
+        }
         if let Err(error) = lane::cut_old_outputs(
             &mut store,
             state_dir,
@@ -241,7 +249,7 @@ impl Factory {
             })
         });
         let mut server = Server {
-            gh: self.gh.impatient(),
+            gh,
             default_branch: self.default_branch(),
             factory: &self.name,
             session,
@@ -520,7 +528,7 @@ impl Factory {
         left.copy(state_dir);
         let reviewing = self.reviewing(&settings)?;
         let reader = reviewing.as_ref().map(Reviewing::reader);
-        ended.remove_copies_left(&mut runner, reader.as_ref())?;
+        ended.remove_copies_after_session_end(&mut runner, reader.as_ref())?;
         Ok(ExitCode::SUCCESS)
     }
 
@@ -880,12 +888,16 @@ impl Factory {
             handover: handover.clone(),
         };
         let programs = self.programs.clone();
+        let kinds = self.lane_kinds();
         let worker = self.worker.clone();
         let named_workers = self.named_workers.clone();
         let repo = self.repo(root);
         let state_dir = state_dir.to_path_buf();
         let settings = Settings {
             lease_ttl: *self.owner_lease,
+            session_path: self
+                .session_path(&state_dir, &exe)
+                .map_err(|error| error.to_string())?,
             tools_command: self
                 .session_tools
                 .then(|| vec![exe.clone(), String::from("mcp")]),
@@ -936,7 +948,7 @@ impl Factory {
                         prepare,
                         watched: lane::Watched::default(),
                         between_polls: None,
-                        kind: None,
+                        kind: kinds.iter().find(|kind| kind.issue_queue().is_some_and(|queue| queue.kind == claim.unit.kind)).cloned(),
                         taken_by: Some(taken_by.clone()),
                         scopes: scopes.clone(),
                     };
@@ -961,7 +973,7 @@ impl Factory {
                         landing_limit,
                         fetched_base: None,
                     };
-                    let no_lander = no_lander_for_its_work(&mut store, &landers, &settled)
+                    let no_lander = no_lander_for_its_work(&mut store, &*os, &landers, &settled)
                         .map(|says| format!("{says} "))
                         .unwrap_or_default();
                     handover.set(lane::Handing::Ended {
@@ -1061,7 +1073,13 @@ impl Factory {
         let main_checkout =
             crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone());
         let hands_over_to = self.hands_over_to(main_checkout.clone());
-        let mut instructions = self.owner_text(state_dir, &command, holder.is_some(), other_code);
+        let mut instructions = self.owner_text(
+            &scope.checkout,
+            state_dir,
+            &command,
+            holder.is_some(),
+            other_code,
+        );
         if let Some(parent) = &ids.parent {
             instructions.started_by(parent);
         }
@@ -1073,6 +1091,7 @@ impl Factory {
             handover: std::sync::Arc::new(lane::Handover::new()),
             program: None,
             no_program: ids.parent.as_deref().map(taking_belongs_to),
+            programs_with_lander: self.programs_with_lander.clone(),
             kinds: self.lane_kinds(),
             repo: self.repo(main_checkout),
             git_limit: lane::DEFAULT_GIT_LIMIT,
@@ -1109,6 +1128,7 @@ impl Factory {
 
     pub(super) fn owner_text(
         &self,
+        checkout: &Path,
         state_dir: &Path,
         command: &str,
         knows_its_session: bool,
@@ -1133,6 +1153,7 @@ impl Factory {
             other_code,
             hands_over: self.stack_lander.is_some(),
         })
+        .served_from(checkout)
     }
 
     fn held_while_paused(&self, holder: Option<&str>) -> Option<crate::owner_take::LanesPlan> {
@@ -1188,11 +1209,15 @@ fn read_before(held: Option<&str>, handed: &Option<HandedOver>) -> Vec<u8> {
 
 fn no_lander_for_its_work(
     store: &mut store::Store,
+    os: &dyn os::Os,
     landers: &crate::status::Landers<'_>,
     settled: &lane::Settled,
 ) -> Option<String> {
     if !matches!(settled.settle, lane::Settle::HandedOff { .. }) {
         return None;
+    }
+    if os.runner_name() == os::JOB_SUPERVISOR {
+        return Some(crate::owner_take::NO_LOCAL_LANDER.to_owned());
     }
     crate::status::no_lander_for(store, landers, settled.unit).unwrap_or_else(|error| {
         tracing::warn!(

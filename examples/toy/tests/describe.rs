@@ -60,7 +60,18 @@ fn describe_says_everything_the_toy_declares() {
     let human = toy(dir.path(), &["describe"], &scoped);
 
     let kinds = names(&said, "kinds", "kind");
-    assert_eq!(kinds.len(), calls_in_the_source("program"), "{kinds:?}");
+    let with_lander = said["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|kind| kind["hands_off_to_lander"] == true)
+        .count();
+    assert_eq!(with_lander, calls_in_the_source("program_with_lander"));
+    assert_eq!(
+        kinds.len(),
+        calls_in_the_source("program") + with_lander,
+        "{kinds:?}"
+    );
     let help = toy(dir.path(), &["--help"], &scoped);
     let (_, named) = help
         .lines()

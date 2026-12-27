@@ -260,6 +260,7 @@ pub(crate) fn log_owner_action(
     let goal_after = goal_lane.map(|(_, after)| after);
     let before = run.and_then(|(before, _)| before);
     let after = run.map(|(_, after)| after);
+    let mine = before.is_some_and(|run| run.mine) || after.is_some_and(|run| run.mine);
     let stop_time = |run: &Run| {
         run.until
             .map_or_else(|| NO_STOP_TIME.to_owned(), |until| until.to_string())
@@ -302,6 +303,8 @@ pub(crate) fn log_owner_action(
         latest_note = unit.and_then(|unit| unit.latest_note.as_deref()),
         lanes_before = before.map(|run| run.lanes),
         lanes_after = after.map(|run| run.lanes),
+        mine_before = before.filter(|_| mine).map(|run| run.mine),
+        mine_after = after.filter(|_| mine).map(|run| run.mine),
         until_before = before.map(stop_time),
         until_after = after.map(stop_time),
         until_empty_before = before.map(|run| run.until_empty),

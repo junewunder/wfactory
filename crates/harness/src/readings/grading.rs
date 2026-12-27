@@ -17,7 +17,7 @@ const REFERENCE: &str = "reference.md";
 const READING: &str = "reading.json";
 const SHUFFLED: &str = "readings_shuffled";
 const KEPT: &str = "grade_kept";
-const ASKS_FOR_A_GRADE: &str = "Someone was given an assignment and wrote down what they understood of it. `{reading}` holds what they wrote, and `{reference}` everything they were given. Grade the first against the second. Go by these two files alone, not by the code, GitHub or what you would have understood yourself. Do none of the assignment and change no file, or your grade counts for nothing. Ask the owner nothing.
+const ASKS_FOR_A_GRADE: &str = "Someone was given an assignment and wrote down what they understood of it. `{reading}` holds what they wrote, and `{reference}` everything they were given. Grade the first against the second. Go by these two files alone, not by the code, GitHub or what you would have understood yourself. Do none of the assignment and change no file, or your grade counts for nothing. Ask the operator nothing.
 
 {format}
 

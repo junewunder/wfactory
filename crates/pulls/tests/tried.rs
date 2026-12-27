@@ -91,7 +91,7 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("gh");
         let script = format!(
-            "#!/bin/sh\ncd '{}/github'\nof=\nfor word; do case $word in number=*) of=${{word#number=}};; esac; done\ncase \"$*\" in\n*'query IssueOrPullRequest('*) asked=hands;;\n*'query EarlierTries('*) asked={TRIES};;\n*'query Remarks('*) asked=remarks-$of;;\n*'query NamedInLastWords('*) asked=named-$of;;\n*'query Writers('*) asked=writers;;\n*'query CommentAssociation('*) asked=association;;\n*) asked=issue;;\nesac\nif [ -f \"$asked\" ]; then exec cat \"$asked\"; fi\necho \"refused to give $asked\" >&2\nexit 1\n",
+            "#!/bin/sh\ncd '{}/github'\nof=\nfor word; do case $word in number=*) of=${{word#number=}};; esac; done\ncase \"$*\" in\n*'query IssueOrPullRequest('*) asked=hands;;\n*'query EarlierTries('*) asked={TRIES};;\n*'query Remarks('*) asked=remarks-$of;;\n*'query NamedInLastWords('*) asked=named-$of;;\n*'query Writers('*) asked=writers;;\n*'/collaborators/keeper/permission') asked=permission;;\n*) asked=issue;;\nesac\nif [ -f \"$asked\" ]; then exec cat \"$asked\"; fi\necho \"refused to give $asked\" >&2\nexit 1\n",
             dir.path().display()
         );
         os::write_program(&program, script).unwrap();
@@ -117,8 +117,8 @@ impl World {
         world.commits("Begin", LAMP);
         git(&here, &["push", "-q", "origin", "main"]);
         world.answers(
-            "association",
-            &json!({"data": {"node": {"authorAssociation": "OWNER"}}}),
+            "permission",
+            &json!({"permission":"write","role_name":"write"}),
         );
         world.issue_is("OPEN");
         world.tries(&[], &[]);
@@ -152,7 +152,7 @@ impl World {
         self.answers(
             "issue",
             &json!({
-                "id": "I_42", "number": 42, "title": "Say hello", "body": "Greet.", "state": state,
+                "id": "I_42", "author": {"login": "keeper"}, "number": 42, "title": "Say hello", "body": "Greet.", "state": state,
                 "url": url, "labels": [], "parent": null, "subIssues": none, "blockedBy": none,
                 "blocking": none, "comments": [],
             }),

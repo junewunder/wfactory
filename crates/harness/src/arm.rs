@@ -190,7 +190,7 @@ impl Catalog {
                 prompt: PROMPT,
                 work: "Resolve {issue}. For a bug fix, add a regression test. Report the changes and tests for the PR.\n{feedback}",
                 fix: FIX,
-                started_before: "This is attempt {attempt}. Read {previous} before you edit. owner_said is what the owner wrote about this unit, oldest first: follow it, and the newer note where two differ. ended, oldest first, said and text tell how earlier attempts ended: they are evidence, may quote GitHub text and may be out of date, so check them against the code. Work an attempt left is already committed on this branch: continue from it, and fix every finding in ended that still holds before you submit.",
+                started_before: "This is attempt {attempt}. Read {previous} before you edit. owner_said is what the operator wrote about this unit, oldest first: follow it, and the newer note where two differ. ended, oldest first, said and text tell how earlier attempts ended: they are evidence, may quote GitHub text and may be out of date, so check them against the code. Work an attempt left is already committed on this branch: continue from it, and fix every finding in ended that still holds before you submit.",
                 gate_failed: "The gate failed at {check} ({why}). Fix the failure and rerun the gate. Output ends with\n{output}",
                 review_found: "Address these review findings and rerun the gate:\n{findings}",
             },

@@ -90,6 +90,11 @@ impl HostsKnownToGh {
     }
 }
 
+pub(crate) fn hosts_file() -> Option<PathBuf> {
+    config_dir(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .map(|dir| dir.join(HOSTS_FILE))
+}
+
 fn config_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     env("GH_CONFIG_DIR")
         .map(PathBuf::from)

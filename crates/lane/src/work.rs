@@ -333,6 +333,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let now = setup.clock.now();
     crate::draft_close::tidy(setup, now)?;
     crate::claim_confirm::tidy(setup, now)?;
+    crate::fence::kept::tidy(setup, now)?;
     let units = Tracker::new(setup.store).list(None)?;
     let mut tidied = Tidied::default();
     let listed = Jobs::new(setup.store, setup.os).list(None)?;
@@ -436,7 +437,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             setup.os,
             &setup.state_dir,
             &setup.repo.root,
-            &git,
+            &git.with_commits(&setup.repo.commits),
             &trees,
         )?;
         tidied.removed.extend(swept.removed);
@@ -509,6 +510,7 @@ pub struct Watched {
     grace: crate::keeper::GraceWatch,
     pub(crate) no_old_spelling_at_start: bool,
     pub(crate) refs: Option<crate::unit_refs::NothingToDelete>,
+    pub(crate) check_kept_tips_at: Option<Timestamp>,
     pub(crate) found_nothing: bool,
 }
 
@@ -524,6 +526,7 @@ struct Quiet {
     in_line: InLine,
     kind: String,
     labels: tracker::LabelFilter,
+    mine: bool,
 }
 
 pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec<Settled>, Error> {
@@ -669,6 +672,7 @@ fn work_in(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec
             Some(run) => too_long_kinds(setup, programs, run, now)?,
             None => Vec::new(),
         };
+        let mine = run.as_ref().is_some_and(|run| run.mine);
         let in_line = in_line(setup.store, now)?;
         let (claimed, nothing_because) = match &setup.watched.quiet {
             Some(quiet)
@@ -676,6 +680,7 @@ fn work_in(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec
                     && held.is_none()
                     && quiet.in_line == in_line
                     && quiet.kind == kind.name()
+                    && quiet.mine == mine
                     && quiet.labels == setup.settings.labels =>
             {
                 let until = quiet.until;
@@ -700,7 +705,13 @@ fn work_in(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec
                     claimed,
                     nothing_because,
                     found_nothing,
-                } = take_next(setup, &kind, (too_long, among, queue_cap, &levels), now)?;
+                } = take_next(
+                    setup,
+                    &kind,
+                    mine,
+                    (too_long, among, queue_cap, &levels),
+                    now,
+                )?;
                 if found_nothing
                     && let Some((run, look)) = &looks_for_the_run
                     && let Some(seat) = tracker::lane_of_holder(&setup.settings.holder)
@@ -713,6 +724,7 @@ fn work_in(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec
                         in_line,
                         kind: kind.name().to_owned(),
                         labels: setup.settings.labels.clone(),
+                        mine,
                     }),
                     _ => None,
                 };
@@ -970,6 +982,7 @@ fn waits_to_be_replaced(setup: &mut Setup<'_>, moves: &Wait, mode: Mode) -> bool
 enum NothingBecause {
     HeldElsewhere { until: Timestamp },
     NothingListed,
+    ApprovedByOthers { count: usize },
     RateLimited { until: Timestamp, why: String },
     Unanswered { why: String },
     TakeFailed { error: String },
@@ -978,7 +991,9 @@ enum NothingBecause {
 impl NothingBecause {
     fn failed<'w>(&'w self, kind: &'w str) -> Option<Idles<'w>> {
         Some(match self {
-            NothingBecause::HeldElsewhere { .. } | NothingBecause::NothingListed => return None,
+            NothingBecause::HeldElsewhere { .. }
+            | NothingBecause::NothingListed
+            | NothingBecause::ApprovedByOthers { .. } => return None,
             NothingBecause::RateLimited { until, why } => Idles::TakeWaitsOutGithub {
                 kind,
                 until: *until,
@@ -994,6 +1009,7 @@ impl NothingBecause {
             NothingBecause::HeldElsewhere { until } => {
                 Idles::EveryListedIssueHeldElsewhere { until: *until }
             }
+            NothingBecause::ApprovedByOthers { count } => Idles::ApprovedByOthers { count: *count },
             _ => Idles::NothingToTake,
         })
     }
@@ -1033,6 +1049,7 @@ fn leaves_nothing_to_take(wait: &Wait) -> bool {
 fn take_next(
     setup: &mut Setup<'_>,
     kind: &LaneKind,
+    mine: bool,
     (too_long, among, queue_cap, levels): (Vec<String>, Option<&[UnitId]>, QueueCap, &HeldByLevel),
     now: Timestamp,
 ) -> Result<Looked, Error> {
@@ -1059,6 +1076,7 @@ fn take_next(
         only_key: None,
         passed_over: Some((&mut setup.watched.passed_over, setup.clock)),
         listed: Listed::default(),
+        approved_by_others: mine.then(Default::default),
         passed_on_github: PassedOnGithub::default(),
         passed_over_a_queued_issue: false,
         notice: String::new(),
@@ -1097,6 +1115,10 @@ fn take_next(
         Ok(Took::Nothing(Wait::Empty)) => take.listed().every_one_held_elsewhere_until(),
         _ => None,
     };
+    let others = take
+        .approved_by_others
+        .as_ref()
+        .map_or(0, |numbers| numbers.len());
     let passed_on_github = std::mem::take(&mut take.passed_on_github);
     let passed_over_a_queued_issue = take.passed_over_a_queued_issue;
     let found_nothing = read_everything
@@ -1131,11 +1153,14 @@ fn take_next(
         }
     };
     setup.watched.found_nothing = matches!(claimed, Err(Wait::Empty))
+        && others == 0
         && held_elsewhere_until.is_none()
         && !passed_over_a_queued_issue;
-    let nothing_because = held_elsewhere_until.map_or(NothingBecause::NothingListed, |until| {
-        NothingBecause::HeldElsewhere { until }
-    });
+    let nothing_because = match held_elsewhere_until {
+        Some(until) => NothingBecause::HeldElsewhere { until },
+        None if others > 0 => NothingBecause::ApprovedByOthers { count: others },
+        None => NothingBecause::NothingListed,
+    };
     Ok(Looked {
         claimed,
         nothing_because,

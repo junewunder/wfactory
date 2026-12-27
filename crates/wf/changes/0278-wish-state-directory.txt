@@ -1,0 +1,2 @@
+What changed: WishedIn::state_dir gives a factory the state directory where it can keep a wish that cannot be filed in the tracker.
+What to do: When constructing WishedIn, supply the factory's state directory. In patterns that ignore it, use ..

@@ -1031,11 +1031,16 @@ fn a_called_off_unit_is_neither_handed_to_a_lander_nor_suspended() {
         assert!(
             refused
                 .to_string()
-                .contains("owner asked to park it: wrong"),
+                .contains("the operator asked to park it: wrong"),
             "{refused}"
         );
     }
     assert_eq!(unit(&tracker, id).state, State::Parking);
+    tracker.drop_unit(id, "", at(3)).unwrap();
+    assert_eq!(
+        tracker::called_off(&db.raw(), id, 1).unwrap().as_deref(),
+        Some("the operator asked to drop it")
+    );
 }
 
 #[test]

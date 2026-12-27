@@ -541,7 +541,7 @@ fn factory_hold(status: &Status) -> Option<Fault> {
         key: FACTORY_HOLD.into(),
         since: first.since,
         reason: format!(
-            "A running lane is idle with nothing to take while the factory holds {:?} ({}){others}. The first waits on {}. The hold ends once the factory no longer gives that reason, and an owner's take by key passes it. A hook given to IssueQueue::holds that must never idle a lane leaves one takeable issue free.",
+            "A running lane is idle with nothing to take while the factory holds {:?} ({}){others}. The first waits on {}. The hold ends once the factory no longer gives that reason, and take by key in a session someone opened passes it. A hook given to IssueQueue::holds that must never idle a lane leaves one takeable issue free.",
             first.title, first.key, first.why
         ),
     })
@@ -659,7 +659,7 @@ fn run_that_needs_a_queue(status: &Status) -> Option<&Run> {
     status
         .run
         .as_ref()
-        .filter(|run| run.only.is_empty() && !status.holds_claims())
+        .filter(|run| run.only.is_empty() && !run.mine && !status.holds_claims())
 }
 
 fn queue_short(status: &Status) -> Option<Fault> {

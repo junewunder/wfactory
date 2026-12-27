@@ -30,6 +30,7 @@ pub struct DigestTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Posting {
     Writes,
+    Command,
     OnlyShows,
 }
 
@@ -108,7 +109,20 @@ impl DigestTarget {
             .with_context(|| format!("cannot lock {}", lock.display()))?;
         let own = own_comments(gh, root, &self.repo, self.issue)?;
         let writes = self.writes(&own, report, factory);
-        if posting == Posting::Writes {
+        if !writes.is_empty() && posting != Posting::OnlyShows {
+            use lane::issue_comments::Filing;
+            let filing = if posting == Posting::Command {
+                Filing::Command
+            } else {
+                Filing::Automatic
+            };
+            filing.authorize(
+                gh,
+                root,
+                &self.repo,
+                state_dir,
+                &serde_json::json!({"issue":self.issue, "writes":writes}),
+            )?;
             for write in &writes {
                 self.write(gh, root, write)?;
             }
@@ -183,8 +197,8 @@ impl DigestTarget {
 
 fn decisions(new: &[&OpenQuestion], factory: &str) -> String {
     let heading = match new {
-        [_] => "A new decision needs the owner",
-        _ => "New decisions need the owner",
+        [_] => "A new decision needs the operator",
+        _ => "New decisions need the operator",
     };
     let with_options = |shown| {
         let questions = new

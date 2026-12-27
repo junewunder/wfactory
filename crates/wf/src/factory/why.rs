@@ -40,6 +40,7 @@ struct Thing {
     issue: Option<IssueRef>,
     place: QueuePlace,
     asked: String,
+    work_continues: Option<String>,
 }
 
 struct Taking {
@@ -304,7 +305,14 @@ fn not_in_its_listing(
         .find(|issue| issue.number == at.number)
     {
         if queue.admits(issue) {
-            return None;
+            return listed.passed_over(at.number).then(|| {
+                Held::new(
+                    Reason::ApprovedByOthers,
+                    Lasts::UntilSomeoneActs,
+                    "this run's issue lanes take only issues you approved or that are assigned to you",
+                    "the issue is assigned to you, you approve it or you run `up --mine=false`",
+                )
+            });
         }
         return Some(if issue.is_open() {
             Held::new(
@@ -326,6 +334,17 @@ fn not_in_its_listing(
         return None;
     }
     if !listing.complete {
+        if listed.approved_by_others.is_some() {
+            return Some(Held::new(
+                Reason::ListingNotRead,
+                Lasts::WhileOthersWork,
+                format!(
+                    "wf could not check whether this issue is among the open issues labelled {label} in {} that --mine allows",
+                    at.repo
+                ),
+                "GitHub answers with the issue's approval and assignees",
+            ));
+        }
         if lane::is_read_past_the_listing(thing.place) {
             return None;
         }
@@ -389,6 +408,12 @@ fn held_by_the_factorys_look(state_dir: &Path, key: &str) -> anyhow::Result<Vec<
                 lane::NOT_THE_FACTORYS_WORDS,
                 "an issue of your own has its text and the label",
             ),
+            KeptHold::LabelNotCounted(why) if why == lane::EDITED_AFTER_APPROVAL => Held::new(
+                Reason::LabelNotCounted,
+                Lasts::UntilSomeoneActs,
+                format!("it was {why}"),
+                "an account that may approve work applies the label again after reading the changes",
+            ),
             KeptHold::LabelNotCounted(why) => Held::new(
                 Reason::LabelNotCounted,
                 Lasts::UntilSomeoneActs,
@@ -410,7 +435,15 @@ fn held_by_the_factorys_look(state_dir: &Path, key: &str) -> anyhow::Result<Vec<
         .collect())
 }
 
-fn held_elsewhere(seen: &QueueSeen, key: &str) -> Option<Held> {
+fn held_elsewhere(seen: &QueueSeen, key: &str, continuing: bool) -> Option<Held> {
+    if !continuing && let Some(assignment) = seen.assigned_elsewhere.get(key) {
+        return Some(Held::new(
+            Reason::HeldElsewhere,
+            Lasts::WhileOthersWork,
+            assignment.why.clone()?,
+            "you assign yourself or remove the other assignees on GitHub",
+        ));
+    }
     let held = seen.held.iter().find(|held| held.key == key)?;
     let (why, ends_when) = match (held.pull_request, &held.permission_unknown) {
         (Some(number), Some(why)) => (
@@ -541,7 +574,10 @@ fn claims_are_held(
         let new = Held::new(
             Reason::HeldByHand,
             by_hand.until.map_or(Lasts::UntilSomeoneActs, Lasts::Until),
-            format!("{} holds new claims{why}", by_hand.by),
+            format!(
+                "{} holds new claims{why}",
+                tracker::actor_in_words(&by_hand.by)
+            ),
             match by_hand.until {
                 Some(until) => format!("it is {}, or `go-on` before that", minute(until)),
                 None => String::from("`go-on` ends the hold"),
@@ -662,10 +698,13 @@ impl Factory {
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let now = clock();
-        let mut look = self.looks_outside(os::call_began(), OUTSIDE_LIMIT);
+        let mut store = open_store_to_show(state_dir, now)?;
+        let mine = Runs::new(&mut store)
+            .open_run()?
+            .is_some_and(|run| run.mine);
+        let mut look = self.looks_outside(os::call_began(), OUTSIDE_LIMIT, mine);
         let root = look.checkout().map(Path::to_owned);
         let (seen, not_read) = self.queue_seen(look, state_dir, now);
-        let mut store = open_store_to_show(state_dir, now)?;
         let asking = Asking {
             os: &*jobs::job_runner()?,
             clock: &SystemClock,
@@ -718,7 +757,7 @@ impl Factory {
                     complete: of.listing.complete,
                 })
                 .collect(),
-            notes: Vec::new(),
+            notes: thing.work_continues.iter().cloned().collect(),
         };
         if let Some(unit) = &thing.unit
             && let Some(held) = over_or_in_hand(&Tracker::new(store), unit)?
@@ -726,7 +765,9 @@ impl Factory {
             shown.held_by.push(held);
             return Ok(shown);
         }
-        shown.notes = notes(&thing, &taking, run.as_ref(), asking);
+        shown
+            .notes
+            .extend(notes(&thing, &taking, run.as_ref(), asking));
         let waiting = thing
             .unit
             .as_ref()
@@ -781,7 +822,12 @@ impl Factory {
                 .unwrap_or_default(),
             (None, None) => QueuePlace::default(),
         };
+        let work_continues = match &unit {
+            Some(unit) => asking.seen.work_continues(store, unit)?,
+            None => None,
+        };
         Ok(Thing {
+            work_continues,
             unit,
             issue,
             place,
@@ -930,7 +976,11 @@ impl Factory {
             if unit.is_none() {
                 held.extend(parked_here(&Tracker::new(store), &key, now)?);
             }
-            held.extend(held_elsewhere(asking.seen, &key));
+            held.extend(held_elsewhere(
+                asking.seen,
+                &key,
+                thing.work_continues.is_some(),
+            ));
         }
         held.extend(run.is_none().then(no_run));
         held.extend(no_seat_takes(taking, run, now));
@@ -1058,7 +1108,9 @@ fn read_past_the_listing(thing: &Thing, taking: &Taking) -> Vec<String> {
     };
     let past = taking.listed.iter().filter(|listed| {
         let mut issues = listed.listing.issues.iter();
-        !listed.listing.complete && !issues.any(|issue| issue.number == at.number)
+        listed.approved_by_others.is_none()
+            && !listed.listing.complete
+            && !issues.any(|issue| issue.number == at.number)
     });
     past.map(|listed| {
         format!(

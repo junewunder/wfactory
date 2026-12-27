@@ -106,6 +106,7 @@ impl Factory {
 
     fn makes_the_call(&self, method: &str) -> Option<bool> {
         Some(match method {
+            "checks_merge_method" => self.merge_method.is_some(),
             "check_by_eye" => !self.checks_by_eye.is_empty(),
             "checkout_job" => !self.checkout_jobs.is_empty(),
             "job_variables" => !self.job_variables.is_empty(),
@@ -141,6 +142,7 @@ impl Factory {
                     ]
                     .contains(&hooked.name.as_str())
             }),
+            "commits_as_operator" => self.operator_sign_off.is_some(),
             "pushes_to_fork" => self.fork.is_some(),
             "posts_questions_every" => self.posts_questions(),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
@@ -192,6 +194,7 @@ impl Factory {
                 .iter()
                 .any(|declared| !declared.is_of_a_pack()),
             "hook_limits" => by_factory(&self.hook_limits),
+            "program_with_lander" => !self.programs_with_lander.is_empty(),
             "prepare" => self.prepare.is_some(),
             "proves_new_tests" => self.proves_new_tests,
             "offers_reviews" => self.fresh_reviewer.is_some(),
@@ -276,6 +279,9 @@ mod tests {
     type Makes = fn(Factory) -> Factory;
 
     const CALLS: &[(&str, Makes)] = &[
+        ("checks_merge_method", |f| {
+            f.checks_merge_method(lane::MergeMethod::Squash)
+        }),
         ("check_by_eye", |f| f.check_by_eye(by_eye())),
         ("deletes_landed_remote_branches_every", |f| {
             f.deletes_landed_remote_branches_every(SignedDuration::from_hours(1))
@@ -329,6 +335,7 @@ mod tests {
         ("keeps_the_choice_of_worker", |f| {
             f.keeps_the_choice_of_worker("ask")
         }),
+        ("commits_as_operator", |f| f.commits_as_operator(false)),
         ("pushes_to_fork", |f| f.pushes_to_fork("mine")),
         ("max_session_time", |f| {
             f.max_session_time(SignedDuration::from_hours(1))
@@ -409,6 +416,9 @@ mod tests {
         }),
         ("hook_limits", |f| {
             f.hook_limits(crate::hook::Limits::default())
+        }),
+        ("program_with_lander", |f| {
+            f.program_with_lander("unit", |_, _| Ok(lane::Outcome::finished("done")))
         }),
         ("prepare", |f| f.prepare(|_| Ok(()))),
         ("proves_new_tests", Factory::proves_new_tests),

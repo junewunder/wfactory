@@ -142,6 +142,86 @@ fn said(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
+fn submodule_of_factory(world: &World) -> PathBuf {
+    std::fs::create_dir_all(world.repo().join("examples/hook-factory")).unwrap();
+    world.put("examples/hook-factory/Cargo.toml", "");
+    world.git(&["init", "-q", "module"]);
+    world.git(&[
+        "-C",
+        "module",
+        "-c",
+        "user.name=a",
+        "-c",
+        "user.email=a@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "seed",
+        "--allow-empty",
+    ]);
+    world.git(&["submodule", "add", "-q", "./module", "module"]);
+    world.repo().join("module")
+}
+
+#[test]
+fn a_factory_started_in_a_submodule_reads_the_file_beside_its_own_code() {
+    let world = World::holding(&ONE_CHECK.replace("true", "test -f wf.toml"));
+    let module = submodule_of_factory(&world);
+    let ran = world
+        .command(FACTORY, &["run-check", "lint"])
+        .current_dir(&module)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(world.repo().join(".wf/log.db").exists());
+    assert!(!module.join(".wf").exists());
+}
+
+#[test]
+fn manage_the_factory_from_its_own_checkout_and_leave_the_submodule_without_state() {
+    let world = World::holding(ONE_CHECK);
+    let module = submodule_of_factory(&world);
+    for reads_file in [false, true] {
+        for args in [
+            &["update", "--check"][..],
+            &["update"],
+            &["install"],
+            &["mcp", "--install"],
+            &["setup", "--private"],
+            &["remove", "--yes"],
+        ] {
+            let mut command = world.command(FACTORY, args);
+            if !reads_file {
+                command.env_remove("HOOK_READS_WF_TOML");
+            }
+            let ran = command
+                .current_dir(&module)
+                .env("HOME", world.dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                !module.join(".wf").exists(),
+                "refuse {args:?} before creating state: {ran:?}"
+            );
+            assert!(!ran.status.success(), "{args:?}: {ran:?}");
+            let why = said(&ran);
+            assert!(
+                why.contains(world.repo().to_str().unwrap()),
+                "{args:?}: {why}"
+            );
+            if args == ["setup", "--private"] {
+                assert!(why.contains("wf setup --private"), "{why}");
+            }
+        }
+    }
+    assert!(!world.repo().join(".wf").exists());
+    assert_eq!(
+        std::fs::read_to_string(world.repo().join("wf.toml")).unwrap(),
+        ONE_CHECK
+    );
+}
+
 #[test]
 fn a_guard_refuses_through_hook_whatever_is_wrong_with_the_file_and_the_session_hears_it_once() {
     let types_of_its_own = [("HOOK_LEFT_UNCHECKED", "1")];
@@ -151,7 +231,7 @@ fn a_guard_refuses_through_hook_whatever_is_wrong_with_the_file_and_the_session_
         (
             World::holding(TAKES_A_NAME_OF_THE_FACTORY),
             &types_of_its_own,
-            "two of the owner's checks are named \"types\", at wf.toml:3 and examples/hook-factory/src/main.rs:",
+            "two of the checks for sessions someone opened are named \"types\", at wf.toml:3 and examples/hook-factory/src/main.rs:",
         ),
     ] {
         let first = world.hears(set, "shred --all");

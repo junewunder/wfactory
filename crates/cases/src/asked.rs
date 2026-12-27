@@ -74,7 +74,7 @@ impl RecordedAnswer {
     pub(crate) fn refuse_blank(&self) -> anyhow::Result<()> {
         ensure!(
             !self.note.trim().is_empty(),
-            "its recorded_answer has an empty note: write what the owner said"
+            "its recorded_answer has an empty note: write what the operator said"
         );
         Ok(())
     }

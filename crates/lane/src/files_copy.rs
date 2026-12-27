@@ -17,7 +17,7 @@ use crate::asked_review::{ReviewReader, settle_reviews_left};
 use crate::command::{Ran, Run};
 use crate::early_failure::AnswersAt;
 use crate::files_here::{files_here, git_tree_of};
-use crate::git::{AUTHOR, Git};
+use crate::git::Git;
 use crate::owner::{OwnerScope, fresh_server_id};
 use crate::session_build::prepare_tree;
 use crate::session_jobs::{JobNow, follow_job};
@@ -731,16 +731,13 @@ impl CopiedFor {
             CopyOf::Files(files) => files,
             CopyOf::Commit(commit) => return Ok(commit.to_owned()),
         };
-        let mut commit = AUTHOR.to_vec();
-        commit.extend([
-            "commit-tree",
+        Ok(GIT.commit_tree(
+            self.files_in(),
             &files.tree,
-            "-p",
-            "HEAD",
-            "-m",
+            &["HEAD"],
             "The checkout's files as they stood",
-        ]);
-        Ok(GIT.run(self.files_in(), &commit)?)
+            None,
+        )?)
     }
 
     pub(crate) fn write_copy_of(&self, held: &HeldCopy, commit: &str) -> Result<(), Error> {
@@ -772,14 +769,33 @@ impl CopiedFor {
 }
 
 impl OwnerScope {
+    pub fn remove_copies_after_session_end(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        reader: Option<&ReviewReader<'_>>,
+    ) -> Result<(), Error> {
+        let wait = crate::start::stop_wait_limit(runner.stop_timeout, runner.poll);
+        self.remove_copies_within(runner, reader, wait)
+    }
+
     pub fn remove_copies_left(
         &self,
         runner: &mut CheckRunner<'_>,
         reader: Option<&ReviewReader<'_>>,
     ) -> Result<(), Error> {
-        settle_reviews_left(runner, reader)?;
+        self.remove_copies_within(runner, reader, SignedDuration::ZERO)
+    }
+
+    fn remove_copies_within(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        reader: Option<&ReviewReader<'_>>,
+        wait_for_stops: SignedDuration,
+    ) -> Result<(), Error> {
+        let budget = Budget::start(runner.clock, wait_for_stops);
+        let still_needed = settle_reviews_left(runner, reader, budget)?;
         for copy in FilesCopy::all_in(runner.state_dir, OWNER_COPIES_DIR)? {
-            if !copy.is_let_go()? {
+            if still_needed.contains(copy.id()) || !copy.is_let_go()? {
                 continue;
             }
             let mut in_use = false;

@@ -109,13 +109,18 @@ pub fn its_pull_request(
         _ => None,
     };
     let stands = match said {
-        None | Some(PrSaid::ChecksPassed | PrSaid::Moved { .. }) => {
-            PullRequestStands::WaitsToLand { since }
-        }
+        None
+        | Some(
+            PrSaid::ChecksPassed
+            | PrSaid::QueueEntry { .. }
+            | PrSaid::QueueRemoved { .. }
+            | PrSaid::Moved { .. },
+        ) => PullRequestStands::WaitsToLand { since },
         Some(PrSaid::Merged { commit }) => PullRequestStands::Merged { commit },
         Some(PrSaid::Closed { .. }) => PullRequestStands::Closed,
         Some(
             PrSaid::Conflicts { .. }
+            | PrSaid::QueueChecksFailed { .. }
             | PrSaid::ChecksFailed { .. }
             | PrSaid::ChangesRequested { .. }
             | PrSaid::Remarks { .. }

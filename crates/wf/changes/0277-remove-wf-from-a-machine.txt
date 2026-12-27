@@ -1,0 +1,2 @@
+What changed: wf remove --machine lists the repositories that still use wf and the files and services wf keeps for this account. With --yes it takes those files and services away and leaves each repository and its state in place. An open run or a session server in any listed factory stops it.
+What to do: Run wf remove --machine to see the list and the command for each repository. Use those commands first for any repositories you want to take wf out of too.

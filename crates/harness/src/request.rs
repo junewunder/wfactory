@@ -5,6 +5,7 @@ use std::io::Read;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
+use lane::issue_comments::Filing;
 use wf::anyhow::{self, Context, Result, bail, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches};
 use wf::{Factory, Hand, json};
@@ -12,14 +13,14 @@ use wf::{Factory, Hand, json};
 use crate::intake::issues::{Filed, Issues};
 
 const NAME: &str = "request";
-const OWNERS_WORDS: &str = "## The owner's words";
+const OWNERS_WORDS: &str = "## The requester's words";
 
 #[derive(Args)]
 struct RequestArgs {
     #[arg(
         long,
         value_name = "FILE",
-        help = "The owner's words, exactly as they gave them. Read from standard input when left out"
+        help = "The requester's words, exactly as they gave them. Read from standard input when left out"
     )]
     from: Option<PathBuf>,
     #[arg(
@@ -33,7 +34,7 @@ struct RequestArgs {
         long,
         value_name = "TEXT",
         required_unless_present = "attach",
-        help = "Why the owner wants it, as one paragraph on one line: goals list shows it as the goal's reason"
+        help = "Why the requester wants it, as one paragraph on one line: goals list shows it as the goal's reason"
     )]
     why: Option<String>,
     #[arg(
@@ -74,8 +75,8 @@ pub fn register(factory: Factory) -> Factory {
 fn command() -> Command {
     RequestArgs::augment_args(
         Command::new(NAME)
-            .about("File what the owner asked for as a goal's issue, in their own words and with their reason, or link an issue to its goal")
-            .after_help("The issue's body is the reason, then the owner's words unchanged under a heading of their own. It gets no label, so no lane takes it. Linking an issue that is linked to the goal already changes nothing, and GitHub refuses one that has another parent."),
+            .about("File what the requester asked for as a goal's issue, in their own words and with their reason, or link an issue to its goal")
+            .after_help("The issue's body is the reason, then the requester's words unchanged under a heading of their own. It gets no label, so no lane takes it. Linking an issue that is linked to the goal already changes nothing, and GitHub refuses one that has another parent."),
     )
 }
 
@@ -89,7 +90,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         repo: &repo,
     };
     if let (Some(issue), Some(goal)) = (args.attach, args.to) {
-        let attached = attach(&issues, issue.get(), goal.get())?;
+        let attached = attach(&issues, hand.state_dir(), issue.get(), goal.get())?;
         let how = match attached {
             Attached::Now => "is now",
             Attached::Already => "was already",
@@ -108,7 +109,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         why,
         words: &words,
     }
-    .file(&issues)?;
+    .file(&issues, hand.state_dir(), Filing::Command)?;
     hand.show(
         &filed.shown(),
         &json!({"number": filed.number, "title": filed.title}),
@@ -133,11 +134,11 @@ impl Request<'_> {
     pub fn body(&self) -> Result<String> {
         ensure!(
             !self.words.trim().is_empty(),
-            "the request is empty: give the owner's words with --from or on standard input, beside their reason in --why"
+            "the request is empty: give the requester's words with --from or on standard input, beside their reason in --why"
         );
         ensure!(
             !self.why.trim().is_empty(),
-            "--why is empty: give the owner's reason"
+            "--why is empty: give the requester's reason"
         );
         let body = format!("{}\n\n{OWNERS_WORDS}\n\n{}", self.why, self.words);
         ensure!(
@@ -147,12 +148,15 @@ impl Request<'_> {
         Ok(body)
     }
 
-    pub fn file(&self, issues: &Issues<'_>) -> Result<Filed> {
+    pub fn file(&self, issues: &Issues<'_>, state_dir: &Path, filing: Filing) -> Result<Filed> {
         ensure!(
             self.title.lines().count() == 1 && !self.title.trim().is_empty(),
             "--title must be one line with a word in it"
         );
-        let filed = issues.create(self.title, &self.body()?, &[])?;
+        let body = self.body()?;
+        let issues =
+            issues.writing(filing, state_dir, &json!({"title":self.title, "body":body}))?;
+        let filed = issues.create(self.title, &body, &[])?;
         tracing::info!(
             name: "goal.requested",
             repo = issues.repo,
@@ -163,7 +167,7 @@ impl Request<'_> {
     }
 }
 
-fn attach(issues: &Issues<'_>, issue: u64, goal: u64) -> Result<Attached> {
+fn attach(issues: &Issues<'_>, state_dir: &Path, issue: u64, goal: u64) -> Result<Attached> {
     ensure!(
         issue != goal,
         "#{issue} cannot be a sub-issue of itself: give the goal's number with --to"
@@ -176,6 +180,12 @@ fn attach(issues: &Issues<'_>, issue: u64, goal: u64) -> Result<Attached> {
     if issues.under(goal)?.contains(&child.id) {
         return Ok(Attached::Already);
     }
-    issues.link_under(goal, &child)?;
+    issues
+        .writing(
+            Filing::Command,
+            state_dir,
+            &json!({"attach":issue,"to":goal}),
+        )?
+        .link_under(goal, &child)?;
     Ok(Attached::Now)
 }

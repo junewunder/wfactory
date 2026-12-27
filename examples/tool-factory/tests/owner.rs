@@ -398,7 +398,10 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_tools_and_ground_rule
     assert_eq!(
         lines,
         [
-            "This is the repo of the wfactory factory tool-factory, in a session its owner started.",
+            &format!(
+                "This is the repo of the wfactory factory tool-factory, in a session someone opened. The harness runs checks in {}.",
+                checkout.root.canonicalize().unwrap().display()
+            ),
             "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone.",
             "To judge a change made outside any unit, call run_check, which runs a check on this checkout as it stands.",
             "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs. Only in Codex, whose calls name their thread, can it take one all the same: call take with the unit's id or key.",

@@ -578,7 +578,7 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     let status = String::from_utf8(status.stdout).unwrap();
     assert!(
         status.contains(&format!(
-            "  the owner's session claude-session-{SESSION}: unit {id} (Write done) at attempt 1, session since "
+            "  session claude-session-{SESSION} someone opened: unit {id} (Write done) at attempt 1, session since "
         )),
         "{status}"
     );
@@ -745,6 +745,102 @@ grep -q done notes.txt || { echo "notes.txt does not say done, only: $(cat notes
         assert!(!asked("first").contains(printed), "{}", asked("first"));
         assert!(asked("second").contains(printed), "{}", asked("second"));
     }
+}
+
+fn assert_no_github_token_in(dir: &Path) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            assert_no_github_token_in(&entry.path());
+        } else if kind.is_file() {
+            let contents = std::fs::read(entry.path()).unwrap();
+            assert!(
+                !String::from_utf8_lossy(&contents).contains("synthetic-ticket-"),
+                "give the token only to gh, never to Factory::env or a job: found it in {}",
+                entry.path().display()
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane under a stand-in for systemd"
+)]
+fn only_gh_gets_the_factory_or_lane_token_and_an_opened_session_gets_neither() {
+    let (factory, id) = Factory::with_notes_to_write();
+    let scripts = Scripted::beside(&factory);
+    let services = test_services::StandIn::install(&scripts.dir).unwrap();
+    scripts.write("token", "#!/bin/sh\necho synthetic-ticket-\"$1\"\n");
+    scripts.write(
+        "gh",
+        r#"#!/bin/sh
+case "$GH_TOKEN" in
+  synthetic-ticket-write) echo "writer refused: $GH_TOKEN" >&2; exit 1;;
+  synthetic-ticket-read) echo "$GH_TOKEN" >&2; echo "done as reader";;
+  "") echo "ordinary sign-in";;
+  *) exit 2;;
+esac
+"#,
+    );
+    scripts.write(
+        "worker",
+        r#"#!/bin/sh
+set -eu
+test -z "${GH_TOKEN:-}"
+test "$(gh auth git-credential get)" = "ordinary sign-in"
+gh api user > notes.txt
+eval "$WF_SUBMIT --outcome done --report 'wrote notes'"
+"#,
+    );
+    let config = factory.world().join("config");
+    std::fs::create_dir_all(config.join("wf")).unwrap();
+    let token = scripts.dir.join("token");
+    std::fs::write(
+        config.join("wf/github.toml"),
+        format!(
+            "[tool-factory]\nfactory = [{token:?}, \"write\"]\nsession = [{token:?}, \"read\"]\n"
+        ),
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        scripts.dir.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let github = factory.world().join("github.json");
+    let runtime = services.runtime_dir();
+    let env = [
+        ("PATH", path.as_str()),
+        ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+        (test_services::RUNTIME_DIR_ENV, runtime.to_str().unwrap()),
+        (lane::GITHUB_FILE_ENV, github.to_str().unwrap()),
+        ("GH_TOKEN", ""),
+        ("GITHUB_TOKEN", ""),
+    ];
+    let writer = factory
+        .command(&["pr", "show", "7"])
+        .envs(env)
+        .env("TOOL_FACTORY_PULLS", "1")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&writer.stderr);
+    assert!(error.contains("writer refused"), "{writer:?}");
+    assert!(
+        !error.contains("synthetic-ticket-"),
+        "hide the token in gh errors"
+    );
+    let lane = scripts.lane(&factory, "--once").envs(env).output().unwrap();
+    assert!(lane.status.success(), "{lane:?}");
+    assert_eq!(factory.unit(id)["state"], "done", "{lane:?}");
+    assert_eq!(factory.origin_notes(), "done as reader");
+    let mut mcp = mcp_with(&factory.root, &env);
+    let log = mcp.answered("github_read", json!({"kind":"job","number":7}));
+    assert!(log.contains("ordinary sign-in"), "{log}");
+    mcp.end();
+    assert_no_github_token_in(&factory.root.join(".wf"));
 }
 
 #[test]
@@ -1494,7 +1590,7 @@ fn a_session_resumed_after_its_server_died_hears_of_the_job_its_new_server_accep
     let told = factory.told_at_a_start(SESSION, "resume");
     assert!(
         told.contains(&format!(
-            "the job count_slowly (job {slow}) was stopped: the owner's session that started it has ended"
+            "the job count_slowly (job {slow}) was stopped: the session that started it has ended"
         )),
         "{told}"
     );
@@ -1674,7 +1770,7 @@ fn an_owners_refused_waits_says_which_condition_failed_and_leaves_the_unit_and_t
         assert!(refused, "{text}");
         assert_eq!(
             text,
-            "needs is not offered to an owner's session: ask the owner in the thread, and to walk away from the unit, submit hands_back"
+            "needs is not offered to a session someone opened: ask the operator in the thread, and to walk away from the unit, submit hands_back"
         );
     }
     let (refused, text) = mcp.call(
@@ -1800,7 +1896,9 @@ fn a_unit_one_session_holds_is_refused_to_another_and_handing_it_back_does_not_c
         factory.not_counted(id),
         [(
             1,
-            String::from("the owner's session handed it back, which says nothing about the work")
+            String::from(
+                "the session someone opened handed it back, which says nothing about the work"
+            )
         )]
     );
 

@@ -81,6 +81,8 @@ pub struct Said {
 #[serde(rename_all = "camelCase")]
 pub struct Answer {
     pub id: String,
+    #[serde(deserialize_with = "author_login")]
+    pub author: Option<String>,
     pub number: u64,
     pub title: String,
     pub body: String,
@@ -113,8 +115,8 @@ fn names<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::E
 #[serde(rename_all = "camelCase")]
 struct RawComment {
     id: String,
-    #[serde(deserialize_with = "Option::deserialize")]
-    author: Option<RawAuthor>,
+    #[serde(deserialize_with = "author_login")]
+    author: Option<String>,
     author_association: String,
     created_at: Timestamp,
     includes_created_edit: bool,
@@ -125,6 +127,10 @@ struct RawComment {
 #[derive(Deserialize)]
 struct RawAuthor {
     login: String,
+}
+
+fn author_login<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<RawAuthor>::deserialize(deserializer)?.map(|author| author.login))
 }
 
 impl<'de> Deserialize<'de> for Said {
@@ -138,8 +144,8 @@ impl From<RawComment> for Said {
         Said {
             id: raw.id,
             comment: Comment {
-                author: raw.author.map(|author| author.login),
-                voice: Some(Voice::of(&raw.body, &raw.author_association)),
+                author: raw.author,
+                voice: None,
                 association: Some(raw.author_association),
                 created_at: Some(raw.created_at),
                 edited: Some(raw.includes_created_edit),

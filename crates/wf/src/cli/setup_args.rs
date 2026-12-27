@@ -31,7 +31,7 @@ pub struct SetupAsked {
         long,
         value_name = "NUMBERS",
         conflicts_with = "form",
-        help = "Write the proposals of these numbers into wf.toml, such as 1,3,4, and remember there that the others shown were declined; none declines them all"
+        help = "Write the numbered checks and jobs into wf.toml and guides into guides/. Give numbers such as 1,3,4 or none to decline them all. The other proposals shown are remembered in wf.toml as declined"
     )]
     pub accept: Option<Accepted>,
     #[arg(

@@ -186,3 +186,52 @@ fn a_draft_whose_source_could_not_be_found_again_is_refused() {
     assert!(why.contains("would claim another source"), "{why}");
     assert!(fake.calls().is_empty());
 }
+
+#[test]
+fn a_scheduled_proposal_needs_write_access_even_when_the_factory_has_a_terminal() {
+    let fake = crate::intake::issues::fake::Fake::new();
+    fake.holds("permission", &json!("READ"));
+    let proposal = draft("Sweep the hall", "dust");
+    let why = PROPOSALS
+        .file_first_new(
+            &fake.gh(),
+            fake.root(),
+            "o/r",
+            fake.root(),
+            std::iter::once(Ok(proposal)),
+            MORNING.parse().unwrap(),
+        )
+        .unwrap_err()
+        .to_string();
+    let path = why.split_once("Draft kept at ").unwrap().1;
+    let kept = Draft::read(Path::new(path)).unwrap();
+    assert_eq!(kept.source_key, "dust");
+    assert_eq!(kept.body, "Three sessions met it.\n");
+    assert_eq!(
+        fake.calls().len(),
+        1,
+        "Check permission before any proposal call"
+    );
+    assert!(fake.writes().is_empty());
+}
+
+#[test]
+fn a_marked_defect_gets_the_bug_label_and_leaves_the_days_proposal_free() {
+    let fake = Fake::new();
+    let named = Named::Defect("missing");
+    let defect = Draft::new(
+        "The names are missing".into(),
+        issue_reading::voice::marked_as("No names.", wf::UnitId(7), named),
+        named.to_string(),
+    );
+    fake.files(&defect, MORNING).unwrap();
+    assert_eq!(fake.issues()[0]["labels"], json!([{"name": crate::DEFECT}]));
+    fake.files(&draft("Sweep the hall", "dust"), NIGHT).unwrap();
+    let unmatched = Draft {
+        source_key: Named::Defect("different").to_string(),
+        title: "Oil every hinge".into(),
+        ..defect
+    };
+    let why = fake.refuses(&unmatched, NIGHT);
+    assert!(why.contains("the cap of 1 proposed a day"), "{why}");
+}

@@ -24,6 +24,15 @@ impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
         revision.names_this_program();
         crate::pinned_version::names_this_program();
+        if let Some(result) = self.invokes_gh() {
+            return crate::exit_code(result);
+        }
+        if self.harness_file.is_none()
+            && let Some((manifest, _)) = self.crate_built_from()
+        {
+            crate::logging::look_for_harness(Some(manifest));
+        }
+        self = self.with_github_commands();
         self = self.with_planned_variables(|name| std::env::var(name).ok());
         self = self.with_this_persons_private_file();
         self = match self.checked() {
@@ -95,20 +104,51 @@ impl Factory {
             Ok(cli) => cli,
             Err(error) => error.exit(),
         };
+        if cli.command.manages_factory()
+            && let Some(top) = crate::logging::serving_superproject()
+        {
+            let here = if matches!(cli.command, FactoryCommand::Wf(Command::Setup(_))) {
+                " For a private harness of the submodule's own, run `wf setup --private` here."
+            } else {
+                ""
+            };
+            return crate::exit_code(Err(anyhow::anyhow!(
+                "{} belongs to {}. Run this command from that checkout.{here}",
+                self.name,
+                top.display()
+            )));
+        }
         let doctor = std::env::var_os(os::DOCTOR_STATE_DIR);
         if matches!(cli.command, FactoryCommand::Mcp(_))
             && let Some(temporary) = &doctor
         {
             cli.global.state_dir = Some(temporary.into());
         }
+        self = self.sign_in_for_command(&cli.command);
         let acting = match cli.acting() {
             Ok(acting) => acting,
             Err(refused) => return crate::exit_code(Err(refused)),
         };
+        let needs_crate = self.refuse_what_needs_a_crate(&cli.command);
+        let runner = match crate::up::service_runner_for(&cli.command) {
+            Ok(runner) => runner,
+            Err(refused) => {
+                let why = match needs_crate {
+                    Ok(()) => refused,
+                    Err(also) => anyhow::anyhow!("{refused} {also}"),
+                };
+                return crate::exit_code(Err(why));
+            }
+        };
+        let service_runner = || {
+            runner
+                .as_deref()
+                .context("include this command in service_runner_for")
+        };
         if let Err(refused) = self.hands_over_to_the_open_runs_build(&cli, &typed) {
             return crate::exit_code(Err(refused));
         }
-        if let Err(refused) = self.refuse_what_needs_a_crate(&cli.command) {
+        if let Err(refused) = needs_crate {
             return crate::exit_code(Err(refused));
         }
         if let Err(refused) = self.refuse_what_needs_the_file(&cli) {
@@ -182,7 +222,7 @@ impl Factory {
                 })
             }
             FactoryCommand::Lane(args) => crate::run(&cli.global, "lane", |state_dir, _, out| {
-                self.work_lane(args, state_dir, out)
+                self.work_lane(service_runner()?, args, state_dir, out)
             }),
             FactoryCommand::Mcp(args) if args.install => {
                 crate::run(&cli.global, "mcp", |state_dir, clock, out| {
@@ -193,10 +233,13 @@ impl Factory {
             FactoryCommand::Mcp(args) => crate::run(&cli.global, "mcp", |state_dir, _, _| {
                 self.mcp(args, state_dir)
             }),
-            FactoryCommand::Install => crate::run(&cli.global, "install", |state_dir, _, out| {
-                crate::state_location::warn(state_dir);
-                self.install_on_path(out)
-            }),
+            FactoryCommand::Install => {
+                crate::run(&cli.global, "install", |state_dir, clock, out| {
+                    crate::state_location::warn(state_dir);
+                    crate::commands::open_store(state_dir, clock())?;
+                    self.install_on_path(out)
+                })
+            }
             FactoryCommand::Describe { group } => Output::of(cli.global.json)
                 .show(&self.describe(*group))
                 .map(|()| ExitCode::SUCCESS),
@@ -220,12 +263,12 @@ impl Factory {
             ),
             FactoryCommand::Lander(args) => {
                 crate::run(&cli.global, "lander", |state_dir, _, out| {
-                    self.land(args, state_dir, out)
+                    self.land(service_runner()?, args, state_dir, out)
                 })
             }
             FactoryCommand::StackLander(args) => {
                 crate::run(&cli.global, "stack-lander", |state_dir, clock, out| {
-                    self.land_stacks(args, state_dir, clock, out)
+                    self.land_stacks(service_runner()?, args, state_dir, clock, out)
                 })
             }
             FactoryCommand::HandOver { pull_request } => {

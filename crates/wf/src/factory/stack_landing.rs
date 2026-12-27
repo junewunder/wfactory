@@ -13,6 +13,7 @@ use crate::output::Output;
 impl Factory {
     pub(crate) fn land_stacks(
         &self,
+        os: &dyn os::Os,
         args: &StackLanderArgs,
         state_dir: &Path,
         clock: &dyn Fn() -> Timestamp,
@@ -21,10 +22,6 @@ impl Factory {
         let Some((check, gate_status)) = &self.stack_lander else {
             anyhow::bail!(crate::stack_lander::NOT_SET_UP);
         };
-        let os = jobs::job_runner()?;
-        if let Some(refused) = crate::up::needs_systemd(&*os, crate::up::Starting::Lander) {
-            anyhow::bail!(refused);
-        }
         std::fs::create_dir_all(state_dir)?;
         let mut store = open_store(state_dir, clock())?;
         let kept_by = match args.run {
@@ -34,7 +31,7 @@ impl Factory {
                 Some(crate::stack_lander::KeptBy {
                     run,
                     build: os::Build::running()?,
-                    started_at: lane::member_started_at(&mut store, &*os, run, &member)?,
+                    started_at: lane::member_started_at(&mut store, os, run, &member)?,
                 })
             }
             None => None,
@@ -69,7 +66,7 @@ impl Factory {
         let ended_by = crate::job::ending_signals()?;
         let mut gate = crate::stack_lander::GateJobs {
             kept_by,
-            ..self.gate_jobs(&mut store, &*os, check, &state_dir, clock, &ended_by)
+            ..self.gate_jobs(&mut store, os, check, &state_dir, clock, &ended_by)
         };
         crate::stack_lander::land_and_give_back(&held, &mut lander, beside, &mut gate, args, out)
     }

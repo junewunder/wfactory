@@ -19,12 +19,16 @@ const EXAMPLES: &[(&str, Sets)] = &[
         ..f
     }),
     ("programs", |f| f.program("fold", works_nothing)),
+    ("programs_with_lander", |f| {
+        f.program_with_lander("fold", works_nothing)
+    }),
     ("named_workers", |f| {
         f.named_worker("second", lane::Codex::new("m"))
     }),
     ("worker", |f| f.worker(lane::Codex::new("m"))),
     ("remote", |f| f.remote("upstream", "main")),
     ("branch", |f| f.remote("origin", "trunk")),
+    ("operator_sign_off", |f| f.commits_as_operator(true)),
     ("fork", |f| f.pushes_to_fork("mine")),
     ("max_attempts", |f| f.max_attempts(71)),
     ("max_sessions", |f| f.max_sessions(72)),
@@ -146,6 +150,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
             ..lane::Gh::on(crate::SystemClock)
         })
     }),
+    ("merge_method", |f| {
+        f.checks_merge_method(lane::MergeMethod::Rebase)
+    }),
     ("pull_requests_every", |f| Factory {
         pull_requests_every: Some(SignedDuration::from_secs(85)),
         ..f
@@ -220,6 +227,10 @@ const EXAMPLES: &[(&str, Sets)] = &[
 ];
 
 const NOT_SHOWN: &[(&str, &str)] = &[
+    (
+        "session_token_command",
+        "the operator names it in a private file on this machine and describe never prints the command",
+    ),
     (
         "planned_env",
         "main reads it from the timer of a planned command, never from the factory's code",
@@ -577,6 +588,23 @@ fn a_workers_effort_and_permission_mode_name_the_variable_that_holds_the_same_wo
 }
 
 #[test]
+fn only_the_program_now_registered_for_a_kind_says_if_it_hands_work_to_the_lander() {
+    let factory = Factory::new("f").program_with_lander("fold", works_nothing);
+    let hands_off = |factory: &Factory, expected: bool| {
+        assert_eq!(
+            json_of(factory)["kinds"][0]["hands_off_to_lander"],
+            expected
+        );
+        assert_eq!(
+            human_of(factory).contains("hands work to the lander"),
+            expected
+        );
+    };
+    hands_off(&factory, true);
+    hands_off(&factory.program("fold", works_nothing), false);
+}
+
+#[test]
 fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sentence() {
     let factory = Factory::new("f")
         .program("fold", works_nothing)
@@ -621,7 +649,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "time_limit": "7m",
             "do_this": null,
             "should_see": null,
-            "run_by": "an owner's session",
+            "run_by": "a session someone opened",
             "covers": null,
             "for_each_package": false,
             "only_when_ready": null,

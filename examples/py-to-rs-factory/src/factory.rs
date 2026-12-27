@@ -14,7 +14,7 @@ const CHECKS_RUN_AGAIN_ENV: &str = "PY_TO_RS_FACTORY_CHECKS_RUN_AGAIN";
 pub fn run_factory(built_as: &str, program: Program, revision: Revision) -> ExitCode {
     let factory = Factory::new("py-to-rs-factory")
         .built_from("examples/py-to-rs-factory/Cargo.toml", built_as)
-        .program(port::KIND, program);
+        .program_with_lander(port::KIND, program);
     let factory = list_functions::register(compare::register(keep_found::register(factory)));
     let factory = starts_no_program::register(stale::register(record::register(factory)));
     let factory = ledger::register(factory);

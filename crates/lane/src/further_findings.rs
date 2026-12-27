@@ -10,7 +10,12 @@ use crate::{Cx, Error, Stop};
 pub(crate) const FIRST_ROUND: u32 = 1;
 const NOTHING_HOLDS_IT_BACK: &str = "Nothing this review found holds the change back. It set aside what was there already when an earlier review looked:";
 
-type FileFn = dyn Fn(&[String], &Workspace) -> Result<String, String> + Send + Sync;
+pub enum FurtherFindings {
+    Filed(String),
+    KeptLocal(String),
+}
+
+type FileFn = dyn Fn(&[String], &Workspace) -> Result<FurtherFindings, String> + Send + Sync;
 
 #[derive(Clone)]
 pub(crate) struct FilesFurther {
@@ -29,6 +34,16 @@ impl Cx<'_> {
         &mut self,
         name: &'static str,
         file: impl Fn(&[String], &Workspace) -> Result<String, String> + Send + Sync + 'static,
+    ) {
+        self.file_or_keep_further_findings(name, move |findings, tree| {
+            file(findings, tree).map(FurtherFindings::Filed)
+        });
+    }
+
+    pub fn file_or_keep_further_findings(
+        &mut self,
+        name: &'static str,
+        file: impl Fn(&[String], &Workspace) -> Result<FurtherFindings, String> + Send + Sync + 'static,
     ) {
         self.files_further = Some(FilesFurther {
             name,
@@ -162,7 +177,10 @@ impl Cx<'_> {
         }
         let (unit, attempt) = (self.unit.id.0, self.attempt);
         self.gather(workspace, name, |tree| {
-            let filed = file(&findings, tree)?;
+            let filed = match file(&findings, tree)? {
+                FurtherFindings::Filed(filed) => filed,
+                FurtherFindings::KeptLocal(why) => return Ok(why),
+            };
             tracing::info!(
                 name: "review.further_filed",
                 unit,

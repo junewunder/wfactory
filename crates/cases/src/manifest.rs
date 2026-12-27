@@ -232,7 +232,7 @@ impl AsWritten {
         );
         ensure!(
             self.owner_choice.is_none(),
-            "it freezes a past assignment, whose journal says whether its session needed the owner, and it has owner_choice: remove that"
+            "it freezes a past assignment, whose journal says whether its session needed the operator, and it has owner_choice: remove that"
         );
         Ok(Origin::Past(past))
     }

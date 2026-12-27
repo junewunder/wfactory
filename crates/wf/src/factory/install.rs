@@ -69,7 +69,7 @@ impl Factory {
         let top = crate::logging::git_toplevel()
                         .context("mcp --install writes the .mcp.json of the checkout it runs in, and this directory is not in one")?;
         let install = self.install()?;
-        self.owner_text(state_dir, &install.cargo_run(), true, None)
+        self.owner_text(&top, state_dir, &install.cargo_run(), true, None)
             .refuse_if_cut()?;
         let mut installed =
             install.write_entries_and_keep(&top, apps, Some(&BeforeInstall::kept_in(state_dir)))?;

@@ -18,17 +18,14 @@ use crate::steps::LANE_IDLES_EVENT;
 impl Factory {
     pub(super) fn work_lane(
         &self,
+        os: &dyn os::Os,
         args: &LaneArgs,
         state_dir: &Path,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
-        let os = jobs::job_runner()?;
-        if let Some(refused) = crate::up::needs_systemd(&*os, crate::up::Starting::Lane) {
-            anyhow::bail!(refused);
-        }
         let started_by_hand = args.run.is_none();
         if let Some(refused) = started_by_hand
-            .then(|| crate::up::no_manager_for_the_jobs_of(&*os, crate::up::Starting::Lane))
+            .then(|| crate::up::no_manager_for_the_jobs_of(os, crate::up::Starting::Lane))
             .flatten()
         {
             anyhow::bail!(refused);
@@ -40,7 +37,7 @@ impl Factory {
         )?;
         check_tools(&self.tools).map_err(anyhow::Error::msg)?;
         if let Some(refused) = started_by_hand
-            .then(|| self.unrunnable_requirements(&*os, crate::up::Starting::Lane))
+            .then(|| self.unrunnable_requirements(os, crate::up::Starting::Lane))
             .flatten()
         {
             anyhow::bail!(refused);
@@ -85,13 +82,14 @@ impl Factory {
         };
         let mut setup = Setup {
             store: &mut store,
-            os: &*os,
+            os,
             clock: &clock,
             worker: &**self.worker,
             named_workers: self.named_workers.clone(),
             repo,
             state_dir: state_dir.to_path_buf(),
             settings: Settings {
+                session_path: self.session_path(state_dir, &exe)?,
                 tools_command: self
                     .session_tools
                     .then(|| vec![exe.clone(), String::from("mcp")]),

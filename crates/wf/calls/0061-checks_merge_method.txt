@@ -1,0 +1,3 @@
+What it gives: Both up and up --dry-run check the declared pull request merge method against the GitHub branch rules before starting work.
+Worth it for: factories that use the same PullRequest.method for every unit. Pass the same constant here and in the program.
+Shortest call: .checks_merge_method(MergeMethod::Squash)

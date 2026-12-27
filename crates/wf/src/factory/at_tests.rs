@@ -297,6 +297,13 @@ fn one_cancelled_before_its_time_never_runs_even_when_its_timer_could_not_be_rem
         .unwrap_err()
         .to_string();
     assert!(refused.contains("is cancelled"), "{refused}");
+
+    night.plan(&["1h", "--", "down"]).unwrap();
+    night
+        .with_ground(|ground| cancel(ground, 2, &Acting::default()))
+        .unwrap();
+    let listed = night.list();
+    assert!(listed.contains("by the operator"), "{listed}");
 }
 
 #[test]
@@ -810,7 +817,7 @@ fn a_failed_command_stands_in_status_with_its_last_lines_and_news_gives_it_once(
         shown.contains("planned commands:\n  1 (down) runs at "),
         "{shown}"
     );
-    assert!(shown.contains("nothing waits on the owner"), "{shown}");
+    assert!(shown.contains("nothing waits on the operator"), "{shown}");
 
     night.step(AN_HOUR);
     let output = night.state_dir().join(PLANNED_OUTPUT_DIR).join("1.out");
@@ -818,7 +825,7 @@ fn a_failed_command_stands_in_status_with_its_last_lines_and_news_gives_it_once(
     std::fs::write(&output, printed + "error: no run is open\n").unwrap();
     night.run_with(1, Err(String::from("exit status: 1")));
     let shown = night.status().human();
-    assert!(shown.contains("waits on the owner:"), "{shown}");
+    assert!(shown.contains("waits on the operator:"), "{shown}");
     assert!(
         shown.contains("planned command 1 (down) failed at "),
         "{shown}"
@@ -900,6 +907,10 @@ fn a_command_that_went_wrong_stands_until_it_is_planned_again_or_dismissed() {
     assert!(
         listed.contains("1h late"),
         "the first reason stays: {listed}"
+    );
+    assert!(
+        listed.contains("by the operator: planned again as planned command 4"),
+        "{listed}"
     );
     assert!(listed.contains("dismissed at "), "{listed}");
     assert!(
@@ -1344,7 +1355,11 @@ fn exempt_unexempt_and_prioritize_take_an_issue_with_no_unit_and_refuse_what_no_
     let mut tracker = tracker::Tracker::new(&mut store).acting(&owner);
     let key = lane::issue_key("o/r", 7);
     tracker.exempt(&key, now).unwrap();
-    assert!(exempt("o/r#7").unwrap().contains("already exempt"));
+    let refused = exempt("o/r#7").unwrap();
+    assert!(
+        refused.contains("already exempt") && refused.contains("by the operator: it cannot wait"),
+        "{refused}"
+    );
     assert_eq!(plan(&["unexempt", "o/r#7"]).unwrap(), "");
     let new = tracker::NewUnit {
         title: "say hello",

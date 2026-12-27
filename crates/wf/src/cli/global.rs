@@ -37,7 +37,7 @@ pub struct Global {
         long,
         global = true,
         value_name = "NAME",
-        help = "Who runs an owner's command, owner when left out: the log names them, and anyone but owner must say why with --note"
+        help = "Who runs a command on the operator's behalf. The log records this name, or `owner` if omitted. Any other name requires a reason with --note"
     )]
     pub by: Option<String>,
 }

@@ -28,6 +28,7 @@ lane.workspace = true
 logdb.workspace = true
 os.workspace = true
 proof.workspace = true
+pulldown-cmark.workspace = true
 repo-checks.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 secrets.workspace = true
@@ -53,7 +54,6 @@ anyhow.workspace = true
 change-notes.workspace = true
 
 [dev-dependencies]
-pulldown-cmark.workspace = true
 public-api.workspace = true
 rusqlite.workspace = true
 rustix = { workspace = true, features = ["pty"] }

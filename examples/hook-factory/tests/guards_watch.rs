@@ -304,7 +304,11 @@ fn a_change_of_the_code_ends_the_machines_setting_and_the_next_look_says_so_once
     world.passes_in_silence(&[], ("s1", "t1"), SHREDS);
     world.refusal(&SOFTENS_SHREDS, ("s1", "t2"), SHREDS);
     let told = world.prints(&SOFTENS_SHREDS, &["watched"]);
-    for says in ["no longer set to watching", "softened", "in the way"] {
+    for says in [
+        "no longer set to watching",
+        "softened",
+        "by the operator: in the way",
+    ] {
         assert!(told.contains(says), "no {says} in {told}");
     }
     let told = world.prints(&SOFTENS_SHREDS, &["watched"]);

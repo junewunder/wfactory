@@ -241,10 +241,7 @@ impl StopAndWait<'_> {
             }
             stopping.push(job);
         }
-        let limit = SignedDuration::try_from(self.stop_timeout)
-            .unwrap_or(SignedDuration::MAX)
-            .saturating_mul(2)
-            .saturating_add(self.poll);
+        let limit = stop_wait_limit(self.stop_timeout, self.poll);
         let waited = Stopwatch::start(self.clock);
         loop {
             let now = self.clock.now();
@@ -271,6 +268,16 @@ impl StopAndWait<'_> {
             self.clock.sleep(self.poll);
         }
     }
+}
+
+pub(crate) fn stop_wait_limit(
+    timeout: std::time::Duration,
+    poll: SignedDuration,
+) -> SignedDuration {
+    SignedDuration::try_from(timeout)
+        .unwrap_or(SignedDuration::MAX)
+        .saturating_mul(2)
+        .saturating_add(poll)
 }
 
 pub(crate) fn jobs_of_attempt(

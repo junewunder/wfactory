@@ -97,9 +97,9 @@ fn each_part_of_a_reference_is_labelled_with_where_it_came_from() {
     for (source, text) in [
         ("The issue", "github:o/r#42, open, labels: wf-ready"),
         ("The issue's title", "Say hello"),
-        ("The issue's body, by the owner", BODY),
+        ("The issue's body, by a project approver", BODY),
         (
-            "A comment on the issue by the owner (account keeper, association OWNER), written 2026-02-04T05:06:07Z, not edited since, https://github.test/o/r/issues/42#issuecomment-2",
+            "A comment on the issue by a project approver (account keeper, association OWNER), written 2026-02-04T05:06:07Z, not edited since, https://github.test/o/r/issues/42#issuecomment-2",
             "Keep it to hello.",
         ),
         ("The issue's parent, with its state", PARENT),
@@ -129,7 +129,9 @@ fn each_part_of_a_reference_is_labelled_with_where_it_came_from() {
 #[test]
 fn the_body_and_each_comment_are_labelled_with_whose_words_they_are() {
     for (voice, who) in [
-        (json!("owner"), "the owner"),
+        (json!("owner"), "a project approver"),
+        (json!("approver"), "a project approver"),
+        (json!("unknownRole"), "someone else whose role is unknown"),
         (json!("factory"), "the factory"),
         (json!("someoneElse"), "someone else"),
         (Value::Null, "an unknown voice"),

@@ -243,6 +243,12 @@ exec '{fake}' "$@""#,
             ),
         );
         std::fs::write(state.join("viewer"), OWNER).unwrap();
+        std::fs::create_dir_all(state.join("accounts")).unwrap();
+        std::fs::write(
+            state.join("accounts/keeper"),
+            r#"{"permission":"write","role_name":"write"}"#,
+        )
+        .unwrap();
         self.last_edited_by("keeper");
         std::fs::write(state.join("notices-pushed-merges"), "").unwrap();
         self.shows_the_issue(asked, &[READY]);
@@ -254,9 +260,9 @@ exec '{fake}' "$@""#,
         let labels = labels.iter().map(|name| json!({ "name": name }));
         asked["id"] = json!("I_wf_42");
         asked["labels"].as_array_mut().unwrap().extend(labels);
+        asked["author"] = owner.clone();
         let mut record = asked.clone();
         record["labels"] = json!({"nodes": asked["labels"]});
-        record["author"] = owner.clone();
         record["editor"] = Value::Null;
         record["lastEditedAt"] = Value::Null;
         let mut listed = asked.clone();
@@ -503,4 +509,80 @@ fn step_of(call: &str) -> Option<&'static str> {
         ["gh", "pr", "merge", ..] | ["push", "refs/heads/main"] => "merge",
         _ => return None,
     })
+}
+
+impl GitHub {
+    pub fn asks_for_a_fresh_factory_token(&self) {
+        let world = &self.world;
+        let token = world.at("bin/get-token");
+        let expired = world.at("expired");
+        world.installs(
+            "get-token",
+            &format!(
+                r#"
+if test -f '{expired}'; then echo synthetic-factory-new; else echo synthetic-factory-old; fi
+"#,
+                expired = expired.display()
+            ),
+        );
+        std::fs::write(
+            world.at("config/wf/github.toml"),
+            format!("[wfactory]\nfactory = [{token:?}]\nsession = [\"false\"]\n"),
+        )
+        .unwrap();
+        let gh = world.at("before-token");
+        std::fs::rename(world.at("bin/gh"), &gh).unwrap();
+        world.installs(
+            "gh",
+            &format!(
+                r#"
+case "$*" in
+  "issue comment "*|*"repos/o/r/statuses/"*)
+    case "${{GH_TOKEN:-}}" in
+      synthetic-factory-old)
+        touch '{expired}'
+        echo "gh: Bad credentials (HTTP 401) $GH_TOKEN" >&2
+        exit 1 ;;
+      synthetic-factory-new)
+        echo "$1 $2" >> '{sent}'
+        echo "$GH_TOKEN" >&2 ;;
+      *) exit 4 ;;
+    esac ;;
+  "api graphql "*" --jq .data.repository.viewerPermission")
+    test -n "${{GH_TOKEN:-}}" || exit 4 ;;
+esac
+exec '{gh}' "$@"
+"#,
+                expired = expired.display(),
+                sent = world.at("sent").display(),
+                gh = gh.display()
+            ),
+        );
+    }
+
+    pub fn sent_as_factory(&self, expected: &str) {
+        assert_eq!(
+            std::fs::read_to_string(self.world.at("sent"))
+                .unwrap()
+                .trim(),
+            expected
+        );
+        fn check(dir: &std::path::Path) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let kind = entry.file_type().unwrap();
+                if kind.is_dir() {
+                    check(&entry.path());
+                } else if kind.is_file() {
+                    let contents = std::fs::read(entry.path()).unwrap();
+                    assert!(
+                        !String::from_utf8_lossy(&contents).contains("synthetic-factory-"),
+                        "keep both job tokens out of {}",
+                        entry.path().display()
+                    );
+                }
+            }
+        }
+        check(&self.world.at("state"));
+    }
 }

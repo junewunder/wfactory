@@ -1,5 +1,6 @@
 use std::fmt;
 
+use lane::{AccountRole, May};
 use serde::{Deserialize, Serialize};
 use tracker::UnitId;
 
@@ -10,13 +11,14 @@ const DEFECT: &str = "defect ";
 const FURTHER: &str = "further findings ";
 const MARK_CLOSES: &str = " -->";
 pub const SOURCE_LINE: &str = "Proposed by wfactory from the source key: ";
-const OWNER: &str = "OWNER";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Voice {
     Factory,
     Owner,
+    Approver,
+    UnknownRole,
     SomeoneElse,
 }
 
@@ -47,13 +49,34 @@ impl fmt::Display for Named<'_> {
 }
 
 impl Voice {
-    pub fn of(text: &str, association: &str) -> Voice {
+    pub fn of(
+        text: &str,
+        role: impl FnOnce() -> Result<AccountRole, String>,
+    ) -> Result<Voice, String> {
         if marked_by(text).is_some() || source_keys(text).next().is_some() {
-            Voice::Factory
-        } else if association == OWNER {
-            Voice::Owner
+            return Ok(Voice::Factory);
+        }
+        let role = role()?;
+        Ok(if role.may_approve() {
+            Voice::Approver
+        } else if role.may == May::Unknown {
+            Voice::UnknownRole
         } else {
             Voice::SomeoneElse
+        })
+    }
+
+    pub fn speaks_for_project(self) -> bool {
+        matches!(self, Voice::Approver | Voice::Owner)
+    }
+
+    pub fn who(voice: Option<Voice>) -> &'static str {
+        match voice {
+            Some(Voice::Owner | Voice::Approver) => "a project approver",
+            Some(Voice::Factory) => "the factory",
+            Some(Voice::UnknownRole) => "someone else whose role is unknown",
+            Some(Voice::SomeoneElse) => "someone else",
+            None => "an unknown voice",
         }
     }
 }

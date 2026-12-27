@@ -62,6 +62,23 @@ pub enum Stands {
 }
 
 impl SessionServer {
+    pub(crate) fn any_running_in(state_dir: &Path) -> anyhow::Result<bool> {
+        let entries = match std::fs::read_dir(state_dir.join(DIR)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            entries => entries?,
+        };
+        for entry in entries {
+            let file = entry?.path();
+            if file.extension().is_some_and(|ext| ext == "json") {
+                let server: SessionServer = serde_json::from_slice(&std::fs::read(file)?)?;
+                if server.stands() == Stands::Serves {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub fn started_by(app: Process, state_dir: &Path) -> anyhow::Result<Option<SessionServer>> {
         kept_for(app, state_dir).read()
     }

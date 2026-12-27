@@ -17,8 +17,8 @@ const COULD_NOT_COMPARE: u8 = 75;
 pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
         Command::new("stale")
-            .about("Say which recordings are out of date and what changed since each was made, and which of the owner's rulings need confirmation: exits 0 if every recording and ruling is current, 1 if one is not or is unknown, 75 if they could not be compared")
-            .long_about(format!("Say which recordings are out of date and what changed since each was made. The header of each file is compared with the library, python3 and input generator as they are now, and every difference is named: a library file that changed, is gone or is newly reached, a function no longer found in the library, the inputs {SETTINGS} gives the function, the Python version, the Unicode version, the generator. A file that is not a whole recording is unknown. What record leaves out of a header is not compared: data files the library reads, installed packages and environment variables. A ruling needs confirmation once the source of its function is no longer what the owner ruled on, and counts until the owner rules again. It runs nothing of the library and writes no recording. Exits 0 if every recording and ruling is current, 1 if one is not or is unknown, 75 if they could not be compared."))
+            .about("Say which recordings are out of date and what changed since each was made, and which of the project's rulings need confirmation: exits 0 if every recording and ruling is current, 1 if one is not or is unknown, 75 if they could not be compared")
+            .long_about(format!("Say which recordings are out of date and what changed since each was made. The header of each file is compared with the library, python3 and input generator as they are now, and every difference is named: a library file that changed, is gone or is newly reached, a function no longer found in the library, the inputs {SETTINGS} gives the function, the Python version, the Unicode version, the generator. A file that is not a whole recording is unknown. What record leaves out of a header is not compared: data files the library reads, installed packages and environment variables. A ruling needs confirmation once the source of its function is no longer what the project ruled on, and counts until the project rules again. It runs nothing of the library and writes no recording. Exits 0 if every recording and ruling is current, 1 if one is not or is unknown, 75 if they could not be compared."))
             .arg(library_arg())
             .arg(
                 Arg::new("recorded")
@@ -34,7 +34,7 @@ pub fn register(factory: Factory) -> Factory {
                     .value_name("DIR")
                     .default_value(RULINGS)
                     .value_parser(value_parser!(PathBuf))
-                    .help("The folder that holds the owner's rulings. If it is missing, there are none"),
+                    .help("The folder that holds the project's rulings. If it is missing, there are none"),
             ),
         COULD_NOT_COMPARE,
         run,

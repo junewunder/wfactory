@@ -89,7 +89,7 @@ impl Render for Submitted {
                 .iter()
                 .map(|asked| format!("{} {:?}", asked.question, asked.title))
                 .collect();
-            text.push_str(&format!(", asking the owner {}", asked.join(", ")));
+            text.push_str(&format!(", asking the operator {}", asked.join(", ")));
         }
         text.push_str(": the session is over, so stop now");
         text

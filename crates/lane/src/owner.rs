@@ -30,7 +30,7 @@ use crate::tools::{
 use crate::tree_asked::tree_mark;
 use crate::{Error, JOBS_DIR};
 
-pub const OWNER_SESSION_ENDED: &str = "the owner's session that started it has ended";
+pub const OWNER_SESSION_ENDED: &str = "the session that started it has ended";
 const LAST_SESSION_THAT_WAITED_ENDED: &str = "the last session that waited for it has ended";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

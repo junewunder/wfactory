@@ -300,7 +300,7 @@ pub enum Error {
     )]
     BroughtToNoBranch { unit: tracker::UnitId, head: String },
     #[error(
-        "unit {unit} works on {branch} in a work tree of its own, and the owner's checkout {} is on {branch}, which wf never switches it off: switch that checkout to another branch or detach it (git -C {} switch --detach), then take the unit again",
+        "unit {unit} works on {branch} in a work tree of its own, and the operator's checkout {} is on {branch}, which wf never switches it off: switch that checkout to another branch or detach it (git -C {} switch --detach), then take the unit again",
         checkout.display(), checkout.display()
     )]
     OwnersCheckoutOnTheUnitsBranch {
@@ -327,6 +327,13 @@ pub enum Error {
     Unanswered { asked: String, why: String },
     #[error("GitHub could not find issue {repo}#{issue}")]
     NoSuchIssue { repo: String, issue: u64 },
+    #[error("nothing written to GitHub without confirmed write access to {repo} ({why}). Draft kept at {}", path.display())]
+    DraftKept {
+        repo: String,
+        why: String,
+        path: PathBuf,
+        lookup_failed: bool,
+    },
     #[error("{why}")]
     FenceLost { why: String },
     #[error("{why}")]
@@ -347,8 +354,8 @@ pub enum Error {
         "wf cannot tell who wrote a text on GitHub, so it trusts none of the answer: {why}. Compare the fields gh returns with lane::words"
     )]
     WriterUnknown { why: String },
-    #[error("{key} is held back: {}", crate::words::NOT_THE_FACTORYS_WORDS)]
-    IssueByOthers { key: String },
+    #[error("{key} is held back: {why}")]
+    IssueByOthers { key: String, why: String },
     #[error(
         "the log of job {job} is left out: another account started its run or its code came from a fork, so its output may hold their words"
     )]
@@ -414,7 +421,7 @@ pub enum Error {
     MovedOn,
     #[error("the unit was submitted, and a job starts for it only before that")]
     SubmittedMeanwhile,
-    #[error("a review does not ask the owner: its verdict is pass or fix")]
+    #[error("a review does not ask the operator: its verdict is pass or fix")]
     ReviewDoesNotAsk,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
     NotMayRun { name: String, names: String },
@@ -615,8 +622,8 @@ impl Error {
 
     pub fn says_nothing_about_the_work(&self) -> bool {
         self.is_the_stores_own_trouble()
-            || self.is_githubs_rate_limit()
-            || self.unanswered().is_some()
+            || matches!(self, Error::Tool(error) if error.says_nothing_about_the_work())
+            || matches!(self, Error::Unanswered { .. })
     }
 
     pub fn unanswered(&self) -> Option<String> {
@@ -656,6 +663,7 @@ impl Error {
             return Cause::Disk;
         }
         match self {
+            Self::Tool(ToolError::SignIn { .. }) => Cause::ProviderSignIn,
             Self::StepFromAnotherBuild { .. } => Cause::AnotherBuild,
             Self::BringsBack { .. } => Cause::brings_back(),
             Self::Jobs(jobs::Error::NoRoom(room)) if room.room.disk.refuses() => Cause::Disk,

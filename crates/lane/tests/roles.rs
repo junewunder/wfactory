@@ -303,3 +303,29 @@ fn an_answer_about_one_repository_is_none_about_another() {
     let elsewhere = Roles::new(&gh, world.dir.path(), "o/other");
     assert!(elsewhere.of("wim").is_err(), "the fake gh knows only o/r");
 }
+
+#[test]
+fn a_session_that_cannot_see_permissions_does_not_hide_them_from_the_factory() {
+    let world = World::new();
+    let mut gh = world.gh.shared();
+    let dir = world.dir.path();
+    gh.program = dir.join("permissions");
+    os::write_program(&gh.program, r#"#!/bin/sh
+case "$GH_TOKEN:$2" in
+  synthetic-reader:graphql) echo '{"data":{"viewer":{"login":"reader"},"repository":{"viewerPermission":"READ"}}}' ;;
+  synthetic-reader:*) echo 'gh: Forbidden (HTTP 403)' >&2; exit 1 ;;
+  synthetic-writer:*) echo '{"permission":"write","role_name":"write"}' ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+    let as_account = |account: &str| {
+        let mut gh = gh.clone();
+        gh.token_command = Some(vec!["printf".into(), "synthetic-%s".into(), account.into()]);
+        Roles::new(&gh, dir, "o/r")
+    };
+    let session = as_account("reader");
+    let factory = as_account("writer");
+    assert_eq!(session.of_now("approver").unwrap().may, May::Unknown);
+    assert!(factory.of("approver").unwrap().may_approve());
+    assert_eq!(session.of("approver").unwrap().may, May::Unknown);
+}

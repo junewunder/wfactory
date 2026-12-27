@@ -15,7 +15,7 @@ pub use grade::{GRADE_FORMAT, Grade, Verdict};
 pub const PARTS: [&str; 5] = ["outcome", "scope.in", "scope.out", "decisions", "proof"];
 const TITLE: &str = "The issue's title";
 
-pub const ANSWER_FORMAT: &str = r#"Answer with one JSON object and nothing else. Give every key. `proof` and `scope.in` name at least one thing each. `scope.out` and `decisions` may be [], which says that nothing is ruled out and that no decision is open. `whose` is "owner" for a decision the owner must make and "worker" for one left to whoever does the work.
+pub const ANSWER_FORMAT: &str = r#"Answer with one JSON object and nothing else. Give every key. `proof` and `scope.in` name at least one thing each. `scope.out` and `decisions` may be [], which says that nothing is ruled out and that no decision is open. `whose` is "owner" for a decision the project must make and "worker" for one left to whoever does the work.
 {
   "outcome": "what is true once the work is done",
   "scope": {
@@ -210,7 +210,10 @@ impl Reference {
                 ),
             ),
             part(TITLE, title),
-            part(format!("The issue's body, by {}", who(*body_voice)), body),
+            part(
+                format!("The issue's body, by {}", Voice::who(*body_voice)),
+                body,
+            ),
         ];
         parts.extend(comments.iter().map(Part::of_comment));
         parts.push(part("The issue's parent, with its state", listed(parent)));
@@ -275,7 +278,7 @@ impl Part {
             voice,
             url,
         } = comment;
-        let voice = who(*voice);
+        let voice = Voice::who(*voice);
         let author = author.as_deref().unwrap_or("unknown");
         let association = association.as_deref().unwrap_or("unknown");
         let written =
@@ -323,15 +326,6 @@ fn part(source: impl Into<String>, text: impl Into<String>) -> Part {
     Part {
         source: source.into(),
         text: text.into(),
-    }
-}
-
-fn who(voice: Option<Voice>) -> &'static str {
-    match voice {
-        Some(Voice::Owner) => "the owner",
-        Some(Voice::Factory) => "the factory",
-        Some(Voice::SomeoneElse) => "someone else",
-        None => "an unknown voice",
     }
 }
 

@@ -400,7 +400,7 @@ const STATE: &[Line] = &[
     },
     Line {
         name: "owner_check_run",
-        row: "one run of a check that an owner's session started",
+        row: "one run of a check that a session someone opened started",
         columns: "job session check_name command time_limit_ms memory_max started_on verdict ended_on package_files",
     },
     Line {
@@ -420,7 +420,7 @@ const STATE: &[Line] = &[
     },
     Line {
         name: "question",
-        row: "one question for the owner, with its answer once there is one",
+        row: "one question for the operator, with its answer once there is one",
         columns: "id name title detail options default_option asked_by_unit asked_by_attempt created_at:ms resolved_at:ms resolution chosen note default_after_ms waited_ms",
     },
     Line {
@@ -431,7 +431,7 @@ const STATE: &[Line] = &[
     Line {
         name: "run",
         row: "one run of the factory, from up to its end, with its settings",
-        columns: "id started_at:ms upped_at:ms lanes only_labels until:ms grace_ms ended_at:ms lane_kinds build build_at:ms build_schema stack_lander environment environment_at:ms hours queue_cap moving_to moving_since:ms until_empty out_of_work_at:ms finishing_since:ms finish_by:ms finished_at:ms",
+        columns: "id started_at:ms upped_at:ms lanes only_labels until:ms grace_ms ended_at:ms lane_kinds build build_at:ms build_schema stack_lander environment environment_at:ms hours queue_cap moving_to moving_since:ms until_empty out_of_work_at:ms finishing_since:ms finish_by:ms finished_at:ms mine",
     },
     Line {
         name: "schedule",

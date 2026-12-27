@@ -345,7 +345,7 @@ fn two_stores_asking_the_same_question_on_one_issue_edit_only_their_own() {
     assert_eq!(before[0], after[0]);
     let edited = after[1][1].as_str().unwrap();
     assert!(
-        edited.contains("Withdrawn by owner") && edited.contains("a different plan"),
+        edited.contains("Withdrawn by the operator") && edited.contains("a different plan"),
         "{edited}"
     );
 }
@@ -409,7 +409,7 @@ fn private_answer_text_stays_local_even_when_the_question_is_public() {
     world.sync(&mut store).unwrap();
     let comments = world.held("comments");
     let body = comments[0][1].as_str().unwrap();
-    assert!(body.contains("Answered by owner — old"));
+    assert!(body.contains("Answered by the operator — old"));
     assert!(!body.contains("/Users/"));
 }
 
@@ -831,7 +831,7 @@ fn a_local_decision_stands_when_a_reply_arrives_before_the_next_poll() {
     world.sync(&mut store).unwrap();
     let posted = world.posted();
     assert!(
-        posted.contains("Answered by owner — old")
+        posted.contains("Answered by the operator — old")
             && posted.contains("Reply 2")
             && posted.contains("already settled"),
         "{posted}"
@@ -888,4 +888,62 @@ fn ten_open_questions_on_ten_issues_take_one_read_per_poll_when_each_fits_one_pa
         ),
         "take a copied option line from the right issue and preserve the writer's login"
     );
+}
+
+#[test]
+fn keep_a_question_locally_when_permission_is_unknown() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.save("permission", Value::Null);
+    let why = world.sync(&mut store).unwrap_err().to_string();
+    assert!(why.contains("Draft kept at"), "{why}");
+    assert!(world.held("comments").is_empty());
+}
+
+#[test]
+fn losing_write_access_retires_the_settled_edit_after_keeping_the_draft() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.sync(&mut store).unwrap();
+    let posted = world.posted();
+    world.save("permission", json!("READ"));
+    cli(&store, &["answer", "1", "old", "--note", "keep it"]);
+    world.sync(&mut store).unwrap();
+    let calls = world.held("calls");
+    assert!(calls.last().unwrap().to_string().contains("OwnPermission"));
+    assert_eq!(world.posted(), posted);
+    let draft = fs::read_dir(store.state_dir().join("drafts"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(
+        fs::read_to_string(draft.path())
+            .unwrap()
+            .contains("keep it")
+    );
+    world.sync(&mut store).unwrap();
+    assert_eq!(
+        world.held("calls"),
+        calls,
+        "Retire a settled edit denied by GitHub"
+    );
+}
+
+#[test]
+fn a_failed_permission_lookup_retries_the_settled_edit() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.sync(&mut store).unwrap();
+    cli(&store, &["answer", "1", "old", "--note", "keep it"]);
+    let permission = world.dir.path().join("api/permission");
+    fs::write(&permission, "invalid json").unwrap();
+    assert!(world.sync(&mut store).is_err());
+    assert!(!world.posted().contains("keep it"));
+    fs::remove_file(permission).unwrap();
+    world.sync(&mut store).unwrap();
+    assert!(world.posted().contains("keep it"));
 }

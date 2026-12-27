@@ -5,11 +5,15 @@ mod mcp_json;
 mod pinned;
 mod strangers;
 
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use test_services::MadeOnce;
+use wait_timeout::ChildExt;
 
 use super::hooks::{CLAUDE_SETTINGS, CODEX_HOOKS};
 use super::{
@@ -898,33 +902,61 @@ impl Launched {
 
 struct Client {
     child: std::process::Child,
-    to: Option<std::process::ChildStdin>,
-    from: std::io::BufReader<std::process::ChildStdout>,
+    from: mpsc::Receiver<std::io::Result<String>>,
 }
 
 impl Client {
+    const PATIENCE: Duration = Duration::from_secs(30);
+
     fn of(mut child: std::process::Child) -> Client {
-        Client {
-            to: child.stdin.take(),
-            from: std::io::BufReader::new(child.stdout.take().unwrap()),
-            child,
-        }
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (replies, from) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines() {
+                if replies.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Client { child, from }
     }
 
+    #[track_caller]
     fn send(&mut self, messages: &[Value]) {
         let lines: String = messages.iter().map(|sent| format!("{sent}\n")).collect();
-        std::io::Write::write_all(self.to.as_mut().unwrap(), lines.as_bytes()).unwrap();
+        let mut stdin = self.child.stdin.take().unwrap();
+        let (written, result) = mpsc::channel();
+        std::thread::spawn(move || {
+            let sent = stdin.write_all(lines.as_bytes());
+            let _ = written.send(sent.map(|()| stdin));
+        });
+        self.child.stdin = Some(
+            result
+                .recv_timeout(Self::PATIENCE)
+                .expect("waiting for the server to read the requests")
+                .expect("writing requests to the server"),
+        );
     }
 
-    fn hear(&mut self) -> Value {
-        let mut line = String::new();
-        std::io::BufRead::read_line(&mut self.from, &mut line).unwrap();
-        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    fn hear(&self, expected: &str) -> Value {
+        self.hear_within(expected, Self::PATIENCE)
+    }
+
+    fn hear_within(&self, expected: &str, patience: Duration) -> Value {
+        let line = match self.from.recv_timeout(patience) {
+            Ok(Ok(line)) => line,
+            Ok(Err(error)) => panic!("reading {expected}: {error}"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("server closed stdout before {expected}")
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("waited {patience:?} for {expected}"),
+        };
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("expected {expected}, got {line:?}"))
     }
 
     fn ask(&mut self, id: i64, method: &str, params: Value) -> Value {
         self.send(&[request(id, method, params)]);
-        let heard = self.hear();
+        let heard = self.hear(&format!("{method} reply to id {id}"));
         assert_eq!(heard["id"], id, "{heard}");
         heard["result"].clone()
     }
@@ -939,14 +971,19 @@ impl Client {
 
     fn hears_that_the_tools_changed(&mut self) {
         assert_eq!(
-            self.hear(),
+            self.hear("notifications/tools/list_changed"),
             json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
         );
     }
 
     fn closes(mut self) {
-        drop(self.to.take());
-        assert!(self.child.wait().unwrap().success());
+        drop(self.child.stdin.take());
+        let status = self
+            .child
+            .wait_timeout(Self::PATIENCE)
+            .unwrap()
+            .expect("server did not exit after the client closed stdin");
+        assert!(status.success(), "{status}");
     }
 }
 
@@ -959,6 +996,35 @@ impl Drop for Client {
 
 fn request(id: i64, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+fn echoing_client() -> Client {
+    Client::of(
+        Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn the_client_drains_replies_while_sending_more_than_both_pipes_hold() {
+    let mut client = echoing_client();
+    let batch: Vec<_> = (0..4)
+        .map(|id| request(id, "tools/list", json!({"padding": "x".repeat(128 * 1024)})))
+        .collect();
+    client.send(&batch);
+    for sent in batch {
+        assert_eq!(client.hear("echoed request"), sent);
+    }
+    client.closes();
+}
+
+#[test]
+#[should_panic(expected = "waited 0ns for notifications/tools/list_changed")]
+fn a_silent_server_fails_the_test_naming_the_missing_notification() {
+    echoing_client().hear_within("notifications/tools/list_changed", Duration::ZERO);
 }
 
 const RUNS_COPY: &str = ".wf/run/0a/gbaa-factory";
@@ -1009,6 +1075,75 @@ fn the_entry_serves_from_its_own_checkout_at_the_top_two_folders_down_and_in_a_w
 }
 
 #[test]
+fn a_session_and_the_shim_in_a_submodule_find_the_factory_of_its_superproject() {
+    let launched = Launched::new();
+    let main = launched.main().canonicalize().unwrap();
+    let bin = launched.dir.path().join("bin");
+    gbaa().install_shim(&bin, None).unwrap();
+    let shim = |at: &Path| {
+        Command::new(bin.join("gbaa"))
+            .args(["--running", "status"])
+            .current_dir(at)
+            .output()
+            .unwrap()
+    };
+    git_in(&main, &["init", "-q", "module"]);
+    let module = main.join("module");
+    git_in(&module, &["commit", "-qm", "seed", "--allow-empty"]);
+    git_in(
+        &main,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            "./module",
+            "module",
+        ],
+    );
+    launched.built(RUNS_COPY, "[ \"$1\" = job ] && exit 0\npwd", 0);
+    let from = two_folders_down(&module);
+    assert_eq!(
+        launched.starts(&from),
+        (
+            format!("{}\n{RUNS_COPY} mcp heard hello\n", main.display()),
+            String::new()
+        )
+    );
+    let ran = shim(&from);
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        format!("{}\n{RUNS_COPY} status heard \n", from.display())
+    );
+    assert!(
+        String::from_utf8_lossy(&ran.stderr).contains(main.to_str().unwrap()),
+        "{ran:?}"
+    );
+    assert!(!module.join(".wf").exists());
+    git_in(&main, &["submodule", "absorbgitdirs", "module"]);
+    std::fs::create_dir(module.join("harness")).unwrap();
+    std::fs::write(module.join("harness/Cargo.toml"), "").unwrap();
+    launched.built(&format!("module/{RUNS_COPY}"), OPENS, 0);
+    let local = shim(&from);
+    assert!(local.status.success(), "{local:?}");
+    assert_eq!(
+        String::from_utf8(local.stdout).unwrap(),
+        format!("module/{RUNS_COPY} status heard \n")
+    );
+    std::fs::remove_file(module.join("harness/Cargo.toml")).unwrap();
+    std::fs::remove_file(main.join("harness/Cargo.toml")).unwrap();
+    let refused = shim(&from);
+    let why = String::from_utf8(refused.stderr).unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        why.contains(&format!("{}, {}", module.display(), main.display())),
+        "{why}"
+    );
+}
+
+#[test]
 #[cfg_attr(
     not(target_os = "linux"),
     ignore = "builds behind flock and setsid, which macOS lacks"
@@ -1022,7 +1157,7 @@ fn a_session_two_folders_down_with_no_build_gets_one_made_at_the_top() {
     client.hears_that_the_tools_changed();
     let listed = request(1, "tools/list", json!({}));
     client.send(std::slice::from_ref(&listed));
-    assert_eq!(client.hear(), listed);
+    assert_eq!(client.hear("tools/list reply"), listed);
     client.closes();
     assert!(launched.main().join(RELEASE).exists());
     assert_eq!(std::fs::read_dir(below).unwrap().count(), 0);
@@ -1117,7 +1252,7 @@ fn a_first_session_with_no_state_yet_gets_the_tools_of_the_build_made_for_it() {
     client.hears_that_the_tools_changed();
     let listed = request(1, "tools/list", json!({}));
     client.send(std::slice::from_ref(&listed));
-    assert_eq!(client.hear(), listed);
+    assert_eq!(client.hear("tools/list reply"), listed);
 }
 
 #[test]
@@ -1179,11 +1314,17 @@ fn a_session_is_answered_while_its_factory_builds_and_the_server_then_gets_every
         request(2, "tools/list", json!({})),
         request(3, "resources/list", json!({})),
     ]);
-    let called = client.hear();
+    let called = client.hear("tools/call reply");
     assert_eq!(called["id"], "a \"quoted\" * id");
     assert_eq!(called["result"]["isError"], true, "{called}");
-    assert_eq!(client.hear()["result"], json!({"tools": []}));
-    assert_eq!(client.hear()["error"]["code"], crate::mcp::METHOD_NOT_FOUND);
+    assert_eq!(
+        client.hear("tools/list reply")["result"],
+        json!({"tools": []})
+    );
+    assert_eq!(
+        client.hear("resources/list reply")["error"]["code"],
+        crate::mcp::METHOD_NOT_FOUND
+    );
     assert_eq!(client.ask(4, "ping", json!({})), json!({}));
 
     launched.set("may-end");
@@ -1193,7 +1334,10 @@ fn a_session_is_answered_while_its_factory_builds_and_the_server_then_gets_every
         .collect();
     client.send(&sent);
     for later in sent {
-        assert_eq!(client.hear(), later);
+        assert_eq!(
+            client.hear(&format!("tools/list reply to id {}", later["id"])),
+            later
+        );
     }
     client.closes();
     assert_eq!(launched.cargo_ran(), ["build", "run"]);
@@ -1221,7 +1365,7 @@ fn with_no_build_and_no_cargo_a_session_hears_what_is_missing_and_the_next_start
             request(7, "tools/list", json!({})),
             request(8, "resources/list", json!({})),
         ]);
-        let started = client.hear();
+        let started = client.hear("initialize reply");
         assert_eq!(started["id"], "first \"one\"");
         assert_eq!(started["result"]["protocolVersion"], version);
         let told = started["result"]["instructions"].as_str().unwrap();
@@ -1236,10 +1380,10 @@ fn with_no_build_and_no_cargo_a_session_hears_what_is_missing_and_the_next_start
         }
         assert!(told.split(". ").count() <= 3, "{told}");
         assert_eq!(
-            client.hear(),
+            client.hear("tools/list reply"),
             json!({"jsonrpc": "2.0", "id": 7, "result": {"tools": []}})
         );
-        let refused = client.hear();
+        let refused = client.hear("resources/list reply");
         assert_eq!(refused["id"], 8);
         assert_eq!(refused["error"]["code"], crate::mcp::METHOD_NOT_FOUND);
         client.closes();
@@ -1292,7 +1436,7 @@ fn a_failed_build_leaves_a_server_that_says_why_and_builds_again_when_asked() {
     client.hears_that_the_tools_changed();
     let listed = request(4, "tools/list", json!({}));
     client.send(std::slice::from_ref(&listed));
-    assert_eq!(client.hear(), listed);
+    assert_eq!(client.hear("tools/list reply"), listed);
 }
 
 #[test]
@@ -1332,7 +1476,7 @@ fn two_sessions_opened_together_run_one_build_and_both_hear_how_it_ended() {
             client.hears_that_the_tools_changed();
             let listed = request(1, "tools/list", json!({}));
             client.send(std::slice::from_ref(&listed));
-            let heard = client.hear();
+            let heard = client.hear("tools/list reply");
             assert_eq!(heard != listed, fails, "{heard}");
         }
         let builds = launched

@@ -21,12 +21,14 @@ pub struct Payload {
 }
 
 pub fn register(factory: Factory) -> Factory {
-    factory.program(KIND, land_recordings).named_worker(
-        HANDS_IN,
-        Script {
-            command: ["sh", "-c", HAND_IN].map(String::from).to_vec(),
-        },
-    )
+    factory
+        .program_with_lander(KIND, land_recordings)
+        .named_worker(
+            HANDS_IN,
+            Script {
+                command: ["sh", "-c", HAND_IN].map(String::from).to_vec(),
+            },
+        )
 }
 
 fn land_recordings(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {

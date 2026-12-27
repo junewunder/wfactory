@@ -158,7 +158,7 @@ fn settles(stands: &tracker::CarriedUnit, found: FoundOutside) -> (Option<Settle
         return (
             None,
             false,
-            String::from("it stays with the owner's session that holds it"),
+            String::from("it stays with the session someone opened to work on it"),
         );
     }
     match (state, found) {

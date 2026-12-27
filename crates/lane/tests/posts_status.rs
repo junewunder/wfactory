@@ -37,6 +37,14 @@ impl World {
             bin.join("gh"),
             format!(
                 r#"#!/bin/sh
+if [ "$2" = graphql ]; then
+  if [ -f outage ]; then
+    cat outage >&2
+    exit 1
+  fi
+  cat permission 2>/dev/null || echo WRITE
+  exit 0
+fi
 for word; do case "$word" in repos/*/statuses/*) commit=${{word##*/}} ;; esac; done
 if ! git --git-dir='{remote}' cat-file -e "$commit^{{commit}}" 2>/dev/null; then
   echo '{REFUSED}' >&2
@@ -172,4 +180,37 @@ fn a_checkout_with_no_github_address_is_told_what_to_set() {
     }
     git(&world.checkout, &["remote", "remove", "origin"]);
     refused();
+}
+
+#[test]
+fn a_failed_permission_lookup_fails_the_check_before_the_push_so_it_can_be_retried() {
+    let world = World::new();
+    let outage = "gh: Bad Gateway (HTTP 502)";
+    std::fs::write(world.checkout.join("outage"), outage).unwrap();
+    let check = RunCheck::posts_status("fork/repo", "gate", "passed");
+    let ran = world.runs(&check.command);
+    assert!(!ran.status.success(), "Let the gate retry gh: {ran:?}");
+    assert!(
+        String::from_utf8_lossy(&ran.stderr).contains(outage),
+        "{ran:?}"
+    );
+    assert!(git(&world.remote, &["for-each-ref"]).is_empty());
+    assert_eq!(world.posted(), None);
+}
+
+#[test]
+fn a_reader_or_an_unknown_permission_skips_both_the_push_and_the_status() {
+    let world = World::new();
+    origin_at(&world.checkout, "./missing");
+    let check = RunCheck::posts_status("fork/repo", "gate", "passed");
+    for permission in ["READ", "TRIAGE", "unexpected", ""] {
+        std::fs::write(world.checkout.join("permission"), permission).unwrap();
+        let ran = world.runs(&check.command);
+        assert!(ran.status.success(), "Skip before the push: {ran:?}");
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("Skipping commit status for fork/repo"),
+            "{ran:?}"
+        );
+        assert_eq!(world.posted(), None);
+    }
 }

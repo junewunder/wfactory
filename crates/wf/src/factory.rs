@@ -12,6 +12,7 @@ mod doctor;
 mod file_guards;
 mod fork;
 mod git_hook;
+mod github_tokens;
 mod goal_lane;
 mod guards;
 mod harness_file;
@@ -91,12 +92,14 @@ enum Built {
 pub struct Factory {
     name: String,
     programs: Programs,
+    programs_with_lander: BTreeSet<String>,
     named_workers: lane::NamedWorkers,
     worker: Chosen<std::sync::Arc<dyn Worker + Send + Sync>>,
     keeps_the_choice_of_worker: Chosen<Option<String>>,
     remote: Chosen<String>,
     branch: Chosen<String>,
     fork: Option<String>,
+    operator_sign_off: Option<bool>,
     max_attempts: Chosen<u32>,
     max_sessions: Chosen<Option<u32>>,
     max_tokens: Chosen<Option<lane::MaxTokens>>,
@@ -147,7 +150,9 @@ pub struct Factory {
     takes_wishes: Chosen<Option<crate::Wishes>>,
     kinds: Vec<lane::LaneKind>,
     gh: Chosen<lane::Gh>,
+    session_token_command: Option<Vec<String>>,
     pull_requests_every: Option<SignedDuration>,
+    merge_method: Option<lane::MergeMethod>,
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
     sends_messages_with: Option<crate::up::Sender>,
     quiet_hours: Option<crate::up::ReadsQuietHours>,
@@ -195,12 +200,14 @@ impl Factory {
         Factory {
             name: name.to_owned(),
             programs: Programs::new(),
+            programs_with_lander: BTreeSet::new(),
             named_workers: BTreeMap::new(),
             worker: Chosen::by_wf(std::sync::Arc::new(ClaudeCode::new(DEFAULT_MODEL))),
             keeps_the_choice_of_worker: Chosen::by_wf(None),
             remote: Chosen::by_wf(String::from("origin")),
             branch: Chosen::by_wf(String::from("main")),
             fork: None,
+            operator_sign_off: None,
             max_attempts: Chosen::by_wf(tracker::DEFAULT_MAX_ATTEMPTS),
             max_sessions: Chosen::by_wf(None),
             max_tokens: Chosen::by_wf(None),
@@ -250,11 +257,13 @@ impl Factory {
             holds_takes_while_paused: Chosen::by_wf(false),
             takes_wishes: Chosen::by_wf(None),
             kinds: Vec::new(),
+            session_token_command: None,
             gh: Chosen::by_wf(lane::Gh {
                 factory: Some(name.to_owned()),
                 ..lane::Gh::on(SystemClock)
             }),
             pull_requests_every: None,
+            merge_method: None,
             news_tiers: BTreeMap::new(),
             sends_messages_with: None,
             quiet_hours: None,
@@ -372,7 +381,7 @@ impl Factory {
     fn checked_question_defaults(&self) -> Result<(), String> {
         match *self.questions_take_defaults_after {
             Some(shortest) if shortest < SignedDuration::from_mins(1) => Err(format!(
-                "the factory sets questions_take_defaults_after({shortest:#}), which leaves nobody time to answer: give at least a minute, such as SignedDuration::from_hours(4), or drop it so that questions wait for the owner"
+                "the factory sets questions_take_defaults_after({shortest:#}), which leaves nobody time to answer: give at least a minute, such as SignedDuration::from_hours(4), or drop it so that questions wait for the operator"
             )),
             _ => Ok(()),
         }
@@ -772,6 +781,11 @@ impl Factory {
         self.needs_github_sign_in()
     }
 
+    pub fn checks_merge_method(mut self, method: lane::MergeMethod) -> Factory {
+        self.merge_method = Some(method);
+        self
+    }
+
     pub fn gh(mut self, gh: lane::Gh) -> Factory {
         self.gh = Chosen::by_factory(lane::Gh {
             factory: gh.factory.or_else(|| Some(self.name.clone())),
@@ -1012,7 +1026,7 @@ A declaration that cannot be used is named as the server starts, and the other t
                 .any(|other| other.name() == name);
             if let Some(each) = self.check_whose_packages_take(name) {
                 return Err(format!(
-                    "the check by eye {name:?} is named as the owner's check {each:?} is on one package, {each}:PACKAGE: rename one"
+                    "the check by eye {name:?} is named as the check {each:?} is on one package, {each}:PACKAGE: rename one"
                 ));
             }
             let places = || self.places_that_name_the_check(name).join(" and ");
@@ -1071,12 +1085,12 @@ A declaration that cannot be used is named as the server starts, and the other t
             };
             if !self.owner_jobs.iter().any(|run| run.name == *job) {
                 return Err(format!(
-                    "the owner's check {name:?} names the job {job:?} as what to do when it is not ready, and no such job is offered: add it with owner_job, or say what to do with Remedy::words"
+                    "the check {name:?} names the job {job:?} as what to do when it is not ready, and no such job is offered: add it with owner_job, or say what to do with Remedy::words"
                 ));
             }
             if self.job_targets.iter().any(|target| target.job == *job) {
                 return Err(format!(
-                    "the owner's check {name:?} names the job {job:?} as what to do when it is not ready, and that job starts only with a target: name a job without one, or say what to do with Remedy::words"
+                    "the check {name:?} names the job {job:?} as what to do when it is not ready, and that job starts only with a target: name a job without one, or say what to do with Remedy::words"
                 ));
             }
         }
@@ -1100,17 +1114,17 @@ A declaration that cannot be used is named as the server starts, and the other t
             let name = &check.name;
             if name == lane::ALL_NEEDED {
                 return Err(format!(
-                    "an owner's check is named {name:?}, the word that has run_check run every check a change calls for: rename the check"
+                    "a check for sessions someone opened is named {name:?}, the word that has run_check run every check a change calls for: rename the check"
                 ));
             }
             if check.keyed.is_some() {
                 return Err(format!(
-                    "the owner's check {name:?} sets keyed, and an owner's check runs in the session's checkout, not in a tree of its own: set keyed to None in the check given to owner_check"
+                    "the check {name:?} sets keyed, and this check runs in the session's checkout, not in a tree of its own: set keyed to None in the check given to owner_check"
                 ));
             }
             if check.red_at_base.is_some() {
                 return Err(format!(
-                    "the owner's check {name:?} sets red_at_base, and a session with no unit has no base to compare with: set red_at_base to None in the check given to owner_check"
+                    "the check {name:?} sets red_at_base, and a session with no unit has no base to compare with: set red_at_base to None in the check given to owner_check"
                 ));
             }
             if self.owner_checks[..n]
@@ -1118,13 +1132,13 @@ A declaration that cannot be used is named as the server starts, and the other t
                 .any(|earlier| earlier.run.name == *name)
             {
                 return Err(format!(
-                    "two of the owner's checks are named {name:?}, at {}: rename one",
+                    "two of the checks for sessions someone opened are named {name:?}, at {}: rename one",
                     self.places_that_name_the_check(name).join(" and ")
                 ));
             }
             if let Some(each) = self.check_whose_packages_take(name) {
                 return Err(format!(
-                    "the owner's check {name:?} is named as the owner's check {each:?} is on one package, {each}:PACKAGE: rename one"
+                    "the check {name:?} is named as the check {each:?} is on one package, {each}:PACKAGE: rename one"
                 ));
             }
         }
@@ -1147,7 +1161,7 @@ A declaration that cannot be used is named as the server starts, and the other t
                     .any(|(_, earlier)| earlier.run.name == *name)
             {
                 return Err(format!(
-                    "the fix of the owner's check {check:?} is named {name:?}, as another job or fix that start_job starts: rename one"
+                    "the fix of the check {check:?} is named {name:?}, as another job or fix that start_job starts: rename one"
                 ));
             }
             let has_a_place = [lane::PACKAGE_PLACE, lane::DIRECTORY_PLACE]
@@ -1155,7 +1169,7 @@ A declaration that cannot be used is named as the server starts, and the other t
                 .any(|place| fix.run.command.iter().any(|word| word.contains(place)));
             if has_a_place {
                 return Err(format!(
-                    "the fix {name:?} of the owner's check {check:?} has a place for a package in its command, and a fix is run once for the whole change: name the files it takes with on_changed_files"
+                    "the fix {name:?} of the check {check:?} has a place for a package in its command, and a fix is run once for the whole change: name the files it takes with on_changed_files"
                 ));
             }
         }
@@ -1186,6 +1200,13 @@ A declaration that cannot be used is named as the server starts, and the other t
     }
 
     pub fn program(mut self, kind: &str, program: Program) -> Factory {
+        self.programs_with_lander.remove(kind);
+        self.programs.insert(kind, program);
+        self
+    }
+
+    pub fn program_with_lander(mut self, kind: &str, program: Program) -> Factory {
+        self.programs_with_lander.insert(kind.to_owned());
         self.programs.insert(kind, program);
         self
     }
@@ -1234,6 +1255,23 @@ A declaration that cannot be used is named as the server starts, and the other t
         );
         self.keeps_the_choice_of_worker = Chosen::by_factory(Some(how_to_choose_one.to_owned()));
         self
+    }
+
+    pub fn commits_as_operator(mut self, sign_off: bool) -> Factory {
+        self.operator_sign_off = Some(sign_off);
+        self
+    }
+
+    fn commits(&self) -> lane::Commits {
+        let Some(sign_off) = self.operator_sign_off else {
+            return lane::Commits::Wf;
+        };
+        let model = self
+            .worker
+            .asked_model(&lane::WorkerChoice::default())
+            .unwrap_or_else(|| self.worker.provider())
+            .to_owned();
+        lane::Commits::Operator { model, sign_off }
     }
 
     pub fn remote(mut self, remote: &str, branch: &str) -> Factory {
@@ -1352,6 +1390,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             remote: self.remote.clone(),
             name: self.branch.clone(),
             fork: self.fork.clone(),
+            commits: self.commits(),
             resolvers: self.stack_lander_resolvers.clone(),
         }
     }
@@ -1369,6 +1408,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             remote: self.remote.clone(),
             branch: self.branch.clone(),
             fork: self.fork.clone(),
+            commits: self.commits(),
         }
     }
 

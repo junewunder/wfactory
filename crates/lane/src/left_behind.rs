@@ -5,14 +5,15 @@ use jobs::{Job, Jobs};
 use machines::Machine;
 use machines::unit::{State, is_held};
 use os::Os;
+use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Tracker, Unit, UnitId};
 
 use crate::commit_title::left_work_title;
 use crate::files_copy::FilesCopy;
-use crate::git::Git;
+use crate::git::{Commits, Git};
 use crate::keyed::{KEYED_DIR, KEYED_TREE, TreeLock, hold_tree};
-use crate::session::left_work_message;
+use crate::session::{SESSION_STEP, left_work_message};
 use crate::session_build::{SessionBuildTag, session_build_place_of};
 use crate::tools::session_place_of;
 use crate::work::{
@@ -233,6 +234,45 @@ fn remove_left_tree(
     remove_work_tree(trees, git, root, &left.path).map_err(Because::Failed)
 }
 
+impl Commits {
+    pub(crate) fn for_left_work(
+        &self,
+        store: &Store,
+        unit: UnitId,
+        attempt: u32,
+    ) -> Result<Self, Error> {
+        let mut commits = self.clone();
+        let Self::Operator { model, .. } = &mut commits else {
+            return Ok(Self::Wf);
+        };
+        let conn = store.sql()?;
+        let last: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT id, coalesce(json_extract(input, '$.worker.model'),
+                                     json_extract(result, '$.owner.provider'),
+                                     json_extract(input, '$.provider'), ?4) FROM effect
+                 WHERE unit = ?1 AND attempt = ?2 AND kind = ?3 ORDER BY seq DESC LIMIT 1",
+                params![
+                    unit.0,
+                    attempt,
+                    SESSION_STEP,
+                    crate::sessions_ran::DEFAULT_PROVIDER
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((effect, requested_or_provider)) = last {
+            *model = match tracker::started_at(conn, effect)? {
+                Some(started) => started.at.model.value.unwrap_or(started.provider),
+                None => tracker::started_with(conn, effect)?
+                    .model()
+                    .map_or(requested_or_provider, str::to_owned),
+            };
+        }
+        Ok(commits)
+    }
+}
+
 fn commit_left_work(
     store: &Store,
     git: &Git<'_>,
@@ -246,6 +286,11 @@ fn commit_left_work(
     let title =
         left_work_title(store, git, &left.path, unit, left.attempt).map_err(Because::Failed)?;
     let message = left_work_message(&title, left.attempt, "whose claim ended");
+    let commits = git
+        .commits
+        .for_left_work(store, left.unit, left.attempt)
+        .map_err(Because::Failed)?;
+    let git = git.with_commits(&commits);
     let committed = git.commit_all(&left.path, &message).map_err(|error| {
         if error.is_a_lock_another_git_holds() {
             Because::ForNow(error.into())

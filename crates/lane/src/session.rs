@@ -519,6 +519,7 @@ pub(crate) struct WorkerAsk<'a> {
 }
 
 pub(crate) struct Worked {
+    commits: crate::Commits,
     pub transcript: Transcript,
     pub waited: Waited,
     pub submitted: Option<Submission>,
@@ -918,7 +919,7 @@ Avoid running `gh` in the shell. It bypasses the wait every factory shares when 
 When you are finished, end the session by running exactly one of these commands, then stop:
 - `{submit} --outcome done --report \"<what you did>\"` when the work is done.
 - `{submit} --outcome cant --report \"<why it cannot be done>\"` if it cannot be done.
-- `{submit} --outcome needs --report \"<the question>\"` if the owner must decide something first.
+- `{submit} --outcome needs --report \"<the question>\"` if the operator must decide something first.
 - `{submit} --outcome hands-back --report \"<why>\"` if it should be tried again later.
 Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped. A submit whose answer says that it is not recorded does not count: do what the answer says, then submit again.
 Only make an intermediate commit if the factory asks for one. Leave the final commit to the harness.";
@@ -929,7 +930,7 @@ pub const TOOLS_FOOTER: &str = "
 When you are finished, end the session by calling the `submit` tool ({submit_tool}) once, then stop. Its `outcome` is one of:
 - `done` when the work is done; `report` says what you did.
 - `cant` if it cannot be done; `report` says why.
-- `needs` if the owner must decide something first; `report` is the question.
+- `needs` if the operator must decide something first; `report` is the question.
 - `hands_back` if it should be tried again later; `report` says why.
 {waits}Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped. A submit whose answer says that it is not recorded does not count: do what the answer says, then submit again.
 {ask}{checks}{jobs}{inputs}Only make an intermediate commit if the factory asks for one. Leave the final commit to the harness.";
@@ -955,7 +956,7 @@ pub fn shell_join(words: &[String]) -> String {
 
 fn ask_line() -> String {
     format!(
-        "If the owner must decide something, look first with `past_answers` ({}) for an answer already given, then ask with `ask_owner` ({}), finish what does not depend on the answer, and submit `needs`: the work tree is kept for when the answer comes.\n",
+        "If the operator must decide something, look first with `past_answers` ({}) for an answer already given, then ask with `ask_owner` ({}), finish what does not depend on the answer, and submit `needs`: the work tree is kept for when the answer comes.\n",
         served_name(PAST_ANSWERS_TOOL),
         served_name(ASK_OWNER_TOOL)
     )
@@ -1262,13 +1263,13 @@ impl<'a> Cx<'a> {
                 how: format!("submitted waits naming no job: {report}"),
             },
             Some((Submitted::Done, report, _)) => {
-                let git = self.git();
+                let git = self.git().with_commits(&worked.commits);
                 let title = self.commit_title(workspace, in_flight.seq, &report)?;
                 let message = format!("{title}\n\n{report}");
                 let trees = self.hold_tree_while_claimed()?;
                 git.commit_all(&workspace.path, &message)
                     .map_err(Error::from)?;
-                self.number_what_a_session_left(&trees, &workspace.path, in_flight.seq)?;
+                self.number_what_a_session_left(&git, &trees, &workspace.path, in_flight.seq)?;
                 let commit = git.head(&workspace.path).map_err(Error::from)?;
                 drop(trees);
                 SaidRecord::Done { commit, report }
@@ -1307,7 +1308,7 @@ impl<'a> Cx<'a> {
         let kept = match &said {
             SaidRecord::Done { .. } => None,
             _ if lost_tools => None,
-            left => self.keep_left_work(workspace, in_flight.seq, left)?,
+            left => self.keep_left_work(workspace, in_flight.seq, left, &worked.commits)?,
         };
         let record = SessionRecord {
             said,
@@ -1432,7 +1433,18 @@ impl<'a> Cx<'a> {
             .map(Unserved::ProgramMissing)
             .or_else(|| transcript.unserved())
             .filter(|_| submitted.is_none());
+        let mut commits = self.repo.commits.clone();
+        if let crate::Commits::Operator { model, .. } = &mut commits {
+            *model = transcript
+                .reported_model
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| worker.asked_model(&choice))
+                .unwrap_or_else(|| worker.provider())
+                .to_owned();
+        }
         let mut worked = Worked {
+            commits,
             transcript,
             waited,
             submitted,
@@ -1570,7 +1582,7 @@ impl<'a> Cx<'a> {
         };
         let prompt_file =
             sent_prompt_path(self.state_dir, self.unit.id, self.attempt, in_flight.seq);
-        let vars = BTreeMap::from([
+        let mut vars = BTreeMap::from([
             (
                 String::from(WF_STATE_DIR),
                 self.state_dir.to_string_lossy().into_owned(),
@@ -1587,6 +1599,7 @@ impl<'a> Cx<'a> {
                 shell_join(&self.settings.submit_command),
             ),
         ]);
+        self.settings.set_session_path(&mut vars);
         let command_now = command(self)?;
         let job = self.launch_within(
             in_flight.seq,
@@ -1815,7 +1828,7 @@ impl<'a> Cx<'a> {
     ) -> Result<&'s str, String> {
         let native = match &earlier.owner {
             Some(owner) if owner.provider == OWNERS_SESSION => {
-                Err("the owner's session had that conversation, not a lane's")
+                Err("that conversation belongs to a session someone opened")
             }
             Some(owner)
                 if owner.name != ask.choice.name || owner.provider != ask.worker.provider() =>
@@ -1842,8 +1855,9 @@ impl<'a> Cx<'a> {
         workspace: &Workspace,
         seq: u32,
         left: &SaidRecord,
+        commits: &crate::Commits,
     ) -> Result<Option<String>, Stop> {
-        let git = self.git();
+        let git = self.git().with_commits(commits);
         let title = self.commit_title(workspace, seq, left.reported())?;
         let message = left_work_message(
             &title,

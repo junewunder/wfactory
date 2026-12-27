@@ -9,7 +9,7 @@ use super::last_run::TakenOver;
 use super::preview::InFlightLine;
 use super::session_settings::{SettingShown, session_settings_line};
 use super::settings::{SettingChange, beside_settings_line, ignored_settings_lines, setting_lines};
-use super::sign_ins::{SignInLine, SignInLostAtReboot, local_time, sign_in_lines};
+use super::sign_ins::{GithubSignIn, SignInLine, local_time, sign_in_lines};
 use crate::output::Render;
 
 #[derive(Debug, Serialize)]
@@ -21,13 +21,15 @@ pub struct UpLine {
     pub keeper: String,
     pub installed: &'static str,
     pub lingering: Lingering,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sign_in_lost_at_reboot: Option<SignInLostAtReboot>,
+    #[serde(flatten)]
+    pub github_sign_in: Option<GithubSignIn>,
     pub build: os::Build,
     pub moves: bool,
     pub restarts: bool,
     pub unit_scopes: Vec<String>,
     pub no_stack_lander: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside_mine: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub session_settings: Vec<SettingShown>,
     pub settings: Vec<SettingChange>,
@@ -38,6 +40,8 @@ pub struct UpLine {
     pub in_flight: Vec<Preview>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignInLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub branch_rules: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub way_back: Option<crate::way_back::WayBack>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,6 +82,9 @@ impl Render for UpLine {
             self.keeper,
             self.build
         );
+        if let Some(line) = outside_mine_line(&self.outside_mine) {
+            text.push_str(&format!("\n{line}"));
+        }
         text.extend(session_settings_line(&self.session_settings));
         if self.moves {
             text.push_str(&format!(
@@ -114,10 +121,10 @@ impl Render for UpLine {
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
         }
-        text.push_str(&sign_in_lines(
-            self.sign_in_lost_at_reboot.as_ref(),
-            &self.sign_ins,
-        ));
+        for line in &self.branch_rules {
+            text.push_str(&format!("\n{line}"));
+        }
+        text.push_str(&sign_in_lines(self.github_sign_in.as_ref(), &self.sign_ins));
         text
     }
 }
@@ -147,6 +154,13 @@ pub(super) fn lanes_in_words(run: &RunSettings) -> String {
         Some(kinds) => format!("{lanes} ({kinds})"),
         None => lanes,
     }
+}
+
+pub(crate) const MINE: &str =
+    "issue lanes take only issues you approved or that are assigned to you";
+
+pub(crate) fn outside_mine_line(kinds: &[String]) -> Option<String> {
+    (!kinds.is_empty()).then(|| format!("--mine does not limit lanes of kind {}", kinds.join(", ")))
 }
 
 pub(super) fn describe_settings(
@@ -190,6 +204,11 @@ pub(super) fn describe_settings(
     } else {
         format!(", only {}", run.only.join(", "))
     };
+    let mine = if run.mine {
+        format!(", {MINE} (--mine)")
+    } else {
+        String::new()
+    };
     let landers = if unit_scopes.is_empty() {
         String::from(" and a lander")
     } else {
@@ -204,7 +223,7 @@ pub(super) fn describe_settings(
         ""
     };
     format!(
-        "{lanes}{landers} {until}{until_empty} (grace {:#}){hours}{queue_cap}{only}{stack_lander}",
+        "{lanes}{landers} {until}{until_empty} (grace {:#}){hours}{queue_cap}{only}{mine}{stack_lander}",
         run.grace
     )
 }
@@ -327,7 +346,7 @@ impl Render for Granted {
     fn human(&self) -> String {
         let tracker::Grant { run, action, .. } = &self.0;
         format!(
-            "granted {action} in run {run}: whoever acts for the owner with --by may {} until the run ends",
+            "granted {action} in run {run}: whoever acts for the operator with --by may {} until the run ends",
             action.allows()
         )
     }

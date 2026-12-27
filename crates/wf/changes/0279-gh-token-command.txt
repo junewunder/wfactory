@@ -1,0 +1,2 @@
+What changed: Gh::token_command can name a program and arguments that supply a fresh GitHub token for each gh call. The factory reads the commands for itself and for lane sessions from wf/github.toml in the user's config directory. ToolError::SignIn reports a failed token command or a second refusal without charging the work an attempt.
+What to do: Set token_command to None in a Gh literal to keep the usual sign-in. Gh::on already does this. Handle ToolError::SignIn when matching every tool error. Set session_path to None in a lane::Settings literal to keep the usual PATH.

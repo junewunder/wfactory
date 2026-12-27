@@ -7,9 +7,13 @@ The command's exit status tells you whether the work passed.
 ## Start a harness
 
 Try one file, `wf.toml`, in any Git repository without committing anything.
-Start at the top of the main checkout on Linux (x86_64 or aarch64).
-Once a [release](https://github.com/junewunder/wfactory/releases) has your
-build, install `wf` without Rust and see what checks it proposes.
+Start at the top of the main checkout. On macOS, install wf with Rust
+using `cargo install --git https://github.com/junewunder/wfactory --root ~/.local plain-wf`
+and run `~/.local/bin/wf setup`.
+
+On Linux (x86_64 or aarch64), once a
+[release](https://github.com/junewunder/wfactory/releases) has your build,
+install `wf` without Rust and see what checks it proposes.
 
 ```bash
 (
@@ -90,7 +94,7 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
             Said::Done { candidate, .. } => candidate,
             Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
-            // it needs the owner, hands back, went silent…
+            // it needs the operator, hands back, went silent…
         };
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
@@ -136,7 +140,7 @@ as jobs that wait their turn for the machine's memory, and `take`, which
 claims a unit for your session and runs its program there, so the same
 checks and landing hold for work you drive by hand. It does not get
 everything a lane's session does yet:
-[what is missing](docs/harness.md#where-an-owners-session-gets-less) is
+[what is missing](docs/harness.md#where-a-session-someone-opened-gets-less) is
 listed.
 
 **wf restricts only where it makes a promise.** It fixes what a promise
@@ -145,12 +149,18 @@ own Rust.
 
 ## Status
 
-Early, and Linux only: it needs a systemd user session, though a session's
-tools, checks and jobs do without one. In a container with no service manager
-they run under wf's own job supervisor, and the machine file can pick it
-elsewhere (the help of `job room` says how). Lanes, landers,
+On macOS and Linux, sessions you start yourself can use MCP tools, checks,
+jobs, guides and guards. On macOS and on Linux without a user service
+manager, wf runs jobs under its own supervisor. See `job room --help`
+for how to choose the runner.
+
+Lanes and landers need Linux with a systemd user session, as do `up` and
+`down`. A session can still take a unit without systemd. If its program
+hands work to wf's lander, the work waits to land.
+
+The project is young. Lanes, landers,
 scopes (parts of the repo that each land under their own checks), review
-sessions, questions to the owner, jobs and child units a unit waits on,
+sessions, questions to the operator, jobs and child units a unit waits on,
 landing through pull requests, GitHub issues as a tracker, usage pauses and
 `up`/`down` with a stop time all work. So does a stack lander
 (`stack-lander`), which lands several finished pull requests under one gate.

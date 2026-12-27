@@ -17,6 +17,13 @@ pub fn answers(state: &State, words: &Words) -> Answer {
     save(state, "calls", &Json::List(calls))?;
     let issues = list(state, "issues")?;
     match (words.get(0), words.get(1)) {
+        ("api", "graphql") if words.joined().contains("query OwnPermission") => {
+            let permission = held(state, "permission")?.unwrap_or_else(|| text("WRITE"));
+            let viewer = object([("login", text(VIEWER))]);
+            let repository = object([("viewerPermission", permission)]);
+            let data = object([("viewer", viewer), ("repository", repository)]);
+            says(object([("data", data)]).to_string())
+        }
         ("api", "graphql") if words.joined().contains("query QuestionComments") => {
             threads(state, words)
         }
@@ -169,6 +176,7 @@ fn comment_nodes(state: &State, issue: &str) -> Answer<Vec<Json>> {
         let own = !matches!(&by_others, Json::List(ids) if ids.contains(&number(id as u64)));
         let mut node = object([
             ("fullDatabaseId", text(id.to_string())),
+            ("createdAt", text("2026-12-02T08:00:00Z")),
             ("body", body.clone()),
             ("viewerDidAuthor", Json::Word(own.to_string())),
             (

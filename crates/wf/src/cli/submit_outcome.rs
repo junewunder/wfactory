@@ -4,7 +4,7 @@ pub enum SubmitOutcome {
     Done,
     #[value(help = "It cannot be done")]
     Cant,
-    #[value(help = "The owner must decide something first")]
+    #[value(help = "The operator must decide something first")]
     Needs,
     #[value(help = "Try it again later")]
     HandsBack,

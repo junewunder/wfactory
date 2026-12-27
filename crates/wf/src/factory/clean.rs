@@ -63,7 +63,7 @@ impl Factory {
             .collect();
         let mut stays = found.stays;
         if args.yes {
-            let cleared = clean.clear(clock())?;
+            let cleared = clean.clear_with(clock(), &self.commits())?;
             items.retain(|path, _| cleared.removed.contains(path));
             stays = cleared.stays;
         }

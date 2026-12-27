@@ -124,7 +124,7 @@ pub const LIST: &[Rule] = &[
         held_by: HeldBy::PartlyByCheck {
             file: MERGE_GUARD,
             message: "wf merges this repository's pull requests once their checks pass, and a merge by hand goes past them.",
-            not_the_rest: "That guard holds only a merge typed as gh. No check of ours can hold the rest. The guard left-to-wf refuses the spellings it can read in a call and names wf's part, and the worker's settings deny the usual ones behind it, but a script gets around them all with the owner's sign-in. Only a branch rule on the host refuses every push.",
+            not_the_rest: "That guard holds only a merge typed as gh. No check of ours can hold the rest. The guard left-to-wf refuses the spellings it can read in a call and names wf's part, and the worker's settings deny the usual ones behind it, but a script gets around them all with the operator's sign-in. Only a branch rule on the host refuses every push.",
         },
     },
 ];

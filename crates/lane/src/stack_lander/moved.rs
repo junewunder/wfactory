@@ -1,15 +1,12 @@
 use std::collections::BTreeMap;
 
-use super::{Finished, LISTED_AT_MOST, STACK_LANDER_STATUS, Stack, StackLander};
+use super::{Finished, STACK_LANDER_STATUS, Stack, StackLander};
 use crate::Error;
 use crate::brings_back::lost_in;
 use crate::fence::merged_tree;
 use crate::latest_checks::{an_earlier_run_failed_or_was_held, holding_a_landing};
-use crate::pull_request::{AWAITS_A_REVIEW, CheckState, Standing, changes_asked_for, is_ancestor};
+use crate::pull_request::{AWAITS_A_REVIEW, Standing, changes_asked_for, is_ancestor};
 use crate::remarks_heard::HeardOnBranches;
-
-const CHECKS_OF_A_COMMIT: &str = "query=query ChecksOfACommit($owner:String!,$name:String!,$commit:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){object(oid:$commit){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){nodes{... on CheckRun{name status conclusion startedAt checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state}} pageInfo{hasNextPage endCursor}}}}}}}";
-const CHECKS_OF_A_PAGE: &str = "[.data.repository.object.statusCheckRollup.contexts.nodes[]? | .workflowName = .checkSuite.workflowRun.workflow.name]";
 
 pub(super) enum Lands {
     As(String),
@@ -25,7 +22,6 @@ struct Listed {
 #[derive(Default)]
 pub(super) struct ListedNow {
     open: BTreeMap<u64, Listed>,
-    may_lack_some: bool,
     a_check_started_since: bool,
 }
 
@@ -37,7 +33,6 @@ impl ListedNow {
         };
         ListedNow {
             open: open.iter().map(|one| (one.number(), listed(one))).collect(),
-            may_lack_some: open.len() >= LISTED_AT_MOST,
             a_check_started_since: false,
         }
     }
@@ -48,7 +43,7 @@ impl ListedNow {
 
     fn why_left(&self, number: u64, head: &str) -> Option<Left> {
         match self.open.get(&number) {
-            None => (!self.may_lack_some).then_some(Left::Closed),
+            None => Some(Left::Closed),
             Some(now) if now.head != head => Some(Left::Replaced),
             Some(now) => now.is_sent_back.then_some(Left::SentBack),
         }
@@ -83,7 +78,7 @@ impl Finished {
 
 impl StackLander {
     pub(super) fn listed(&mut self) -> Result<Vec<Finished>, Error> {
-        let open = self.open()?;
+        let open = self.open_pull_requests()?;
         self.listed_now = ListedNow::of(&open);
         Ok(open)
     }
@@ -92,8 +87,16 @@ impl StackLander {
         if !std::mem::take(&mut self.listed_now.a_check_started_since) {
             return;
         }
-        if let Err(why) = self.listed() {
-            tracing::warn!(name: "stack_lander.list_not_read_again", why = %why, "stack_lander.list_not_read_again");
+        let numbers: Vec<_> = self
+            .still_to_land
+            .iter()
+            .flat_map(|waiting| waiting.keys().copied())
+            .collect();
+        match self.details(&numbers) {
+            Ok(open) => self.listed_now = ListedNow::of(&open),
+            Err(why) => {
+                tracing::warn!(name: "stack_lander.list_not_read_again", why = %why, "stack_lander.list_not_read_again")
+            }
         }
     }
 
@@ -122,7 +125,12 @@ impl StackLander {
     }
 
     pub(super) fn lands(&mut self, stack: &Stack) -> Result<Lands, Error> {
-        let open = self.listed()?;
+        let numbers = super::numbers(&stack.on);
+        let open = self.details(&numbers)?;
+        self.listed_now
+            .open
+            .retain(|number, _| !numbers.contains(number));
+        self.listed_now.open.extend(ListedNow::of(&open).open);
         let root = &self.repo.root;
         self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
@@ -168,7 +176,7 @@ impl StackLander {
                     "its branch was rewritten: {is} does not hold {was}, which was checked"
                 )));
             }
-            self.checks_of(was)?
+            self.gh.checks_of(&self.repo.root, was)?
         };
         let speaks_against = holding_a_landing(&checks).into_iter().find_map(|check| {
             let name = check.named();
@@ -201,34 +209,6 @@ impl StackLander {
         let commit = format!("{is}^{{commit}}");
         let fetched = self.git.ran(root, &["cat-file", "-e", &commit])?;
         Ok(fetched.code == Some(0) && is_ancestor(&self.git, root, was, is)?)
-    }
-
-    fn checks_of(&self, commit: &str) -> Result<Vec<CheckState>, Error> {
-        let args = [
-            "api",
-            "graphql",
-            "--paginate",
-            "-f",
-            CHECKS_OF_A_COMMIT,
-            "-F",
-            "owner={owner}",
-            "-F",
-            "name={repo}",
-            "-f",
-            &format!("commit={commit}"),
-            "--jq",
-            CHECKS_OF_A_PAGE,
-        ];
-        let shown = self.gh.run(&self.repo.root, &args)?;
-        serde_json::Deserializer::from_str(&shown)
-            .into_iter::<Vec<CheckState>>()
-            .collect::<Result<Vec<_>, _>>()
-            .map(|pages| pages.concat())
-            .map_err(|error| Error::GhAnswer {
-                asked: format!("the checks of {commit}"),
-                answer: self.gh.answer_in_an_error(&shown),
-                why: error.to_string(),
-            })
     }
 
     fn with_moves_that_change_no_file(

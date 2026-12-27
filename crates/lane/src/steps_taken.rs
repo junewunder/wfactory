@@ -20,8 +20,9 @@ use crate::observe::OBSERVE_STEP;
 use crate::open_failure::RUN_AGAIN_STEP;
 use crate::pictures::PICTURES_STEP;
 use crate::pull_request::{
-    BASE_SYNC_STEP, IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_COMMENT_STEP,
-    PULL_REQUEST_FINDINGS_STEP, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP,
+    BASE_SYNC_STEP, IN_A_STACK_STEP, MERGED_ALREADY_STEP, PREVIOUS_REMOVAL_STEP,
+    PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_FINDINGS_STEP, PULL_REQUEST_MERGE_STEP,
+    PULL_REQUEST_PUSH_STEP,
 };
 use crate::remarks_heard::{REMARKS_HEARD_STEP, REMARKS_STEP};
 use crate::repair_again::REPAIR_PAUSE_STEP;
@@ -352,6 +353,7 @@ fn name_of_another_step(row: &Row, step: &TimedStep) -> String {
         REPAIR_PAUSE_STEP => String::from("pause before asking for the repair again"),
         RUN_AGAIN_STEP => String::from("choose the failed checks to run again"),
         PULL_REQUEST_COMMENT_STEP => String::from("comment on the pull request"),
+        PREVIOUS_REMOVAL_STEP => String::from("read the last removal from the merge queue"),
         PULL_REQUEST_MERGE_STEP => String::from("merge the pull request"),
         MERGED_ALREADY_STEP => String::from("look whether the pull request is merged already"),
         IN_A_STACK_STEP => String::from("look whether the pull request is in a stack"),

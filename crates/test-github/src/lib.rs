@@ -20,17 +20,20 @@ const COMPILED: &str = concat!(env!("OUT_DIR"), "/gh");
 const LONGEST_FIRST_LINE: usize = 255;
 
 pub fn install(program: &Path, state: &Path, origin: &Path) -> Result<()> {
-    install_naming(program, &[state, origin])
+    install_naming(program, &[state, origin], None)
 }
 
 pub fn install_issue_api(program: &Path, state: &Path) -> Result<()> {
-    install_naming(program, &[state])
+    install_naming(program, &[state], None)
 }
 
-fn install_naming(program: &Path, folders: &[&Path]) -> Result<()> {
+fn install_naming(program: &Path, folders: &[&Path], login: Option<&str>) -> Result<()> {
     let mut text = first_line_naming(COMPILED)? + "\n";
     for folder in folders {
         text += &format!("{}\n", folder.display());
+    }
+    if let Some(login) = login {
+        text += &format!("{login}\n");
     }
     os::write_program(program, text)
 }

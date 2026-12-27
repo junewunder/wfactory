@@ -75,6 +75,7 @@ enum CheckVerdict, open
 enum Effort, open
 enum Ensured, open
 enum Entry<'c>, open
+enum FurtherFindings, open
 enum Got, open
 enum Handler, open
 enum Holds, open
@@ -151,6 +152,7 @@ enum lane::clean::InTheWay, unnamed
 enum lane::closed_issues::ClosedBy, unnamed
 enum lane::error::Error, unnamed
 enum lane::forge::Forge, unnamed
+enum lane::git::commits::Commits, unnamed
 enum lane::listed_targets::NoTarget, unnamed
 enum lane::listed_targets::Rule, unnamed
 enum lane::session::ProviderLink, unnamed
@@ -342,6 +344,7 @@ field DeclaredNames::checks: std::collections::BTreeSet<String>
 field DeclaredNames::guards: std::collections::BTreeSet<String>
 field DeclaredNames::jobs: std::collections::BTreeSet<String>
 field DeclaredNames::tools: std::collections::BTreeSet<String>
+field DefaultBranch::commits: lane::git::commits::Commits
 field DefaultBranch::fork: Option<String>
 field DefaultBranch::name: String
 field DefaultBranch::remote: String
@@ -392,7 +395,10 @@ field FlakyTest::times: u32
 field FreshReviewer::prompt: String
 field FreshReviewer::time_limit: jiff::SignedDuration
 field FreshReviewer::worker: WorkerChoice
+field FurtherFindings::Filed::0: String
+field FurtherFindings::KeptLocal::0: String
 field Gh::about: Option<String>
+field Gh::approval_for: Option<(IssueRef, &'static str)>
 field Gh::backoff: lane::github::Backoff
 field Gh::clock: lane::clock::SharedClock
 field Gh::factory: Option<String>
@@ -400,6 +406,8 @@ field Gh::labels_from: LabelsFrom
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::project: Option<String>
+field Gh::respect_assignees: bool
+field Gh::token_command: Option<Vec<String>>
 field Gh::words_from: WordsFrom
 field GithubReply::login: String
 field GithubReply::url: String
@@ -829,6 +837,7 @@ field ToolError::RateLimited::dir: std::path::PathBuf
 field ToolError::RateLimited::program: String
 field ToolError::RateLimited::until: jiff::Timestamp
 field ToolError::RateLimited::why: String
+field ToolError::SignIn::why: &'static str
 field ToolError::Spawn::args: String
 field ToolError::Spawn::dir: std::path::PathBuf
 field ToolError::Spawn::program: String
@@ -945,6 +954,7 @@ field Wished::why: &'a str
 field Wished::words: &'a str
 field WishedIn::gh: &'a Gh
 field WishedIn::root: &'a std::path::Path
+field WishedIn::state_dir: &'a std::path::Path
 field Wishes::already_open: fn(&WishedIn<'_>, &Wished<'_>) -> Result<AlreadyOpen, String>
 field Wishes::file: fn(&WishedIn<'_>, &Wished<'_>) -> Result<FiledAs, String>
 field Woke::gave_up: bool
@@ -1180,6 +1190,7 @@ field jobs::wait::Lacks::turn: bool
 field jobs::wait::Lacks::unseen: bool
 field lane::Between::Ran::0: String
 field lane::Repo::branch: String
+field lane::Repo::commits: lane::git::commits::Commits
 field lane::Repo::fork: Option<String>
 field lane::Repo::remote: String
 field lane::Repo::root: std::path::PathBuf
@@ -1211,6 +1222,7 @@ field lane::Settings::queue_cap: u32
 field lane::Settings::resolvers: Vec<Resolver>
 field lane::Settings::room_poll: jiff::SignedDuration
 field lane::Settings::run: Option<tracker::runs::RunId>
+field lane::Settings::session_path: Option<String>
 field lane::Settings::stop_timeout: std::time::Duration
 field lane::Settings::submit_command: Vec<String>
 field lane::Settings::submit_grace: jiff::SignedDuration
@@ -1316,6 +1328,10 @@ field lane::error::Error::CorruptCandidate::column: &'static str
 field lane::error::Error::CorruptCandidate::value: String
 field lane::error::Error::DevServerStillStops::job: i64
 field lane::error::Error::DevServerStillStops::name: String
+field lane::error::Error::DraftKept::lookup_failed: bool
+field lane::error::Error::DraftKept::path: std::path::PathBuf
+field lane::error::Error::DraftKept::repo: String
+field lane::error::Error::DraftKept::why: String
 field lane::error::Error::FenceKeptMoving::branch: String
 field lane::error::Error::FenceKeptMoving::rounds: u32
 field lane::error::Error::FenceKeptMoving::why: String
@@ -1341,6 +1357,7 @@ field lane::error::Error::Io::path: std::path::PathBuf
 field lane::error::Error::Io::source: std::io::Error
 field lane::error::Error::Io::what: &'static str
 field lane::error::Error::IssueByOthers::key: String
+field lane::error::Error::IssueByOthers::why: String
 field lane::error::Error::Jobs::0: jobs::error::Error
 field lane::error::Error::JoinedARun::job: i64
 field lane::error::Error::Json::0: serde_json::Error
@@ -1485,11 +1502,14 @@ field lane::error::Error::WritesOutsideTree::through: String
 field lane::git::Ran::code: Option<i32>
 field lane::git::Ran::stderr: String
 field lane::git::Ran::stdout: String
+field lane::git::commits::Commits::Operator::model: String
+field lane::git::commits::Commits::Operator::sign_off: bool
 field lane::github::Backoff::file: Option<std::path::PathBuf>
 field lane::github::Backoff::first_wait: std::time::Duration
 field lane::github::Backoff::longest_wait: std::time::Duration
 field lane::github::Backoff::patience: std::time::Duration
 field lane::github::Backoff::spread: std::time::Duration
+field lane::issue_queue::IssueListing::assigned_elsewhere: std::collections::BTreeMap<u64, String>
 field lane::issue_queue::IssueListing::closed_before: Vec<tracker::priorities::ClosedIssue>
 field lane::issue_queue::IssueListing::complete: bool
 field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, IssueHold>
@@ -2451,6 +2471,7 @@ field tracker::runs::Run::id: tracker::runs::RunId
 field tracker::runs::Run::kinds: Vec<String>
 field tracker::runs::Run::lanes: u32
 field tracker::runs::Run::left_down: std::collections::BTreeMap<u32, tracker::runs::LeftDown>
+field tracker::runs::Run::mine: bool
 field tracker::runs::Run::moving: Option<tracker::run_move::RunMove>
 field tracker::runs::Run::only: Vec<String>
 field tracker::runs::Run::out_of_work_at: Option<jiff::Timestamp>
@@ -2472,6 +2493,7 @@ field tracker::runs::RunSettings::grace: jiff::SignedDuration
 field tracker::runs::RunSettings::hours: Option<Hours>
 field tracker::runs::RunSettings::kinds: Vec<String>
 field tracker::runs::RunSettings::lanes: u32
+field tracker::runs::RunSettings::mine: bool
 field tracker::runs::RunSettings::only: Vec<String>
 field tracker::runs::RunSettings::queue_cap: Option<std::num::NonZeroU32>
 field tracker::runs::RunSettings::stack_lander: bool
@@ -2746,6 +2768,7 @@ fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop
 fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>, in impl Cx<'_>
 fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
 fn Cx::file_further_findings(&mut self, &'static str, impl Fn(&[String], &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
+fn Cx::file_or_keep_further_findings(&mut self, &'static str, impl Fn(&[String], &Workspace) -> Result<FurtherFindings, String> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gate_fixes_with(&mut self, impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
@@ -2820,10 +2843,12 @@ fn Factory::builds_make_again(self, MadeAgain) -> Factory, in impl Factory
 fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
 fn Factory::check_by_eye(self, CheckByEye) -> Factory, in impl Factory
 fn Factory::checkout_job(self, Run) -> Factory, in impl Factory
+fn Factory::checks_merge_method(self, MergeMethod) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
 fn Factory::command_with_subcommands(self, clap::Command, u8, Handler, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
+fn Factory::commits_as_operator(self, bool) -> Factory, in impl Factory
 fn Factory::deciding_files(self, DecidingFiles) -> Factory, in impl Factory
 fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::dev_server(self, DevServer) -> Factory, in impl Factory
@@ -2880,6 +2905,7 @@ fn Factory::posts_questions_every(self, jiff::SignedDuration) -> Factory, in imp
 fn Factory::prepare(self, Prepare) -> Factory, in impl Factory
 fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuration, fn(&str) -> Result<Said, String>) -> Factory, in impl Factory
 fn Factory::program(self, &str, Program) -> Factory, in impl Factory
+fn Factory::program_with_lander(self, &str, Program) -> Factory, in impl Factory
 fn Factory::proves_new_tests(self) -> Factory, in impl Factory
 fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::pushes_to_fork(self, &str) -> Factory, in impl Factory
@@ -2950,7 +2976,9 @@ fn Gh::on(impl lane::clock::Clock + Send + Sync + 'static) -> Gh, in impl Gh
 fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
+fn Gh::session_gh(&self, &[&str]) -> Result<std::process::ExitCode, Box<dyn std::error::Error>>, in impl Gh
 fn Gh::sign_in_held(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<lane::sign_in::HeldSignIn, ToolError>, in impl Gh
+fn Gh::signed_in_login(&self, &std::path::Path) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::text_as_of(&self, &std::path::Path, &IssueRef, jiff::Timestamp) -> Result<lane::text_as_of::TextAsOf, lane::error::Error>, in impl Gh
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
@@ -3009,9 +3037,11 @@ fn Install::shim(&self) -> String, in impl Install
 fn Install::shim_in(&self, &std::path::Path) -> Option<std::path::PathBuf>, in impl Install
 fn Install::write_entries(&self, &std::path::Path, &[wf::install::App]) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
 fn Install::write_mcp_json(&self, &std::path::Path) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
+fn Issue::assigned_elsewhere(&self, Option<&str>) -> Option<String>, in impl Issue
 fn Issue::has_label(&self, &str) -> bool, in impl Issue
 fn Issue::is_open(&self) -> bool, in impl Issue
 fn IssueQueue::admits(&self, &Issue) -> bool, in impl IssueQueue
+fn IssueQueue::listed_for_operator(&self, &Issues, jiff::SignedDuration) -> Result<(lane::issues::Listing, std::collections::BTreeSet<u64>), TakeFailed>, in impl IssueQueue
 fn IssueQueue::listed_to_show(&self, &Issues, jiff::SignedDuration) -> Result<lane::issues::Listing, lane::error::Error>, in impl IssueQueue
 fn IssueQueue::listing(&self, &Issues, &store::Store, jiff::Timestamp) -> Result<lane::issue_queue::IssueListing, TakeFailed>, in impl IssueQueue
 fn IssueQueue::search(&self) -> String, in impl IssueQueue
@@ -3418,6 +3448,7 @@ fn Tracker::working_on(self, Option<os::build::Build>) -> Tracker<'store>, in im
 fn Trusted::comment(&self, &str) -> bool, in impl Trusted
 fn Trusted::everything() -> Trusted, in impl Trusted
 fn Trusted::text(&self, &str) -> bool, in impl Trusted
+fn Trusted::text_refusal(&self, &str) -> Option<&str>, in impl Trusted
 fn Unit::payload<T: serde::de::DeserializeOwned>(&self) -> Result<T, PayloadMisfit>, in impl Unit
 fn Unit::queue_place(&self) -> tracker::types::QueuePlace, in impl Unit
 fn UnitName::id(&self) -> Option<UnitId>, in impl UnitName
@@ -3569,6 +3600,7 @@ fn lane::error::Error::is_githubs_rate_limit(&self) -> bool, in impl lane::error
 fn lane::error::Error::is_the_stores_own_trouble(&self) -> bool, in impl lane::error::Error
 fn lane::error::Error::says_nothing_about_the_work(&self) -> bool, in impl lane::error::Error
 fn lane::error::Error::unanswered(&self) -> Option<String>, in impl lane::error::Error
+fn lane::git::commits::Commits::check(&self, &std::path::Path) -> Result<(), ToolError>, in impl lane::git::commits::Commits
 fn lane::github::Backoff::file(&self) -> Option<&std::path::Path>, in impl lane::github::Backoff
 fn lane::lander::Desk::land<T>(&mut self, &lane::lander::Entry, impl FnOnce(&mut Cx<'_>) -> Result<T, Stop>) -> Result<T, Stop>, in impl lane::lander::Desk<'_, '_>
 fn lane::lander::Entry::as_candidate(&self) -> Candidate, in impl lane::lander::Entry
@@ -4140,6 +4172,7 @@ impl Clone for lane::clock::SharedClock
 impl Clone for lane::closed_issues::ClosedBy
 impl Clone for lane::closed_issues::FoundClosed
 impl Clone for lane::forge::Forge
+impl Clone for lane::git::commits::Commits
 impl Clone for lane::github::Backoff
 impl Clone for lane::issues::Assignee
 impl Clone for lane::issues::IssueLabel
@@ -4556,6 +4589,7 @@ impl Default for guard::Examples
 impl Default for hook::Limits
 impl Default for jobs::line::Standing
 impl Default for jobs::machine::MachineLimits
+impl Default for lane::git::commits::Commits
 impl Default for lane::github::Backoff
 impl Default for lane::issue_queue::IssueListing
 impl Default for lane::owner_calls::UnitsSpans
@@ -4813,6 +4847,7 @@ impl Eq for lane::clock::SharedClock
 impl Eq for lane::closed_issues::ClosedBy
 impl Eq for lane::closed_issues::FoundClosed
 impl Eq for lane::forge::Forge
+impl Eq for lane::git::commits::Commits
 impl Eq for lane::github::Backoff
 impl Eq for lane::issues::Assignee
 impl Eq for lane::issues::IssueLabel
@@ -5362,6 +5397,7 @@ impl PartialEq for lane::clock::SharedClock
 impl PartialEq for lane::closed_issues::ClosedBy
 impl PartialEq for lane::closed_issues::FoundClosed
 impl PartialEq for lane::forge::Forge
+impl PartialEq for lane::git::commits::Commits
 impl PartialEq for lane::github::Backoff
 impl PartialEq for lane::issues::Assignee
 impl PartialEq for lane::issues::IssueLabel
@@ -6271,6 +6307,7 @@ impl std::fmt::Debug for lane::closed_issues::ClosedBy
 impl std::fmt::Debug for lane::closed_issues::FoundClosed
 impl std::fmt::Debug for lane::error::Error
 impl std::fmt::Debug for lane::forge::Forge
+impl std::fmt::Debug for lane::git::commits::Commits
 impl std::fmt::Debug for lane::github::Backoff
 impl std::fmt::Debug for lane::issues::Assignee
 impl std::fmt::Debug for lane::issues::IssueLabel
@@ -7278,6 +7315,8 @@ variant Ensured::Added(), open
 variant Ensured::Exists(), open
 variant Entry::Hit(), open
 variant Entry::Miss(), open
+variant FurtherFindings::Filed(), open
+variant FurtherFindings::KeptLocal(), open
 variant Got::Built, open
 variant Got::Hit, open
 variant Handler::WithData(), open
@@ -7470,6 +7509,7 @@ variant Took::Claimed(), open
 variant Took::Nothing(), open
 variant ToolError::Failed {}, open
 variant ToolError::RateLimited {}, open
+variant ToolError::SignIn {}, open
 variant ToolError::Spawn {}, open
 variant ToolError::TimedOut {}, open
 variant ToolFn::Anywhere(), open
@@ -7671,6 +7711,7 @@ variant lane::error::Error::ClaimsAlreadyHeld
 variant lane::error::Error::Corrupt {}
 variant lane::error::Error::CorruptCandidate {}
 variant lane::error::Error::DevServerStillStops {}
+variant lane::error::Error::DraftKept {}
 variant lane::error::Error::FenceKeptMoving {}
 variant lane::error::Error::FenceLetGo {}
 variant lane::error::Error::FenceLost {}
@@ -7784,6 +7825,8 @@ variant lane::error::Error::WritesOutsideTree {}
 variant lane::forge::Forge::Another
 variant lane::forge::Forge::NoHostNamed
 variant lane::forge::Forge::ServedByGh
+variant lane::git::commits::Commits::Operator {}
+variant lane::git::commits::Commits::Wf
 variant lane::listed_targets::NoTarget::Refused()
 variant lane::listed_targets::NoTarget::Unread()
 variant lane::listed_targets::Rule::Matching()
@@ -8066,6 +8109,7 @@ variant tracker::error::Error::KeyWithoutOptions {}
 variant tracker::error::Error::LandingWithoutCandidate {}
 variant tracker::error::Error::LikeLastBesideAnOpenRun()
 variant tracker::error::Error::MessageTooLong {}
+variant tracker::error::Error::MineNeedsIssueLane
 variant tracker::error::Error::NeedCycle {}
 variant tracker::error::Error::NeedOnJob {}
 variant tracker::error::Error::NeedsItself {}
