@@ -438,6 +438,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "store.rows_not_carried",
     "take.queued_issue_passed_over",
     "take.queued_issues_wait_out_github",
+    "tidy.kept_tips_failed",
     "tidy.left_for_later",
     "tidy.not_given_back",
     "tidy.stopped",
