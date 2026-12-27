@@ -101,7 +101,12 @@ report="{answer}"
         assert_eq!(world.origin_refs(), self.origin_before);
         assert_eq!(self.github.steps(), ["work"; 3], "{:#?}", world.calls());
         let wrote = |call: &String| {
-            let reads = ["issue view ", "issue list ", "api graphql "];
+            let reads = [
+                "issue view ",
+                "issue list ",
+                "api graphql ",
+                "api repos/o/r/issues?",
+            ];
             call != "api repos/o/r/collaborators/keeper/permission"
                 && !reads.iter().any(|read| call.starts_with(read))
         };
