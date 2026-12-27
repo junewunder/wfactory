@@ -42,7 +42,8 @@ pub(super) fn told_line(message: &ToldMessage, times: &mut LocalTimes) -> String
     };
     format!(
         "told by {} at {told_at}, {given}: {}",
-        message.told_by, message.text
+        tracker::actor_in_words(&message.told_by),
+        message.text
     )
 }
 
@@ -70,7 +71,7 @@ mod tests {
         };
         assert_eq!(
             told_line(&message, &mut LocalTimes::new(TimeZone::UTC)),
-            "told by owner at 1970-01-01 00:00:00 UTC, not given yet: leave the printer alone"
+            "told by the operator at 1970-01-01 00:00:00 UTC, not given yet: leave the printer alone"
         );
         for (given_in, place) in [
             (
@@ -91,7 +92,7 @@ mod tests {
             assert_eq!(
                 told_line(&message, &mut LocalTimes::new(TimeZone::UTC)),
                 format!(
-                    "told by owner at 1970-01-01 00:00:00 UTC, given to the session of attempt 2 {place} at 00:01:00: leave the printer alone"
+                    "told by the operator at 1970-01-01 00:00:00 UTC, given to the session of attempt 2 {place} at 00:01:00: leave the printer alone"
                 )
             );
         }

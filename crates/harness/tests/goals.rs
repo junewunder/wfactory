@@ -251,7 +251,7 @@ fn a_correction_is_kept_on_a_goal_without_units_and_outlives_the_log() {
 
     let words = checkout.says(&["goals", "list"]);
     for said in [
-        "The owner's view: corrected",
+        "The operator's view: corrected",
         "Dust is not the point",
         "Fewer files",
         "Nor is mud",
@@ -1263,7 +1263,7 @@ fn the_commands_the_report_prints_settle_what_waits_on_the_owner_as_they_stand()
     }
     assert_eq!(needs(), json!({"questions": [], "stuck": []}));
     let words = checkout.says(&["goals", "report"]);
-    assert!(words.starts_with("Nothing needs the owner"), "{words}");
+    assert!(words.starts_with("Nothing needs the operator"), "{words}");
 }
 
 #[test]
@@ -1299,7 +1299,7 @@ fn the_command_the_digest_prints_answers_only_once_an_option_stands_in_it() {
     let chosen = checkout.pastes(&command.replace("OPTION", "new"));
     assert!(chosen.status.success(), "{chosen:?}");
     let words = checkout.says(&["goals", "digest"]);
-    assert!(words.starts_with("Nothing needs the owner"), "{words}");
+    assert!(words.starts_with("Nothing needs the operator"), "{words}");
 }
 
 #[test]
@@ -1357,7 +1357,7 @@ fn a_run_that_ends_leaves_its_summary_without_a_gh_call() {
     assert_eq!(std::fs::read_to_string(&calls).unwrap(), before);
     let words = checkout.says(&["goals", "run-summary"]);
     for line in [
-        "Nothing needs the owner: no question is open and no unit is stuck",
+        "Nothing needs the operator: no question is open and no unit is stuck",
         "Landed during the run: 2",
         "- Sign the archive (#2): active, the run had it",
         "- Tidy up (#3): landed, the run did not have it",

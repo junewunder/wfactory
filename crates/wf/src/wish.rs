@@ -40,7 +40,7 @@ pub struct Wishes {
 
 pub(crate) fn kept_after_its_wait(unit: UnitId, session: &str) -> String {
     format!(
-        "no lane resumes it, since it is kept for the session {session}, which asked for it: it goes on once that session, or another of the owner's, calls {} with unit {unit}",
+        "no lane resumes it, since it is kept for the session {session}, which asked for it: it goes on once that session, or another session someone opened, calls {} with unit {unit}",
         lane::TAKE_TOOL
     )
 }

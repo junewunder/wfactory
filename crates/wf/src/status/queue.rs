@@ -228,7 +228,7 @@ pub(crate) fn said_of_parked(parked: &ParkedIssue) -> String {
     };
     format!(
         "parked on this machine by {} since {}, {until}{why}",
-        parked.by,
+        tracker::actor_in_words(&parked.by),
         minute(parked.at)
     )
 }
@@ -399,7 +399,7 @@ impl ExemptLine {
         };
         format!(
             "by {} since {}: {}{not_listed}",
-            self.exemption.by,
+            tracker::actor_in_words(&self.exemption.by),
             self.exemption
                 .at
                 .to_zoned_datetime(TimeZone::system())

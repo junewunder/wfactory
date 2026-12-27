@@ -223,7 +223,7 @@ fn a_development_summary_has_the_listed_fields_and_nothing_private() {
     assert_eq!(
         words,
         format!(
-            "# Greet the world (greet)\n\n- issue: {URL}\n- split: development\n- goal: issue:40\n- base: {}\n- landed: {}\n- fingerprint: {}\n- gathered files: assignment.json ({} bytes)\n- comments: 2\n- sealed check: yes (in manifest)\n- owner decision: no (no session asked or ended with needs)\n- prerequisites: no (complete, empty)\n- checks offered: gate\n- jobs offered: build, test\n",
+            "# Greet the world (greet)\n\n- issue: {URL}\n- split: development\n- goal: issue:40\n- base: {}\n- landed: {}\n- fingerprint: {}\n- gathered files: assignment.json ({} bytes)\n- comments: 2\n- sealed check: yes (in manifest)\n- operator decision: no (no session asked or ended with needs)\n- prerequisites: no (complete, empty)\n- checks offered: gate\n- jobs offered: build, test\n",
             past.base,
             past.landed,
             fingerprint.as_str().unwrap(),

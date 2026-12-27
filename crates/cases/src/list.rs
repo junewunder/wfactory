@@ -27,7 +27,7 @@ struct Case {
 impl Case {
     fn line(&self) -> String {
         format!(
-            "{} ({})  {}  {}  materialized {}  sealed check {}  owner decision {}  prerequisites {}",
+            "{} ({})  {}  {}  materialized {}  sealed check {}  operator decision {}  prerequisites {}",
             self.title,
             self.id,
             self.split.name(),
@@ -42,8 +42,8 @@ impl Case {
 
 pub(crate) fn command() -> Command {
     Command::new("list")
-        .about("List tracked cases with their split, origin, local materialization, sealed check, owner decision and prerequisites")
-        .after_help("A sealed check counts when the manifest names one. An owner decision counts when any session of the attempt asked the owner or ended with needs, or when a synthetic case's manifest marks a choice as unresolved or as answered by the owner. One it marks as delegated to the worker is no owner decision. The options stay in the manifest. Without the journal for that attempt this is unknown. Prerequisites come from the gathered issue. An incomplete list counts more than it shows. An empty list rules out prerequisites only when the gathering says it left out no linked issues. Held-out cases are listed without showing assignments or sealed file names.")
+        .about("List tracked cases with their split, origin, local materialization, sealed check, operator decision and prerequisites")
+        .after_help("A sealed check counts when the manifest names one. An operator decision counts when any session of the attempt asked the operator or ended with needs, or when a synthetic case's manifest marks a choice as unresolved or as answered by the operator. One it marks as delegated to the worker is no operator decision. The options stay in the manifest. Without the journal for that attempt this is unknown. Prerequisites come from the gathered issue. An incomplete list counts more than it shows. An empty list rules out prerequisites only when the gathering says it left out no linked issues. Held-out cases are listed without showing assignments or sealed file names.")
 }
 
 pub(crate) fn run(_: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {

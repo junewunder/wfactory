@@ -157,7 +157,7 @@ impl Factory {
         };
         let holder = match &session {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
-            Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
+            Served::Owner(owner) => format!("mcp of session {} someone opened", owner.scope.server),
         };
         let mut settings = self.settings(&holder, Vec::new());
         let mut gh = self.gh.impatient();

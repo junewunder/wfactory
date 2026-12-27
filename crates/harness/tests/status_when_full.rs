@@ -85,7 +85,7 @@ fn answers_and_says_what_could_not_be_written(world: &World) {
     let text = String::from_utf8(output.stdout).unwrap();
     let after = |start: &str| text.split_once(start).map(|(_, rest)| rest.trim_start());
     assert!(
-        after("waits on the owner:\n").is_some_and(|rest| rest.starts_with("disk at")),
+        after("waits on the operator:\n").is_some_and(|rest| rest.starts_with("disk at")),
         "{text}"
     );
     assert!(

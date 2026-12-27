@@ -506,7 +506,7 @@ fn status_json_keeps_its_documented_shape() {
         "{text}"
     );
     let noted = format!(
-        ": the grammar is ambiguous; 2 units wait on it\n    tried: note by owner at {}: read the grammar\n",
+        ": the grammar is ambiguous; 2 units wait on it\n    tried: note by the operator at {}: read the grammar\n",
         at(9)
     );
     assert!(text.contains(&noted), "{text}");
@@ -834,7 +834,7 @@ fn status_leads_with_the_installed_build_while_the_run_is_on_another() {
     let run = up(&mut store, 0);
     let (apart, text) = shown(&mut store, Some(&first));
     assert!(
-        !apart && text.starts_with("nothing waits on the owner"),
+        !apart && text.starts_with("nothing waits on the operator"),
         "a run that names no wf build is about to get one from its keeper, and may have no lane running: {text}"
     );
     let run = Runs::new(&mut store)
@@ -851,12 +851,12 @@ fn status_leads_with_the_installed_build_while_the_run_is_on_another() {
     assert_eq!(next.to_string().len(), os::BUILD_SHOWN_DIGITS);
     let (apart, text) = shown(&mut store, None);
     assert!(
-        !apart && text.starts_with("nothing waits on the owner"),
+        !apart && text.starts_with("nothing waits on the operator"),
         "a status that cannot read its own wf build leaves the line out: {text}"
     );
     let (apart, text) = shown(&mut store, Some(&first));
     assert!(
-        !apart && text.starts_with("nothing waits on the owner"),
+        !apart && text.starts_with("nothing waits on the operator"),
         "the run's own wf build: {text}"
     );
     Runs::new(&mut store)
@@ -1466,7 +1466,7 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
                 .list(Some(machines::unit::State::Claimed))
                 .unwrap();
             Tracker::new(store)
-                .escalate(held[0].id, held[0].attempt, "needs the owner", at(20))
+                .escalate(held[0].id, held[0].attempt, "needs the operator", at(20))
                 .unwrap();
         }),
     ];
@@ -1762,7 +1762,7 @@ fn a_run_left_on_a_wf_build_older_than_the_migrated_schema_waits_on_the_owner_fi
     let (stranded, text) = shown(&mut store);
     assert!(
         stranded.is_null() && text.starts_with("the installed wf build"),
-        "a run on another wf build that understands this schema is healthy: up moves it when the owner likes: {text}"
+        "a run on another wf build that understands this schema is healthy: up moves it when the operator likes: {text}"
     );
     drop(store);
     store::rewrite_as_of(&db.path, "effect_session_start").unwrap();
@@ -1784,7 +1784,7 @@ fn a_run_left_on_a_wf_build_older_than_the_migrated_schema_waits_on_the_owner_fi
     );
     assert!(
         text.starts_with(&format!(
-            "waits on the owner:\n  run {} is stranded on wf build {first}, which understands a schema below {}, while the state database is at schema {}: its keeper's unit, written by a wf build before keepers stopped on a newer schema, restarts that build every few seconds and fails each time, its lanes and lander are down, and sessions still running go unwatched. Run up --dry-run to see what each unit in flight does on this wf build, then up to move the run onto it; sessions are kept\n  q:deploy-key",
+            "waits on the operator:\n  run {} is stranded on wf build {first}, which understands a schema below {}, while the state database is at schema {}: its keeper's unit, written by a wf build before keepers stopped on a newer schema, restarts that build every few seconds and fails each time, its lanes and lander are down, and sessions still running go unwatched. Run up --dry-run to see what each unit in flight does on this wf build, then up to move the run onto it; sessions are kept\n  q:deploy-key",
             run.id,
             store::SCHEMA_VERSION,
             store::SCHEMA_VERSION
@@ -1868,7 +1868,7 @@ fn only_low_disk_asks_the_owner_to_free_space() {
         );
         assert_eq!(
             shown.needs_the_owner.low_disk,
-            text.starts_with("waits on the owner:\n  disk"),
+            text.starts_with("waits on the operator:\n  disk"),
             "{text}"
         );
         text
@@ -1878,7 +1878,7 @@ fn only_low_disk_asks_the_owner_to_free_space() {
         let free = warning << 30;
         let enough = show(Ok(os::Disk { free, total }));
         assert!(
-            enough.starts_with("nothing waits on the owner\ndisk"),
+            enough.starts_with("nothing waits on the operator\ndisk"),
             "{enough}"
         );
         let low = show(Ok(os::Disk {
@@ -1886,7 +1886,7 @@ fn only_low_disk_asks_the_owner_to_free_space() {
             total,
         }));
         assert!(
-            low.starts_with("waits on the owner:\n  disk")
+            low.starts_with("waits on the operator:\n  disk")
                 && low.contains("warning")
                 && !low.contains("start jobs"),
             "{low}"
@@ -1895,7 +1895,7 @@ fn only_low_disk_asks_the_owner_to_free_space() {
     let unknown = show(Err(String::from("unreadable")));
     assert!(
         unknown.contains("unknown (unreadable)")
-            && unknown.starts_with("nothing waits on the owner"),
+            && unknown.starts_with("nothing waits on the operator"),
         "{unknown}"
     );
     assert!(
@@ -6139,7 +6139,7 @@ fn status_names_a_hold_set_by_hand_who_set_it_and_why_and_reports_no_idle_lane_f
     let until = crate::up::local_time(at(9000));
     assert!(
         text.contains(&format!(
-            "idle: owner holds new claims until {until}, or go-on before that (no reason given)"
+            "idle: the operator holds new claims until {until}, or go-on before that (no reason given)"
         )),
         "{text}"
     );
@@ -6235,6 +6235,46 @@ fn status_shows_a_goal_lane_apart_with_its_goal_its_readings_and_who_started_it(
             "{field}: {goal_lane}"
         );
     }
+
+    let operator = tracker::Acting::new(tracker::OWNER_ACTOR, "new budget").unwrap();
+    let mut runs = Runs::new(&mut store).acting(&operator);
+    let second = tracker::NewGoalLane {
+        name: "trim-build",
+        label: "build",
+        goal: "build under 5 minutes",
+        reading: None,
+        kind: None,
+    };
+    runs.start_goal_lane(&second, at(7)).unwrap();
+    runs.set_lane_goal(
+        second.name,
+        &tracker::NewGoal {
+            text: "build under 4 minutes",
+            same_number: true,
+            reading: None,
+        },
+        at(8),
+    )
+    .unwrap();
+    let shown = status(&mut store, &os, at(9), None, &NO_SCOPES, None).unwrap();
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(&format!(
+            "started by the operator at {}, goal set by the operator at {} because new budget",
+            crate::up::local_time(at(7)),
+            crate::up::local_time(at(8))
+        )),
+        "{text}"
+    );
+    let json = serde_json::to_value(&shown).unwrap();
+    let goal_lane = json["goal_lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|lane| lane["name"] == second.name)
+        .unwrap();
+    assert_eq!(goal_lane["started_by"], "owner");
+    assert_eq!(goal_lane["goal"]["set_by"], "owner");
 }
 
 const FIRST_KIND: &str = "issues";
@@ -6276,7 +6316,7 @@ fn status_names_a_failed_look_its_error_and_the_sign_in_to_restore_until_a_look_
             "3 failures in a row since {since}) and leaves lane-1, lane-2 idle: gh api failed with exit code 4: no sign-in"
         ),
         format!("idle: its looks for work fail since {since}: gh api failed"),
-        format!("waits on the owner:\n  since {since}, gh has no sign-in for git.example.test"),
+        format!("waits on the operator:\n  since {since}, gh has no sign-in for git.example.test"),
         String::from("gh auth login --hostname git.example.test"),
     ] {
         assert!(text.contains(&said), "{said:?} in\n{text}");
@@ -6300,7 +6340,7 @@ fn status_names_a_failed_look_its_error_and_the_sign_in_to_restore_until_a_look_
     std::fs::write(store.state_dir().join(lane::LOOKS_FILE), "{\"failed\":{}}").unwrap();
     let cleared = with_looks(&mut store, 661, 8);
     let text = crate::output::Render::human(&cleared);
-    assert!(text.contains("nothing waits on the owner"), "{text}");
+    assert!(text.contains("nothing waits on the operator"), "{text}");
     assert!(text.contains("a lane takes one at its next look"), "{text}");
     assert!(cleared.failed_looks.is_empty());
     assert!(!reason_of(&cleared, "idle_with_work").contains("look"));
@@ -6382,7 +6422,7 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
     assert_eq!(json["landing_queue_full"]["open_pull_requests"], 1);
     assert_eq!(json["landing_queue_full"]["lander_candidates"], 1);
     assert_eq!(json["landing_queue_full"]["on_the_owner"], json!([]));
-    assert!(!text.contains("only the owner can empty it"), "{text}");
+    assert!(!text.contains("it needs a person to move it"), "{text}");
     assert_eq!(json["landing_queue_full"]["cap"], 2);
     assert_eq!(json["landing_queue_full"]["cap_is_the_runs"], false);
 
@@ -6420,7 +6460,7 @@ fn status_says_when_only_the_owner_can_empty_the_full_landing_queue() {
     up_with_lanes(&mut store, 2, 0);
     let (asks, _) = passes_and_waits(&mut store, "open a pull request", lane::OWNER_PR_PROBE, 1);
     add(&mut store, "Repair parser", &[], 11);
-    let said = "held by 1 open pull request, and only the owner can empty it";
+    let said = "held by 1 open pull request, and it needs a person to move it";
     let waits = format!("unit {asks}: ");
 
     let full = with_looks(&mut store, 700, 1);
@@ -6440,6 +6480,10 @@ fn status_says_when_only_the_owner_can_empty_the_full_landing_queue() {
         .unwrap();
     assert_eq!(on_the_owner.len(), 1, "{json}");
     assert!(on_the_owner[0].as_str().unwrap().starts_with(&waits));
+    assert!(
+        text.contains("waits on someone who may merge"),
+        "Point the operator to someone who may merge for the project: {text}"
+    );
 }
 
 const THREADS: usize = 24;

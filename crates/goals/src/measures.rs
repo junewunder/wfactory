@@ -13,11 +13,11 @@ use crate::owner_view::{Judged, OnGoal, OwnerViews};
 use crate::work::{MergedBy, UnitWork, Work, merged_by, opened};
 
 const MOST_NAMED: usize = 3;
-const NOT_SEEN: &str = "the owner has not looked at the goal since the issue last landed";
+const NOT_SEEN: &str = "the operator has not looked at the goal since the issue last landed";
 const NOT_SEEN_SINCE_CORRECTED: &str =
-    "the owner corrected the goal after the issue landed and has not seen it since";
+    "the operator corrected the goal after the issue landed and has not seen it since";
 const GOAL_ELSEWHERE: &str =
-    "the goal is in another repo, and the owner's view is kept only for goals in this one";
+    "the goal is in another repo, and the operator's view is kept only for goals in this one";
 const NOT_LISTED: &str =
     "the issue is not in the list the last goals refresh kept, so its goal is not known";
 const MERGER_NOT_RECORDED: &str =
@@ -300,10 +300,10 @@ fn verified_without_correction(issues: &[Landed<'_>]) -> Measure {
         "Outcomes verified without correction",
         vec![Counted {
             count: verified,
-            what: "seen by the owner with no correction since they landed",
+            what: "seen by the operator with no correction since they landed",
         }],
         Relation::Of,
-        (judged, "landed issues the owner has judged"),
+        (judged, "landed issues the operator has judged"),
         unknown,
     )
 }
@@ -354,13 +354,13 @@ fn corrected_by_the_owner(issues: &[Landed<'_>], titles: &BTreeMap<UnitId, Strin
         }
     }
     Measure::new(
-        "Landed issues the owner found short of the goal",
+        "Landed issues the operator found short of the goal",
         vec![Counted {
             count: found.len(),
-            what: "corrected by the owner since they landed",
+            what: "corrected by the operator since they landed",
         }],
         Relation::Of,
-        (judged, "landed issues the owner has judged"),
+        (judged, "landed issues the operator has judged"),
         unknown,
     )
     .naming(found)
@@ -428,7 +428,7 @@ fn attention_per_accepted(
         }
     }
     Measure::new(
-        "Owner attention per accepted result",
+        "Human attention per accepted result",
         vec![
             Counted {
                 count: questions,
@@ -436,7 +436,7 @@ fn attention_per_accepted(
             },
             Counted {
                 count: merges,
-                what: "pull requests the owner had to merge",
+                what: "pull requests merged by hand",
             },
             Counted {
                 count: corrections(views, &goals, since),

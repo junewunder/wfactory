@@ -399,7 +399,7 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_tools_and_ground_rule
         lines,
         [
             &format!(
-                "This is the repo of the wfactory factory tool-factory, in a session its owner started. The harness runs checks in {}.",
+                "This is the repo of the wfactory factory tool-factory, in a session someone opened. The harness runs checks in {}.",
                 checkout.root.canonicalize().unwrap().display()
             ),
             "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone.",

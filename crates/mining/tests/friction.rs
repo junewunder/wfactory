@@ -988,12 +988,12 @@ fn a_period_with_owner_sessions_and_no_lane_session_prints_the_group() {
         fixture.found_with_owner_jobs(None).human(),
         "no lane or reviewer sessions in this period
 
-owner sessions started: 2
+sessions someone opened: 2
   harness tool calls: 4
 SESSIONS  CALLS  REFUSED  HARNESS TOOL
 1 of 2    2      1        github_read
 1 of 2    2      0        start_job
-SESSIONS  STARTS  OWNER JOB
+SESSIONS  STARTS  JOB
 1 of 2    2       lane_lib
 0 of 2    0       clippy"
     );

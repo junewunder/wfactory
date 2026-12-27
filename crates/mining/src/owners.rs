@@ -115,7 +115,7 @@ impl StateLog {
         let mut keep = |session: &Value, at: &Value, asked: Asked| -> anyhow::Result<()> {
             let session = session
                 .as_str()
-                .context("the id of an owner's session is not text")?;
+                .context("the id of a session someone opened is not text")?;
             let at = at.as_i64().context("the time of an event is no integer")?;
             let logged = sessions
                 .entry(OwnerSession(session.to_owned()))
@@ -198,7 +198,7 @@ impl OwnerSessions {
             return None;
         }
         let mut lines = vec![
-            format!("owner sessions started: {}", self.sessions_started),
+            format!("sessions someone opened: {}", self.sessions_started),
             format!("  harness tool calls: {}", self.harness_tool_calls),
         ];
         if self.calls_copied_to_units > 0 {
@@ -220,7 +220,7 @@ impl OwnerSessions {
             lines.push(wf::table(&rows));
         }
         if !self.jobs.is_empty() {
-            let mut rows = vec![["SESSIONS", "STARTS", "OWNER JOB"].map(String::from)];
+            let mut rows = vec![["SESSIONS", "STARTS", "JOB"].map(String::from)];
             rows.extend(self.jobs.iter().map(|job| {
                 [
                     self.out_of_started(job.sessions),

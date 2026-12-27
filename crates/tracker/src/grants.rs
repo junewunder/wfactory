@@ -79,7 +79,7 @@ impl std::fmt::Display for NotGranted {
         };
         write!(
             f,
-            "{actor} may not {} in run {run} without the owner's grant. Nothing was changed. The owner allows it for this run with {}",
+            "{actor} may not {} in run {run} without the operator's grant. Nothing was changed. The operator allows it for this run with {}",
             each(&|action| action.allows().to_owned(), " or "),
             each(
                 &|action| format!("`grant {run} {action} --note WHY`"),

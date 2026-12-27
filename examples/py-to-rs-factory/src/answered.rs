@@ -30,7 +30,7 @@ pub fn ruling_of(answer: &Answer, original: &str, arguments: usize) -> Result<Ru
         Reply::Answered { option: None, .. } => {
             return Err(String::from("its question offered no options"));
         }
-        Reply::Withdrawn { .. } => return Err(String::from("the owner withdrew the question")),
+        Reply::Withdrawn { .. } => return Err(String::from("the project withdrew the question")),
         Reply::Defaulted { .. } => {
             return Err(String::from(
                 "nobody answered the question and its default was taken, which is no ruling",
@@ -148,7 +148,7 @@ mod tests {
                 Reply::Withdrawn {
                     note: String::from(RULED),
                 },
-                "withdrew",
+                "the project withdrew the question",
             ),
             (&title, by_silence, "no ruling"),
         ] {

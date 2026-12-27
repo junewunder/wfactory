@@ -42,7 +42,7 @@ fn assert_refusal(why: &str) {
     for part in [
         KEY,
         RESERVATION,
-        "leave it to the owner",
+        "leave it to the project",
         "plan the part that does not depend on it",
     ] {
         assert!(why.contains(part), "{part:?} missing from {why}");

@@ -345,7 +345,7 @@ fn two_stores_asking_the_same_question_on_one_issue_edit_only_their_own() {
     assert_eq!(before[0], after[0]);
     let edited = after[1][1].as_str().unwrap();
     assert!(
-        edited.contains("Withdrawn by owner") && edited.contains("a different plan"),
+        edited.contains("Withdrawn by the operator") && edited.contains("a different plan"),
         "{edited}"
     );
 }
@@ -409,7 +409,7 @@ fn private_answer_text_stays_local_even_when_the_question_is_public() {
     world.sync(&mut store).unwrap();
     let comments = world.held("comments");
     let body = comments[0][1].as_str().unwrap();
-    assert!(body.contains("Answered by owner — old"));
+    assert!(body.contains("Answered by the operator — old"));
     assert!(!body.contains("/Users/"));
 }
 
@@ -831,7 +831,7 @@ fn a_local_decision_stands_when_a_reply_arrives_before_the_next_poll() {
     world.sync(&mut store).unwrap();
     let posted = world.posted();
     assert!(
-        posted.contains("Answered by owner — old")
+        posted.contains("Answered by the operator — old")
             && posted.contains("Reply 2")
             && posted.contains("already settled"),
         "{posted}"

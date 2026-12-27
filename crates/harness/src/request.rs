@@ -13,14 +13,14 @@ use wf::{Factory, Hand, json};
 use crate::intake::issues::{Filed, Issues};
 
 const NAME: &str = "request";
-const OWNERS_WORDS: &str = "## The owner's words";
+const OWNERS_WORDS: &str = "## The requester's words";
 
 #[derive(Args)]
 struct RequestArgs {
     #[arg(
         long,
         value_name = "FILE",
-        help = "The owner's words, exactly as they gave them. Read from standard input when left out"
+        help = "The requester's words, exactly as they gave them. Read from standard input when left out"
     )]
     from: Option<PathBuf>,
     #[arg(
@@ -34,7 +34,7 @@ struct RequestArgs {
         long,
         value_name = "TEXT",
         required_unless_present = "attach",
-        help = "Why the owner wants it, as one paragraph on one line: goals list shows it as the goal's reason"
+        help = "Why the requester wants it, as one paragraph on one line: goals list shows it as the goal's reason"
     )]
     why: Option<String>,
     #[arg(
@@ -75,8 +75,8 @@ pub fn register(factory: Factory) -> Factory {
 fn command() -> Command {
     RequestArgs::augment_args(
         Command::new(NAME)
-            .about("File what the owner asked for as a goal's issue, in their own words and with their reason, or link an issue to its goal")
-            .after_help("The issue's body is the reason, then the owner's words unchanged under a heading of their own. It gets no label, so no lane takes it. Linking an issue that is linked to the goal already changes nothing, and GitHub refuses one that has another parent."),
+            .about("File what the requester asked for as a goal's issue, in their own words and with their reason, or link an issue to its goal")
+            .after_help("The issue's body is the reason, then the requester's words unchanged under a heading of their own. It gets no label, so no lane takes it. Linking an issue that is linked to the goal already changes nothing, and GitHub refuses one that has another parent."),
     )
 }
 
@@ -134,11 +134,11 @@ impl Request<'_> {
     pub fn body(&self) -> Result<String> {
         ensure!(
             !self.words.trim().is_empty(),
-            "the request is empty: give the owner's words with --from or on standard input, beside their reason in --why"
+            "the request is empty: give the requester's words with --from or on standard input, beside their reason in --why"
         );
         ensure!(
             !self.why.trim().is_empty(),
-            "--why is empty: give the owner's reason"
+            "--why is empty: give the requester's reason"
         );
         let body = format!("{}\n\n{OWNERS_WORDS}\n\n{}", self.why, self.words);
         ensure!(

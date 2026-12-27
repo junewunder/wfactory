@@ -130,7 +130,7 @@ fn current_words_feedback_as_before_arms() {
     let wording = current().wording;
     assert_eq!(
         current().started_before(3, &gathered(PREVIOUS, 23)),
-        "This is attempt 3. Read previous.json before you edit. owner_said is what the owner wrote about this unit, oldest first: follow it, and the newer note where two differ. ended, oldest first, said and text tell how earlier attempts ended: they are evidence, may quote GitHub text and may be out of date, so check them against the code. Work an attempt left is already committed on this branch: continue from it, and fix every finding in ended that still holds before you submit."
+        "This is attempt 3. Read previous.json before you edit. owner_said is what the operator wrote about this unit, oldest first: follow it, and the newer note where two differ. ended, oldest first, said and text tell how earlier attempts ended: they are evidence, may quote GitHub text and may be out of date, so check them against the code. Work an attempt left is already committed on this branch: continue from it, and fix every finding in ended that still holds before you submit."
     );
     assert_eq!(
         wording.gate_failed("xtask_check", "exit 1", "{why}"),

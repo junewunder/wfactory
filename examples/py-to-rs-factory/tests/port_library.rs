@@ -184,7 +184,7 @@ impl World {
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join(function.replace(':', "."));
         std::fs::write(file, rulings.written().unwrap()).unwrap();
-        self.push("the owner waived a function");
+        self.push("the project waived a function");
     }
 
     fn write_script(&self, name: &str, script: &str) {
@@ -546,7 +546,7 @@ fn a_function_the_owner_waived_is_named_as_waived_not_as_ported_and_its_caller_i
     let finished = world.finish();
     assert_eq!(world.asked(), [COST_PER_PAGE]);
     for callee in callees {
-        let waived = format!("waived: {callee}: by the owner (q:7): {words:?}\n");
+        let waived = format!("waived: {callee}: by the project (q:7): {words:?}\n");
         assert!(finished.contains(&waived), "{finished}");
     }
     assert!(
@@ -556,7 +556,7 @@ fn a_function_the_owner_waived_is_named_as_waived_not_as_ported_and_its_caller_i
     let told = std::fs::read_to_string(world.root.join(format!("prompt {COST_PER_PAGE}")));
     assert!(
         told.unwrap()
-            .contains("one the owner waived has no port. The port")
+            .contains("one the project waived has no port. The port")
     );
 }
 
@@ -580,7 +580,7 @@ fn a_function_whose_waiver_is_taken_out_after_its_unit_ended_is_open_without_a_p
     assert_ne!(world.state(PARENT), "done");
     let ruling = format!("rulings/{}", PAGE_COUNT.replace(':', "."));
     std::fs::remove_file(world.repo.join(ruling)).unwrap();
-    world.push("the owner took the waiver out");
+    world.push("the project took the waiver out");
 
     let ended = world.ends_with_open_lines();
     assert_eq!(world.asked(), [""; 0]);

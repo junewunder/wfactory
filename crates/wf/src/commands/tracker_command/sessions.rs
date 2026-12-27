@@ -16,7 +16,7 @@ impl NotKnown {
     fn says(self) -> &'static str {
         match self {
             NotKnown::OwnersSession => {
-                "a session the owner opened, so wf set no model or effort for it"
+                "a session someone opened, so wf set no model or effort for it"
             }
             NotKnown::NotStarted => "wf has not started it",
             NotKnown::EndedUnstarted => "it ended before wf started a session for it",

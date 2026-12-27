@@ -245,7 +245,7 @@ fn in_words(ended: &Ended) -> String {
         ended.was,
         ended.code_said,
         local_time(ended.at),
-        ended.by,
+        tracker::actor_in_words(&ended.by),
     )
 }
 

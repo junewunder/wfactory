@@ -197,7 +197,7 @@ impl<'a> Cx<'a> {
     }
 }
 
-const NO_SCOPE_OWNS_IT: &str = "belongs to no scope of this factory: undo it, or if this unit really needs it, say so with `submit --outcome needs` so the owner can widen the shared scope";
+const NO_SCOPE_OWNS_IT: &str = "belongs to no scope of this factory: undo it, or if this unit really needs it, say so with `submit --outcome needs` so the operator can widen the shared scope";
 
 pub fn outside_its_scope(scopes: &Scopes, scope: &Scope, outside: &[&str]) -> String {
     let patterns = scope.may_change.patterns().join(", ");

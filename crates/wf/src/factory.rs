@@ -379,7 +379,7 @@ impl Factory {
     fn checked_question_defaults(&self) -> Result<(), String> {
         match *self.questions_take_defaults_after {
             Some(shortest) if shortest < SignedDuration::from_mins(1) => Err(format!(
-                "the factory sets questions_take_defaults_after({shortest:#}), which leaves nobody time to answer: give at least a minute, such as SignedDuration::from_hours(4), or drop it so that questions wait for the owner"
+                "the factory sets questions_take_defaults_after({shortest:#}), which leaves nobody time to answer: give at least a minute, such as SignedDuration::from_hours(4), or drop it so that questions wait for the operator"
             )),
             _ => Ok(()),
         }
@@ -1024,7 +1024,7 @@ A declaration that cannot be used is named as the server starts, and the other t
                 .any(|other| other.name() == name);
             if let Some(each) = self.check_whose_packages_take(name) {
                 return Err(format!(
-                    "the check by eye {name:?} is named as the owner's check {each:?} is on one package, {each}:PACKAGE: rename one"
+                    "the check by eye {name:?} is named as the check {each:?} is on one package, {each}:PACKAGE: rename one"
                 ));
             }
             let places = || self.places_that_name_the_check(name).join(" and ");
@@ -1083,12 +1083,12 @@ A declaration that cannot be used is named as the server starts, and the other t
             };
             if !self.owner_jobs.iter().any(|run| run.name == *job) {
                 return Err(format!(
-                    "the owner's check {name:?} names the job {job:?} as what to do when it is not ready, and no such job is offered: add it with owner_job, or say what to do with Remedy::words"
+                    "the check {name:?} names the job {job:?} as what to do when it is not ready, and no such job is offered: add it with owner_job, or say what to do with Remedy::words"
                 ));
             }
             if self.job_targets.iter().any(|target| target.job == *job) {
                 return Err(format!(
-                    "the owner's check {name:?} names the job {job:?} as what to do when it is not ready, and that job starts only with a target: name a job without one, or say what to do with Remedy::words"
+                    "the check {name:?} names the job {job:?} as what to do when it is not ready, and that job starts only with a target: name a job without one, or say what to do with Remedy::words"
                 ));
             }
         }
@@ -1112,17 +1112,17 @@ A declaration that cannot be used is named as the server starts, and the other t
             let name = &check.name;
             if name == lane::ALL_NEEDED {
                 return Err(format!(
-                    "an owner's check is named {name:?}, the word that has run_check run every check a change calls for: rename the check"
+                    "a check for sessions someone opened is named {name:?}, the word that has run_check run every check a change calls for: rename the check"
                 ));
             }
             if check.keyed.is_some() {
                 return Err(format!(
-                    "the owner's check {name:?} sets keyed, and an owner's check runs in the session's checkout, not in a tree of its own: set keyed to None in the check given to owner_check"
+                    "the check {name:?} sets keyed, and this check runs in the session's checkout, not in a tree of its own: set keyed to None in the check given to owner_check"
                 ));
             }
             if check.red_at_base.is_some() {
                 return Err(format!(
-                    "the owner's check {name:?} sets red_at_base, and a session with no unit has no base to compare with: set red_at_base to None in the check given to owner_check"
+                    "the check {name:?} sets red_at_base, and a session with no unit has no base to compare with: set red_at_base to None in the check given to owner_check"
                 ));
             }
             if self.owner_checks[..n]
@@ -1130,13 +1130,13 @@ A declaration that cannot be used is named as the server starts, and the other t
                 .any(|earlier| earlier.run.name == *name)
             {
                 return Err(format!(
-                    "two of the owner's checks are named {name:?}, at {}: rename one",
+                    "two of the checks for sessions someone opened are named {name:?}, at {}: rename one",
                     self.places_that_name_the_check(name).join(" and ")
                 ));
             }
             if let Some(each) = self.check_whose_packages_take(name) {
                 return Err(format!(
-                    "the owner's check {name:?} is named as the owner's check {each:?} is on one package, {each}:PACKAGE: rename one"
+                    "the check {name:?} is named as the check {each:?} is on one package, {each}:PACKAGE: rename one"
                 ));
             }
         }
@@ -1159,7 +1159,7 @@ A declaration that cannot be used is named as the server starts, and the other t
                     .any(|(_, earlier)| earlier.run.name == *name)
             {
                 return Err(format!(
-                    "the fix of the owner's check {check:?} is named {name:?}, as another job or fix that start_job starts: rename one"
+                    "the fix of the check {check:?} is named {name:?}, as another job or fix that start_job starts: rename one"
                 ));
             }
             let has_a_place = [lane::PACKAGE_PLACE, lane::DIRECTORY_PLACE]
@@ -1167,7 +1167,7 @@ A declaration that cannot be used is named as the server starts, and the other t
                 .any(|place| fix.run.command.iter().any(|word| word.contains(place)));
             if has_a_place {
                 return Err(format!(
-                    "the fix {name:?} of the owner's check {check:?} has a place for a package in its command, and a fix is run once for the whole change: name the files it takes with on_changed_files"
+                    "the fix {name:?} of the check {check:?} has a place for a package in its command, and a fix is run once for the whole change: name the files it takes with on_changed_files"
                 ));
             }
         }

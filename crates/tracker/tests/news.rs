@@ -1581,8 +1581,16 @@ fn a_requeue_has_worked_at_the_first_hand_off_after_it_and_is_told_once() {
 #[test]
 fn a_requeue_has_worked_when_the_unit_finishes_or_lands_through_its_pull_request() {
     for (landed, kind, did) in [
-        (false, NewsKind::Finished, "finished after owner requeued"),
-        (true, NewsKind::Landed, "landed def456 after owner requeued"),
+        (
+            false,
+            NewsKind::Finished,
+            "finished after the operator requeued",
+        ),
+        (
+            true,
+            NewsKind::Landed,
+            "landed def456 after the operator requeued",
+        ),
     ] {
         let db = Db::new();
         let mut store = db.store();
@@ -1671,7 +1679,7 @@ fn a_unit_stuck_after_a_requeue_is_stuck_again_only_for_the_cause_it_had_before(
             assert_eq!(
                 told[0].says,
                 format!(
-                    "stuck again for the same cause, harness, after owner requeued it at {} (\"the crash is fixed\"): it stopped",
+                    "stuck again for the same cause, harness, after the operator requeued it at {} (\"the crash is fixed\"): it stopped",
                     at(2)
                 )
             );
@@ -2295,7 +2303,7 @@ fn a_draft_that_failed_to_close_later_leaves_its_unit_claimable_as_of_then() {
     for not in &after.not_as_of {
         assert!(
             not.to_string()
-                .contains("every unit left waits on the owner"),
+                .contains("every unit left waits for a person to act"),
             "a reader is told the wake itself may be wrong: {not}"
         );
     }

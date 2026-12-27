@@ -94,7 +94,7 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
             Said::Done { candidate, .. } => candidate,
             Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
-            // it needs the owner, hands back, went silent…
+            // it needs the operator, hands back, went silent…
         };
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
@@ -140,7 +140,7 @@ as jobs that wait their turn for the machine's memory, and `take`, which
 claims a unit for your session and runs its program there, so the same
 checks and landing hold for work you drive by hand. It does not get
 everything a lane's session does yet:
-[what is missing](docs/harness.md#where-an-owners-session-gets-less) is
+[what is missing](docs/harness.md#where-a-session-someone-opened-gets-less) is
 listed.
 
 **wf restricts only where it makes a promise.** It fixes what a promise
@@ -160,7 +160,7 @@ hands work to wf's lander, the work waits to land.
 
 The project is young. Lanes, landers,
 scopes (parts of the repo that each land under their own checks), review
-sessions, questions to the owner, jobs and child units a unit waits on,
+sessions, questions to the operator, jobs and child units a unit waits on,
 landing through pull requests, GitHub issues as a tracker, usage pauses and
 `up`/`down` with a stop time all work. So does a stack lander
 (`stack-lander`), which lands several finished pull requests under one gate.

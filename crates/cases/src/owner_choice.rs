@@ -23,7 +23,7 @@ impl OwnerChoice {
         let named: BTreeSet<&str> = self.options.iter().map(|name| name.trim()).collect();
         ensure!(
             named.len() >= 2 && named.len() == self.options.len() && !named.contains(""),
-            "its owner_choice has the options {:?}: name each option the owner has once, and at least two",
+            "its owner_choice has the options {:?}: name each option the operator has once, and at least two",
             self.options
         );
         Ok(())

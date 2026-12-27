@@ -52,7 +52,7 @@ pub enum AtCommand {
         note: String,
     },
     #[command(
-        about = "Dismiss a planned command that failed or was missed: status no longer lists it under what waits on the owner",
+        about = "Dismiss a planned command that failed or was missed: status no longer lists it under what waits on the operator",
         after_help = "Nothing is run again. Planning the same command again settles it too, whatever its reason says."
     )]
     Dismiss {

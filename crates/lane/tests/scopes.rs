@@ -287,7 +287,7 @@ fn a_shared_unit_outside_the_shared_scope_is_told_no_scope_owns_the_change() {
     let shared = scopes.named(SHARED_SCOPE).unwrap();
     assert!(
         outside_its_scope(&scopes, shared, &["README.md"]).ends_with(
-            "A change outside them belongs to no scope of this factory: undo it, or if this unit really needs it, say so with `submit --outcome needs` so the owner can widen the shared scope"
+            "A change outside them belongs to no scope of this factory: undo it, or if this unit really needs it, say so with `submit --outcome needs` so the operator can widen the shared scope"
         )
     );
 }
@@ -298,7 +298,7 @@ fn a_shared_unit_that_touched_a_unit_scopes_files_is_told_which_scope_owns_each(
     let shared = scopes.named(SHARED_SCOPE).unwrap();
     assert_eq!(
         outside_its_scope(&scopes, shared, &[GREETING, "notes/todo.txt", "README.md"]),
-        "changed files outside the scope shared: greeting.txt, notes/todo.txt, README.md. The scope shared may change only src.rs, src/**. greeting.txt belongs to the scope greet; notes/todo.txt belongs to the scope notes: undo it here, since a change to another scope's files belongs in a unit of that scope. A change to README.md belongs to no scope of this factory: undo it, or if this unit really needs it, say so with `submit --outcome needs` so the owner can widen the shared scope"
+        "changed files outside the scope shared: greeting.txt, notes/todo.txt, README.md. The scope shared may change only src.rs, src/**. greeting.txt belongs to the scope greet; notes/todo.txt belongs to the scope notes: undo it here, since a change to another scope's files belongs in a unit of that scope. A change to README.md belongs to no scope of this factory: undo it, or if this unit really needs it, say so with `submit --outcome needs` so the operator can widen the shared scope"
     );
 }
 
