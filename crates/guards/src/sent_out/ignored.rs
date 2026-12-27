@@ -30,7 +30,7 @@ fn patterns_written(found: &RanIn) -> Option<String> {
     let mut command = found;
     let mut feeding = found.fed_by.iter().rev();
     loop {
-        if command.has_unresolved_expansions {
+        if command.has_unresolved_expansions || !command.filled_in_later.is_empty() {
             return None;
         }
         match command.ran.program.as_str() {
@@ -145,7 +145,10 @@ impl IgnoredByThen {
                 unknown_output.insert(folder.to_owned());
             }
         });
-        if patterns.is_empty() {
+        if tree.may_change_any_ignore {
+            may_expose.insert(PathBuf::new());
+            edited.insert(PathBuf::new());
+        } else if patterns.is_empty() {
             return Ok(None);
         }
         let work_tree = tempfile::tempdir()?;

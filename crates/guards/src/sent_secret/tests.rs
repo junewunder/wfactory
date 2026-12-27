@@ -617,6 +617,72 @@ fn git_can_restore_an_ignore_file_before_staging() {
 }
 
 #[test]
+fn switching_to_a_commit_that_drops_an_ignore_rule_can_expose_a_secret() {
+    let world = World::new();
+    world.git(&["switch", "-c", "topic"]);
+    world.write(".gitignore", ".env\n");
+    world.commits("ignore the environment");
+    world.write(".env", &token());
+    for change in [
+        "git switch main",
+        "git checkout main",
+        "git switch -c other main",
+        "git revert --no-edit HEAD",
+        "git revert -n HEAD",
+    ] {
+        let told = world.is_not_fully_read(&format!("{change} && git add -A && git commit -m x"));
+        assert!(told.contains(".gitignore"), "{change}: {told}");
+    }
+    world.passes("git switch -c other && git add -A && git commit -m x");
+    world.passes("git switch main && git add -u && git commit -m x");
+    world.passes("git switch main && echo .env > .gitignore && git add -A && git commit -m x");
+}
+
+#[test]
+fn taking_in_a_commit_that_removes_a_nested_ignore_file_can_expose_a_secret() {
+    let world = World::new();
+    world.write("sub/.gitignore", ".env\n");
+    world.commits("ignore the environment");
+    world.git(&["branch", "topic"]);
+    world.git(&["rm", "sub/.gitignore"]);
+    world.commits("remove the rule");
+    world.git(&["push", "-q"]);
+    world.git(&["switch", "topic"]);
+    world.write("sub/.env", &token());
+    for change in [
+        "git merge main",
+        "git merge --no-ff main",
+        "git merge --squash main",
+        "git cherry-pick main",
+        "git cherry-pick -n main",
+        "git pull origin main",
+    ] {
+        let told = world.is_not_fully_read(&format!("{change} && git add sub && git commit -m x"));
+        assert!(told.contains(".gitignore"), "{change}: {told}");
+    }
+    world.passes("git merge main && git add tracked && git commit -m x");
+    world.passes("git merge HEAD~1 && git add -A && git commit -m x");
+}
+
+#[test]
+fn xargs_can_supply_a_negated_ignore_pattern_that_exposes_a_secret() {
+    let world = World::new();
+    world.write(".gitignore", ".env\n");
+    world.write(".env", &token());
+    world.write("patterns", "!.env\n");
+    for change in [
+        "cat patterns | xargs echo >> .gitignore",
+        "cat patterns | xargs -I{} echo {} >> .gitignore",
+        "cat patterns | xargs -I@ printf '%s\\n' @ | tee -a .gitignore",
+        "xargs printf '%s\\n' < patterns >> .gitignore",
+    ] {
+        let told = world.is_not_fully_read(&format!("{change} && git add -A && git commit -m x"));
+        assert!(told.contains(".gitignore"), "{change}: {told}");
+    }
+    world.passes("echo '{}' >> .gitignore && git add -A && git commit -m x");
+}
+
+#[test]
 fn unchanged_ignore_files_above_and_below_a_replacement_still_apply() {
     let world = World::new();
     world.write(".gitignore", ".env\n");

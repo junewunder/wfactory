@@ -460,10 +460,12 @@ pub(super) fn wrapped_by(program: &str, words: &[Word]) -> Wrapped {
         command,
         runs_in_another_folder: runs_in_another_folder(program, &given),
         takes_the_input: program == XARGS,
-        filled_in_later: given
-            .value(&["I", "i", "replace"])
-            .filter(|_| program == XARGS)
-            .map(str::to_owned),
+        filled_in_later: (program == XARGS).then(|| {
+            given
+                .value(&["I", "i", "replace"])
+                .unwrap_or(FILLED_IN_LATER)
+                .to_owned()
+        }),
         exit: exit_of(program, &given),
     })
 }
