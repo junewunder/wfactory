@@ -82,7 +82,15 @@ pub(crate) fn read(root: &Table<'_>, found: &mut Found<'_>) -> Vec<Guard> {
         let answer = needed(&table, ANSWER, WRITE_ANSWER, found, answer);
         let reason = needed(&table, REASON, WRITE_REASON, found, reason);
         let instead = needed(&table, INSTEAD, WRITE_INSTEAD, found, |entry, found| {
-            instead(entry, root, found)
+            let advice = instead(entry, root, found)?;
+            if let (Some(guard), Instead::Text(text)) = (&name, &advice) {
+                found.references.advice.push(crate::AdviceAt {
+                    guard: guard.clone(),
+                    line: found.line_at(entry.at),
+                    text: text.clone(),
+                });
+            }
+            Some(advice)
         });
         let stops = examples(&table, STOPS, found);
         let lets_through = examples(&table, LETS_THROUGH, found);
@@ -247,7 +255,7 @@ fn named_in_the_file(
     found.add(
         entry.at,
         &entry.path,
-        format!("this file has no {kind} of that name"),
+        format!("this file has no {kind} named {name:?}"),
         fix,
     );
     None

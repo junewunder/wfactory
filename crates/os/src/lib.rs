@@ -28,6 +28,7 @@ mod listening;
 mod locks;
 mod logged;
 mod mac;
+mod machine_files;
 mod machine_folder;
 mod machine_name;
 mod manager_calls;
@@ -103,6 +104,7 @@ pub use crate::held::{
     parse_memory_stat,
 };
 pub use crate::jobs_slice::JOBS_SLICE;
+pub use crate::kept_digests::DOCTOR_STATE_DIR;
 pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, Placed, STALL_A_CALL_OUTLASTS};
 pub use crate::line::{InLine, MemoryHeld, Place, SaidInLine, Ticket};
 pub use crate::listeners::{Listeners, listeners_at};
@@ -112,6 +114,7 @@ pub use crate::locks::{
 };
 pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
 pub use crate::mac::{MacPrograms, parse_sysctl, parse_vm_loadavg, parse_vm_stat};
+pub use crate::machine_files::MachineFiles;
 pub use crate::machine_folder::{System, machine_folder, runtime_dir};
 pub use crate::machine_name::machine_name;
 pub use crate::manager_calls::{

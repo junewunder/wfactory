@@ -69,7 +69,14 @@ impl Finding for Programs {
         let count = names.len();
         let mut seen: Vec<Stands> = needed
             .into_iter()
-            .filter_map(|(program, who)| program.why_it_does_not_run(here, top, &who.join(" and ")))
+            .filter_map(|(program, who)| {
+                program.why_it_does_not_run(
+                    here.os(),
+                    here.path.as_deref(),
+                    top,
+                    &who.join(" and "),
+                )
+            })
             .chain(not_told.into_iter().map(|(why, who)| {
                 Stands::unknown(format!(
                     "not every program that {} needs is known: {why}",
@@ -124,27 +131,12 @@ fn commands_of(factory: &Factory) -> Vec<(String, &[String])> {
             server.command(),
         )
     });
-    let of_landing = factory
-        .scopes
-        .iter()
-        .flat_map(lane::Scope::checks)
-        .chain(factory.stack_lander.iter().map(|(gate, _)| gate))
-        .chain(&factory.stack_lander_quick_check)
-        .chain(&factory.stack_lander_same_check)
-        .chain(&factory.stack_lander_settles_with)
-        .chain(&factory.stack_lander_checks_reused_with)
-        .chain(
-            factory
-                .stack_lander_named_tests
-                .iter()
-                .map(|tests| &tests.run),
+    let of_landing = factory.landing_checks().map(|check| {
+        (
+            format!("the check {}", check.name),
+            check.command.as_slice(),
         )
-        .map(|check| {
-            (
-                format!("the check {}", check.name),
-                check.command.as_slice(),
-            )
-        });
+    });
     let mut all: Vec<(String, &[String])> = jobs
         .chain(checks)
         .chain(servers)

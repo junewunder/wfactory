@@ -16,6 +16,7 @@ use crate::brings_back::lost_in;
 use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::check_reports::ReportsAt;
 use crate::clock::{Clock, SharedClock};
+use crate::contribution::Contribution;
 use crate::ending::EndedBy;
 use crate::fence::closes_line;
 use crate::fork::Head;
@@ -280,6 +281,111 @@ type ChoosesGate = dyn Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> R
 impl PullRequest {
     fn has_checks(&self) -> bool {
         !self.gate.is_empty() || !self.after_review.is_empty()
+    }
+}
+
+impl Contribution {
+    fn credit(&self) -> String {
+        format!(
+            "Continues {} by @{} at `{}`.",
+            self.url, self.author, self.head
+        )
+    }
+
+    fn squash_body(&self) -> String {
+        let trailers = self
+            .co_authors
+            .iter()
+            .map(|author| format!("Co-authored-by: {author}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{}\n\n{trailers}", self.credit())
+    }
+
+    fn tell_original(
+        &self,
+        gh: &Gh,
+        repo: &Repo,
+        commit: &str,
+        pull_request: Option<u64>,
+    ) -> Result<(), Error> {
+        let gh = Gh {
+            project: Some(repo.remote.clone()),
+            ..gh.clone()
+        };
+        let original = gh.view(&repo.root, self.number)?;
+        if original.number != self.number || !original.url.eq_ignore_ascii_case(&self.url) {
+            return Err(Error::GhAnswer {
+                asked: format!("pr view {}", self.number),
+                answer: original.url,
+                why: format!("expected the original pull request {}", self.url),
+            });
+        }
+        let project = original
+            .url
+            .trim_end_matches(&format!("/pull/{}", self.number));
+        let link = match pull_request {
+            Some(number) => format!("{project}/pull/{number}"),
+            None => format!("{project}/commit/{commit}"),
+        };
+        let body = written_by_wf(&format!(
+            "Thank you for the contribution at `{}`. It landed in {link}.",
+            self.head
+        ));
+        let number = self.number.to_string();
+        if !original
+            .comments
+            .iter()
+            .any(|comment| comment.body.trim_end() == body)
+        {
+            gh.run(&repo.root, &["pr", "comment", &number, "--body", &body])?;
+        }
+        if original.state.eq_ignore_ascii_case("OPEN") {
+            gh.run(&repo.root, &["pr", "close", &number])?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn close_original(
+    store: &store::Store,
+    unit: &tracker::Unit,
+    gh: &Gh,
+    repo: &Repo,
+    commit: &str,
+    pull_request: Option<u64>,
+) {
+    let Some(original) = Contribution::of(unit) else {
+        return;
+    };
+    let _span = tracing::info_span!(
+        "contribution",
+        unit = unit.id.0,
+        number = original.number,
+        commit
+    )
+    .entered();
+    let close = || -> Result<(), Error> {
+        let git = crate::Git::limited_to(crate::DEFAULT_GIT_LIMIT);
+        let project = crate::fork::repository_on(&git, &repo.root, &repo.remote)?;
+        let branch = unit_branch(store, unit.id)?;
+        let key = unit.key.as_deref().unwrap_or_default();
+        if !project.eq_ignore_ascii_case(&original.repo)
+            || branch != tracker::branch_from_key(key)
+            || pull_request == Some(original.number)
+        {
+            return Err(Error::Worker(format!(
+                "{} is not the original of branch {branch} in {project}",
+                original.url
+            )));
+        }
+        original.tell_original(gh, repo, commit, pull_request)
+    };
+    match close() {
+        Ok(()) => tracing::info!(name: "contribution.closed", "contribution.closed"),
+        Err(why) => {
+            tracing::warn!(name: "contribution.not_closed", why = %why, url = original.url, "contribution.not_closed")
+        }
     }
 }
 
@@ -2237,6 +2343,14 @@ impl Cx<'_> {
         };
         let landed: LandedResult = self.step(PULL_REQUEST_LANDED_STEP, &input, |cx, _| {
             cx.require_merge_on_base(opened.number, commit)?;
+            close_original(
+                cx.store,
+                &cx.unit,
+                &cx.settings.gh,
+                cx.repo,
+                commit,
+                Some(opened.number),
+            );
             if let Some(hearing) = hearing {
                 cx.hears_no_more_remarks(hearing);
             }
@@ -2326,7 +2440,9 @@ impl Cx<'_> {
             }
             None => {
                 let head_named = self.repo.unit_heads()?.named(&branch);
-                let body = if self.repo.fork.is_some()
+                let body = if let Some(original) = Contribution::of(&self.unit) {
+                    format!("{}\n\n{}", pull_request.body, original.credit())
+                } else if self.repo.fork.is_some()
                     && fence.is_none()
                     && let Some(issue) = self.unit.key.as_deref().and_then(crate::issue_of_key)
                 {
@@ -2610,7 +2726,10 @@ impl Cx<'_> {
             };
             Ok(MergeStepEnded::Asked(match merges {
                 Merges::StackLander => ask.ended_without_asking()?,
-                Merges::Owner | Merges::Factory => ask.ended()?,
+                Merges::Owner | Merges::Factory => {
+                    let body = Contribution::of(&cx.unit).map(|original| original.squash_body());
+                    ask.ended_with_body(body.as_deref())?
+                }
             }))
         })
     }

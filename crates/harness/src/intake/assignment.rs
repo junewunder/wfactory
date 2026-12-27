@@ -42,6 +42,59 @@ pub struct Assignment {
 }
 
 impl Assignment {
+    pub fn from_contribution(
+        original: lane::Contribution,
+        title: &str,
+        red_base: RedBase,
+        checked_by: CheckedBy,
+    ) -> Assignment {
+        let empty = LinkedIssues {
+            nodes: Vec::new(),
+            total_count: 0,
+        };
+        let comments_left_out = usize::from(original.text.is_none());
+        let comments = original
+            .text
+            .into_iter()
+            .map(|body| Comment {
+                author: Some(original.author.clone()),
+                association: None,
+                created_at: None,
+                edited: None,
+                body,
+                voice: None,
+                url: original.url.clone(),
+            })
+            .collect();
+        Assignment {
+            number: original.number,
+            title: title.to_owned(),
+            body: format!(
+                "Finish pull request #{} by @{} from the confirmed commit {}. Keep the contributor's commits.\n\nThe maintainer @{} asks for the following work.\n\n{}",
+                original.number,
+                original.author,
+                original.head,
+                original.confirmed_by,
+                original.note
+            ),
+            body_voice: None,
+            state: String::from("OPEN"),
+            url: original.url,
+            labels: Vec::new(),
+            parent: None,
+            reason: None,
+            sub_issues: empty.clone(),
+            blocked_by: empty.clone(),
+            blocking: empty,
+            comments,
+            pull_requests_beside_claim: Vec::new(),
+            comments_left_out,
+            linked_issues_left_out: 0,
+            red_base,
+            checked_by,
+        }
+    }
+
     #[cfg(test)]
     pub fn from_raw(
         answer: &str,

@@ -37,6 +37,7 @@ fn one_on_each_line(mistakes: &[Mistake]) -> String {
 }
 
 pub(crate) struct Found<'t> {
+    pub(crate) references: crate::References,
     text: &'t str,
     mended: &'t Mended,
     mistakes: Vec<Mistake>,
@@ -57,6 +58,7 @@ impl<'t> Found<'t> {
         unreadable: &[toml::de::Error],
     ) -> Found<'t> {
         let mut found = Found {
+            references: crate::References::default(),
             text,
             mended,
             mistakes: Vec::new(),

@@ -87,7 +87,7 @@ fn of_plain_wf(here: &Here<'_>, top: &Path) -> Stands {
             "the repo has no {MCP_JSON} with a {MCP_SERVER} server, and an app's own settings, which are not read here, may start one"
         )),
         PinnedServer::AnotherEntry => Stands::unknown(format!(
-            "{MCP_JSON} has a {MCP_SERVER} server that does not start wf.sh, and what it starts cannot be told"
+            "{MCP_JSON} has a {MCP_SERVER} server that does not start wf.sh, so it may use a different version of wf"
         )),
         PinnedServer::Unread(why) => {
             Stands::unknown(format!("{MCP_JSON} could not be read: {why}"))

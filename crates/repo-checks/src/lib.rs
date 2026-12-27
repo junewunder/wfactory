@@ -12,6 +12,7 @@ mod judge;
 mod lints;
 mod names;
 mod paths;
+mod references;
 mod shell;
 mod sources;
 mod tools;
@@ -35,6 +36,7 @@ pub use crate::covered::{
 pub use crate::effects::{Command, Effect};
 pub use crate::lints::Lints;
 pub use crate::names::{build_word_in, says_it_checks};
+pub use crate::references::References;
 pub use crate::whose::{LeftOut, Named, Why};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]

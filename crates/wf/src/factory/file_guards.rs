@@ -18,7 +18,7 @@ const COMMAND_OF_THE_GUIDES: &str = "guides";
 pub(super) struct GuardsOfAFile {
     file: PathBuf,
     guards: Vec<harness_file::Guard>,
-    mistakes: Vec<Mistake>,
+    pub(super) mistakes: Vec<Mistake>,
     switches_guides_on: Option<usize>,
 }
 
@@ -198,7 +198,7 @@ impl Factory {
             line: guard.line,
             guard: declared.clone(),
         });
-        self.guard(declared)
+        self.add_guard(declared)
     }
 
     fn with_guides_switched_on(mut self, of_a_file: &GuardsOfAFile, line: usize) -> Factory {

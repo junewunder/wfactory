@@ -13,7 +13,7 @@ pub const OTHER_FACTORIES_UNNAMED: &str = "unnamed";
 pub const MEMINFO_IN_ITS_FOLDER: &str = "meminfo";
 pub const CGROUPS_IN_ITS_FOLDER: &str = "cgroup";
 pub const RUNTIME_IN_ITS_FOLDER: &str = "runtime";
-const LOCK_IN_ITS_FOLDER: &str = "admission.lock";
+pub(crate) const LOCK_IN_ITS_FOLDER: &str = "admission.lock";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admits {

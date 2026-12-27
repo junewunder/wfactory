@@ -130,7 +130,9 @@ impl<'t> Shared<'t> {
             return Some(Remedy::Job(text.to_owned()));
         }
         if text.contains(char::is_whitespace) {
-            return told_as_written(entry, Command::Shell(text.to_owned()), found);
+            let command = Command::Shell(text.to_owned());
+            command.record(entry, found);
+            return told_as_written(entry, command, found);
         }
         let fix = match meant(text, &self.jobs) {
             Some(job) => format!("write {job}"),
@@ -226,7 +228,15 @@ fn path_of(
             fix,
         );
     }
-    path.map(str::to_owned)
+    let path = path?;
+    if key == LOCK {
+        found.references.locks.push(crate::PathAt {
+            key: entry.path.clone(),
+            line: found.line_at(entry.at),
+            path: path.into(),
+        });
+    }
+    Some(path.to_owned())
 }
 
 fn is_in_the_repository(path: &str) -> bool {

@@ -13,7 +13,8 @@ use crate::{Error, Gh, May, Roles, ToolAnswer, ToolError};
 pub const NOT_THE_FACTORYS_WORDS: &str = "another account wrote its text or edited it last, and a label does not make that safe to read: copy it into an issue of your own and label that one";
 pub const LEFT_OUT: &str = "leftOut";
 pub(crate) const VIEWER_FIELD: &str = "viewer{login __typename}";
-const WRITTEN_FIELDS: &str = "author{login __typename} editor{login __typename} lastEditedAt";
+pub(crate) const WRITTEN_FIELDS: &str =
+    "author{login __typename} editor{login __typename} lastEditedAt";
 pub(crate) const GITHUBS_NAME_FOR_A_DELETED_ACCOUNT: &str = "ghost";
 pub(crate) const BOT_SUFFIX: &str = "[bot]";
 const ASKED_AT_ONCE: usize = 100;
@@ -30,7 +31,7 @@ pub enum WordsFrom {
     Nobody,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Account {
     login: String,
     #[serde(rename = "__typename", alias = "type")]

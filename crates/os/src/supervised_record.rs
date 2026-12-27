@@ -221,6 +221,10 @@ pub(crate) fn folder_beside(admission_lock: &Path) -> PathBuf {
     admission_lock.with_file_name(FOLDER)
 }
 
+pub(crate) fn lock_of(all: &Path) -> PathBuf {
+    all.with_extension(LOCK)
+}
+
 pub(crate) fn names_in(all: &Path) -> Result<Vec<JobName>> {
     let entries = match std::fs::read_dir(all) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -242,7 +246,7 @@ pub(crate) fn alone_with_the_records(all: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(all.with_extension(LOCK))?;
+        .open(lock_of(all))?;
     lock.lock()?;
     Ok(lock)
 }

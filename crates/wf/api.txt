@@ -152,6 +152,7 @@ enum lane::closed_issues::ClosedBy, unnamed
 enum lane::error::Error, unnamed
 enum lane::forge::Forge, unnamed
 enum lane::listed_targets::NoTarget, unnamed
+enum lane::listed_targets::Rule, unnamed
 enum lane::session::ProviderLink, unnamed
 enum lane::sign_in::HeldSignIn, unnamed
 enum lane::submit::Submitted, unnamed
@@ -400,6 +401,8 @@ field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::project: Option<String>
 field Gh::words_from: WordsFrom
+field GithubReply::login: String
+field GithubReply::url: String
 field HandedValue::json: serde_json::Value
 field HandedValue::title: String
 field HandedValue::unit: UnitId
@@ -435,6 +438,8 @@ field Issue::url: String
 field IssueHold::cause: String
 field IssueHold::waits_on: Vec<String>
 field IssueHold::why: String
+field IssuePeople::approved_by: String
+field IssuePeople::asked_by: String
 field IssueQueue::holds: Option<HoldsFn>
 field IssueQueue::kind: &'static str
 field IssueQueue::label: &'static str
@@ -633,6 +638,7 @@ field Remedy::Job::0: String
 field Remedy::Words::0: String
 field Replies::read_up_to: Option<String>
 field Replies::texts: Vec<String>
+field Reply::Answered::github: Option<GithubReply>
 field Reply::Answered::note: String
 field Reply::Answered::option: Option<QuestionOption>
 field Reply::Defaulted::note: String
@@ -713,6 +719,7 @@ field Stage::worker: std::sync::Arc<dyn Worker + Send + Sync>
 field Standing::on: On
 field Standing::stands: Stands
 field Standing::title: String
+field Stands::Answered::github: Option<GithubReply>
 field Stands::Answered::note: String
 field Stands::Answered::option: Option<QuestionOption>
 field Stands::Defaulted::note: String
@@ -869,6 +876,7 @@ field Transition::cause: Cause
 field Transition::event: UnitEvent
 field Transition::from: UnitState
 field Transition::id: i64
+field Transition::issue_people: Option<IssuePeople>
 field Transition::note: String
 field Transition::to: UnitState
 field Transition::unit: UnitId
@@ -1504,6 +1512,8 @@ field lane::lander::Entry::scope: Option<String>
 field lane::lander::Entry::unit: Unit
 field lane::listed_targets::NoTarget::Refused::0: String
 field lane::listed_targets::NoTarget::Unread::0: String
+field lane::listed_targets::Rule::Matching::0: String
+field lane::listed_targets::Rule::PrintedBy::0: Vec<String>
 field lane::missing_check_program::MissingCheckProgram::check: String
 field lane::missing_check_program::MissingCheckProgram::program: String
 field lane::owner_calls::UnitsSpan::from: jiff::Timestamp
@@ -2579,6 +2589,7 @@ field tracker::types::QueuePlace::priority: i64
 field tracker::types::QueuePlace::requeued_at_work: bool
 field tracker::types::Resolution::Answered::at: jiff::Timestamp
 field tracker::types::Resolution::Answered::chosen: Option<String>
+field tracker::types::Resolution::Answered::github: Option<GithubReply>
 field tracker::types::Resolution::Answered::note: String
 field tracker::types::Resolution::Defaulted::at: jiff::Timestamp
 field tracker::types::Resolution::Defaulted::chosen: String
@@ -2742,6 +2753,7 @@ fn Cx::gather_after_fixes(&mut self, usize, &'static str, impl Fn(&[FixRound], &
 fn Cx::gather_pictures<E: std::fmt::Display>(&mut self, &Workspace, &[&str], impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Vec<Gathered>, Stop>, in impl Cx<'_>
 fn Cx::gh(&self) -> &Gh, in impl<'a> Cx<'a>
 fn Cx::hand_off(&mut self, &Workspace, Checked, &[Check]) -> Result<HandedOff, Stop>, in impl Cx<'_>
+fn Cx::issue_people(&self) -> Result<Option<IssuePeople>, Stop>, in impl<'a> Cx<'a>
 fn Cx::land(&mut self, &Workspace, Checked, &[Check]) -> Result<Result<Landed, Refusal>, Stop>, in impl Cx<'_>
 fn Cx::land_by_pull_request(&mut self, &Workspace, Checked, &PullRequest) -> Result<Outcome, Stop>, in impl Cx<'_>
 fn Cx::limit_moved_base_rounds(&mut self, u32), in impl Cx<'_>
@@ -3240,6 +3252,7 @@ fn Tracker::add_unit(&mut self, &NewUnit<'_>, jiff::Timestamp) -> Result<UnitId,
 fn Tracker::all_needs(&self, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answer(&mut self, &QuestionRef, Option<&str>, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answer_by_eye(&mut self, tracker::check_by_eye::AskedByEye, &str, &tracker::check_by_eye::AnsweredByEye) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::answer_from_github(&mut self, QuestionId, Option<&str>, &str, &GithubReply, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answered_by_eye(&self, &tracker::check_by_eye::AskedByEye) -> Result<Option<tracker::check_by_eye::AnsweredByEye>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
@@ -3390,6 +3403,7 @@ fn Tracker::wish_is_filed(&mut self, &str, &str, &FiledAs, jiff::Timestamp) -> R
 fn Tracker::wish_of(&self, &str, &str) -> Result<Option<tracker::wishes::Wish>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::with_fenced_keys(self, &str) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_held_by_level(self, &tracker::held_by_level::HeldByLevel) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_issue_people(self, Option<IssuePeople>) -> Self, in impl Tracker<'_>
 fn Tracker::with_labels(self, LabelFilter) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_max_attempts(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_max_put_backs(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
@@ -3560,6 +3574,7 @@ fn lane::lander::Desk::land<T>(&mut self, &lane::lander::Entry, impl FnOnce(&mut
 fn lane::lander::Entry::as_candidate(&self) -> Candidate, in impl lane::lander::Entry
 fn lane::listed_targets::ListedTargets::in_words(&self, &std::path::Path) -> String, in impl lane::listed_targets::ListedTargets
 fn lane::listed_targets::ListedTargets::pick(&self, &std::path::Path, &str) -> Result<String, lane::listed_targets::NoTarget>, in impl lane::listed_targets::ListedTargets
+fn lane::listed_targets::ListedTargets::rule(&self) -> &lane::listed_targets::Rule, in impl lane::listed_targets::ListedTargets
 fn lane::listed_targets::ListedTargets::rule_in_words(&self) -> String, in impl lane::listed_targets::ListedTargets
 fn lane::owner_calls::UnitsSpans::copied_until(&self, jiff::Timestamp), in impl lane::owner_calls::UnitsSpans
 fn lane::owner_calls::UnitsSpans::never_copied(&self), in impl lane::owner_calls::UnitsSpans
@@ -3916,6 +3931,7 @@ impl Clone for FlakyTest
 impl Clone for FreshReviewer
 impl Clone for Gathered
 impl Clone for Gh
+impl Clone for GithubReply
 impl Clone for Got
 impl Clone for HandedOff
 impl Clone for HandedValue
@@ -3928,6 +3944,7 @@ impl Clone for InputKind
 impl Clone for Install
 impl Clone for Issue
 impl Clone for IssueHold
+impl Clone for IssuePeople
 impl Clone for IssueQueue
 impl Clone for IssueRef
 impl Clone for Issues
@@ -4130,6 +4147,7 @@ impl Clone for lane::issues::Listing
 impl Clone for lane::lander::Entry
 impl Clone for lane::listed_targets::ListedTargets
 impl Clone for lane::listed_targets::NoTarget
+impl Clone for lane::listed_targets::Rule
 impl Clone for lane::missing_check_program::MissingCheckProgram
 impl Clone for lane::owner_calls::UnitsSpan
 impl Clone for lane::pictures::Download
@@ -4618,6 +4636,7 @@ impl Eq for FlakyTest
 impl Eq for FreshReviewer
 impl Eq for Gathered
 impl Eq for Gh
+impl Eq for GithubReply
 impl Eq for Got
 impl Eq for HandedOff
 impl Eq for HandedValue
@@ -4629,6 +4648,7 @@ impl Eq for InputKind
 impl Eq for Install
 impl Eq for Issue
 impl Eq for IssueHold
+impl Eq for IssuePeople
 impl Eq for IssueRef
 impl Eq for JobId
 impl Eq for JobVariables
@@ -4800,6 +4820,7 @@ impl Eq for lane::issues::Listing
 impl Eq for lane::lander::Entry
 impl Eq for lane::listed_targets::ListedTargets
 impl Eq for lane::listed_targets::NoTarget
+impl Eq for lane::listed_targets::Rule
 impl Eq for lane::missing_check_program::MissingCheckProgram
 impl Eq for lane::owner_calls::UnitsSpan
 impl Eq for lane::pictures::Download
@@ -5159,6 +5180,7 @@ impl PartialEq for FlakyTest
 impl PartialEq for FreshReviewer
 impl PartialEq for Gathered
 impl PartialEq for Gh
+impl PartialEq for GithubReply
 impl PartialEq for Got
 impl PartialEq for HandedOff
 impl PartialEq for HandedValue
@@ -5170,6 +5192,7 @@ impl PartialEq for InputKind
 impl PartialEq for Install
 impl PartialEq for Issue
 impl PartialEq for IssueHold
+impl PartialEq for IssuePeople
 impl PartialEq for IssueRef
 impl PartialEq for JobId
 impl PartialEq for JobVariables
@@ -5346,6 +5369,7 @@ impl PartialEq for lane::issues::Listing
 impl PartialEq for lane::lander::Entry
 impl PartialEq for lane::listed_targets::ListedTargets
 impl PartialEq for lane::listed_targets::NoTarget
+impl PartialEq for lane::listed_targets::Rule
 impl PartialEq for lane::missing_check_program::MissingCheckProgram
 impl PartialEq for lane::owner_calls::UnitsSpan
 impl PartialEq for lane::pictures::Download
@@ -5646,11 +5670,13 @@ impl serde::Deserialize for FailureNames
 impl serde::Deserialize for FiledAs
 impl serde::Deserialize for Findings
 impl serde::Deserialize for Gathered
+impl serde::Deserialize for GithubReply
 impl serde::Deserialize for HandedValue
 impl serde::Deserialize for HowItRan
 impl serde::Deserialize for Input
 impl serde::Deserialize for InputKind
 impl serde::Deserialize for Issue
+impl serde::Deserialize for IssuePeople
 impl serde::Deserialize for IssueRef
 impl serde::Deserialize for JobId
 impl serde::Deserialize for Judged
@@ -5752,6 +5778,7 @@ impl serde::Serialize for FiledAs
 impl serde::Serialize for Findings
 impl serde::Serialize for FlakyTest
 impl serde::Serialize for Gathered
+impl serde::Serialize for GithubReply
 impl serde::Serialize for HandedValue
 impl serde::Serialize for Holds
 impl serde::Serialize for Hours
@@ -5759,6 +5786,7 @@ impl serde::Serialize for HowItRan
 impl serde::Serialize for Input
 impl serde::Serialize for InputKind
 impl serde::Serialize for Issue
+impl serde::Serialize for IssuePeople
 impl serde::Serialize for IssueRef
 impl serde::Serialize for JobId
 impl serde::Serialize for Judged
@@ -6028,6 +6056,7 @@ impl std::fmt::Debug for FlakyTest
 impl std::fmt::Debug for FreshReviewer
 impl std::fmt::Debug for Gathered
 impl std::fmt::Debug for Gh
+impl std::fmt::Debug for GithubReply
 impl std::fmt::Debug for Got
 impl std::fmt::Debug for HandedOff
 impl std::fmt::Debug for HandedValue
@@ -6040,6 +6069,7 @@ impl std::fmt::Debug for InputKind
 impl std::fmt::Debug for Install
 impl std::fmt::Debug for Issue
 impl std::fmt::Debug for IssueHold
+impl std::fmt::Debug for IssuePeople
 impl std::fmt::Debug for IssueQueue
 impl std::fmt::Debug for IssueRef
 impl std::fmt::Debug for Issues
@@ -6248,6 +6278,7 @@ impl std::fmt::Debug for lane::issues::Listing
 impl std::fmt::Debug for lane::lander::Entry
 impl std::fmt::Debug for lane::listed_targets::ListedTargets
 impl std::fmt::Debug for lane::listed_targets::NoTarget
+impl std::fmt::Debug for lane::listed_targets::Rule
 impl std::fmt::Debug for lane::missing_check_program::MissingCheckProgram
 impl std::fmt::Debug for lane::owner_calls::UnitsSpan
 impl std::fmt::Debug for lane::owner_calls::UnitsSpans
@@ -6764,6 +6795,7 @@ struct FlakyTest, open
 struct FreshReviewer, open
 struct Gathered
 struct Gh, open
+struct GithubReply, open
 struct Hand<'a, S = &'a mut store::Store>
 struct HandedOff
 struct HandedValue, open
@@ -6773,6 +6805,7 @@ struct Input, open
 struct Install, open
 struct Issue, open
 struct IssueHold, open
+struct IssuePeople, open
 struct IssueQueue, open
 struct IssueRef, open
 struct Issues
@@ -7753,6 +7786,8 @@ variant lane::forge::Forge::NoHostNamed
 variant lane::forge::Forge::ServedByGh
 variant lane::listed_targets::NoTarget::Refused()
 variant lane::listed_targets::NoTarget::Unread()
+variant lane::listed_targets::Rule::Matching()
+variant lane::listed_targets::Rule::PrintedBy()
 variant lane::session::ProviderLink::Reconnecting()
 variant lane::session::ProviderLink::Working
 variant lane::sign_in::HeldSignIn::Missing

@@ -30,6 +30,11 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
         .kept_for_the_session_that_asked(id)?
         .filter(|_| matches!(unit.state, State::Queued | State::Waiting));
     let shown = Shown {
+        issue_people: transitions
+            .iter()
+            .rev()
+            .take_while(|moved| moved.attempt == unit.attempt)
+            .find_map(|moved| moved.issue_people.clone()),
         unit,
         kept_for_session,
         whereabouts,
@@ -53,6 +58,8 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
 
 #[derive(Debug, Serialize)]
 struct Shown {
+    #[serde(flatten)]
+    issue_people: Option<tracker::IssuePeople>,
     unit: Unit,
     #[serde(flatten)]
     whereabouts: Whereabouts,
@@ -201,6 +208,10 @@ impl Render for Shown {
         }
         if let Some(key) = &self.unit.key {
             lines.push(format!("key: {key}"));
+        }
+        if let Some(people) = &self.issue_people {
+            lines.push(format!("asked by: {}", people.asked_by));
+            lines.push(format!("approved by: {}", people.approved_by));
         }
         if let Some(parent) = &self.parent {
             lines.push(format!(

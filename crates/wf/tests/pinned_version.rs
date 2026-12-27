@@ -190,6 +190,24 @@ impl TwoTrees {
 }
 
 #[test]
+fn verify_reads_the_checkout_without_starting_or_fetching_the_pinned_program() {
+    let world = World::new();
+    let top = world.repository("one");
+    world.pin(&top, OLDER);
+    std::fs::write(top.join("wf.toml"), "format = 1\n").unwrap();
+    for cached in [false, true] {
+        if cached {
+            world.cache_script(OLDER, "touch ran");
+        }
+        let ran = world.wf(&top, &["--json", "verify"]);
+        assert!(ran.status.success(), "{ran:?}");
+        assert!(stdout(&ran).contains("not_judged"), "{ran:?}");
+        assert!(!top.join("ran").exists());
+        assert!(!top.join(".wf").exists());
+    }
+}
+
+#[test]
 fn two_repositories_each_get_the_version_they_pin_from_the_same_command() {
     let world = World::new();
     for (name, version) in [("one", OLDER), ("two", NEWER)] {

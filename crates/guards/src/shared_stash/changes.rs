@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use wf::report::shell::git::Act;
 
-use super::words::Words;
+use super::words::{Names, Words};
 use crate::git::{Git, fields, path_of};
 
 const PICKS_LINES: [(char, &str); 2] = [('p', "patch"), ('i', "interactive")];
@@ -128,13 +128,16 @@ impl Changes {
         change.unstaged |= unstaged;
     }
 
-    fn reached(&self, what: &What, files: Option<&[PathBuf]>, is_whole: bool) -> Reached {
+    fn reached(&self, what: &What, files: Option<&[PathBuf]>, names: &Names) -> Reached {
         let Some(files) = files else {
             return Reached::Perhaps;
         };
         match what {
-            _ if is_whole => Reached::Surely,
+            _ if names.all => Reached::Surely,
             What::File(file) if files.contains(file) => Reached::Surely,
+            What::File(file) if self.written_since.contains(file) && names.files.contains(file) => {
+                Reached::Surely
+            }
             What::File(file)
                 if self.at_first.contains(file) && !self.written_since.contains(file) =>
             {
@@ -147,13 +150,13 @@ impl Changes {
     fn changes_each(
         &mut self,
         files: &[PathBuf],
-        is_whole: bool,
+        names: &Names,
         changes: impl Fn(&What, Change, Reached) -> Change,
     ) {
         let before = std::mem::take(&mut self.left);
         let mut after = BTreeMap::new();
         for (what, change) in before {
-            let reached = self.reached(&what, Some(files), is_whole);
+            let reached = self.reached(&what, Some(files), names);
             let change = match reached {
                 Reached::No => change,
                 _ => changes(&what, change, reached),
@@ -177,10 +180,7 @@ impl Changes {
                     only_as_staged,
                 } => self.commits(files, only_as_staged, words),
                 Act::Discards { files } => self.discards(files, words),
-                Act::RemovesUntracked { files } => {
-                    let is_whole = words.has_letter('d') && words.name_all(words.operands());
-                    self.cleans(files, is_whole);
-                }
+                Act::RemovesUntracked { files } => self.cleans(files, words),
                 Act::MovesBranch { .. }
                     if words.name == "reset"
                         && !LEAVES_NO_CHANGE.iter().any(|mode| words.has_long(mode)) =>
@@ -211,9 +211,7 @@ impl Changes {
     fn stages(&mut self, files: &[PathBuf], words: &Words<'_>) {
         let only_tracked = words.has('u', "update");
         let picks = picks_lines(words) || words.has('e', "edit");
-        let paths = words.operands();
-        let is_whole = words.name_all(paths);
-        self.changes_each(files, is_whole, |_, change, reached| {
+        self.changes_each(files, &words.names(), |_, change, reached| {
             if only_tracked && change.is_untracked() {
                 return change;
             }
@@ -236,9 +234,9 @@ impl Changes {
     }
 
     fn unstages(&mut self, files: &[PathBuf], words: &Words<'_>) {
-        let is_whole = words.name_all(&words.paths_after_a_tree(&self.top).paths);
+        let names = words.paths_after_a_tree().names;
         let picks = picks_lines(words);
-        self.changes_each(files, is_whole, |_, change, reached| Change {
+        self.changes_each(files, &names, |_, change, reached| Change {
             staged: change.staged && (picks || reached == Reached::Perhaps),
             unstaged: change.unstaged || change.staged,
             ..change
@@ -250,15 +248,15 @@ impl Changes {
             return;
         }
         let takes_every_change = words.has('a', "all");
-        let names_paths = !words.operands().is_empty();
-        self.changes_each(files, !names_paths, |what, change, reached| {
+        let names = words.names();
+        self.changes_each(files, &names, |what, change, reached| {
             if reached == Reached::Perhaps {
                 return change;
             }
-            let is_taken_whole = if names_paths {
-                !matches!(what, What::File(file) if only_as_staged.contains(file) && !change.is_new)
-            } else {
+            let is_taken_whole = if names.all {
                 takes_every_change && !change.is_untracked() && *what != What::SomethingNew
+            } else {
+                !matches!(what, What::File(file) if only_as_staged.contains(file) && !change.is_new)
             };
             Change {
                 staged: false,
@@ -272,17 +270,17 @@ impl Changes {
         if picks_lines(words) {
             return;
         }
-        let named = words.paths_after_a_tree(&self.top);
-        let goes_whole =
-            words.name == "reset" || (words.name != "restore" && named.paths.is_empty());
+        let named = words.paths_after_a_tree();
+        let goes_whole = words.name == "reset" || (words.name != "restore" && !named.has_paths);
         let only_staged = words.has_long("merge") && words.name == "reset";
         let clears_the_index = goes_whole
             || match words.name {
                 "restore" => words.has('S', "staged"),
                 _ => named.tree.is_some(),
             };
-        let is_whole = goes_whole || words.name_all(&named.paths);
-        self.changes_each(files, is_whole, |what, change, reached| {
+        let mut names = named.names;
+        names.all |= goes_whole;
+        self.changes_each(files, &names, |what, change, reached| {
             let stays = reached == Reached::Perhaps
                 || change.is_untracked()
                 || (only_staged && !change.staged)
@@ -304,16 +302,16 @@ impl Changes {
         }
     }
 
-    fn cleans(&mut self, files: &[PathBuf], is_whole: bool) {
-        self.changes_each(files, false, |_, change, reached| {
-            let goes = change.is_untracked() && (is_whole || reached == Reached::Surely);
+    fn cleans(&mut self, files: &[PathBuf], words: &Words<'_>) {
+        self.changes_each(files, &words.names(), |_, change, reached| {
+            let goes = change.is_untracked() && reached == Reached::Surely;
             if goes { Change::default() } else { change }
         });
     }
 
     pub fn puts_away(&mut self, files: Option<&[PathBuf]>, words: &Words<'_>) -> Option<PutAway> {
         let takes_untracked = words.takes_untracked();
-        let is_whole = words.name_all(words.operands());
+        let names = words.names();
         let picks = picks_lines(words);
         let only_staged = words.has('S', "staged");
         let keeps_the_index =
@@ -321,7 +319,7 @@ impl Changes {
         let mut taken = BTreeMap::new();
         let mut left = BTreeMap::new();
         for (what, change) in &self.left {
-            let reached = self.reached(what, files, is_whole);
+            let reached = self.reached(what, files, &names);
             let is_taken = reached != Reached::No
                 && if change.is_untracked() {
                     takes_untracked

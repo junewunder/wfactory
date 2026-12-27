@@ -1,6 +1,34 @@
+use machines::Machine;
+use machines::unit::State;
 use rusqlite::{Connection, OptionalExtension, named_params};
+use serde::{Deserialize, Serialize};
 
 use crate::{Error, Transition, Unit, UnitId, load, transitions_of};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssuePeople {
+    pub asked_by: String,
+    pub approved_by: String,
+}
+
+pub fn issue_people_at(
+    conn: &Connection,
+    id: UnitId,
+    attempt: Option<u32>,
+) -> Result<Option<IssuePeople>, Error> {
+    let mut query = conn.prepare_cached(
+        "SELECT json_extract(detail, '$.issue_people') FROM transition
+         WHERE machine = ?1 AND subject = ?2 AND event = 'claim'
+           AND json_extract(detail, '$.attempt') = coalesce(?3, (SELECT attempt FROM unit WHERE id = ?2))"
+    )?;
+    let people: Option<String> = query
+        .query_row(rusqlite::params![State::NAME, id.0, attempt], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .flatten();
+    Ok(people.map(|text| serde_json::from_str(&text)).transpose()?)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnitOfIssue {

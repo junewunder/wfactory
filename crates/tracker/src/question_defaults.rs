@@ -157,6 +157,7 @@ impl Tracker<'_> {
                 &question,
                 (Event::NobodyAnswered, FACTORY_ACTOR),
                 (Some(&takes.key), &note),
+                None,
                 now,
             )?);
         }

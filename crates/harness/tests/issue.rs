@@ -726,3 +726,63 @@ fi"#,
         "{body}"
     );
 }
+
+#[test]
+fn take_up_shows_the_commit_and_files_and_queues_the_note_for_the_issue_program() {
+    use std::io::Write;
+    use std::process::Stdio;
+    use support::git;
+
+    let github = GitHub::whose_stack_gate_never_runs(support::issue());
+    let world = &github.world;
+    let repo = world.repo();
+    let base = github.tip_of_main();
+    git(&repo, &["switch", "-c", "contributed"]);
+    std::fs::write(repo.join("file.txt"), "change").unwrap();
+    git(&repo, &["add", "file.txt"]);
+    git(&repo, &["commit", "-qm", "a contribution"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+    git(&repo, &["switch", "main"]);
+    let pages = serde_json::json!([{"data":{
+        "viewer":{"login":"keeper","__typename":"User"},
+        "repository":{"pullRequest":{
+            "number":7,"state":"OPEN","url":"https://github.test/o/r/pull/7",
+            "author":{"login":"writer","__typename":"User"},"editor":null,"lastEditedAt":null,
+            "headRefOid":head,"baseRefOid":base,"title":"hidden title","body":"hidden body",
+            "changedFiles":1,"files":{"nodes":[{"path":"file.txt"}]}
+        }}
+    }}]);
+    world.installs(
+        "gh",
+        &format!(
+            r#"case "$*" in
+    *TakeUp*) echo '{pages}' ;;
+    *) exec '{}' "$@" ;;
+esac"#,
+            world.at("fake-gh").display()
+        ),
+    );
+    let note = "Add a check";
+    let mut command = github.runs(&["tracker", "take-up", "7", "--note", note, "--json"]);
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{head}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let shown = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        output.status.success() && shown.contains("file.txt") && shown.contains(&head),
+        "{shown}"
+    );
+    let added: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(added["key"], "pull:o/r#7");
+    let unit = &github.unit()["unit"];
+    assert_eq!(unit["kind"], "issue");
+    assert_eq!(unit["starts_from"], head);
+    assert_eq!(unit["payload"]["note"], note);
+    assert!(!unit.to_string().contains("hidden"));
+}

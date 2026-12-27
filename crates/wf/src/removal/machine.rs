@@ -31,6 +31,7 @@ struct Plan {
     folders: BTreeSet<PathBuf>,
     protected: BTreeSet<(PathBuf, Option<PathBuf>)>,
     quiet: Vec<fs::File>,
+    with_a_harness: BTreeSet<(PathBuf, PathBuf)>,
 }
 
 pub(super) fn remove(yes: bool, out: Output) -> anyhow::Result<ExitCode> {
@@ -45,6 +46,7 @@ pub(super) fn remove(yes: bool, out: Output) -> anyhow::Result<ExitCode> {
     plan.shown.machine = true;
     plan.factories(&here)?;
     plan.look(&home)?;
+    plan.commands_for_the_repositories()?;
     if yes && plan.shown.in_the_way.is_empty() {
         plan.quiet.clear();
         let mut again = Plan::default();
@@ -91,7 +93,7 @@ impl Plan {
             if let Some(top) = &listed.repository
                 && top.is_dir()
             {
-                self.shown.repositories.push(repository_command(top, dir)?);
+                self.with_a_harness.insert((top.clone(), dir.clone()));
             }
             if let Err(why) = self.check(&listed) {
                 self.shown.in_the_way.push(format!(
@@ -100,8 +102,44 @@ impl Plan {
                 ));
             }
         }
-        self.shown.repositories.sort();
-        self.shown.repositories.dedup();
+        Ok(())
+    }
+
+    fn commands_for_the_repositories(&mut self) -> anyhow::Result<()> {
+        let this = std::env::current_exe()?;
+        let goes = self
+            .files
+            .keys()
+            .any(|file| file.canonicalize().is_ok_and(|file| file == this));
+        let launcher = goes
+            .then(|| {
+                self.with_a_harness
+                    .iter()
+                    .find_map(|(top, _)| launcher_of(top))
+            })
+            .flatten();
+        let any_program = match &launcher {
+            Some(launcher) => format!("sh {}", quoted(launcher)),
+            None => crate::person_command::this_program_from_any_folder()
+                .context("cannot tell which program to run to remove the harness")?,
+        };
+        for (top, dir) in &self.with_a_harness {
+            let own = launcher_of(top);
+            if goes && own.is_none() && launcher.is_none() {
+                self.shown.in_the_way.push(format!(
+                    "{} still has its harness, and this removes {}, the program that takes it out: run the command for that repository first",
+                    top.display(),
+                    this.display()
+                ));
+            }
+            let program = match own {
+                Some(own) => format!("sh {}", quoted(own.strip_prefix(top)?)),
+                None => any_program.clone(),
+            };
+            self.shown
+                .repositories
+                .push(repository_command(top, dir, &program));
+        }
         Ok(())
     }
 
@@ -153,6 +191,7 @@ impl Plan {
     fn look(&mut self, home: &Path) -> anyhow::Result<()> {
         self.programs(home)?;
         self.shared(home)?;
+        self.records_of_jobs_on_a_mac(home)?;
         self.settings = OwnSettings::of_this_person().without_private_servers(None)?;
         let mut disk = DiskWalk::default();
         super::private::show(&self.settings, &mut self.shown, &mut disk);
@@ -296,6 +335,20 @@ impl Plan {
         Ok(())
     }
 
+    fn records_of_jobs_on_a_mac(&mut self, home: &Path) -> anyhow::Result<()> {
+        let folder = os::machine_folder(os::System::MacOs, |_| Some(home.into()))?;
+        let kept = os::MachineFiles::kept_in(&folder)?;
+        for job in kept.running_jobs {
+            self.shown
+                .in_the_way
+                .push(format!("the job {job} is running: stop it first"));
+        }
+        self.files
+            .extend(kept.files.into_iter().map(|file| (file, Kind::JobRecords)));
+        self.folders.extend(kept.folders);
+        Ok(())
+    }
+
     fn reading(&mut self, path: PathBuf) -> anyhow::Result<()> {
         self.file(path.with_extension("lock"), Kind::Readings)?;
         self.file(path, Kind::Readings)
@@ -336,32 +389,26 @@ impl Plan {
     }
 }
 
-fn repository_command(top: &Path, dir: &Path) -> anyhow::Result<String> {
-    let quote = |path: &Path| lane::shell_join(&[path.display().to_string()]);
-    let pinned_in = |folder: &Path| {
-        folder.join(pinned::PINNED_LAUNCHER).is_file()
-            && matches!(pinned::PinnedHere::of_the_launcher_in(folder), Ok(Some(_)))
-    };
-    let private = crate::own_harness::folder_of(top);
-    let program = if pinned_in(top) {
-        format!("sh {}", pinned::PINNED_LAUNCHER)
-    } else if pinned_in(&private) {
-        let launcher = private.strip_prefix(top)?.join(pinned::PINNED_LAUNCHER);
-        format!("sh {}", quote(&launcher))
-    } else {
-        crate::person_command::this_program_from_any_folder()
-            .context("cannot tell which program to run to remove the harness")?
-    };
+fn quoted(path: &Path) -> String {
+    lane::shell_join(&[path.display().to_string()])
+}
+
+fn launcher_of(top: &Path) -> Option<PathBuf> {
+    [top.to_owned(), crate::own_harness::folder_of(top)]
+        .into_iter()
+        .find(|folder| matches!(pinned::PinnedHere::of_the_launcher_in(folder), Ok(Some(_))))
+        .map(|folder| folder.join(pinned::PINNED_LAUNCHER))
+        .filter(|launcher| launcher.is_file())
+}
+
+fn repository_command(top: &Path, dir: &Path, program: &str) -> String {
     let state = if dir == top.join(STATE_DIR_NAME) && std::env::var_os(lane::WF_STATE_DIR).is_none()
     {
         String::new()
     } else {
-        format!(" --state-dir {}", quote(dir))
+        format!(" --state-dir {}", quoted(dir))
     };
-    Ok(format!(
-        "cd {} && {program} remove --yes{state}",
-        quote(top)
-    ))
+    format!("cd {} && {program} remove --yes{state}", quoted(top))
 }
 
 fn unit_dir() -> PathBuf {

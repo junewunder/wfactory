@@ -1,0 +1,9 @@
+format = 1
+
+[check.lint]
+command = ["uv", "run", "ruff", "check", "."]
+time = "1m"
+
+[check.tests]
+command = ["uv", "run", "pytest"]
+time = "2m"

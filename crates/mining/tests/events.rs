@@ -156,6 +156,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "conflict.left_out_unread",
     "conflict.solution_not_forgotten",
     "conflict.solution_not_kept",
+    "contribution.not_closed",
     "copy.files_unread",
     "copy.made_anew",
     "copy.not_removed",
@@ -471,7 +472,8 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "work.login_unknown",
     "work.no_upstream",
 ];
-const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] = &["cmd", "list_targets", "soak.kill"];
+const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] =
+    &["cmd", "doctor.session", "list_targets", "soak.kill"];
 
 const RUN_IS_THE_NUMBER_OF_A_RUN: &[&str] = &[
     "goals.run_summarized",
@@ -669,6 +671,10 @@ const WRITERS: &[(&str, Words)] = &[
     (
         "crates/test-github/src/fake_gh.rs",
         Words::NotKept("what a test's stand-in for GitHub answers, in its temporary folder"),
+    ),
+    (
+        "crates/wf/src/factory/question_comments.rs",
+        Words::NotKept("an empty lock file"),
     ),
     (
         "crates/wf/src/factory/unapproved_tests.rs",

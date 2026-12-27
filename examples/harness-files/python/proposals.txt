@@ -1,0 +1,9 @@
+# 1. From pyproject.toml
+[check.ruff-check]
+command = ["uv", "run", "ruff", "check", "."]
+time = "10m" # a guess
+
+# 2. From pyproject.toml
+[check.pytest]
+command = ["uv", "run", "pytest"]
+time = "30m" # a guess

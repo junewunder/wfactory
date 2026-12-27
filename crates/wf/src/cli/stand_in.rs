@@ -107,6 +107,7 @@ impl FactoryCommand {
             | FactoryCommand::Install
             | FactoryCommand::Describe { .. }
             | FactoryCommand::DescribeForUp
+            | FactoryCommand::Verify
             | FactoryCommand::Doctor
             | FactoryCommand::TryTools(_)
             | FactoryCommand::Unused { .. }
@@ -207,6 +208,7 @@ impl TrackerCommand {
                 QuestionCommand::Add { .. } => false,
             },
             TrackerCommand::Add(_)
+            | TrackerCommand::TakeUp { .. }
             | TrackerCommand::Label(_)
             | TrackerCommand::Prioritize(_)
             | TrackerCommand::Exempt(_)

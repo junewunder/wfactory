@@ -166,6 +166,25 @@ impl IssueRef {
     }
 }
 
+pub(crate) fn issue_people(
+    author: Option<String>,
+    approver: Option<String>,
+) -> tracker::IssuePeople {
+    fn shown(login: Option<String>) -> String {
+        login
+            .and_then(|login| crate::claim_part::shown_login(&login))
+            .filter(|login| {
+                !login.eq_ignore_ascii_case(crate::words::GITHUBS_NAME_FOR_A_DELETED_ACCOUNT)
+            })
+            .unwrap_or_else(|| "unknown".to_owned())
+    }
+
+    tracker::IssuePeople {
+        asked_by: shown(author),
+        approved_by: shown(approver),
+    }
+}
+
 pub fn issue_key(repo: &str, number: u64) -> String {
     format!("{GITHUB_KEY_PREFIX}{repo}#{number}")
 }
@@ -451,7 +470,8 @@ impl Pages<'_> {
 pub(crate) enum OfferedBy<'a> {
     Factory,
     Queue(&'a crate::IssueQueue),
-    Reader,
+    Reader(&'a tracker::IssuePeople),
+    ByKey(&'a tracker::IssuePeople),
 }
 
 #[derive(Debug, Clone)]
@@ -637,13 +657,13 @@ impl Issues {
         }
     }
 
-    pub(crate) fn as_reader(&self, take: &Take<'_>) -> Result<bool, TakeFailed> {
+    pub(crate) fn operator(&self, take: &Take<'_>) -> Result<crate::AccountRole, TakeFailed> {
         let role = crate::Roles::new(&self.gh, &self.dir, &self.repo).signed_in(None)?;
         if role.may == crate::May::Unknown {
             return Err(role.why.into());
         }
         if role.may_merge() {
-            return Ok(false);
+            return Ok(role);
         }
         if take.repo.fork.is_none() {
             return Err(format!(
@@ -653,7 +673,7 @@ impl Issues {
             .into());
         }
         take.repo.fork_can_be_named()?;
-        Ok(true)
+        Ok(role)
     }
 
     pub fn take_first(
@@ -728,23 +748,25 @@ impl Issues {
         {
             return Ok(None);
         }
-        if let OfferedBy::Queue(queue) = offered
-            && !take.by_key()
-        {
-            let verified = queue.verify_to_take(take, self, at.number);
-            if let Err(failed) = &verified {
-                take.passed_on_github.over(failed);
-            }
-            match verified {
-                Ok(_) => {}
-                Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
-                    crate::unread::some_left_unread();
-                    tracing::info!(name:"issue.deferred",key,why,"issue.deferred");
-                    return Ok(None);
+        let people = match offered {
+            OfferedBy::Reader(people) | OfferedBy::ByKey(people) => Some(people.clone()),
+            OfferedBy::Factory => None,
+            OfferedBy::Queue(queue) => {
+                let verified = queue.verify_to_take(take, self, at.number, None);
+                if let Err(failed) = &verified {
+                    take.passed_on_github.over(failed);
                 }
-                Err(error) => return Err(error),
+                match verified {
+                    Ok((_, people)) => Some(people),
+                    Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
+                        crate::unread::some_left_unread();
+                        tracing::info!(name:"issue.deferred",key,why,"issue.deferred");
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
+                }
             }
-        }
+        };
         if matches!(offered, OfferedBy::Factory) {
             match self.require_trusted_text(at.number) {
                 Ok(()) => {}
@@ -767,17 +789,26 @@ impl Issues {
             gh: &gh,
             ..take.site()
         };
-        let as_reader = match offered {
-            OfferedBy::Reader => true,
-            OfferedBy::Queue(_) => false,
-            OfferedBy::Factory => take.by_key() && self.as_reader(take)?,
+        let operator = match offered {
+            OfferedBy::Factory if take.by_key() => Some(self.operator(take)?),
+            _ => None,
+        };
+        let as_reader = matches!(offered, OfferedBy::Reader(_))
+            || operator.as_ref().is_some_and(|role| !role.may_merge());
+        let recorded = |author| {
+            Some(people.unwrap_or_else(|| issue_people(author, operator.map(|role| role.login))))
         };
         if as_reader {
             if existing_fence.is_some() {
                 return Err(format!("{key} already has a GitHub claim here. Release it before taking the issue as a reader.").into());
             }
-            let notice = site.closing_notice(&at.repo, at.number)?;
-            let took = take.claim_first([candidate.clone()])?;
+            let (notice, author) = site.closing_notice(&at.repo, at.number)?;
+            let (holder, ttl, now) = (take.holder, take.ttl, take.now);
+            let took = Took::from(
+                take.tracker()
+                    .with_issue_people(recorded(author))
+                    .claim_outside(holder, ttl, now, std::slice::from_ref(candidate))?,
+            );
             if matches!(took, Took::Claimed(_)) {
                 take.notice = notice;
             }
@@ -956,6 +987,7 @@ impl Issues {
         let (holder, ttl, now) = (take.holder, take.ttl, take.now);
         let claim = match take
             .tracker()
+            .with_issue_people(recorded(looked.author))
             .claim_outside_fenced(holder, ttl, now, candidate, &fence)?
         {
             Ok(claim) => claim,

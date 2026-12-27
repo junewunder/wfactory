@@ -4,10 +4,10 @@ use std::process::Stdio;
 use os::FoundProgram;
 use strum::IntoEnumIterator;
 
+use super::Stands;
 use super::files::git_can_restore;
 use super::fix::{Command, PackageManager};
 use super::shell_line::{Joined, Part, ShellLine, Word};
-use super::{Here, Stands};
 
 const SHELLS: [&str; 5] = ["sh", "bash", "dash", "zsh", "ksh"];
 const PLAIN_SHELL_FLAGS: &str = "ceuvx";
@@ -52,9 +52,12 @@ struct Place {
 
 pub(super) fn set_variable(word: &str) -> Option<(&str, &str)> {
     let (name, value) = word.split_once('=')?;
-    let is_a_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    is_a_name.then_some((name, value))
+    is_variable_name(name).then_some((name, value))
+}
+
+pub(super) fn is_variable_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 pub(super) fn needed_by(command: &[String], path: Option<&str>) -> Programs {
@@ -306,7 +309,8 @@ impl Needed {
 
     pub(super) fn why_it_does_not_run(
         &self,
-        here: &Here<'_>,
+        runner: Option<&dyn os::Os>,
+        shell_path: Option<&str>,
         top: &Path,
         who: &str,
     ) -> Option<Stands> {
@@ -315,9 +319,9 @@ impl Needed {
             Some(folder) => top.join(folder),
             None => top.to_path_buf(),
         };
-        let found = match &here.runner {
-            Ok(runner) => runner.find_program(dir, program, path.as_deref()),
-            Err(_) => os::find_program_from(dir, program, path.as_deref()),
+        let found = match runner {
+            Some(runner) => runner.find_program(dir, program, path.as_deref()),
+            None => os::find_program_from(dir, program, path.as_deref()),
         };
         match found {
             FoundProgram::Runnable => None,
@@ -347,7 +351,7 @@ impl Needed {
             }
             FoundProgram::Nowhere => match self.is_the_shells_own(top) {
                 Ok(true) => None,
-                Ok(false) => Some(self.is_nowhere(here, who)),
+                Ok(false) => Some(self.is_nowhere(shell_path, who)),
                 Err(why) => Some(Stands::unknown(why)),
             },
         }
@@ -372,14 +376,14 @@ impl Needed {
             })
     }
 
-    fn is_nowhere(&self, here: &Here<'_>, who: &str) -> Stands {
+    fn is_nowhere(&self, shell_path: Option<&str>, who: &str) -> Stands {
         let Needed { program, path, .. } = self;
         let evidence = format!(
             "{who} starts {program}, which is not on its PATH ({})",
             path.as_deref().unwrap_or("<unset>")
         );
         let runs_from = |program: &str| {
-            os::find_program(Path::new(program), here.path.as_deref()) == FoundProgram::Runnable
+            os::find_program(Path::new(program), shell_path) == FoundProgram::Runnable
         };
         if runs_from(program) {
             return Stands::mended_by_hand(

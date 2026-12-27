@@ -98,6 +98,7 @@ fn over_lines(text: &str) -> String {
 
 fn entries(file: &HarnessFile) -> Entries<'_> {
     let HarnessFile {
+        references: _,
         checks,
         jobs,
         globs: _,

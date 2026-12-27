@@ -38,6 +38,14 @@ fn success(ran: Output) -> String {
     String::from_utf8(ran.stdout).unwrap()
 }
 
+fn command_for(repository: &Path, said: &str) -> String {
+    said.lines()
+        .map(str::trim)
+        .find(|line| line.starts_with(&format!("cd {} && ", repository.display())))
+        .unwrap_or_else(|| panic!("no command for {}: {said}", repository.display()))
+        .to_owned()
+}
+
 impl World {
     fn new() -> Self {
         static TOY_CACHE: MadeOnce = MadeOnce::new();
@@ -260,6 +268,136 @@ fn the_printed_command_removes_the_harness_when_only_toy_was_installed() {
     );
     assert!(!entry.exists(), "{preview}");
     assert!(!world.at("external state").exists(), "{preview}");
+}
+
+#[test]
+fn a_program_that_goes_too_is_never_the_one_printed_for_a_repository() {
+    let world = World::new();
+    world.repository("b", None);
+    success(world.run(TOY, "b", &["mcp", "--install"]));
+    let entry = world.at("b/.mcp.json");
+    let fetched = world
+        .at("home/.cache/wf")
+        .join(format!(
+            "wf-1.2.3-x86_64-unknown-linux-musl-{}",
+            "a".repeat(64)
+        ))
+        .join("wf");
+    fs::create_dir_all(fetched.parent().unwrap()).unwrap();
+    fs::copy(WF, &fetched).unwrap();
+    let from_the_cache = fetched.to_str().unwrap();
+
+    let before = files(world.0.path());
+    let ran = world.run(from_the_cache, "", REMOVE);
+    assert!(!ran.status.success(), "{ran:?}");
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(
+        said.contains(from_the_cache) && said.contains("run the command for that repository first"),
+        "{said}"
+    );
+    assert!(files(world.0.path()) == before, "a refusal changed a file");
+
+    world.repository("a", None);
+    wrote(
+        &world.at("SHA256SUMS"),
+        &format!(
+            "{}  wf-1.2.3-x86_64-unknown-linux-musl.tar.gz\n",
+            "a".repeat(64)
+        ),
+    );
+    success(world.run(WF, "a", &["write-launcher", "../SHA256SUMS"]));
+    let removed = success(world.run(from_the_cache, "", REMOVE));
+    assert!(!fetched.exists());
+    let command = command_for(&world.at("b"), &removed);
+    assert!(
+        command.contains(&format!("sh {} remove", world.at("a/wf.sh").display())),
+        "{command}"
+    );
+    fs::create_dir_all(fetched.parent().unwrap()).unwrap();
+    fs::copy(WF, &fetched).unwrap();
+    success(world.run("sh", "", &["-c", &command]));
+    assert!(!entry.exists() && !world.at("b/.wf").exists(), "{command}");
+}
+
+#[test]
+fn the_command_for_another_factorys_repository_takes_out_that_factorys_harness() {
+    let world = World::new();
+    world.repository("b", None);
+    success(world.run(TOY, "b", &["mcp", "--install"]));
+    let examples = world.at("b/examples");
+    fs::rename(examples.join("toy"), examples.join("other")).unwrap();
+    let mut launchers = Vec::new();
+    for path in files(&world.at("b")).into_keys() {
+        let is_settings = path == world.at("b/.mcp.json");
+        if path.is_file() && (is_settings || path.starts_with(&examples)) {
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(&path, text.replace("toy", "other")).unwrap();
+            if path.extension().is_some_and(|kind| kind == "sh") {
+                launchers.push(path);
+            }
+        }
+    }
+    assert!(!launchers.is_empty());
+    let preview = success(world.run(TOY, "", &["remove", "--machine"]));
+    let command = command_for(&world.at("b"), &preview);
+    success(world.run("sh", "", &["-c", &command]));
+    assert!(!world.at("b/.mcp.json").exists(), "{command}");
+    for launcher in launchers {
+        assert!(!launcher.exists(), "{}", launcher.display());
+    }
+}
+
+#[test]
+fn records_of_jobs_in_a_macs_home_go_and_a_job_that_runs_stops_the_removal() {
+    let world = World::new();
+    world.repository("other", None);
+    world.repository("first", None);
+    let folder = world.at("home/Library/Application Support/wf");
+    for file in [
+        "admission.lock",
+        "admission.manager-calls",
+        "admission.line/a-wait",
+        "supervised-jobs.lock",
+        "supervised-jobs/wf-1/supervisor.log",
+    ] {
+        wrote(&folder.join(file), "");
+    }
+    wrote(&folder.join("another.txt"), "another program");
+    let record = folder.join("supervised-jobs/wf-2/record.json");
+    let run_by = |pid: u32| {
+        let process = os::Process::running(std::process::id()).unwrap();
+        json!({
+            "state": "running",
+            "boot": "a boot",
+            "kept_by": {
+                "pid": pid,
+                "at": "2030-01-02T03:04:05Z",
+                "started": {"at_tick": process.started},
+            },
+            "command": null,
+            "around": [],
+            "stop_timeout": {"secs": 1, "nanos": 0},
+            "promise": {},
+            "memory": null,
+            "asleep": null,
+            "end": null,
+            "lost_at": null,
+        })
+        .to_string()
+    };
+    wrote(&record, &run_by(std::process::id()));
+    let ran = world.run(TOY, "first", REMOVE);
+    assert!(!ran.status.success(), "{ran:?}");
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(said.contains("the job wf-2 is running"), "{said}");
+    assert!(record.exists());
+
+    wrote(&record, &run_by(u32::MAX >> 1));
+    success(world.run(TOY, "first", REMOVE));
+    assert_eq!(
+        files(&folder).into_keys().collect::<Vec<_>>(),
+        [folder.join("another.txt")]
+    );
 }
 
 #[test]

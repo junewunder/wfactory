@@ -1,7 +1,20 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use super::{Contents, Declared, Place, expanded, without_its_marks};
+use super::{Contents, Declared, Place, Runner, expanded, without_its_marks};
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct OtherRecipes {
+    imports: bool,
+    modules: BTreeSet<String>,
+}
+
+impl OtherRecipes {
+    pub fn might_supply(&self, name: &str) -> bool {
+        let module = name.split_once("::").map_or(name, |(module, _)| module);
+        self.imports || self.modules.contains(module)
+    }
+}
 
 const QUOTES: &[&str] = &["'''", "\"\"\"", "```", "'", "\"", "`"];
 
@@ -236,6 +249,7 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
                 aliases.push(((*alias).to_owned(), (*recipe).to_owned()));
             }
             ["import" | "import?", path] => {
+                contents.other_recipes.imports = true;
                 let path = plain_string(path).unwrap_or(path);
                 if place.has(path) {
                     contents.left_out.push(format!(
@@ -244,14 +258,15 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
                 }
             }
             ["mod" | "mod?", name, path @ ..] if path.len() <= 1 => {
+                contents.other_recipes.modules.insert((*name).to_owned());
                 let path = path.first().and_then(|path| plain_string(path));
-                let is_here = match path {
-                    Some(path) => place.has(path) || place.has(&format!("{path}/mod.just")),
-                    None => {
-                        place.has(&format!("{name}.just")) || place.has(&format!("{name}/mod.just"))
-                    }
-                };
-                if is_here {
+                let folder = path.unwrap_or(name);
+                let file = path.map_or_else(|| format!("{name}.just"), str::to_owned);
+                if place.has(&file)
+                    || std::iter::once("mod.just")
+                        .chain(Runner::Just.file_names().iter().copied())
+                        .any(|file| place.has(&format!("{folder}/{file}")))
+                {
                     contents.left_out.push(format!(
                         "line {number}: it has the module {name}, whose recipes are not listed"
                     ));

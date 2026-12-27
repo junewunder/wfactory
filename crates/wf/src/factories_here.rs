@@ -91,6 +91,10 @@ impl FactoriesHere {
         self.dir.join(&digest[..DIGITS]).with_extension(ENTRY)
     }
 
+    pub(crate) fn factory_of(&self, state_dir: &Path) -> Option<String> {
+        read(&self.file_of(state_dir)).ok()?.factory
+    }
+
     pub fn all(&self) -> std::io::Result<Vec<Result<Listed, Unreadable>>> {
         let entries = match std::fs::read_dir(&self.dir) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),

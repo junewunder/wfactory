@@ -412,6 +412,12 @@ impl<'a> Options<'a> {
             .any(|(flag, _)| wanted.contains(&flag.as_str()))
     }
 
+    pub fn only(&self, flags: &[&str]) -> bool {
+        self.0
+            .iter()
+            .all(|(flag, _)| flags.contains(&flag.as_str()))
+    }
+
     pub fn value(&self, wanted: &[&str]) -> Option<&'a str> {
         self.0
             .iter()

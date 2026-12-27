@@ -1,0 +1,25 @@
+format = 1
+
+[check.api-vet]
+command = "cd ./api && go vet ./..."
+time = "1m"
+for = ["api/**"]
+
+[check.tools]
+command = "cd ./tools && ruff check ."
+time = "30s"
+for = ["tools/**"]
+
+[check.web]
+command = "cd ./web && npm run typecheck"
+time = "1m"
+for = ["web/**"]
+
+[check.web.ready]
+command = ["test", "-d", "web/node_modules"]
+remedy = "cd ./web && npm install"
+
+[check.api-tests]
+command = "cd ./api && go test ./..."
+time = "2m"
+for = ["api/**"]

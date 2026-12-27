@@ -24,6 +24,7 @@ const THIS_VERSION: &str = env!("CARGO_PKG_VERSION");
 const HANDED_OVER: &str = "WF_HANDED_OVER_IN_PROCESS";
 const HOOK: &str = "hook";
 const MCP: &str = "mcp";
+const VERIFY: &str = "verify";
 const DOCTOR: &str = "doctor";
 const CHANGES_THE_PIN: [&str; 2] = ["write-launcher", UPDATE];
 const GOES_ON_WITH_A_SERVER_OF_THIS_PROGRAM: [&str; 2] = ["--takes-over", "--review"];
@@ -100,7 +101,8 @@ impl Asked {
                 .find_subcommand(command)
                 .is_some_and(clap::Command::is_hide_set)
         };
-        CHANGES_THE_PIN.contains(&command.as_str())
+        self.is(VERIFY)
+            || CHANGES_THE_PIN.contains(&command.as_str())
             || (self.is("remove") && self.has(&["--machine"]))
             || (self.is(MCP) && self.has(&GOES_ON_WITH_A_SERVER_OF_THIS_PROGRAM))
             || (!self.is_a_hook() && was_started_by_wf())
@@ -215,6 +217,10 @@ fn start_in_place_of_this(program: &Path) -> anyhow::Result<ExitCode> {
         .env(HANDED_OVER, this_process())
         .exec();
     Err(failed).with_context(|| format!("cannot start {}", program.display()))
+}
+
+pub fn verifying() -> bool {
+    Asked::of(std::env::args_os().skip(1)).is(VERIFY)
 }
 
 pub fn hand_over() -> anyhow::Result<Option<ExitCode>> {
@@ -359,6 +365,7 @@ mod tests {
             ("hook claude-code", false),
             ("status", false),
             ("doctor", false),
+            ("verify", true),
             ("--version", false),
         ] {
             assert_eq!(asked(line).belongs_to_this_program(), stays, "{line}");

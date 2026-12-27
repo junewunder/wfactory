@@ -12,6 +12,7 @@ fn member_directories(root: &Path) -> Vec<PathBuf> {
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.is_dir())
         .map(|path| path.strip_prefix(root).unwrap().to_path_buf())
+        .filter(|path| path != Path::new("examples/harness-files"))
         .collect();
     found.sort();
     found
@@ -23,7 +24,7 @@ fn without_manifest(root: &Path) -> Vec<String> {
         .filter(|directory| !root.join(directory).join("Cargo.toml").is_file())
         .map(|directory| {
             format!(
-                "{} holds no Cargo.toml: every directory under crates/ and examples/ is a workspace member, so add its Cargo.toml or remove the directory",
+                "{} holds no Cargo.toml: add its Cargo.toml or remove the stray directory",
                 directory.display()
             )
         })
@@ -93,7 +94,7 @@ fn this_workspace_members() -> String {
 }
 
 #[test]
-fn every_directory_under_crates_and_examples_is_a_member() {
+fn every_crate_and_example_except_the_harness_files_is_a_member() {
     let found = violations(&super::workspace_root().unwrap());
     assert!(found.is_empty(), "{}", found.join("\n"));
 }

@@ -228,7 +228,8 @@ fn one_try(
     let mut ended: fn(String) -> Ended = Ended::Unjudged;
     let red_base = &began.assignment.red_base;
     let mut gate = given.gate(red_base);
-    let mut observed = Observed::begin(gate.command(), &workspace.path);
+    let mut observed =
+        Observed::begin(gate.command(), &workspace.path).with_issue_people(cx.issue_people()?);
     let mut fix_asked_on: Option<String> = None;
     if let Some(plan_first) = &arm.plan_first {
         plan_first.begin(cx, workspace)?;

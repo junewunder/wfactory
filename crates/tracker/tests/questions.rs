@@ -321,6 +321,7 @@ fn a_unit_hears_each_resolved_question_it_needs_with_the_chosen_option() {
                 question: QuestionId(1),
                 title: String::from("Keep the old API?"),
                 reply: Reply::Answered {
+                    github: None,
                     option: Some(option("cut", "Cut it", "every caller moves to the new API")),
                     note: String::from("nobody calls it"),
                 },

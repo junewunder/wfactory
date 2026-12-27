@@ -580,6 +580,7 @@ pub(crate) struct Site<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ClosingRefs {
+    author: Option<Author>,
     #[serde(default)]
     state: String,
     #[serde(default)]
@@ -588,6 +589,7 @@ struct ClosingRefs {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Looked {
+    pub author: Option<String>,
     pub closed: bool,
     pub closing: Vec<Closing>,
     pub beside: Vec<FencePullRequest>,
@@ -717,7 +719,8 @@ impl Site<'_> {
 
     fn closing_refs(&self, repo: &str, number: u64) -> Result<ClosingRefs, Error> {
         let shown_number = number.to_string();
-        let asked = format!("issue view {number} --json state,closedByPullRequestsReferences");
+        let asked =
+            format!("issue view {number} --json state,closedByPullRequestsReferences,author");
         let shown = self.gh.run(
             &self.repo.root,
             &[
@@ -727,7 +730,7 @@ impl Site<'_> {
                 "--repo",
                 repo,
                 "--json",
-                "state,closedByPullRequestsReferences",
+                "state,closedByPullRequestsReferences,author",
             ],
         )?;
         serde_json::from_str(&shown)
@@ -738,7 +741,7 @@ impl Site<'_> {
         &self,
         repo: &str,
         number: u64,
-    ) -> Result<String, crate::TakeFailed> {
+    ) -> Result<(String, Option<String>), crate::TakeFailed> {
         let refs = self.closing_refs(repo, number)?;
         if refs.state.eq_ignore_ascii_case("CLOSED") {
             return Err(format!(
@@ -767,12 +770,13 @@ impl Site<'_> {
                 ));
             }
         }
-        Ok(notice)
+        Ok((notice, refs.author.map(|author| author.login)))
     }
 
     pub(crate) fn look(&self, repo: &str, number: u64) -> Result<Looked, Error> {
         let refs = self.closing_refs(repo, number)?;
         let mut looked = Looked {
+            author: refs.author.map(|author| author.login),
             closed: refs.state.eq_ignore_ascii_case("CLOSED"),
             closing: Vec::new(),
             beside: Vec::new(),

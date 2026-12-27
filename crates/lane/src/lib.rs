@@ -42,6 +42,7 @@ mod codex_hooks;
 mod command;
 mod commit_title;
 mod company;
+mod contribution;
 mod deciding_files;
 mod dev_ports;
 mod dev_server;
@@ -324,6 +325,7 @@ pub use crate::company::{
     A_SETTLING_IS_WAITED_FOR, COMPANY_WAIT_FILE, LoneChange, WaitsForCompany, WaitsForSettling,
     branch_is_broken, company_may_come, landing_limit, waits_for_company, waits_for_settling,
 };
+pub use crate::contribution::{Contribution, TakenUp};
 pub use crate::deciding_files::DecidingFiles;
 pub use crate::dev_ports::{DevServerPort, HeldPort};
 pub use crate::dev_server::{
@@ -433,7 +435,7 @@ pub use crate::left_out::{
 };
 pub use crate::left_to_ci::{LeftToCi, OfCi};
 pub use crate::listed_targets::{
-    ListedTargets, NoTarget, TARGET_PLACE, TargetsOf, has_a_place_for_a_target,
+    ListedTargets, NoTarget, Rule as TargetRule, TARGET_PLACE, TargetsOf, has_a_place_for_a_target,
 };
 pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
@@ -1175,6 +1177,11 @@ impl<'a> Cx<'a> {
 
     pub fn add_to_why(&mut self, outcome: Outcome, more: &str) -> Outcome {
         self.endings.add_to_why(outcome, more)
+    }
+
+    pub fn issue_people(&self) -> Result<Option<tracker::IssuePeople>, Stop> {
+        tracker::issue_people_at(self.store.sql()?, self.unit.id, Some(self.attempt))
+            .map_err(|error| Stop::Broken(Error::Tracker(error)))
     }
 
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {

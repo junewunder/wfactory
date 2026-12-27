@@ -17,6 +17,9 @@ pub fn answers(state: &State, words: &Words) -> Answer {
     save(state, "calls", &Json::List(calls))?;
     let issues = list(state, "issues")?;
     match (words.get(0), words.get(1)) {
+        ("api", "graphql") if words.joined().contains("query QuestionComments") => {
+            threads(state, words)
+        }
         ("api", "graphql") if words.joined().contains(OWN_COMMENTS) => comments_on(state, words),
         ("api", "graphql") => authors(state, words, issues),
         ("issue", "list") => shows_open(&issues),
@@ -108,8 +111,6 @@ fn comments_on(state: &State, words: &Words) -> Answer {
         let repository = object([("issue", null())]);
         return says(object([("data", object([("repository", repository)]))]).to_string());
     }
-    let on = text(format!("issues/{}/comments", words.field("number")));
-    let by_others = held(state, "comments_by_others")?.unwrap_or(Json::List(Vec::new()));
     let page = |nodes, more: bool| {
         let info = object([("hasNextPage", Json::Word(more.to_string()))]);
         let comments = object([("nodes", Json::List(nodes)), ("pageInfo", info)]);
@@ -119,27 +120,75 @@ fn comments_on(state: &State, words: &Words) -> Answer {
     };
     let mut pages = String::new();
     let mut nodes = Vec::new();
+    for node in comment_nodes(state, words.field("number"))? {
+        pages.push_str(&page(nodes, true));
+        nodes = vec![node];
+    }
+    if state.text("omit_last_page")?.is_none() {
+        pages.push_str(&page(nodes, false));
+    }
+    says(pages)
+}
+
+fn threads(state: &State, words: &Words) -> Answer {
+    let mut repository = NOTHING;
+    let deleted = state.text("deleted_issue")?;
+    for asked in words.field("query").split(":issue(number:").skip(1) {
+        let (number, _) = asked
+            .split_once(')')
+            .ok_or_else(|| refused("expected an issue number"))?;
+        let alias = format!("i{number}");
+        if deleted.as_deref() == Some(number) {
+            repository.set(&alias, null());
+            continue;
+        }
+        let mut nodes = comment_nodes(state, number)?;
+        let more = nodes.len() > 100;
+        nodes.truncate(100);
+        let info = object([("hasNextPage", Json::Word(more.to_string()))]);
+        let comments = object([("nodes", Json::List(nodes)), ("pageInfo", info)]);
+        repository.set(&alias, object([("comments", comments)]));
+    }
+    says(object([("data", object([("repository", repository)]))]).to_string())
+}
+
+fn comment_nodes(state: &State, issue: &str) -> Answer<Vec<Json>> {
+    let on = text(format!("issues/{issue}/comments"));
+    let by_others = held(state, "comments_by_others")?.unwrap_or(Json::List(Vec::new()));
+    let account = |login: &str| object([("login", text(login)), ("__typename", text("User"))]);
+    let mut nodes = Vec::new();
     for (at, comment) in list(state, "comments")?.into_iter().enumerate() {
         let id = at + 1;
         let Json::List(held) = comment else { continue };
-        let [path, body] = held.as_slice() else {
+        let [path, body, extra @ ..] = held.as_slice() else {
             continue;
         };
         if *path != on {
             continue;
         }
         let own = !matches!(&by_others, Json::List(ids) if ids.contains(&number(id as u64)));
-        pages.push_str(&page(nodes, true));
-        nodes = vec![object([
+        let mut node = object([
             ("fullDatabaseId", text(id.to_string())),
             ("body", body.clone()),
             ("viewerDidAuthor", Json::Word(own.to_string())),
-        ])];
+            (
+                "url",
+                text(format!(
+                    "https://github.test/o/r/issues/{issue}#issuecomment-{id}"
+                )),
+            ),
+            ("author", account(if own { VIEWER } else { "another" })),
+            ("editor", null()),
+            ("lastEditedAt", null()),
+        ]);
+        if let [Json::Object(fields)] = extra {
+            for (key, value) in fields {
+                node.set(key, value.clone());
+            }
+        }
+        nodes.push(node);
     }
-    if state.text("omit_last_page")?.is_none() {
-        pages.push_str(&page(nodes, false));
-    }
-    says(pages)
+    Ok(nodes)
 }
 
 fn shows_open(issues: &[Json]) -> Answer {
@@ -190,6 +239,11 @@ fn view(state: &State, words: &Words, issues: &[Json]) -> Answer {
 fn reads(state: &State, asked: &str, words: &Words, issues: Vec<Json>) -> Answer {
     let (path, query) = asked.split_once('?').unwrap_or((asked, ""));
     let parts: Vec<&str> = path.split('/').collect();
+    if let ["collaborators", login, "permission"] = parts[..] {
+        let can_push = list(state, "approvers")?.contains(&text(login));
+        let role = if can_push { "write" } else { "read" };
+        return says(object([("permission", text(role)), ("role_name", text(role))]).to_string());
+    }
     if let ["issues", number] = parts[..] {
         let issue = numbered(&issues, number);
         let issue = issue.ok_or_else(|| refused("HTTP 404: Not Found"))?;

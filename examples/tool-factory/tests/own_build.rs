@@ -4,9 +4,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::sync::OnceLock;
 
 use serde_json::{Value, json};
-use test_services::{command_in_world, until};
+use test_services::{command_in_world, until, until_the_digest_of_can_be_kept};
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const BUILDS_ITSELF_ENV: &str = "TOOL_FACTORY_BUILDS_ITSELF";
@@ -32,7 +33,7 @@ rm -f "$target/release/tool-factory"
 if grep -q script: code.rs; then
   { echo '#!/bin/sh'; sed -n 's/^script://p' code.rs; } >"$target/release/tool-factory"
 else
-  { cat "$FACTORY"; cat code.rs; } >"$target/release/tool-factory"
+  cat "$OLD" code.rs >"$target/release/tool-factory"
 fi
 chmod 755 "$target/release/tool-factory"
 "#
@@ -42,6 +43,22 @@ type Inode = u64;
 
 fn inode_of(file: &Path) -> Inode {
     std::fs::metadata(file).unwrap().ino()
+}
+
+fn factory_without_symbols() -> &'static [u8] {
+    static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
+    IMAGE.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("tool-factory");
+        let stripped = Command::new("strip")
+            .arg("-o")
+            .arg(&image)
+            .arg(FACTORY)
+            .output()
+            .unwrap();
+        assert!(stripped.status.success(), "{stripped:?}");
+        std::fs::read(image).unwrap()
+    })
 }
 
 struct World {
@@ -61,7 +78,7 @@ impl World {
         world.commits("first");
         let stand_in = CARGO
             .replace("$WORLD", &world.dir.path().to_string_lossy())
-            .replace("$FACTORY", FACTORY);
+            .replace("$OLD", &world.release().to_string_lossy());
         os::write_program(world.dir.path().join("bin/cargo"), stand_in).unwrap();
         world
     }
@@ -102,8 +119,7 @@ impl World {
     }
 
     fn has_a_build_in(&self, checkout: &Path, which: &str) -> Inode {
-        let mut old = std::fs::read(FACTORY).unwrap();
-        old.extend(which.as_bytes());
+        let old = [factory_without_symbols(), which.as_bytes()].concat();
         let release = checkout.join(RELEASE);
         os::write_program(&release, &old).unwrap();
         std::fs::File::open(&release)
@@ -326,6 +342,7 @@ fn five_servers_on_old_code_cause_one_build_and_each_moves_at_a_call_once_no_che
     let worktree = world.dir.path().join("worktree");
     world.git(&["worktree", "add", "-q", worktree.to_str().unwrap()]);
     let own = world.has_a_build_in(&worktree, "the worktree's build");
+    until_the_digest_of_can_be_kept(&world.release()).unwrap();
     let mut sessions: Vec<Session> = (0..4).map(|_| world.opens_a_session()).collect();
     let mut command = world.command(&world.release(), &world.main(), &["mcp"]);
     command.env("CLAUDE_CODE_SESSION_ID", "a-session");
@@ -355,6 +372,7 @@ fn five_servers_on_old_code_cause_one_build_and_each_moves_at_a_call_once_no_che
         "the committed code is built"
     );
     let new = inode_of(&world.release());
+    until_the_digest_of_can_be_kept(&world.release()).unwrap();
     for session in &mut sessions {
         assert!(session.runs(old), "a server moves only at a call");
         session.answers_from_a_newer_server();

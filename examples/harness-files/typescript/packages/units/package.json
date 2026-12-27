@@ -1,0 +1,7 @@
+{
+  "name": "units",
+  "private": true,
+  "scripts": {
+    "test": "vitest run"
+  }
+}
