@@ -49,7 +49,7 @@ pub(super) enum Ran {
 
 impl Factory {
     pub(super) fn at(
-        &self,
+        &mut self,
         args: &AtArgs,
         acting: &Acting,
         state_dir: &Path,
@@ -65,6 +65,9 @@ impl Factory {
         match (&args.command, &args.plan) {
             (None, Some(plan)) => {
                 let command = self.words_to_plan(plan)?.command;
+                if matches!(command, FactoryCommand::Up(_)) {
+                    self.pass_personal(&command)?;
+                }
                 let dir = match crate::logging::main_checkout() {
                     Ok(root) => {
                         self.refuse_to_plan_another_factory(&os, &root, &command)

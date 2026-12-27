@@ -36,7 +36,7 @@ use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
 use crate::session::{Ask, Candidate, Said, SessionRef};
 use crate::stack_lander::{STACK_LANDER_STATUS, failed_onto};
 use crate::wait_on::Wait;
-use crate::words::{JobSaid, WordsFrom};
+use crate::words::{GITHUBS_NAME_FOR_A_DELETED_ACCOUNT, JobSaid, WordsFrom};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Landed, Outcome, Repo, Stop, unit_branch};
 
@@ -545,21 +545,9 @@ impl Viewed {
     }
 
     fn still_ask_for_changes(&self) -> impl Iterator<Item = &str> {
-        let mut latest: BTreeMap<&str, &str> = BTreeMap::new();
-        for review in &self.reviews {
-            if let Some(author) = &review.author
-                && matches!(
-                    review.state.as_str(),
-                    "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"
-                )
-            {
-                latest.insert(&author.login, &review.state);
-            }
-        }
-        latest
-            .into_iter()
-            .filter(|(_, state)| *state == "CHANGES_REQUESTED")
-            .map(|(login, _)| login)
+        latest_opinions(&self.reviews)
+            .filter(|review| review.asks_for_changes())
+            .filter_map(Review::reviewer)
     }
 }
 
@@ -648,6 +636,42 @@ pub struct Review {
     pub state: String,
     #[serde(default)]
     pub commit: Option<Oid>,
+}
+
+impl Review {
+    fn reviewer(&self) -> Option<&str> {
+        let login = self.author.as_ref()?.login.trim();
+        (!login.is_empty() && !login.eq_ignore_ascii_case(GITHUBS_NAME_FOR_A_DELETED_ACCOUNT))
+            .then_some(login)
+    }
+
+    fn asks_for_changes(&self) -> bool {
+        self.state.eq_ignore_ascii_case("CHANGES_REQUESTED")
+    }
+
+    fn approves(&self) -> bool {
+        self.state.eq_ignore_ascii_case("APPROVED")
+    }
+}
+
+fn latest_opinions<'a>(
+    reviews: impl IntoIterator<Item = &'a Review>,
+) -> impl Iterator<Item = &'a Review> {
+    let mut latest = BTreeMap::new();
+    let mut anonymous = Vec::new();
+    for review in reviews {
+        if review.asks_for_changes()
+            || review.approves()
+            || review.state.eq_ignore_ascii_case("DISMISSED")
+        {
+            if let Some(login) = review.reviewer() {
+                latest.insert(login.to_ascii_lowercase(), review);
+            } else {
+                anonymous.push(review);
+            }
+        }
+    }
+    latest.into_values().chain(anonymous)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -827,18 +851,26 @@ fn failed_checks_of(checks: &[CheckState]) -> Vec<FailedCheck> {
 }
 
 pub(crate) fn changes_asked_for(viewed: &Viewed, head: &str) -> Vec<String> {
-    viewed
-        .reviews
-        .iter()
-        .filter(|review| {
-            review.state.eq_ignore_ascii_case("CHANGES_REQUESTED")
-                && review
-                    .commit
-                    .as_ref()
-                    .is_some_and(|commit| commit.oid == head)
-        })
-        .map(|review| format!("{}: {}", by(review.author.as_ref()), review.body))
-        .collect()
+    let on_head = viewed.reviews.iter().filter(|review| {
+        review
+            .commit
+            .as_ref()
+            .is_some_and(|commit| commit.oid == head)
+    });
+    let mut requests = Vec::new();
+    let mut approvals = Vec::new();
+    for review in latest_opinions(on_head) {
+        let who = review.reviewer().unwrap_or("someone");
+        if review.asks_for_changes() {
+            requests.push(format!("{who}: {}", review.body));
+        } else if review.approves() {
+            approvals.push(format!("{who} approved"));
+        }
+    }
+    if !requests.is_empty() {
+        requests.extend(approvals);
+    }
+    requests
 }
 
 pub const PR_ARG_SHAPE: &str = "a pull request probe's argument is <number>@<head commit>/<asker>, such as 12@0123abc/t7.a2 for unit 7's second attempt, or <number>@<head commit> as written before attempts asked apart";
@@ -3956,26 +3988,30 @@ mod tests {
         assert_eq!(checks[1].name, "ci/legacy");
     }
 
-    #[test]
-    fn changes_requested_count_only_on_the_head_they_were_asked_of() {
-        let review = |commit: &str| Review {
-            author: Some(Author {
-                login: String::from("owner"),
+    fn review(login: Option<&str>, state: &str, body: &str, commit: &str) -> Review {
+        Review {
+            author: login.map(|login| Author {
+                login: login.to_owned(),
             }),
-            body: String::from("rename it"),
-            state: String::from("CHANGES_REQUESTED"),
+            body: body.to_owned(),
+            state: state.to_owned(),
             commit: Some(Oid {
                 oid: commit.to_owned(),
             }),
             ..Review::default()
-        };
+        }
+    }
+
+    #[test]
+    fn changes_requested_count_only_on_the_head_they_were_asked_of() {
+        let request = |commit| review(Some("owner"), "CHANGES_REQUESTED", "rename it", commit);
         let viewed = Viewed {
-            reviews: vec![review("old")],
+            reviews: vec![request("old")],
             ..open("abc")
         };
         assert_eq!(said(&viewed, Merges::Project), None);
         let viewed = Viewed {
-            reviews: vec![review("abc")],
+            reviews: vec![request("abc"), review(Some("owner"), "APPROVED", "", "old")],
             ..open("abc")
         };
         assert_eq!(
@@ -3984,6 +4020,69 @@ mod tests {
                 reviews: vec![String::from("owner: rename it")]
             })
         );
+    }
+
+    #[test]
+    fn approving_or_dismissing_a_request_lets_the_same_head_land() {
+        for state in ["APPROVED", "DISMISSED"] {
+            let viewed = Viewed {
+                reviews: vec![
+                    review(Some("owner"), "CHANGES_REQUESTED", "rename it", "abc"),
+                    review(Some("Owner"), state, "", "abc"),
+                ],
+                status_check_rollup: vec![status("SUCCESS")],
+                ..open("abc")
+            };
+            assert_eq!(
+                said(&viewed, Merges::Factory),
+                Some(PrSaid::ChecksPassed),
+                "{state} must retire the earlier request"
+            );
+            assert_eq!(said(&viewed, Merges::StackLander), None);
+        }
+    }
+
+    #[test]
+    fn a_comment_leaves_only_the_latest_request_to_fix() {
+        let viewed = Viewed {
+            reviews: vec![
+                review(Some("owner"), "CHANGES_REQUESTED", "rename it", "abc"),
+                review(Some("owner"), "APPROVED", "", "abc"),
+                review(Some("owner"), "CHANGES_REQUESTED", "add tests", "abc"),
+                review(Some("owner"), "COMMENTED", "thanks", "abc"),
+            ],
+            ..open("abc")
+        };
+        assert_eq!(
+            said(&viewed, Merges::Factory),
+            Some(PrSaid::ChangesRequested {
+                reviews: vec![String::from("owner: add tests")]
+            }),
+            "keep the latest request through a comment and omit superseded reviews"
+        );
+    }
+
+    #[test]
+    fn one_deleted_reviewers_approval_cannot_clear_anothers_request() {
+        for login in [None, Some("ghost"), Some("")] {
+            let viewed = Viewed {
+                reviews: vec![
+                    review(login, "CHANGES_REQUESTED", "rename it", "abc"),
+                    review(login, "APPROVED", "", "abc"),
+                ],
+                ..open("abc")
+            };
+            assert_eq!(
+                said(&viewed, Merges::Project),
+                Some(PrSaid::ChangesRequested {
+                    reviews: vec![
+                        String::from("someone: rename it"),
+                        String::from("someone approved")
+                    ]
+                }),
+                "keep reviews without an identifiable author separate ({login:?})"
+            );
+        }
     }
 
     #[test]

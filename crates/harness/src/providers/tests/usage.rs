@@ -7,6 +7,38 @@ use super::{Factory, GATE, passes, wrote};
 use crate::unit_usage::OBSERVED;
 
 #[test]
+fn leaving_usage_off_the_pull_request_keeps_the_local_figures() {
+    let factory = Factory::new(&[], None);
+    let harness = &factory.harness;
+    let log = harness.state_dir.join("log.db");
+    let (layer, guard) = logdb::open(&log, "fixture".into(), |error| panic!("{error}")).unwrap();
+    factory.session(wrote()).session(passes());
+    let (settled, _) = captured(|| {
+        test_log::captured_by(layer, || {
+            factory.with_setup(|setup| {
+                setup
+                    .passed_env
+                    .insert(crate::unit_usage::SHOW_PR_USAGE.variable(), "false".into());
+                lane::work(
+                    setup,
+                    &lane::Programs::new().with(crate::KIND, super::maintain),
+                    Mode::Once,
+                )
+                .unwrap()
+            })
+        })
+    });
+    drop(guard);
+    let body = factory.body();
+    assert!(
+        body.contains("read it all") && !body.contains("## Usage"),
+        "{body}"
+    );
+    let figures = cost::unit_usage(&harness.state_dir, settled[0].unit).unwrap();
+    assert_eq!(figures.total.sessions, 2);
+}
+
+#[test]
 fn the_pull_request_includes_the_handed_back_sessions_usage_without_its_path_or_id() {
     let factory = Factory::new(&[], None);
     let harness = &factory.harness;

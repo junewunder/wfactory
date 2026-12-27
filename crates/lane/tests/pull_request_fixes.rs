@@ -436,6 +436,36 @@ fn requested_changes_run_a_fix_session_with_the_review_and_the_unit_waits_on_the
 }
 
 #[test]
+fn the_fix_session_sees_who_asked_for_changes_and_who_approved_the_same_head() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let prompt = fix_session_after(&harness, &gh, &lane, || {
+        let head = gh.head_of(1);
+        let reviews = serde_json::json!([
+            {"author":{"login":"first"}, "state":"CHANGES_REQUESTED", "body":"rename it", "commit":{"oid":head}},
+            {"author":{"login":"second"}, "state":"CHANGES_REQUESTED", "body":"add notes", "commit":{"oid":head}},
+            {"author":{"login":"first"}, "state":"APPROVED", "commit":{"oid":head}},
+            {"author":{"login":"third"}, "state":"APPROVED", "commit":{"oid":"old"}}
+        ]);
+        std::fs::write(gh.pr(1).join("reviews"), reviews.to_string()).unwrap();
+    });
+    assert!(prompt.contains("second: add notes"), "{prompt}");
+    assert!(
+        prompt.contains("first approved"),
+        "name the approver: {prompt}"
+    );
+    assert!(
+        !prompt.contains("rename it"),
+        "drop the superseded request: {prompt}"
+    );
+    assert!(
+        !prompt.contains("third approved"),
+        "omit approvals of older heads: {prompt}"
+    );
+}
+
+#[test]
 fn a_pull_request_closed_without_merging_parks_its_unit_with_the_closing_comment() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);

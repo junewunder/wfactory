@@ -140,6 +140,7 @@ fn factory_asked_for() -> Result<Factory, String> {
         None => usual_factory()?,
     };
     factory = factory
+        .personal(unit_usage::SHOW_PR_USAGE)
         .command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove)
         .keeps_the_choice_of_worker(&providers::how_to_choose_one());
     if let Some(share) = share {

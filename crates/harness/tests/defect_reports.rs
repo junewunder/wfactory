@@ -89,6 +89,17 @@ fn a_review_is_not_offered_the_tool_and_a_report_from_one_makes_no_call() {
         "{tools:?}"
     );
     assert!(called["error"].is_object(), "{called:#}");
-    assert_eq!(github.pieces("calls"), Value::Null);
+    let calls = github.pieces("calls");
+    let looks_at_the_queue = |call: &Value| {
+        call[1].as_str().is_some_and(|path| {
+            path.starts_with("repos/o/r/issues?") && path.contains("sort=updated")
+        })
+    };
+    assert!(
+        calls
+            .as_array()
+            .is_none_or(|calls| calls.iter().all(looks_at_the_queue)),
+        "{calls:#}"
+    );
     assert_eq!(github.writes_to_issues(), Vec::<String>::new());
 }

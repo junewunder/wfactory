@@ -610,6 +610,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("a copy of git's index"),
     ),
     (
+        "crates/lane/src/issue_queue/conditional.rs",
+        Words::NotKept("what GitHub last said of the queue's issues"),
+    ),
+    (
         "crates/lane/src/issue_titles.rs",
         Words::NotKept("titles of GitHub's issues"),
     ),
@@ -638,6 +642,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("the roles GitHub says accounts have in a repository"),
     ),
     ("crates/lane/src/session.rs", Words::KeptIn("prompts")),
+    (
+        "crates/lane/src/sign_in.rs",
+        Words::NotKept("which GitHub login a token command signs in, and a digest of its token"),
+    ),
     (
         "crates/mining/src/fix.rs",
         Words::NotKept("a drafted fix and its evidence, in two files someone asks for"),

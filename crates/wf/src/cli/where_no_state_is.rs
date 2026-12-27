@@ -1,10 +1,14 @@
-use super::{Command, FactoryCommand, MachineCommand, ReportCommand, ScratchCommand, TreesCommand};
+use super::{
+    Command, FactoryCommand, MachineCommand, ReportCommand, ScratchCommand, SettingsCommand,
+    TreesCommand,
+};
 use crate::no_state::WhereNoStateIs;
 
 impl FactoryCommand {
     pub fn where_no_state_is(&self) -> WhereNoStateIs {
         let answers_without_state = match self {
             FactoryCommand::Unapproved(_)
+            | FactoryCommand::Settings(SettingsCommand::Personal)
             | FactoryCommand::Update(_)
             | FactoryCommand::Hosts(_) => true,
             FactoryCommand::MergeHere(_)

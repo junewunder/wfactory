@@ -192,7 +192,8 @@ pub fn maintain_under(
         {
             return approach::with_every_try(cx, workspace, ended);
         }
-        let usage = unit_usage::observe(cx, workspace)?;
+        let show_usage = cx.personal(unit_usage::SHOW_PR_USAGE)?;
+        let usage = unit_usage::observe(cx, workspace)?.filter(|_| show_usage);
         let pr = passed.pull_request(cx.unit(), &unit.title, &at.repo, fix, usage)?;
         let outcome = cx.land_by_pull_request(workspace, passed.checked().clone(), &pr)?;
         match approach::after_landing(cx, workspace, outcome)? {

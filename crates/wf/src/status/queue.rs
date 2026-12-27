@@ -294,6 +294,7 @@ pub(super) struct HeldByFactory {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ListedLine {
+    pub age_seconds: i64,
     pub repo: String,
     pub label: String,
     pub at: Timestamp,
@@ -712,6 +713,14 @@ impl Queue {
 
     pub fn human(&self, text: &mut String) {
         self.units_and_issues(text);
+        for listed in &self.listed {
+            text.push_str(&format!(
+                "GitHub last confirmed the {} listing for {} {:#} ago\n",
+                listed.label,
+                listed.repo,
+                SignedDuration::from_secs(listed.age_seconds)
+            ));
+        }
         for notice in &self.work_continues {
             text.push_str(&format!("  {notice}\n"));
         }
@@ -1060,6 +1069,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             repo: listed.repo.clone(),
             label: listed.label.clone(),
             at: listed.listing.at,
+            age_seconds: now.duration_since(listed.listing.at).as_secs().max(0),
             open: listed.listing.issues.len(),
             complete: listed.listing.complete,
         });

@@ -436,12 +436,22 @@ pub(crate) fn ran(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Result<Ran, ToolError> {
+    ran_using(gh, dir, args, env, || gh.ran_once(dir, args, env))
+}
+
+pub(crate) fn ran_using(
+    gh: &Gh,
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    mut call: impl FnMut() -> Result<Ran, ToolError>,
+) -> Result<Ran, ToolError> {
     let mut own = GithubCalls::default();
     let mut waited = Duration::ZERO;
     loop {
         wait_before(gh, dir, args, &own, &mut waited)?;
         let began = gh.clock.now();
-        let ran = gh.ran_once(dir, args, env)?;
+        let ran = call()?;
         let Some(refused) = record(
             gh,
             (dir, env),

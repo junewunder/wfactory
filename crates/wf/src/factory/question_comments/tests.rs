@@ -251,7 +251,9 @@ fn news_returns_to_the_question_after_posting_or_keeping_it_local() {
             upto: None,
             attended_by: None,
         };
-        factory.news_asked(&args, store, when, &|| {}).unwrap()
+        factory
+            .news_asked(&args, store, when, &crate::factory::SystemClock, &|| {})
+            .unwrap()
     };
     for (approver, detail, refused) in [
         ("Keeper", "Which format?", false),

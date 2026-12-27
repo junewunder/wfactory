@@ -195,8 +195,8 @@ pub use crate::messages::{
 pub use crate::named_in_sessions::AlsoNamed;
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_FOLDER_WAIT, LONG_WAIT, LandedUnit, News, NewsItem,
-    NewsKind, NewsReader, NotAsOf, SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch,
-    failing_checks, landed_since, last_run_start, news, news_up_to, run_start_as_of,
+    NewsKind, NewsReader, NewsSources, NotAsOf, SETTLED_AFTER, SIGN_IN_REFUSED, Tier,
+    broken_branch, failing_checks, landed_since, last_run_start, news, news_up_to, run_start_as_of,
 };
 pub use crate::opened_sessions::{
     Identity, OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy,

@@ -86,6 +86,7 @@ pub fn command_in_world(program: impl AsRef<OsStr>, world: &Path) -> Command {
 
 pub fn is_a_factorys_setting(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(SETTINGS_START_WITH)
+        || name.as_encoded_bytes().starts_with(b"WF_PERSONAL_")
 }
 
 #[derive(Debug)]
@@ -201,6 +202,7 @@ mod tests {
 
     #[test]
     fn no_setting_of_a_surrounding_factory_reaches_a_command_in_a_world_of_its_own() {
+        const PERSONAL: &str = "WF_PERSONAL_MADE_UP";
         const MADE_UP: &str = "WFACTORY_MADE_UP_SETTING";
         const THIS: &str =
             "tests::no_setting_of_a_surrounding_factory_reaches_a_command_in_a_world_of_its_own";
@@ -212,13 +214,16 @@ mod tests {
         if std::env::var_os(MADE_UP).is_some() {
             let reached = said(command_in_world("env", Path::new("/a/world")));
             assert!(
-                !reached.contains(MADE_UP),
+                !reached.contains(MADE_UP) && !reached.contains(PERSONAL),
                 "Remove every setting in `command_in_world`: tests run by a factory's own gate would take its settings for theirs"
             );
             return;
         }
         let mut under_a_factory = Command::new(os::executable().unwrap());
-        under_a_factory.args(["--exact", THIS]).env(MADE_UP, "on");
+        under_a_factory
+            .args(["--exact", THIS])
+            .env(MADE_UP, "on")
+            .env(PERSONAL, "true");
         let ran = said(under_a_factory);
         assert!(ran.contains("1 passed"), "{ran}");
     }

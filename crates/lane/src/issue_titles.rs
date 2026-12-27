@@ -47,27 +47,13 @@ impl<'a> Titles<'a> {
 
     fn shared(issues: &'a Issues, label: Option<&str>) -> Titles<'a> {
         let file = issues.gh.backoff.file().map(|file| {
-            let mut key = issues.gh.sign_in_key();
+            let mut key = issues.gh.issue_key_for_account();
             for part in [issues.repo(), &format!("{:?}", issues.gh.words_from)] {
                 key.update([0]);
                 key.update(part);
             }
             if let Some(label) = label {
                 key.update(format!("\0{label}\0{:?}", issues.gh.labels_from));
-                for name in crate::SIGN_IN_ENV.into_iter().chain(["GH_HOST"]) {
-                    key.update([0]);
-                    key.update(
-                        std::env::var_os(name)
-                            .unwrap_or_default()
-                            .as_encoded_bytes(),
-                    );
-                }
-                if let Some(path) = crate::forge::hosts_file()
-                    && let Ok(contents) = std::fs::read(path)
-                {
-                    key.update([0]);
-                    key.update(contents);
-                }
             }
             file.with_added_extension(format!("titles-{:x}.json", key.finalize()))
         });
@@ -128,7 +114,7 @@ impl<'a> Titles<'a> {
             ApprovalFields::None
         };
         self.answers(numbers, kept, |batch| {
-            let mut read = records(self.issues, batch, false, approval)?;
+            let mut read = records(self.issues, batch, kept == SignedDuration::ZERO, approval)?;
             if checked {
                 let mut approvers = Approvers::of(self.issues, label, false);
                 for record in &mut read {
@@ -276,7 +262,7 @@ mod tests {
         os::write_program(
             &program,
             format!(
-                "#!/bin/sh\ncd '{}'\ncase \"$*\" in\n'issue list '*) while [ \"$1\" != --limit ]; do shift; done; exec cat list-\"$2\";;\n'api repos/'*) echo \"$2\" >> roles; echo '{{\"permission\":\"write\",\"role_name\":\"write\"}}'; exit 0;;\nesac\n: > asked/$$\nlooks=0\nwhile [ $(ls asked | wc -l) -lt {batches} ]; do\n  looks=$((looks + 1))\n  [ $looks -lt 600 ] || {{ echo 'asked in a row' >&2; exit 1; }}\n  sleep .05\ndone\ncase \"$*\" in *'i101:issue('*) test ! -f fail-middle || exit 1;; esac\ncat graph\n",
+                "#!/bin/sh\ncd '{}'\ncase \"$*\" in\n'issue list '*) while [ \"$1\" != --limit ]; do shift; done; exec cat list-\"$2\";;\n'api repos/o/r/issues?'*) exit 0;;\n'api repos/'*) echo \"$2\" >> roles; echo '{{\"permission\":\"write\",\"role_name\":\"write\"}}'; exit 0;;\nesac\n: > asked/$$\nlooks=0\nwhile [ $(ls asked | wc -l) -lt {batches} ]; do\n  looks=$((looks + 1))\n  [ $looks -lt 600 ] || {{ echo 'asked in a row' >&2; exit 1; }}\n  sleep .05\ndone\ncase \"$*\" in *'i101:issue('*) test ! -f fail-middle || exit 1;; esac\ncat graph\n",
                 dir.display()
             ),
         )

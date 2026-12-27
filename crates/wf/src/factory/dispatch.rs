@@ -22,6 +22,7 @@ use crate::schedule::OwnCommand;
 
 impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
+        let parent = rustix::process::getppid();
         revision.names_this_program();
         crate::pinned_version::names_this_program();
         if let Some(result) = self.invokes_gh() {
@@ -164,6 +165,9 @@ impl Factory {
                 *all,
                 Path::new(&temporary),
             ));
+        }
+        if let Err(refused) = self.pass_personal(&cli.command) {
+            return crate::exit_code(Err(refused));
         }
         let no_state = cli.command.where_no_state_is();
         let ran = match &cli.command {
@@ -408,7 +412,7 @@ impl Factory {
             }
             FactoryCommand::News(args) => {
                 crate::run_where(no_state, &cli.global, "news", |state_dir, clock, out| {
-                    self.news(args, state_dir, clock, out)
+                    self.news(args, state_dir, clock, out, parent)
                 })
             }
             FactoryCommand::Usage => {
@@ -617,6 +621,7 @@ impl Factory {
         self.scoped = self.checked_scopes()?;
         self.refused_owner_checks()?;
         self.refused_checks_by_eye()?;
+        self.check_personal().map_err(|error| error.to_string())?;
         self.refused_job_variables()?;
         self.refused_dev_servers()?;
         self.refused_reviewer()?;

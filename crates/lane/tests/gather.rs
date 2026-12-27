@@ -33,6 +33,28 @@ fn greeting_as_found(workspace: &lane::Workspace) -> Result<String, std::io::Err
 }
 
 #[test]
+fn a_missing_personal_setting_is_reported_even_when_it_has_a_default() {
+    let harness = Harness::new();
+    let claim = harness.claim("read settings");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let cx = Cx::new(&mut setup, &claim);
+    let setting = lane::Personal {
+        name: "copies",
+        default: 1u8,
+        help: "How many copies to print.",
+    };
+    let Err(Stop::GatherFailed { name, why, .. }) = cx.personal(setting) else {
+        panic!("report a missing personal variable instead of silently using the default");
+    };
+    assert_eq!(name, setting.variable());
+    assert!(
+        why.contains("Factory::personal") && why.contains(&name),
+        "{why}"
+    );
+}
+
+#[test]
 fn the_session_is_told_the_gathered_path_and_reads_the_gathered_content_there() {
     let harness = Harness::new();
     let claim = harness.claim("copy the inputs");

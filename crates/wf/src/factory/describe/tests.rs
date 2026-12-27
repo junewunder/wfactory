@@ -228,6 +228,10 @@ const EXAMPLES: &[(&str, Sets)] = &[
 
 const NOT_SHOWN: &[(&str, &str)] = &[
     (
+        "personal",
+        "settings personal lists every declaration with its value and source",
+    ),
+    (
         "session_token_command",
         "the operator names it in a private file on this machine and describe never prints the command",
     ),

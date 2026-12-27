@@ -115,6 +115,7 @@ impl Factory {
                 .iter()
                 .any(|job| !self.checkout_jobs.contains(&job.name)),
             "operator_lease" => by_factory(&self.owner_lease),
+            "personal" => !self.personal.is_empty(),
             "job_variables" => !self.job_variables.is_empty(),
             "dev_server" => !self.dev_servers.is_empty(),
             "left_to_ci" => !self.left_to_ci.is_empty(),
@@ -301,6 +302,13 @@ mod tests {
         }),
         ("operator_lease", |f| {
             f.operator_lease(SignedDuration::from_mins(30))
+        }),
+        ("personal", |f| {
+            f.personal(crate::Personal {
+                name: "fold",
+                default: true,
+                help: "Fold the map.",
+            })
         }),
         ("job_variables", |f| {
             f.job_variables(crate::JobVariables::of("fold").needs(["TOKEN"]))
