@@ -193,9 +193,8 @@ fn install_and_mcp_install_set_a_repository_up_and_status_then_asks_for_neither(
         shim.contains("--manifest-path \"$top/examples/starter/Cargo.toml\" --bin starter -- "),
         "{shim}"
     );
-    let before = world.command(&["status"]).output().unwrap();
-    assert!(!before.status.success(), "{}", said(&before));
-    assert!(said(&before).contains("mcp --install"), "{}", said(&before));
+    let before = world.starter(&["status"]);
+    assert!(before.contains("mcp --install"), "{before}");
     world.starter(&["mcp", "--install"]);
     let file: Value = serde_json::from_str(&read(&world.repo.join(".mcp.json"))).unwrap();
     let entry = file["mcpServers"]["wf"].to_string();
