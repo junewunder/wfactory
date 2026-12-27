@@ -245,7 +245,7 @@ case "$*" in
     "api repos/o/r/issues?"*)
         echo "gh $*" >> '{}'
         case "$*" in
-            *'If-None-Match: "first"'*) printf 'HTTP/2.0 304 Not Modified\r\n\r\n' ;;
+            *'If-None-Match: "first"'*) printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; echo 'gh: HTTP 304' >&2; exit 1 ;;
             *) printf 'HTTP/2.0 200 OK\r\nETag: "first"\r\n\r\n[{{"updated_at":"2026-01-01T00:00:00Z"}}]\n' ;;
         esac ;;
     *) exec '{}' "$@" ;;

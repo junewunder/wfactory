@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -11,8 +11,9 @@ use super::{
     ClosingPullRequest, IssueListing, IssueQueue, OpenPullRequest, ReadFor, TITLE_LEFT_OUT,
     TITLE_UNKNOWN, numbers_in_order,
 };
+use crate::git::{Tool, failed_running};
 use crate::github::{hold_github, write_github};
-use crate::issues::{KEEP_LISTING, issue_key};
+use crate::issues::{KEEP_LISTING, NextPage, Pages, issue_key};
 use crate::{
     Error, FRESH_ISSUES_ENV, Issue, IssueLabel, Issues, Listing, NOT_THE_FACTORYS_WORDS,
     TakeFailed, ToolError,
@@ -30,21 +31,42 @@ pub(super) struct Detail {
     pub needs: BTreeSet<u64>,
     pub blockers: BTreeSet<u64>,
     pub holds: Vec<String>,
+    pub unverified: BTreeSet<u64>,
+}
+
+impl Detail {
+    pub(super) fn verify_prerequisites(&mut self, issues: &Issues) -> Result<(), TakeFailed> {
+        for p in std::mem::take(&mut self.unverified) {
+            let state = match super::prerequisite(issues, p) {
+                Ok(state) => state,
+                Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
+                    self.unverified.insert(p);
+                    crate::unread::some_left_unread();
+                    tracing::warn!(name:"issue.unverified",issue=self.issue.number,prerequisite=p,why,"issue.unverified");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if state["state"] == "OPEN" {
+                self.needs.insert(p);
+            } else if state["state"] != "CLOSED" || state["stateReason"] != "COMPLETED" {
+                self.holds.push(format!("#{p} (verify completion)"));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Details {
     pub open: BTreeMap<u64, Detail>,
     pub closed: BTreeMap<u64, Vec<Timestamp>>,
-    #[serde(skip)]
-    pub incomplete: bool,
 }
 
 impl Details {
     fn extend(&mut self, more: Self) {
         self.open.extend(more.open);
         self.closed.extend(more.closed);
-        self.incomplete |= more.incomplete;
     }
 
     pub(super) fn into_listing(
@@ -61,7 +83,7 @@ impl Details {
                     at,
                 }));
         }
-        for (n, detail) in self.open {
+        for (n, mut detail) in self.open {
             if detail.other
                 && let Some(others) = &mut others
             {
@@ -71,6 +93,11 @@ impl Details {
                 listing
                     .factory_holds
                     .insert(n, NOT_THE_FACTORYS_WORDS.to_owned().into());
+            }
+            for p in detail.unverified {
+                detail
+                    .holds
+                    .push(format!("#{p} (cannot verify prerequisite)"));
             }
             if !detail.holds.is_empty() {
                 listing.holds.insert(n, detail.holds);
@@ -97,6 +124,7 @@ struct Saved {
     since: Timestamp,
     details: Details,
     for_status_only: bool,
+    next_page: Option<NextPage>,
 }
 
 pub(super) struct Confirmation {
@@ -105,7 +133,7 @@ pub(super) struct Confirmation {
     saved: Saved,
     at: Timestamp,
     changed: Option<Vec<u64>>,
-    unchanged: bool,
+    save: bool,
 }
 
 #[derive(Deserialize)]
@@ -161,7 +189,25 @@ fn probe(issues: &Issues, etag: Option<&str>) -> Result<String, ToolError> {
         header = format!("If-None-Match: {etag}");
         args.extend(["-H", &header]);
     }
-    issues.gh.impatient().run(&issues.dir, &args)
+    let ran = issues.gh.impatient().ran(&issues.dir, &args)?;
+    if ran.code == Some(0) || http_status(&ran.stdout) == Some("304") {
+        Ok(ran.stdout)
+    } else {
+        Err(failed_running(
+            Tool::gh(&issues.gh.program),
+            &issues.dir,
+            &args,
+            &ran,
+        ))
+    }
+}
+
+fn http_status(raw: &str) -> Option<&str> {
+    raw.lines()
+        .next()?
+        .strip_prefix("HTTP/")?
+        .split_whitespace()
+        .nth(1)
 }
 
 #[derive(Deserialize)]
@@ -170,19 +216,16 @@ struct Latest {
 }
 
 fn response(raw: &str, saved: Option<&Saved>, at: Timestamp) -> Option<(String, Timestamp, bool)> {
-    let mut headers = raw.lines().take_while(|line| !line.is_empty());
-    match headers
-        .next()?
-        .strip_prefix("HTTP/")?
-        .split_whitespace()
-        .nth(1)?
-    {
+    match http_status(raw)? {
         "304" => {
             let saved = saved?;
             Some((saved.etag.clone(), saved.since, true))
         }
         "200" => {
-            let etag = headers
+            let etag = raw
+                .lines()
+                .skip(1)
+                .take_while(|line| !line.is_empty())
                 .filter_map(|line| line.split_once(':'))
                 .find(|(name, _)| name.eq_ignore_ascii_case("etag"))
                 .map(|(_, value)| value.trim())
@@ -215,7 +258,7 @@ impl IssueQueue {
         if crate::take::taking_by_key() || std::env::var_os(FRESH_ISSUES_ENV).is_some() {
             return Ok(None);
         }
-        let mut key = gh.queue_key()?;
+        let mut key = gh.queue_key(&issues.dir)?;
         key.update(format!(
             "\0queue\0{}\0{}\0{}\0{:?}\0{:?}\0{mine}\0{}",
             issues.repo(),
@@ -229,9 +272,7 @@ impl IssueQueue {
         let Ok(lock) = hold_github(&path) else {
             return Ok(None);
         };
-        let saved: Option<Saved> = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let saved = Saved::read(&path);
         let at = gh.clock.now();
         let raw = match probe(issues, saved.as_ref().map(|s| s.etag.as_str())) {
             Ok(raw) => raw,
@@ -249,11 +290,12 @@ impl IssueQueue {
             since,
             details: Details::default(),
             for_status_only: status,
+            next_page: None,
         };
         let mut numbers = None;
         if let Some(old) = saved
             && (status || !old.for_status_only)
-            && (SignedDuration::ZERO..FULL_READ_INTERVAL).contains(&at.duration_since(old.full_at))
+            && old.reusable_at(at)
         {
             numbers = if unchanged {
                 Some(Vec::new())
@@ -263,6 +305,7 @@ impl IssueQueue {
             if let Some(read) = &numbers {
                 next.full_at = old.full_at;
                 next.details = old.details;
+                next.next_page = old.next_page;
                 next.for_status_only = old.for_status_only;
                 for n in read {
                     next.details.open.remove(n);
@@ -275,45 +318,109 @@ impl IssueQueue {
             _lock: lock,
             saved: next,
             at,
-            unchanged: unchanged && numbers.is_some(),
+            save: !unchanged || numbers.is_none(),
             changed: numbers,
         }))
+    }
+
+    fn refresh(
+        &self,
+        issues: &Issues,
+        confirmation: &mut Confirmation,
+        mine: bool,
+    ) -> Result<(), TakeFailed> {
+        let details = &mut confirmation.saved.details;
+        for detail in details
+            .open
+            .values_mut()
+            .filter(|detail| !detail.unverified.is_empty())
+        {
+            let missing = detail.unverified.len();
+            detail.verify_prerequisites(issues)?;
+            if detail.unverified.len() < missing {
+                confirmation.save = true;
+            }
+        }
+        if let Some(numbers) = &confirmation.changed {
+            let (more, _) = self.read_with_people(issues, numbers, ReadFor::Refresh, mine)?;
+            details.extend(more);
+        }
+        Ok(())
+    }
+
+    fn read_page(
+        &self,
+        issues: &Issues,
+        pages: &mut Pages<'_>,
+        mine: bool,
+        known: &Details,
+    ) -> Result<Option<Details>, TakeFailed> {
+        let Some(page) = pages.next()? else {
+            return Ok(None);
+        };
+        let mut numbers = numbers_in_order(&page.issues);
+        numbers.retain(|number| !known.open.contains_key(number));
+        self.read_with_people(issues, &numbers, ReadFor::Refresh, mine)
+            .map(|(details, _)| Some(details))
     }
 
     pub(super) fn confirmed_status(
         &self,
         issues: &Issues,
-        confirmation: Confirmation,
+        mut confirmation: Confirmation,
         mine: bool,
     ) -> Result<(Listing, BTreeSet<u64>), TakeFailed> {
         let at = confirmation.at;
-        let mut more = Details::default();
-        let mut complete = true;
-        if let Some(numbers) = &confirmation.changed
-            && (numbers.is_empty() || !confirmation.saved.for_status_only)
+        let mut pages = issues.oldest_first(&self.search(), SignedDuration::ZERO);
+        let mut complete = confirmation.saved.next_page.is_none();
+        if !confirmation.saved.for_status_only {
+            self.refresh(issues, &mut confirmation, mine)?;
+            if let Some(next) = &confirmation.saved.next_page {
+                pages.resume(next);
+                while let Some(more) =
+                    self.read_page(issues, &mut pages, mine, &confirmation.saved.details)?
+                {
+                    confirmation.saved.details.extend(more);
+                    confirmation.save = true;
+                }
+                confirmation.saved.next_page = pages.next_page();
+                complete = pages.complete();
+            }
+        } else if confirmation
+            .changed
+            .as_ref()
+            .is_none_or(|numbers| !numbers.is_empty())
         {
-            more = self
-                .read_with_people(issues, numbers, ReadFor::Refresh, mine)?
-                .0;
-        } else {
             let (listing, others) = match &confirmation.changed {
                 Some(numbers) => {
                     self.status_among(issues, numbers, SignedDuration::ZERO, at, true)?
                 }
-                None if mine => self.operator_pages(issues, SignedDuration::ZERO)?,
-                None => (
-                    self.show_pages(issues, SignedDuration::ZERO)?,
-                    BTreeSet::new(),
-                ),
+                None => {
+                    let listing = pages.read_all()?;
+                    confirmation.saved.next_page = pages.next_page();
+                    complete = listing.complete;
+                    if mine {
+                        let numbers = numbers_in_order(&listing.issues);
+                        self.status_among(issues, &numbers, SignedDuration::ZERO, at, true)?
+                    } else {
+                        (
+                            self.show_pages(issues, SignedDuration::ZERO, listing),
+                            BTreeSet::new(),
+                        )
+                    }
+                }
             };
-            complete = listing.complete;
-            more.incomplete = !complete
-                || listing
+            if mine || confirmation.changed.is_some() {
+                complete &= listing.complete;
+                confirmation.save = listing.complete;
+            } else {
+                confirmation.save = !listing
                     .issues
                     .iter()
                     .any(|issue| issue.title == TITLE_UNKNOWN);
+            }
             for issue in listing.issues {
-                more.open.insert(
+                confirmation.saved.details.open.insert(
                     issue.number,
                     Detail {
                         other: mine && others.contains(&issue.number),
@@ -324,11 +431,12 @@ impl IssueQueue {
                         needs: BTreeSet::new(),
                         blockers: BTreeSet::new(),
                         holds: Vec::new(),
+                        unverified: BTreeSet::new(),
                     },
                 );
             }
         }
-        let details = confirmation.finish(more);
+        let details = confirmation.finish().details;
         let mut listing = Listing {
             at,
             issues: Vec::new(),
@@ -361,53 +469,93 @@ impl IssueQueue {
             mine
         )
         .entered();
-        let mut confirmation = self.confirmation(issues, mine, false)?;
-        if let Some(confirmed) = confirmation.take_if(|c| c.changed.is_some()) {
-            let numbers = confirmed.changed.as_deref().unwrap_or_default();
-            let (more, _) = self.read_with_people(issues, numbers, ReadFor::Refresh, mine)?;
-            visit(confirmed.finish(more), false)?;
-            return Ok(true);
-        }
-        let (kept, read_for) = if confirmation.is_some() {
-            (SignedDuration::ZERO, ReadFor::Refresh)
-        } else {
-            (KEEP_LISTING, ReadFor::Listing)
+        let Some(mut confirmation) = self.confirmation(issues, mine, false)? else {
+            let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
+            while let Some(page) = pages.next()? {
+                let numbers = numbers_in_order(&page.issues);
+                let (more, _) = self.read_with_people(issues, &numbers, ReadFor::Listing, mine)?;
+                if !visit(more, pages.on_the_first() && !pages.complete())? {
+                    break;
+                }
+            }
+            return Ok(pages.complete());
         };
-        let mut pages = issues.oldest_first(&self.search(), kept);
-        while let Some(page) = pages.next()? {
-            let numbers = numbers_in_order(&page.issues);
-            let (more, _) = self.read_with_people(issues, &numbers, read_for, mine)?;
-            if let Some(confirmed) = &mut confirmation {
-                confirmed.saved.details.extend(more.clone());
-            }
-            if pages.complete()
-                && let Some(confirmed) = confirmation.take()
-            {
-                confirmed.share();
-            }
-            if !visit(more, pages.on_the_first() && !pages.complete())? {
+
+        let mut pages = issues.oldest_first(&self.search(), SignedDuration::ZERO);
+        if confirmation.changed.is_some() {
+            self.refresh(issues, &mut confirmation, mine)?;
+        } else if let Some(first) =
+            self.read_page(issues, &mut pages, mine, &confirmation.saved.details)?
+        {
+            confirmation.saved.details = first;
+            confirmation.saved.next_page = pages.next_page();
+        }
+        let path = confirmation.path.clone();
+        let saved = confirmation.finish();
+        let Some(next) = &saved.next_page else {
+            visit(saved.details, false)?;
+            return Ok(true);
+        };
+        if !visit(saved.details.clone(), true)? {
+            return Ok(false);
+        }
+        pages.resume(next);
+        let mut later = Details::default();
+        while let Some(more) = self.read_page(issues, &mut pages, mine, &saved.details)? {
+            later.extend(more.clone());
+            if !visit(more, false)? {
                 break;
             }
         }
+        saved.share_continuation(&path, pages.next_page(), later);
         Ok(pages.complete())
     }
 }
 
 impl Confirmation {
-    fn finish(mut self, more: Details) -> Details {
-        self.saved.details.extend(more);
-        if !self.unchanged {
-            self.share();
+    fn finish(self) -> Saved {
+        if self.save {
+            self.saved.share(&self.path);
         }
-        self.saved.details
+        self.saved
+    }
+}
+
+impl Saved {
+    fn read(path: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
     }
 
-    fn share(&self) {
-        if self.saved.details.incomplete {
+    fn reusable_at(&self, at: Timestamp) -> bool {
+        let limit = if self.next_page.is_some() {
+            KEEP_LISTING
+        } else {
+            FULL_READ_INTERVAL
+        };
+        (SignedDuration::ZERO..limit).contains(&at.duration_since(self.full_at))
+    }
+
+    fn share_continuation(&self, path: &Path, next: Option<NextPage>, later: Details) {
+        if self.next_page == next {
             return;
         }
-        if let Err(error) = write_github(&self.path, &self.saved) {
-            tracing::warn!(name: "issues.not_shared", path = %self.path.display(), why = %error, "issues.not_shared");
+        let Ok(_lock) = hold_github(path) else {
+            return;
+        };
+        if let Some(mut current) = Self::read(path)
+            && current.etag == self.etag
+            && current.full_at == self.full_at
+            && current.next_page == self.next_page
+        {
+            current.next_page = next;
+            current.details.extend(later);
+            current.share(path);
+        }
+    }
+
+    fn share(&self, path: &Path) {
+        if let Err(error) = write_github(path, self) {
+            tracing::warn!(name: "issues.not_shared", path = %path.display(), why = %error, "issues.not_shared");
         }
     }
 }

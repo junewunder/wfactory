@@ -17,7 +17,7 @@ echo "$1 $2" >> calls
 case "$1 $2" in
 "api repos/o/r/issues?"*)
     case "$*" in
-        *'If-None-Match: "first"'*) printf 'HTTP/2.0 304 Not Modified\r\n\r\n' ;;
+        *'If-None-Match: "first"'*) printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; echo 'gh: HTTP 304' >&2; exit 1 ;;
         *) printf 'HTTP/2.0 200 OK\r\nETag: "first"\r\n\r\n[{"updated_at":"2026-01-01T00:00:00Z"}]\n' ;;
     esac ;;
 "issue list")
@@ -345,6 +345,11 @@ fn a_listing_cut_at_its_limit_of_pages_is_said_in_words() {
     assert!(said.contains("stopped at its limit of 30 pages"), "{said}");
     std::fs::remove_file(world.at("bin/calls")).unwrap();
     assert_eq!(world.report()["listing_cut"], true);
+    assert_eq!(
+        std::fs::read_to_string(world.at("bin/calls")).unwrap(),
+        FIRST_LISTING.lines().next().unwrap().to_owned() + "\n",
+        "reuse the incomplete listing on a 304 without calling it complete"
+    );
 }
 
 #[test]

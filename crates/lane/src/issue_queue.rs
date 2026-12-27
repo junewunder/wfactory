@@ -481,16 +481,16 @@ impl IssueQueue {
                 .map(|(listing, _)| listing)
                 .map_err(|why| crate::Error::Worker(why.to_string()));
         }
-        self.show_pages(issues, kept)
+        let listing = issues.oldest_first(&self.search(), kept).read_all()?;
+        Ok(self.show_pages(issues, kept, listing))
     }
 
-    fn show_pages(&self, issues: &Issues, kept: SignedDuration) -> Result<Listing, crate::Error> {
-        let mut listing = issues.oldest_first(&self.search(), kept).into_listing()?;
+    fn show_pages(&self, issues: &Issues, kept: SignedDuration, mut listing: Listing) -> Listing {
         for issue in &mut listing.issues {
             issue.body.clear();
         }
         if issues.gh.words_from == WordsFrom::Everyone {
-            return Ok(listing);
+            return listing;
         }
         let numbers = numbers_in_order(&listing.issues);
         let mut titles = Titles::of(issues).among(&numbers, kept, self.label);
@@ -501,7 +501,7 @@ impl IssueQueue {
                 None => TITLE_UNKNOWN.to_owned(),
             };
         }
-        Ok(listing)
+        listing
     }
 
     pub fn listed_for_operator(
@@ -514,15 +514,7 @@ impl IssueQueue {
         {
             return self.confirmed_status(issues, confirmation, true);
         }
-        self.operator_pages(issues, kept)
-    }
-
-    fn operator_pages(
-        &self,
-        issues: &Issues,
-        kept: SignedDuration,
-    ) -> Result<(Listing, BTreeSet<u64>), TakeFailed> {
-        let listing = issues.oldest_first(&self.search(), kept).into_listing()?;
+        let listing = issues.oldest_first(&self.search(), kept).read_all()?;
         let numbers = numbers_in_order(&listing.issues);
         self.status_among(issues, &numbers, kept, listing.at, listing.complete)
     }
@@ -823,37 +815,19 @@ impl IssueQueue {
                         holds.push(format!("{repo}#{} ({reason})", blocker.number));
                     }
                 }
-                for p in extra {
-                    let state = match prerequisite(issues, p) {
-                        Ok(state) => state,
-                        Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
-                            read.incomplete = true;
-                            crate::unread::some_left_unread();
-                            tracing::warn!(name:"issue.unverified",issue=n,prerequisite=p,why,"issue.unverified");
-                            holds.push(format!("#{p} (cannot verify prerequisite)"));
-                            continue;
-                        }
-                        Err(error) => return Err(error),
-                    };
-                    if state["state"] == "OPEN" {
-                        needs.insert(p);
-                    } else if state["state"] != "CLOSED" || state["stateReason"] != "COMPLETED" {
-                        holds.push(format!("#{p} (verify completion)"));
-                    }
-                }
-                read.open.insert(
-                    n,
-                    Detail {
-                        issue,
-                        trusted,
-                        text_hold: !trusted && !checks_label,
-                        other,
-                        pulls,
-                        needs,
-                        blockers,
-                        holds,
-                    },
-                );
+                let mut detail = Detail {
+                    issue,
+                    trusted,
+                    text_hold: !trusted && !checks_label,
+                    other,
+                    pulls,
+                    needs,
+                    blockers,
+                    holds,
+                    unverified: extra,
+                };
+                detail.verify_prerequisites(issues)?;
+                read.open.insert(n, detail);
             }
         }
         Ok((read, people))

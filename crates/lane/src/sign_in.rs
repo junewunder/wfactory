@@ -140,12 +140,34 @@ impl Gh {
         key
     }
 
-    pub(crate) fn queue_key(&self) -> Result<Sha256, ToolError> {
-        let mut key = self.issue_key_for_account();
-        if let Some(command) = &self.token_command {
-            key.update([0]);
-            key.update(self.token(command)?);
+    pub(crate) fn queue_key(&self, dir: &Path) -> Result<Sha256, crate::Error> {
+        if self.token_command.is_none() {
+            return Ok(self.issue_key_for_account());
         }
+        let gh = self.impatient();
+        let login = match gh.run(dir, &["api", "user", "--jq", ".login"]) {
+            Ok(login)
+                if crate::roles::can_be_a_login(&login) && !login.is_empty() && login != "null" =>
+            {
+                login
+            }
+            Ok(_) => gh.signed_in_login(dir)?,
+            Err(error @ ToolError::Failed { .. }) if error.unanswered().is_none() => {
+                gh.signed_in_login(dir)?
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut key = self.sign_in_key();
+        for name in ["GH_HOST", "GH_REPO"] {
+            key.update([0]);
+            key.update(
+                std::env::var_os(name)
+                    .unwrap_or_default()
+                    .as_encoded_bytes(),
+            );
+        }
+        key.update([0]);
+        key.update(login.to_ascii_lowercase());
         Ok(key)
     }
 

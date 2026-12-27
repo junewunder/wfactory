@@ -417,6 +417,12 @@ impl Page {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NextPage {
+    read: u32,
+    after: LastSecond,
+}
+
 pub(crate) struct Pages<'a> {
     issues: &'a Issues,
     search: String,
@@ -450,7 +456,19 @@ impl Pages<'_> {
         self.read > 0 && self.after.is_none()
     }
 
-    pub(crate) fn into_listing(mut self) -> Result<Listing, Error> {
+    pub(crate) fn next_page(&self) -> Option<NextPage> {
+        Some(NextPage {
+            read: self.read,
+            after: self.after.clone()?,
+        })
+    }
+
+    pub(crate) fn resume(&mut self, next: &NextPage) {
+        self.read = next.read;
+        self.after = Some(next.after.clone());
+    }
+
+    pub(crate) fn read_all(&mut self) -> Result<Listing, Error> {
         let mut at = self.issues.gh.clock.now();
         let mut issues = Vec::new();
         while let Some(page) = self.next()? {

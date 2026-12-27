@@ -29,6 +29,7 @@ impl World {
 echo "$*" >> calls
 case "$1 $2" in
     'api graphql') cat records ;;
+    'api user') cat login ;;
     'issue list') cat list ;;
     'issue view') cat prerequisite ;;
     'api repos/o/r/issues?'*)
@@ -36,8 +37,13 @@ case "$1 $2" in
             *since=*) cat changes ;;
             *)
                 tag=$(cat tag)
+                if test "$tag" = unavailable; then
+                    printf 'HTTP/2.0 503 Service Unavailable\r\n\r\n'
+                    echo 'gh: HTTP 503' >&2
+                    exit 1
+                fi
                 case "$*" in
-                    *"If-None-Match: W/\"$tag\""*) printf 'HTTP/2.0 304 Not Modified\r\n\r\n' ;;
+                    *"If-None-Match: W/\"$tag\""*) printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; echo 'gh: HTTP 304' >&2; exit 1 ;;
                     *) printf 'HTTP/2.0 200 OK\r\nETag: W/"%s"\r\n\r\n[{"updated_at":"2026-01-02T03:04:05Z"}]\n' "$tag" ;;
                 esac ;;
         esac ;;
@@ -241,13 +247,51 @@ fn another_sign_in_never_sends_the_first_accounts_tag() {
     let mut world = World::new();
     let token_file = world.harness.dir.path().join("token");
     world.gh.token_command = Some(vec!["cat".into(), token_file.display().to_string()]);
-    for token in ["one-token", "another-token"] {
+    for (token, login) in [("one-token", "keeper"), ("another-token", "other")] {
+        world.write("login", login);
         world.write("token", token);
         world.listing();
         let calls = world.calls();
-        assert!(!calls[0].contains("If-None-Match"), "{calls:?}");
+        assert!(
+            !calls.iter().any(|call| call.contains("If-None-Match")),
+            "{calls:?}"
+        );
         assert!(calls.iter().any(|call| call.starts_with("issue list")));
     }
+}
+
+#[test]
+fn a_fresh_token_for_the_same_login_reuses_one_queue() {
+    let mut world = World::new();
+    world.write("login", "keeper");
+    world.gh.token_command = Some(vec![
+        "sh".into(),
+        "-c".into(),
+        "echo synthetic-token-$$".into(),
+    ]);
+    world.listing();
+    world.calls();
+    let files = || std::fs::read_dir(world.harness.dir.path()).unwrap().count();
+    let before = files();
+    for _ in 0..3 {
+        world.listing();
+        let calls = world.calls();
+        assert!(
+            calls.iter().any(|call| call.contains("If-None-Match")),
+            "key by account across token renewals: {calls:?}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.starts_with("issue list") || call.starts_with("api graphql")),
+            "reuse the account's records: {calls:?}"
+        );
+    }
+    assert_eq!(
+        files(),
+        before,
+        "keep one queue and lock across token renewals"
+    );
 }
 
 #[test]
@@ -268,6 +312,24 @@ fn unrelated_changes_advance_the_tag_without_refreshing_details() {
         "the next probe must use the new tag: {calls:?}"
     );
     assert!(calls[0].contains("If-None-Match: W/\"second\""));
+}
+
+#[test]
+fn an_unanswered_probe_cannot_confirm_the_listing() {
+    let world = World::new();
+    world.listing();
+    world.calls();
+    world.write("tag", "unavailable");
+    let shown = QUEUE.listed_to_show(&world.issues(), SignedDuration::from_mins(5));
+    assert!(
+        shown.unwrap_err().to_string().contains("HTTP 503"),
+        "keep the failure for any HTTP status other than 304"
+    );
+    assert_eq!(
+        world.calls().len(),
+        1,
+        "leave a server outage to the usual backoff"
+    );
 }
 
 #[test]
@@ -303,6 +365,35 @@ fn a_prerequisite_github_could_not_verify_is_retried_on_the_next_look() {
     assert!(world.listing().holds.contains_key(&2));
     world.write("prerequisite", json!({"state":"OPEN"}));
     assert_eq!(world.listing().graph[&2], [8].into());
+}
+
+#[test]
+fn an_unreadable_prerequisite_costs_only_its_own_retry_on_idle_looks() {
+    let world = World::new();
+    world.write("prerequisite", "unreadable");
+    assert!(world.listing().holds.contains_key(&2));
+    world.calls();
+    for _ in 0..4 {
+        world.harness.clock.advance(SignedDuration::from_secs(20));
+        let listing = world.listing();
+        assert!(listing.holds.contains_key(&2));
+        assert_eq!(listing.graph[&1], [7].into());
+        let calls = world.calls();
+        assert_eq!(
+            calls.len(),
+            2,
+            "reuse the listing and records, retry just the missing view: {calls:?}"
+        );
+        assert!(calls[0].contains("If-None-Match"));
+        assert!(calls[1].starts_with("issue view 8"));
+    }
+    world.write("prerequisite", json!({"state":"OPEN"}));
+    assert_eq!(world.listing().graph[&2], [8].into());
+    world.calls();
+    let again = world.listing();
+    assert!(!again.holds.contains_key(&2));
+    assert_eq!(again.graph[&2], [8].into());
+    assert_eq!(world.calls().len(), 1, "save the verified prerequisite");
 }
 
 #[test]
