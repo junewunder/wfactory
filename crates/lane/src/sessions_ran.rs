@@ -10,7 +10,7 @@ use crate::in_flight_sessions::{RunsAt, worker_given};
 use crate::review::REVIEW_STEP;
 use crate::session::{OWNERS_SESSION, SESSION_STEP, WorkerChoice, sent_prompt_path};
 
-const DEFAULT_PROVIDER: &str = "claude";
+pub(crate) const DEFAULT_PROVIDER: &str = "claude";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ending {

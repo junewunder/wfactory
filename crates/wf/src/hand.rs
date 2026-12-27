@@ -45,6 +45,7 @@ pub struct DefaultBranch {
     pub remote: String,
     pub name: String,
     pub fork: Option<String>,
+    pub commits: lane::Commits,
     pub resolvers: Vec<lane::Resolver>,
 }
 
@@ -65,6 +66,7 @@ impl DefaultBranch {
             remote: self.remote.clone(),
             branch: self.name.clone(),
             fork: self.fork.clone(),
+            commits: self.commits.clone(),
         }
     }
 }

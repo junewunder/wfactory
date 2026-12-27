@@ -7,7 +7,7 @@ use serde::Serialize;
 use store::Store;
 use tracker::{Brought, Cause, Unit, UnitId};
 
-use crate::git::{AUTHOR, Git, ToolError};
+use crate::git::{Git, ToolError};
 use crate::pull_request::is_ancestor;
 use crate::workspace::{TIP_STEP, WORKSPACE_STEP, holders, is_work_tree_root};
 use crate::{Error, Fence, Repo, Stop, WORK_DIR, unit_branch};
@@ -396,13 +396,8 @@ pub(crate) fn commit_of(
     parents: &[String],
     message: &str,
 ) -> Result<String, Error> {
-    let mut args: Vec<&str> = AUTHOR.to_vec();
-    args.extend(["commit-tree", tree]);
-    for parent in parents {
-        args.extend(["-p", parent]);
-    }
-    args.extend(["-m", message]);
-    Ok(git.run(root, &args)?)
+    let parents = parents.iter().map(String::as_str).collect::<Vec<_>>();
+    Ok(git.commit_tree(root, tree, &parents, message, None)?)
 }
 
 #[derive(Debug, Clone, Serialize)]

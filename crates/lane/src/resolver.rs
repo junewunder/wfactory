@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::base_commits::of_the_merge_under_way;
 use crate::check::Globs;
-use crate::git::{AUTHOR, Git, Tool, ToolError, ran_with_limit};
+use crate::git::{Git, Tool, ToolError, ran_with_limit};
 use crate::numbered::NumberedFiles;
 use crate::pull_request::{LOG_TAIL_CHARS, Synced, merging, tail, unmerged};
 use crate::session::shell_join;
@@ -297,9 +297,7 @@ fn amend_with_what_is_staged(git: &Git<'_>, path: &Path) -> Result<(), ToolError
         return Ok(());
     }
     let merged = git.head(path)?;
-    let mut amend: Vec<&str> = AUTHOR.to_vec();
-    amend.extend(["commit", "-q", "--amend", "--no-edit"]);
-    git.run(path, &amend)?;
+    git.amend(path)?;
     tracing::info!(name: "merge.wrote_again", merged, amended = git.head(path)?, "merge.wrote_again");
     Ok(())
 }
@@ -443,9 +441,7 @@ impl Cx<'_> {
         if !conflicted.is_empty() {
             return Ok(merge.left_to_a_session(conflicted)?);
         }
-        let mut commit: Vec<&str> = AUTHOR.to_vec();
-        commit.extend(["commit", "-q", "-m", message]);
-        merge.git.run(merge.path, &commit)?;
+        merge.git.commit_staged(merge.path, message)?;
         Ok(merge.settled_as(merge.git.head(merge.path)?))
     }
 }
@@ -646,14 +642,16 @@ impl Merge<'_> {
 
     pub(crate) fn start_with(&self, settled: &[Settled]) -> Result<Vec<String>, ToolError> {
         self.git.restore(self.path, self.head)?;
-        let args = if self.waits_to_be_committed {
-            vec!["merge", "-q", "--no-commit", "--no-ff", self.base]
+        let ran = if self.waits_to_be_committed {
+            self.git.ran(
+                self.path,
+                &["merge", "-q", "--no-commit", "--no-ff", self.base],
+            )?
         } else {
-            [&AUTHOR[..], &["merge", "-q", "--no-edit", self.base]].concat()
+            self.git.merge(self.path, self.base, None)?
         };
-        let ran = self.git.ran(self.path, &args)?;
         if !merging(&self.git, self.path)? {
-            return Err(crate::git::failed(self.path, &args, &ran));
+            return Err(crate::git::failed(self.path, &["merge", self.base], &ran));
         }
         put(&self.git, self.path, settled)?;
         unmerged(&self.git, self.path)

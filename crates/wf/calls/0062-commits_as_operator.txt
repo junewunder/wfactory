@@ -1,0 +1,3 @@
+What it gives: The factory uses your Git identity and signing settings and names the model in a Wf-Model trailer. Pass true to add your Signed-off-by line.
+Worth it for: projects that require attribution, signed commits or sign-off.
+Shortest call: .commits_as_operator(false)

@@ -26,6 +26,7 @@ pub(super) fn undo(id: UnitId, note: &str, call: Call<'_>) -> anyhow::Result<()>
     let undone = lane::undo(
         &store,
         &Undoing {
+            commits: repo.map_or(&lane::Commits::Wf, |repo| &repo.commits),
             root: &root,
             remote: repo.map(|repo| repo.remote.as_str()),
             branch: &branch,

@@ -168,7 +168,7 @@ mod in_words {
 pub struct BaseMerge<'a> {
     root: &'a Path,
     resolvers: &'a [Resolver],
-    git: Git<'static>,
+    git: Git<'a>,
 }
 
 impl<'a> BaseMerge<'a> {
@@ -178,6 +178,11 @@ impl<'a> BaseMerge<'a> {
             resolvers,
             git: Git::limited_to(crate::DEFAULT_GIT_LIMIT),
         }
+    }
+
+    pub fn with_commits(mut self, commits: &'a crate::Commits) -> Self {
+        self.git = self.git.with_commits(commits);
+        self
     }
 
     pub fn is_under_way(&self) -> Result<bool, BaseMergeError> {
@@ -546,7 +551,11 @@ impl<'a> BaseMerge<'a> {
     fn commits(&self, record: &mut Record) -> Result<BaseBroughtIn, BaseMergeError> {
         let look_at = self.to_look_at(record)?;
         let message = format!("Merge {} into {}", record.base, record.branch);
-        self.git.run(self.root, &["commit", "-q", "-m", &message])?;
+        if matches!(self.git.commits, crate::Commits::Wf) {
+            self.git.run(self.root, &["commit", "-q", "-m", &message])?;
+        } else {
+            self.git.commit_staged(self.root, &message)?;
+        }
         self.is_merged(record, look_at)
     }
 

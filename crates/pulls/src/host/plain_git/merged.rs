@@ -7,7 +7,7 @@ use wf::{Checkout, TreeToCheck, TreeVerdict};
 
 use crate::body::outside_the_checked_part;
 use crate::headings::without_comments;
-use crate::host::plain_git::described::About;
+use crate::host::plain_git::described::{About, Description};
 use crate::host::plain_git::scratch::Scratch;
 use crate::host::plain_git::trees::{WorkTrees, in_the_way, not_committed};
 use crate::host::plain_git::{Branches, GIT, HEADS, PlainGit, holds, short, tip_of};
@@ -136,7 +136,7 @@ impl PlainGit<'_> {
                 short(&at.head)
             );
             self.nothing_is_in_the_way(&at)?;
-            let commit = self.merge_commit(&at, &about, &description.text()?, &scratch)?;
+            let commit = self.merge_commit(&at, &about, &description, &scratch)?;
             let checked = self
                 .checkout
                 .record
@@ -281,13 +281,13 @@ impl PlainGit<'_> {
         &self,
         at: &Branches,
         about: &About,
-        description: &str,
+        description: &Description,
         scratch: &Scratch<'_>,
     ) -> anyhow::Result<String> {
         let MergeTree::Clean(tree) = merge_tree(self.root(), &at.base_tip, &at.head)? else {
             bail!("{} conflicts with {}", at.branch, at.base);
         };
-        let text = outside_the_checked_part(description);
+        let text = outside_the_checked_part(&description.text()?);
         let text = without_comments(&text);
         let message = format!(
             "Merge {} into {}: {}\n\n{}",
@@ -297,12 +297,21 @@ impl PlainGit<'_> {
             text.trim()
         );
         let message = message.trim_end();
+        let commits = &self.checkout.default_branch.commits;
+        let git = GIT.with_commits(commits);
+        let signing = git.signing_settings_digest(self.root())?;
         if let Some(made) = scratch.holds(&at.base_tip, &at.head)?
-            && GIT
-                .run(self.root(), &["log", "-1", "--format=%B", &made])?
-                .trim_end()
-                == message
+            && git.matches_commit(self.root(), &made, &tree, message)?
+            && description.signing_matches(&made, signing.as_deref())?
         {
+            return Ok(made);
+        }
+        if matches!(commits, lane::Commits::Operator { .. }) {
+            let made =
+                git.commit_tree(self.root(), &tree, &[&at.base_tip, &at.head], message, None)?;
+            if let Some(settings) = signing {
+                description.keep_signed(&made, &settings)?;
+            }
             return Ok(made);
         }
         let args = [

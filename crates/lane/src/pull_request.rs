@@ -20,7 +20,7 @@ use crate::contribution::Contribution;
 use crate::ending::EndedBy;
 use crate::fence::closes_line;
 use crate::fork::Head;
-use crate::git::{AUTHOR, Ran, Tool, ToolError, failed_running, ran_with_limit};
+use crate::git::{Ran, Tool, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
 use crate::job_log::{FailedJob, in_the_logs};
 use crate::labels_from::LabelsFrom;
@@ -2826,9 +2826,7 @@ impl Cx<'_> {
                 && !is_ancestor(&git, path, theirs, &ours)?
             {
                 git.run(path, &["fetch", "-q", remote])?;
-                let mut args: Vec<&str> = AUTHOR.to_vec();
-                args.extend(["merge", "-q", "--no-edit", theirs.as_str()]);
-                let ran = git.ran(path, &args)?;
+                let ran = git.merge(path, theirs, None)?;
                 if ran.code != Some(0) {
                     if merging(&git, path)? {
                         git.run(path, &["merge", "--abort"])?;
@@ -2946,16 +2944,14 @@ impl Cx<'_> {
             return Ok(Synced::at(head));
         }
         let upstream = format!("{remote}/{}", self.repo.branch);
-        let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["merge", "-q", "--no-edit", &upstream]);
-        let ran = git.ran(path, &args)?;
+        let ran = git.merge(path, &upstream, None)?;
         if ran.code == Some(0) {
             self.mend_what_a_merge_left(path, &head, &upstream, resolvers)?;
             return Ok(Synced::at(git.head(path)?));
         }
         let conflicted = unmerged(&git, path)?;
         if conflicted.is_empty() {
-            return Err(crate::git::failed(path, &args, &ran).into());
+            return Err(crate::git::failed(path, &["merge", &upstream], &ran).into());
         }
         let base_commits = of_the_merge_under_way(&git, path, &conflicted)?;
         let base = git.run(path, &["rev-parse", "MERGE_HEAD"])?;

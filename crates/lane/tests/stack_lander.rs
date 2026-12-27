@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/signing.rs"]
+mod signing;
+
 mod support;
 
 use std::cell::{Cell, RefCell};
@@ -1120,6 +1123,28 @@ fn aborts_the_merge(tree: &Path, _: &[String]) -> Result<(), String> {
 fn gives_up(tree: &Path, files: &[String]) -> Result<(), String> {
     stages_the_markers(tree, files)?;
     Err(String::from("cannot settle it"))
+}
+
+#[test]
+fn the_operator_signs_both_a_clean_stack_merge_and_one_a_resolver_settled() {
+    let stacks = Stacks::new();
+    stacks.starts_a_list();
+    for line in ["one", "two"] {
+        stacks.finishes_adding(line);
+    }
+    let root = &stacks.harness.root;
+    let mut repo = Repo::new(root);
+    repo.commits = signing::configured(root);
+    let mut lander = StackLander::new(stacks.gh.shared(), repo, &stacks.harness.state_dir, GATE)
+        .home(Some(stacks.harness.dir.path().to_owned()))
+        .resolve_with(vec![
+            Resolver::new("list", [LIST], puts_the_base_branchs_line_first).unwrap(),
+        ]);
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed[0].pull_requests, [1, 2], "{round:?}");
+    let tip = stacks.tip();
+    signing::verified(root, &tip, "configured");
+    signing::verified(root, &format!("{tip}^"), "configured");
 }
 
 #[test]
