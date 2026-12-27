@@ -149,6 +149,8 @@ pub(super) fn lanes_in_words(run: &RunSettings) -> String {
     }
 }
 
+pub(super) const MINE: &str = "only issues you approved or that are assigned to you";
+
 pub(super) fn describe_settings(
     run: &RunSettings,
     out_of_work_at: Option<Timestamp>,
@@ -190,6 +192,11 @@ pub(super) fn describe_settings(
     } else {
         format!(", only {}", run.only.join(", "))
     };
+    let mine = if run.mine {
+        format!(", {MINE} (--mine)")
+    } else {
+        String::new()
+    };
     let landers = if unit_scopes.is_empty() {
         String::from(" and a lander")
     } else {
@@ -204,7 +211,7 @@ pub(super) fn describe_settings(
         ""
     };
     format!(
-        "{lanes}{landers} {until}{until_empty} (grace {:#}){hours}{queue_cap}{only}{stack_lander}",
+        "{lanes}{landers} {until}{until_empty} (grace {:#}){hours}{queue_cap}{only}{mine}{stack_lander}",
         run.grace
     )
 }

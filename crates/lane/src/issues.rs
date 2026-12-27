@@ -757,6 +757,14 @@ impl Issues {
                     take.passed_on_github.over(failed);
                 }
                 match verified {
+                    Ok(_)
+                        if take
+                            .approved_by_others
+                            .as_ref()
+                            .is_some_and(|others| others.contains(&at.number)) =>
+                    {
+                        return Ok(None);
+                    }
                     Ok((_, people)) => Some(people),
                     Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
                         crate::unread::some_left_unread();

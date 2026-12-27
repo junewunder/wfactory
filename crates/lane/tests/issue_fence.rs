@@ -4522,6 +4522,116 @@ fn take_by_key(held: &HeldQueue, number: u64) -> Claim {
     .unwrap()
 }
 
+fn operators_queue(labels: LabelsFrom, by: [&str; 3], assigned: &[u64]) -> HeldQueue {
+    let lists = by.map(|login| labelings(&[applied(READY, login, "User")], None));
+    let held = queue_that_asks_who_applied(labels, lists);
+    for file in ["listing", "fresh"] {
+        let at = held.fake.state.join(file);
+        let mut answer: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+        answer["data"]["viewer"] = account("Keeper");
+        for number in [61, 62, 63] {
+            let issue = &mut answer["data"]["repository"][format!("i{number}")];
+            let mut assignees = vec![account("mai")];
+            if assigned.contains(&number) {
+                assignees.push(account("KEEPER"));
+            }
+            issue["assignees"] = serde_json::json!({"nodes": assignees});
+        }
+        std::fs::write(at, answer.to_string()).unwrap();
+    }
+    held
+}
+
+fn work_in_run(held: &HeldQueue, machine: &Machine, mine: Option<bool>) -> Option<String> {
+    let mut store = machine.store();
+    let up = Up {
+        lanes: Some(1),
+        mine,
+        ..Up::default()
+    };
+    let harness = &held.harness;
+    let run = Runs::new(&mut store)
+        .up(&up, harness.clock.now())
+        .unwrap()
+        .run;
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.repo = machine.repo();
+    setup.state_dir = machine.state_dir.clone();
+    setup.settings.holder = String::from("lane-1");
+    setup.settings.run = Some(run.id);
+    setup.settings.gh = held.gh();
+    setup.kind = Some(held.kind.clone());
+    let settled = lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+    assert!(!setup.watched.found_nothing(), "the queue is not empty");
+    let id = settled.first()?.unit;
+    Tracker::new(setup.store).show(id).unwrap().0.key
+}
+
+#[test]
+fn two_factories_of_one_account_pass_over_older_issues_approved_by_others() {
+    let held = operators_queue(LabelsFrom::WhoMayApprove, ["mai", "keeper", "keeper"], &[]);
+    let first = Machine::first(&held.harness);
+    let second = Machine::another(&held.harness, "second");
+    assert_eq!(work_in_run(&held, &first, Some(true)), Some(key(62)));
+    std::fs::write(
+        held.fake.state.join("issues"),
+        serde_json::to_string(&[issue(61), issue(63)]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(work_in_run(&held, &second, Some(true)), Some(key(63)));
+    assert_eq!(take_by_key(&held, 61).unit.key, Some(key(61)));
+}
+
+#[test]
+fn mine_takes_assignments_with_valid_approval_and_the_default_takes_every_approval() {
+    for (mine, expected) in [(Some(true), 63), (None, 61)] {
+        let held = operators_queue(LabelsFrom::WhoMayApprove, ["mai", "tri", "mai"], &[62, 63]);
+        let machine = Machine::first(&held.harness);
+        assert_eq!(work_in_run(&held, &machine, mine), Some(key(expected)));
+    }
+}
+
+#[test]
+fn mine_checks_approval_and_assignment_again_before_claiming() {
+    let held = operators_queue(LabelsFrom::Anyone, ["keeper", "mai", "keeper"], &[62]);
+    let at = held.fake.state.join("fresh");
+    let mut answer: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+    let issues = &mut answer["data"]["repository"];
+    issues["i61"]["labelings"] = labelings(&[applied(READY, "mai", "User")], None);
+    issues["i62"]["assignees"]["nodes"] = serde_json::json!([]);
+    std::fs::write(at, answer.to_string()).unwrap();
+    assert_eq!(
+        work_in_run(&held, &Machine::first(&held.harness), Some(true)),
+        Some(key(63))
+    );
+    for call in held
+        .fake
+        .calls()
+        .iter()
+        .filter(|call| call.contains("IssueRecords"))
+    {
+        assert!(
+            call.contains("assignees") && call.contains("LABELED_EVENT"),
+            "ask GitHub for assignments and approvals together at listing and claim: {call}"
+        );
+    }
+}
+
+#[test]
+fn a_lane_left_with_issues_approved_by_others_says_so_instead_of_calling_the_queue_empty() {
+    let held = operators_queue(LabelsFrom::Anyone, ["mai"; 3], &[]);
+    let machine = Machine::first(&held.harness);
+    let (taken, log) = support::captured(|| work_in_run(&held, &machine, Some(true)));
+    assert_eq!(taken, None);
+    assert!(machine.units().is_empty());
+    assert!(log.named("lane.nothing_to_take").is_empty());
+    let idle = log.named("lane.approved_by_others");
+    assert_eq!(idle.len(), 1);
+    assert_eq!(idle[0]["count"], "3");
+}
+
 #[test]
 fn a_session_taking_its_own_wish_records_who_last_applied_the_label() {
     let by = || {

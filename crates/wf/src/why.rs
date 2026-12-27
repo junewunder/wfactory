@@ -35,6 +35,7 @@ pub enum Reason {
     NoRun,
     NoLane,
     OtherLabels,
+    ApprovedByOthers,
     StopTime,
     LanesDown,
     HeldByHand,

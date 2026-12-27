@@ -1927,6 +1927,7 @@ fn listed_issues(numbers: &[u64], second: i64) -> super::Listed {
         repo: String::from("o/r"),
         label: String::from("wf"),
         kind: String::from("issue"),
+        approved_by_others: None,
         listing: lane::Listing {
             at: at(second),
             issues: numbers
@@ -2821,6 +2822,55 @@ fn running_lanes(store: &mut Store, second: i64) -> super::Status {
     }
     shown.with_queue(shown.queue.clone());
     shown
+}
+
+#[test]
+fn mine_counts_issues_approved_by_others_without_listing_them_even_when_queued_or_blocked() {
+    let db = Db::new();
+    let mut store = db.store();
+    Runs::new(&mut store)
+        .up(
+            &Up {
+                lanes: Some(1),
+                mine: Some(true),
+                ..Up::default()
+            },
+            at(1),
+        )
+        .unwrap();
+    issue_unit(&mut store, 3, &[], 2);
+    std::fs::write(
+        store.state_dir().join(crate::issue_needs::ISSUE_WAITS),
+        json!(["o/r#7 waits on other/x#2 (open)"]).to_string(),
+    )
+    .unwrap();
+    let mut shown = running_lanes(&mut store, 661);
+    let seen = super::QueueSeen {
+        listed: vec![super::Listed {
+            approved_by_others: Some(BTreeSet::from([3, 7])),
+            ..listed_issues(&[3, 7], 660)
+        }],
+        lists_all_work: true,
+        ..Default::default()
+    };
+    shown.with_queue(super::queue(&mut store, at(661), &seen).unwrap());
+    assert_eq!(
+        shown.lanes[0].idle.as_deref(),
+        Some("nothing to take: 2 issues approved by others")
+    );
+    assert!(shown.queue.next.is_empty());
+    assert!(shown.faults.is_empty(), "{:?}", shown.faults);
+    let status = serde_json::to_value(&shown).unwrap();
+    assert_eq!(status["run"]["mine"], true);
+    assert_eq!(status["queue"]["approved_by_others"], 2);
+    let text = crate::output::Render::human(&shown);
+    assert!(text.contains("--mine"), "{text}");
+    for output in [text, status.to_string()] {
+        assert!(
+            !output.contains("o/r#7") && !output.contains("o/r#3"),
+            "{output}"
+        );
+    }
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -235,6 +235,7 @@ pub struct Take<'a> {
     pub(crate) brings: Option<&'a Brought>,
     pub(crate) passed_over: Option<(&'a mut PassedOver, &'a dyn crate::Clock)>,
     pub(crate) listed: Listed,
+    pub(crate) approved_by_others: Option<BTreeSet<u64>>,
     pub(crate) passed_on_github: PassedOnGithub,
     pub(crate) passed_over_a_queued_issue: bool,
     pub(crate) notice: String,
@@ -528,6 +529,7 @@ pub fn take_by_key_with_notice(
             brings,
             passed_over: None,
             listed: Listed::default(),
+            approved_by_others: None,
             passed_on_github: PassedOnGithub::default(),
             passed_over_a_queued_issue: false,
             notice: String::new(),

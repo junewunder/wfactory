@@ -304,7 +304,14 @@ fn not_in_its_listing(
         .find(|issue| issue.number == at.number)
     {
         if queue.admits(issue) {
-            return None;
+            return listed.passed_over(at.number).then(|| {
+                Held::new(
+                    Reason::ApprovedByOthers,
+                    Lasts::UntilSomeoneActs,
+                    "this run takes only issues you approved or that are assigned to you",
+                    "the issue is assigned to you, you approve it or you run `up --mine=false`",
+                )
+            });
         }
         return Some(if issue.is_open() {
             Held::new(
@@ -662,10 +669,13 @@ impl Factory {
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let now = clock();
-        let mut look = self.looks_outside(os::call_began(), OUTSIDE_LIMIT);
+        let mut store = open_store_to_show(state_dir, now)?;
+        let mine = Runs::new(&mut store)
+            .open_run()?
+            .is_some_and(|run| run.mine);
+        let mut look = self.looks_outside(os::call_began(), OUTSIDE_LIMIT, mine);
         let root = look.checkout().map(Path::to_owned);
         let (seen, not_read) = self.queue_seen(look, state_dir, now);
-        let mut store = open_store_to_show(state_dir, now)?;
         let asking = Asking {
             os: &*jobs::job_runner()?,
             clock: &SystemClock,

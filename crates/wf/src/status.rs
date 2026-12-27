@@ -971,6 +971,20 @@ impl Status {
         let labels = self.labels_of_the_run();
         queue.runs_dry = self.runs_dry(&queue, &labels);
         queue.order_only(&labels);
+        if !queue.approved_by_others.is_empty() {
+            let others = &queue.approved_by_others;
+            self.waits
+                .issue_waits
+                .retain(|wait| !wait.key().is_some_and(|key| others.contains_key(&key)));
+            self.waits.issues = self
+                .waits
+                .issue_waits
+                .iter()
+                .map(|wait| wait.line.clone())
+                .collect();
+            let units: BTreeSet<_> = others.values().flatten().collect();
+            self.waits.needs.retain(|need| !units.contains(&need.unit));
+        }
         self.queue = queue;
         self.say_why_lanes_idle();
         self.judge_faults();

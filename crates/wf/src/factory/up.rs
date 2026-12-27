@@ -542,6 +542,7 @@ impl Factory {
             hours: args.hours.unwrap_or_default(),
             queue_cap: args.queue_cap.unwrap_or_default(),
             only,
+            mine: args.mine,
             grace: args.grace,
             stack_lander: args.stack_lander,
             session_settings: self.new_settings(
@@ -733,6 +734,31 @@ pub(super) mod tests {
         assert_eq!(raised, expected);
         up_said(&os, dir.path(), &["--queue-cap", "factory"]).unwrap();
         assert_eq!(open_run(dir.path()).unwrap().queue_cap, None);
+    }
+
+    #[test]
+    fn up_keeps_mine_and_the_label_filter_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let up = |words: &[&str]| up_said(&os, dir.path(), words).unwrap();
+        let run = || open_run(dir.path()).unwrap();
+        let first = up(&["--lanes", "1", "--only", "docs"]);
+        assert!(!run().mine && !first.contains("--mine"), "{first}");
+        let preview = up(&["--dry-run", "--mine"]);
+        assert!(
+            preview.contains("any approved issue in the run"),
+            "{preview}"
+        );
+        assert!(!run().mine);
+        let changed = up(&["--mine"]);
+        assert!(run().mine && changed.contains("--mine"), "{changed}");
+        assert_eq!(run().only, ["docs"]);
+        up(&["--only", "all"]);
+        assert!(run().mine);
+        assert!(run().only.is_empty());
+        up(&["--mine=false"]);
+        assert!(!run().mine);
+        assert!(FactoryCli::try_parse_from(["toy", "up", "--back", "--mine"]).is_err());
     }
 
     #[test]

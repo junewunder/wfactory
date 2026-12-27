@@ -329,6 +329,46 @@ fn up_before_the_stop_time_keeps_it_and_the_grace_unless_told_and_clears_them_wh
 }
 
 #[test]
+fn mine_is_kept_independently_of_the_runs_label_filter() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let start = Up {
+        lanes: Some(1),
+        only: Only::Labels(vec![String::from("docs")]),
+        ..Up::default()
+    };
+    let first = runs.up(&start, at(0)).unwrap().run;
+    assert!(!first.mine);
+    let mine = Up {
+        mine: Some(true),
+        ..Up::default()
+    };
+    let changed = runs.up(&mine, at(1)).unwrap().run;
+    assert!(changed.mine);
+    assert_eq!(changed.only, first.only);
+    assert_eq!(
+        mine.changes(&first, at(1)).unwrap().settings(),
+        changed.settings()
+    );
+    let all_labels = Up {
+        only: Only::Every,
+        ..Up::default()
+    };
+    let kept = runs.up(&all_labels, at(2)).unwrap().run;
+    assert!(kept.mine);
+    assert!(kept.only.is_empty());
+    let any = Up {
+        mine: Some(false),
+        ..Up::default()
+    };
+    assert_eq!(
+        any.grants_needed(&kept, at(3)).unwrap(),
+        [tracker::Grantable::WiderRun]
+    );
+    assert!(!runs.up(&any, at(3)).unwrap().run.mine);
+}
+
+#[test]
 fn all_is_no_label_name_because_up_only_all_means_every_label() {
     let (_dir, mut store) = store();
     assert!(!tracker::is_label_name(tracker::EVERY_LABEL));

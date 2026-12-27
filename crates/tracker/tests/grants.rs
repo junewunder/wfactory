@@ -107,6 +107,10 @@ fn an_up_for_the_owner_needs_a_grant_only_for_a_later_stop_or_other_work() {
         only,
         ..Up::default()
     };
+    let mine = Up {
+        mine: Some(true),
+        ..Up::default()
+    };
     let kinds = Up {
         lanes: Some(2),
         kinds: Some(vec![String::from("issues"); 2]),
@@ -133,6 +137,7 @@ fn an_up_for_the_owner_needs_a_grant_only_for_a_later_stop_or_other_work() {
         (Up::default(), 1001, &[later]),
         (only(labels(&["docs"])), 10, &[wider]),
         (only(Only::Every), 10, &[wider]),
+        (mine, 10, &[wider]),
         (kinds, 10, &[wider]),
         (both, 10, &[later, wider]),
     ] {

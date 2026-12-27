@@ -659,7 +659,7 @@ fn run_that_needs_a_queue(status: &Status) -> Option<&Run> {
     status
         .run
         .as_ref()
-        .filter(|run| run.only.is_empty() && !status.holds_claims())
+        .filter(|run| run.only.is_empty() && !run.mine && !status.holds_claims())
 }
 
 fn queue_short(status: &Status) -> Option<Fault> {

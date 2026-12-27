@@ -692,6 +692,7 @@ mod tests {
                 repo: "o/r".into(),
                 label: "ready".into(),
                 kind: "issue".into(),
+                approved_by_others: None,
                 listing: lane::Listing {
                     at: now,
                     issues: queue.listing(&issues, hand.store, now)?.open,

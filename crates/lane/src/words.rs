@@ -55,6 +55,17 @@ struct Repository {
 }
 
 impl Account {
+    pub(crate) fn signed_in(viewer: &Value) -> Result<String, Error> {
+        Account::deserialize(viewer)
+            .map_err(|error| error.to_string())
+            .and_then(|account| {
+                account
+                    .name()
+                    .ok_or_else(|| String::from("GitHub names no account for this sign-in"))
+            })
+            .map_err(|why| Error::SignedInUnknown { why })
+    }
+
     pub(crate) fn of_app(slug: String) -> Account {
         Account {
             login: slug,
@@ -225,14 +236,7 @@ impl Gh {
             WordsFrom::SignedInAccount | WordsFrom::Nobody => &[],
             WordsFrom::SignedInAccountAnd(named) => named,
         };
-        let signed_in = Account::deserialize(viewer)
-            .map_err(|error| error.to_string())
-            .and_then(|account| {
-                account
-                    .name()
-                    .ok_or_else(|| String::from("GitHub names no account for this sign-in"))
-            })
-            .map_err(|why| Error::SignedInUnknown { why })?;
+        let signed_in = Account::signed_in(viewer)?;
         Ok(Judge::Trusts(
             named
                 .iter()

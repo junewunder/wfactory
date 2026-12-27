@@ -51,6 +51,15 @@ pub struct UpArgs {
         help = "Lanes take only units carrying this label; repeat to take units carrying any of them; all takes units whatever their labels"
     )]
     pub only: Vec<String>,
+    #[arg(
+        long,
+        value_name = "true|false",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "Limit issue lanes to issues you approved or that are assigned to you, using the signed-in GitHub account. Assigned issues still need approval. Taking an issue by key skips this filter. New runs take any approved issue. An open run keeps its choice until you change it with --mine or --mine=false"
+    )]
+    pub mine: Option<bool>,
     #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running at the stop time get to finish before they are stopped, such as 20m or 0s; 20m for a new run, and an open run keeps its own unless its stop time has passed")]
     pub grace: Option<SignedDuration>,
     #[arg(
@@ -120,12 +129,12 @@ pub struct UpArgs {
     #[arg(
         long,
         conflicts_with = "keep_settings",
-        help = "Start a run the way the last one on this machine ran: its lanes, kinds, labels, hours, queue cap, grace, session settings, --until-empty and stack lander, and the environment variables it passed to its lanes, whatever this shell holds. Its stop time is never taken over: give --until, or the run has none. An option given beside it replaces that part, and --change-setting NAME takes that variable from this shell. PATH and HOME come from this shell as always. The values of variables that may be secret are not kept, so set those in this shell: up names the ones it misses. It prints what it takes over before it starts. Refused when a run is open or none has ended here"
+        help = "Start a run the way the last one on this machine ran: its lanes, kinds, labels, hours, queue cap, grace, session settings, --mine, --until-empty and stack lander, and the environment variables it passed to its lanes, whatever this shell holds. Its stop time is never taken over: give --until, or the run has none. An option given beside it replaces that part, and --change-setting NAME takes that variable from this shell. PATH and HOME come from this shell as always. The values of variables that may be secret are not kept, so set those in this shell: up names the ones it misses. It prints what it takes over before it starts. Refused when a run is open or none has ended here"
     )]
     pub like_last: bool,
     #[arg(
         long,
-        conflicts_with_all = ["lanes", "kind", "until", "until_empty", "hours", "queue_cap", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "like_last", "stack_lander", "model", "effort", "worker"],
+        conflicts_with_all = ["lanes", "kind", "until", "until_empty", "hours", "queue_cap", "only", "mine", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "like_last", "stack_lander", "model", "effort", "worker"],
         help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
     )]
     pub back: bool,

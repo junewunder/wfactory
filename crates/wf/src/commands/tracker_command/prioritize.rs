@@ -39,7 +39,7 @@ fn last_listed(call: Call<'_>) -> QueueSeen {
         .lane_kinds
         .iter()
         .filter_map(lane::LaneKind::issue_queue);
-    Look::begin(queues, gh.clone(), os::call_began(), OUTSIDE_LIMIT).listings(
+    Look::begin(queues, gh.clone(), false, os::call_began(), OUTSIDE_LIMIT).listings(
         call.state_dir,
         call.now,
         &mut seen,
@@ -144,6 +144,7 @@ mod tests {
             repo: String::from("o/r"),
             label: label.to_owned(),
             kind: String::from("issue"),
+            approved_by_others: None,
             listing: lane::Listing {
                 at: Timestamp::UNIX_EPOCH,
                 issues: numbers
