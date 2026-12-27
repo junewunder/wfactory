@@ -7,6 +7,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::run::{Ran, run};
+use crate::{System, process};
 
 const ENV: &str = "env";
 const PS: &str = "ps";
@@ -73,32 +74,30 @@ pub trait Processes {
 
 #[derive(Debug, Clone)]
 pub struct Ps {
-    program: PathBuf,
+    program: Option<PathBuf>,
 }
 
 impl Default for Ps {
     fn default() -> Ps {
-        Ps::at(Path::new(PS))
+        match System::HERE {
+            System::Linux => Ps { program: None },
+            System::MacOs => Ps::at(Path::new(PS)),
+        }
     }
 }
 
 impl Ps {
     pub fn at(program: &Path) -> Ps {
         Ps {
-            program: program.to_owned(),
+            program: Some(program.to_owned()),
         }
     }
 
-    fn asked_for(&self, which: &[&str]) -> Result<Ran, ProcessesUnread> {
-        run(Path::new(ENV), &self.args(which), PS_ANSWERS_WITHIN)
-            .map_err(|error| ProcessesUnread { why: error.why() })
-    }
-
-    fn args(&self, which: &[&str]) -> Vec<OsString> {
-        IN_ONE_LANGUAGE_AND_ZONE
+    fn asked_for(program: &Path, which: &[&str]) -> Result<Ran, ProcessesUnread> {
+        let args: Vec<OsString> = IN_ONE_LANGUAGE_AND_ZONE
             .iter()
             .map(OsString::from)
-            .chain([self.program.clone().into_os_string()])
+            .chain([OsString::from(program)])
             .chain(
                 [WITH_ITS_WHOLE_COMMAND]
                     .iter()
@@ -111,20 +110,28 @@ impl Ps {
                     .flat_map(|column| ["-o", column])
                     .map(OsString::from),
             )
-            .collect()
+            .collect();
+        run(Path::new(ENV), &args, PS_ANSWERS_WITHIN)
+            .map_err(|error| ProcessesUnread { why: error.why() })
     }
 }
 
 impl Processes for Ps {
     fn list(&self) -> Result<Vec<ListedProcess>, ProcessesUnread> {
-        listed_by(&self.asked_for(&[EVERY_PROCESS])?)
+        match &self.program {
+            Some(program) => listed_by(&Self::asked_for(program, &[EVERY_PROCESS])?),
+            None => process::list(),
+        }
     }
 
     fn process(&self, pid: u32) -> Result<Option<ListedProcess>, ProcessesUnread> {
         if pid == 0 || i32::try_from(pid).is_err() {
             return Ok(None);
         }
-        let ran = self.asked_for(&[ONE_PROCESS, &pid.to_string()])?;
+        let Some(program) = &self.program else {
+            return process::listed(pid);
+        };
+        let ran = Self::asked_for(program, &[ONE_PROCESS, &pid.to_string()])?;
         if says_there_is_none(&ran) {
             return Ok(None);
         }
