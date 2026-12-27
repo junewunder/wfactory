@@ -190,15 +190,13 @@ fn an_issue_without_a_parent_is_its_own_goal_and_a_parent_in_another_repo_is_no_
     assert_eq!(open_for(&elsewhere), None);
 }
 
-#[test]
-fn a_goal_another_account_wrote_still_hands_over_the_owners_correction() {
-    let factory = of_goal(WORKED);
+fn only_the_signed_in_account(factory: &Factory, stranger: &str) {
     let written = factory.gh_state.join("written");
     std::fs::create_dir_all(&written).unwrap();
     for id in [
         "I_40", "I_41", "I_42", "I_43", "I_44", "I_45", "IC_1", "IC_2",
     ] {
-        let by = if id == "I_40" { "stranger" } else { "keeper" };
+        let by = if id == stranger { "stranger" } else { "keeper" };
         std::fs::write(
             written.join(id),
             format!(r#""author":{{"login":"{by}","__typename":"User"}},"editor":null,"lastEditedAt":null"#),
@@ -212,6 +210,12 @@ fn a_goal_another_account_wrote_still_hands_over_the_owners_correction() {
             ..gh.clone()
         };
     });
+}
+
+#[test]
+fn a_goal_another_account_wrote_still_hands_over_the_owners_correction() {
+    let factory = of_goal(WORKED);
+    only_the_signed_in_account(&factory, "I_40");
     corrects(&factory, WORKED, &[]);
     listing(WORKED).keep(&factory.harness.state_dir).unwrap();
     let handed = open_for(&factory).unwrap();
@@ -266,15 +270,6 @@ fn two_stores_share_only_approved_corrections_and_close_them_without_sharing_see
     assert_eq!(all[1][0], "issues/50/comments");
     let body = all[0][1].as_str().unwrap().to_owned();
     assert!(body.contains(&words) && body.contains(&id) && body.contains("wrong-reader"));
-    let mut own_goal = raw_answer(&[]);
-    own_goal["parent"] = Value::Null;
-    own_goal["comments"][0]["body"] = json!(body);
-    let assignment = crate::intake::tests::from_raw(&own_goal).unwrap();
-    assert_eq!(
-        assignment.comments.len(),
-        1,
-        "never bypass the correction check through assignment comments"
-    );
     let visitor = json!({"login": "visitor", "__typename": "User"});
     let fake = body.replace("menus", "traps");
     all.insert(0, json!([all[0][0], fake, {"author": visitor}]));
@@ -312,6 +307,112 @@ fn two_stores_share_only_approved_corrections_and_close_them_without_sharing_see
     );
     assert_eq!(from_first(OTHER)[0].recorded.extended_from, Some(WORKED));
     assert!(!writer.see(&[WORKED].into()).unwrap()[0].already);
+}
+
+#[test]
+fn only_a_copy_by_an_untrusted_writer_counts_as_left_out_of_the_assignment() {
+    let factory = with_parent(&Value::Null);
+    only_the_signed_in_account(&factory, "IC_1");
+    let gh = GIVEN.with_borrow(|given| given.clone().unwrap().0);
+    let at = IssueRef {
+        repo: "o/r".into(),
+        number: 42,
+    };
+    let mut issue = raw_answer(&[]);
+    issue["parent"] = Value::Null;
+    let mark =
+        r#"<!-- wf goal correction: {"id":"00000000-0000-0000-0000-000000000001","goal":42} -->"#;
+    let mut copy = issue["comments"][0].clone();
+    let mut original = issue["comments"][1].clone();
+    for status in ["", "**Correction closed**\r\n\r\n"] {
+        let body = format!("{mark}\r\n\r\n{status}**Misunderstood**\r\n\r\nToo loud");
+        original["body"] = json!(body);
+        copy["body"] = json!(body);
+        for (comments, left_out) in [(json!([original]), 0), (json!([original, copy]), 1)] {
+            issue["comments"] = comments;
+            std::fs::write(
+                factory.harness.dir.path().join("issue.json"),
+                issue.to_string(),
+            )
+            .unwrap();
+            let assignment = crate::read_issue(&gh, &factory.harness.root, &at).unwrap();
+            assert!(
+                assignment.comments.is_empty(),
+                "never bypass the correction check through assignment comments"
+            );
+            assert_eq!(
+                assignment.comments_left_out, left_out,
+                "count only untrusted writers, even for closed corrections"
+            );
+        }
+    }
+}
+
+#[test]
+fn another_factory_reads_and_closes_a_correction_edited_on_github_by_an_approver() {
+    let factory = of_goal(WORKED);
+    let first = tempfile::tempdir().unwrap();
+    let gh = GIVEN.with_borrow(|given| given.clone().unwrap().0);
+    let root = &factory.harness.root;
+    let listed = listing(WORKED);
+    permission(&factory, "keeper", "write");
+    permission(&factory, "partner", "write");
+    let remark = Remark {
+        misunderstood: "On cafe menus".into(),
+        wanted: Some("Greet the readers".into()),
+        issue: None,
+        mistake: None,
+    };
+    goals::OwnerView::local(first.path(), &listed, at())
+        .on_github(&gh, root)
+        .correct(WORKED, &BTreeSet::new(), remark, MistakeName::InUse)
+        .unwrap();
+    let path = factory.gh_state.join("issue-api/comments");
+    let posted: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let edited = posted[0][1]
+        .as_str()
+        .unwrap()
+        .replace("cafe", "café")
+        .replace('\n', "\r\n");
+    let editor = json!({"editor": {"login": "partner", "__typename": "User"}, "lastEditedAt": "2026-12-03T08:00:00Z"});
+    let comments = json!([[posted[0][0], edited, editor]]);
+    std::fs::write(&path, comments.to_string()).unwrap();
+    let open = open_for(&factory).unwrap();
+    let shared = &open["open_corrections"][0];
+    assert_eq!(shared["misunderstood"], "On café menus");
+    assert_eq!(shared["wanted"], "Greet the readers");
+    let closed = goals::OwnerView::local(&factory.harness.state_dir, &listed, at())
+        .on_github(&gh, root)
+        .see(&[WORKED].into())
+        .unwrap();
+    assert_eq!(closed[0].closed.len(), 1);
+    assert!(
+        goals::open_corrections(first.path(), &gh, root, "o/r", WORKED)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_broken_correction_by_an_approver_stops_gathering_and_names_the_comment() {
+    let mark = r#"<!-- wf goal correction: {"id":"00000000-0000-0000-0000-000000000001","goal":40,"wanted_after_bytes":4} -->"#;
+    for words in [
+        "\r\nToo loud",
+        "\n\n**Misunderstood**\n\nToo loud\n\n**Wanted**\n\n**Wanted**\n\nA written greeting",
+    ] {
+        let factory = of_goal(WORKED);
+        permission(&factory, "keeper", "write");
+        let api = factory.gh_state.join("issue-api");
+        std::fs::create_dir_all(&api).unwrap();
+        let comments = json!([["issues/40/comments", format!("{mark}{words}")]]);
+        std::fs::write(api.join("comments"), comments.to_string()).unwrap();
+        let settled = factory.work();
+        assert!(
+            matches!(&settled[0].ended, Err(wf::Stop::GatherFailed { name, why, .. }) if name == GATHERED && why.contains("issues/40#issuecomment-1")),
+            "{settled:?}"
+        );
+        assert!(factory.asked().is_empty());
+    }
 }
 
 #[test]

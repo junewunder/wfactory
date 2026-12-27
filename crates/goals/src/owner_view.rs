@@ -8,7 +8,8 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use store::{Change, Transition};
 use tracker::{FACTORY_ACTOR, OWNER_ACTOR, is_label_name};
-use wf::{Gh, Timestamp, UnitId, UnitState, anyhow, json};
+use wf::anyhow::{self, Context};
+use wf::{Gh, Timestamp, UnitId, UnitState, json};
 
 use crate::correction_comments::Comments;
 use crate::free_text::{FreeText, Places};
@@ -50,6 +51,14 @@ fn in_use(used: &[String]) -> String {
     } else {
         format!("one of the names in use ({})", used.join(", "))
     }
+}
+
+fn goal_numbers(numbers: &[u64]) -> String {
+    numbers
+        .iter()
+        .map(|goal| format!("#{goal}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -564,8 +573,11 @@ impl<'a> OwnerView<'a> {
         let mut store = opened(self.state_dir)?;
         let work = Work::of(&mut store)?;
         let goals = self.goals(&work)?;
-        for goal in std::iter::once(&number).chain(also) {
-            goals.kept_here(*goal)?;
+        let targets: Vec<_> = std::iter::once(number)
+            .chain(also.iter().copied())
+            .collect();
+        for &goal in &targets {
+            goals.kept_here(goal)?;
         }
         if let (Some(mistake), MistakeName::InUse) = (&remark.mistake, named) {
             work.owner_views.refuse_unused(mistake)?;
@@ -582,17 +594,24 @@ impl<'a> OwnerView<'a> {
             remark,
             extended_from: None,
         };
-        let mut details = Vec::new();
-        for &goal in std::iter::once(&number).chain(also) {
+        for (index, &goal) in targets.iter().enumerate() {
             recorded.extended_from = (goal != number).then_some(number);
+            let detail = serde_json::to_value(&recorded)?;
             if let (Some(comments), Some(id)) = (&self.comments, &recorded.id) {
-                comments.post(goal, id, &recorded)?;
+                comments.post(goal, id, &recorded).with_context(|| {
+                    let already = if index == 0 {
+                        String::new()
+                    } else {
+                        format!("Already corrected {}. ", goal_numbers(&targets[..index]))
+                    };
+                    format!(
+                        "{already}Could not confirm the post on #{goal}. Check #{goal} on GitHub before you retry only {}",
+                        goal_numbers(&targets[index..])
+                    )
+                })?;
             }
-            details.push((goal, serde_json::to_value(&recorded)?));
-        }
-        let mut change = store.change()?;
-        let views = settle(&mut change, &goals, self.now)?;
-        for (goal, detail) in details {
+            let mut change = store.change()?;
+            let views = settle(&mut change, &goals, self.now)?;
             let from = views.recorded(goal);
             moves(
                 &mut change,
@@ -603,8 +622,8 @@ impl<'a> OwnerView<'a> {
                 detail,
                 self.now,
             )?;
+            change.commit()?;
         }
-        change.commit()?;
         recorded.extended_from = None;
         Ok(Correction {
             by,

@@ -138,14 +138,15 @@ impl Assignment {
             (heard(sub_issues), heard(blocked_by), heard(blocking));
         let heard_parent = parent.clone().filter(|parent| trusted.text(&parent.id));
         linked_issues_left_out += usize::from(parent.is_some() && heard_parent.is_none());
-        let all_comments = answer.comments.len();
-        let comments: Vec<Comment> = answer
-            .comments
-            .into_iter()
-            .filter(|said| trusted.comment(&said.id) && !goals::is_correction(&said.comment.body))
-            .map(|said| said.comment)
-            .collect();
-        let comments_left_out = all_comments - comments.len();
+        let mut comments_left_out = 0;
+        let mut comments = Vec::new();
+        for said in answer.comments {
+            if !trusted.comment(&said.id) {
+                comments_left_out += 1;
+            } else if !goals::is_correction(&said.comment.body) {
+                comments.push(said.comment);
+            }
+        }
         let says_nothing = std::iter::once(&answer.body)
             .chain(comments.iter().map(|comment| &comment.body))
             .all(|text| text.trim().is_empty());

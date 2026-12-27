@@ -1463,6 +1463,40 @@ fn a_run_that_ends_posts_the_digest_once_more() {
 }
 
 #[test]
+fn a_refused_second_post_keeps_the_first_correction_and_says_which_goal_remains() {
+    let checkout = Checkout::with_comments();
+    std::fs::write(
+        checkout.at().join("api/fault"),
+        r#"{"write":2,"lands":false}"#,
+    )
+    .unwrap();
+    let refused = checkout.refuses(&[
+        "goals",
+        "correct",
+        "4",
+        "--misunderstood",
+        "Keep the files",
+        "--also",
+        "1",
+    ]);
+    assert!(refused.contains("Already corrected #4"), "{refused}");
+    assert!(refused.contains("retry only #1"), "{refused}");
+    let posted = checkout.held_by_gh("comments");
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0][0], "issues/4/comments");
+    assert_eq!(checkout.events(4), ["correct"]);
+    let corrected = checkout.goal(4);
+    let id = corrected["corrections"][0]["id"].as_str().unwrap();
+    assert!(posted[0][1].as_str().unwrap().contains(id));
+    assert!(checkout.events(1).is_empty());
+    checkout.says(&["goals", "correct", "1", "--misunderstood", "Keep the files"]);
+    let retried = checkout.held_by_gh("comments");
+    assert_eq!(retried.len(), 2);
+    assert_eq!(retried[0], posted[0]);
+    assert_eq!(retried[1][0], "issues/1/comments");
+}
+
+#[test]
 fn correcting_and_seeing_write_the_same_comment_and_failed_writes_leave_the_view_alone() {
     let checkout = Checkout::with_comments();
     let refusal = checkout.at().join("api/refuse_write");

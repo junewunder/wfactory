@@ -28,6 +28,16 @@ pub fn is_correction(body: &str) -> bool {
     body.lines().next().and_then(Mark::read).is_some()
 }
 
+fn split_wanted(words: &str, offset: usize) -> Option<(&str, &str)> {
+    if let Some((first, rest)) = words.split_at_checked(offset)
+        && let Some(wanted) = rest.strip_prefix(WANTED)
+    {
+        return Some((first, wanted));
+    }
+    let (first, wanted) = words.split_once(WANTED)?;
+    (words.rfind(WANTED)? == first.len()).then_some((first, wanted))
+}
+
 impl Mark {
     fn read(line: &str) -> Option<Mark> {
         let json = line.strip_prefix(OPENS)?.strip_suffix(ENDS)?;
@@ -53,8 +63,8 @@ impl Mark {
         let words = words.strip_prefix(MISUNDERSTOOD)?;
         let (misunderstood, wanted) = match self.wanted_after_bytes {
             Some(n) => {
-                let (first, rest) = words.split_at_checked(n)?;
-                (first, Some(rest.strip_prefix(WANTED)?.to_owned()))
+                let (first, wanted) = split_wanted(words, n)?;
+                (first, Some(wanted.to_owned()))
             }
             None => (words, None),
         };
@@ -98,7 +108,10 @@ impl Comments<'_> {
             mistake: remark.mistake.clone(),
             issue: remark.issue,
             extended_from: recorded.extended_from,
-            wanted_after_bytes: remark.wanted.as_ref().map(|_| remark.misunderstood.len()),
+            wanted_after_bytes: remark
+                .wanted
+                .as_ref()
+                .map(|_| remark.misunderstood.replace("\r\n", "\n").len()),
         };
         let path = format!("repos/{}/issues/{goal}/comments", self.repo);
         self.write("POST", &path, &mark.body(remark)?)
@@ -148,7 +161,7 @@ impl Comments<'_> {
         let mut closed = BTreeSet::new();
         let mut edits = Vec::new();
         for comment in all_comments(self.gh, self.root, self.repo, goal)? {
-            let Some((line, words)) = comment.body.split_once("\n\n") else {
+            let Some(line) = comment.body.lines().next() else {
                 continue;
             };
             let Some(mark) = Mark::read(line).filter(|mark| mark.goal == goal) else {
@@ -157,14 +170,23 @@ impl Comments<'_> {
             let Ok(writer) = comment.checked_writer(&mut approves)? else {
                 continue;
             };
+            let invalid = || {
+                anyhow::anyhow!(
+                    "Cannot read the correction on goal #{goal} at {}. Restore the blank line after the mark, the **Misunderstood** heading and a single **Wanted** heading if used",
+                    comment.url
+                )
+            };
+            let body = comment.body.replace("\r\n", "\n");
+            let words = body
+                .strip_prefix(line)
+                .and_then(|rest| rest.strip_prefix("\n\n"))
+                .ok_or_else(invalid)?;
             if words.starts_with(CLOSED) {
                 closed.insert(mark.id);
                 continue;
             }
             let id = mark.id.clone();
-            let Some(recorded) = mark.recorded(words) else {
-                continue;
-            };
+            let recorded = mark.recorded(words).ok_or_else(invalid)?;
             shared.entry(id).or_insert(Correction {
                 by: writer.login,
                 at: comment.created_at,
