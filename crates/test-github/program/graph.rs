@@ -13,7 +13,7 @@ const MOST_ON_A_PAGE: usize = 100;
 const PAGED_BY: [&str; 2] = ["first", "last"];
 const FURTHER_PAGES: [&str; 2] = ["after", "before"];
 const KINDS_OF_ACCOUNT: [&str; 5] = ["User", "Bot", "Mannequin", "Organization", "Team"];
-const OTHER_KINDS: [&str; 14] = [
+const OTHER_KINDS: &[&str] = &[
     "Blob",
     "CheckRun",
     "Comment",
@@ -24,6 +24,7 @@ const OTHER_KINDS: [&str; 14] = [
     "PullRequestParameters",
     "PullRequestReview",
     "PullRequestReviewThread",
+    "RemovedFromMergeQueueEvent",
     "ReopenedEvent",
     "RequiredStatusChecksParameters",
     "StatusContext",
@@ -547,6 +548,20 @@ impl<'a> Graph<'a> {
             "isDraft" => word(one.has("draft")),
             "isCrossRepository" => word(one.is_from_a_fork()),
             "isInMergeQueue" => word(one.has("queued")),
+            "mergeQueueEntry" if one.has("queued") => holding(
+                "MergeQueueEntry",
+                [(
+                    "headCommit",
+                    Node::Thing(Thing::Commit(one.text("queued")?)),
+                )],
+            ),
+            "mergeQueueEntry" => nothing(),
+            "timelineItems" if field.allows("itemTypes", "REMOVED_FROM_MERGE_QUEUE_EVENT") => {
+                kept_list(
+                    "RemovedFromMergeQueueEvent",
+                    Json::read(&one.list("removals")?)?,
+                )
+            }
             "autoMergeRequest" => nothing(),
             "mergeable" => value(one.mergeable()?),
             "mergeStateStatus" => value(one.merge_state()?),

@@ -5,11 +5,8 @@ use crate::Error;
 use crate::brings_back::lost_in;
 use crate::fence::merged_tree;
 use crate::latest_checks::{an_earlier_run_failed_or_was_held, holding_a_landing};
-use crate::pull_request::{AWAITS_A_REVIEW, CheckState, Standing, changes_asked_for, is_ancestor};
+use crate::pull_request::{AWAITS_A_REVIEW, Standing, changes_asked_for, is_ancestor};
 use crate::remarks_heard::HeardOnBranches;
-
-const CHECKS_OF_A_COMMIT: &str = "query=query ChecksOfACommit($owner:String!,$name:String!,$commit:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){object(oid:$commit){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){nodes{... on CheckRun{name status conclusion startedAt checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state}} pageInfo{hasNextPage endCursor}}}}}}}";
-const CHECKS_OF_A_PAGE: &str = "[.data.repository.object.statusCheckRollup.contexts.nodes[]? | .workflowName = .checkSuite.workflowRun.workflow.name]";
 
 pub(super) enum Lands {
     As(String),
@@ -168,7 +165,7 @@ impl StackLander {
                     "its branch was rewritten: {is} does not hold {was}, which was checked"
                 )));
             }
-            self.checks_of(was)?
+            self.gh.checks_of(&self.repo.root, was)?
         };
         let speaks_against = holding_a_landing(&checks).into_iter().find_map(|check| {
             let name = check.named();
@@ -201,34 +198,6 @@ impl StackLander {
         let commit = format!("{is}^{{commit}}");
         let fetched = self.git.ran(root, &["cat-file", "-e", &commit])?;
         Ok(fetched.code == Some(0) && is_ancestor(&self.git, root, was, is)?)
-    }
-
-    fn checks_of(&self, commit: &str) -> Result<Vec<CheckState>, Error> {
-        let args = [
-            "api",
-            "graphql",
-            "--paginate",
-            "-f",
-            CHECKS_OF_A_COMMIT,
-            "-F",
-            "owner={owner}",
-            "-F",
-            "name={repo}",
-            "-f",
-            &format!("commit={commit}"),
-            "--jq",
-            CHECKS_OF_A_PAGE,
-        ];
-        let shown = self.gh.run(&self.repo.root, &args)?;
-        serde_json::Deserializer::from_str(&shown)
-            .into_iter::<Vec<CheckState>>()
-            .collect::<Result<Vec<_>, _>>()
-            .map(|pages| pages.concat())
-            .map_err(|error| Error::GhAnswer {
-                asked: format!("the checks of {commit}"),
-                answer: self.gh.answer_in_an_error(&shown),
-                why: error.to_string(),
-            })
     }
 
     fn with_moves_that_change_no_file(

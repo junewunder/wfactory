@@ -10,6 +10,39 @@ use crate::pull_request::{CheckState, Standing};
 use crate::words::{Account, Judge, LEFT_OUT};
 use crate::{Error, Gh};
 
+const CHECKS_OF_A_COMMIT: &str = "query=query ChecksOfACommit($owner:String!,$name:String!,$commit:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){object(oid:$commit){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){nodes{... on CheckRun{name status conclusion startedAt detailsUrl checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl}} pageInfo{hasNextPage endCursor}}}}}}}";
+const CHECKS_OF_A_PAGE: &str = "[.data.repository.object.statusCheckRollup.contexts.nodes[]? | .workflowName = .checkSuite.workflowRun.workflow.name]";
+
+impl Gh {
+    pub(crate) fn checks_of(&self, dir: &Path, commit: &str) -> Result<Vec<CheckState>, Error> {
+        let args = [
+            "api",
+            "graphql",
+            "--paginate",
+            "-f",
+            CHECKS_OF_A_COMMIT,
+            "-F",
+            "owner={owner}",
+            "-F",
+            "name={repo}",
+            "-f",
+            &format!("commit={commit}"),
+            "--jq",
+            CHECKS_OF_A_PAGE,
+        ];
+        let shown = self.run(dir, &args)?;
+        serde_json::Deserializer::from_str(&shown)
+            .into_iter::<Vec<CheckState>>()
+            .collect::<Result<Vec<_>, _>>()
+            .map(|pages| pages.concat())
+            .map_err(|error| Error::GhAnswer {
+                asked: format!("the checks of {commit}"),
+                answer: self.answer_in_an_error(&shown),
+                why: error.to_string(),
+            })
+    }
+}
+
 const REPORTED_CHECKS: &str = "query=query ReportedChecks($owner:String!,$name:String!,$commit:GitObjectID!,$endCursor:String){viewer{login __typename} repository(owner:$owner,name:$name){object(oid:$commit){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){nodes{... on CheckRun{databaseId name status conclusion startedAt detailsUrl checkSuite{app{slug}}} ... on StatusContext{context state description targetUrl creator{login __typename}}} pageInfo{hasNextPage endCursor}}}}}}}";
 const NOTES_SHOWN: usize = 20;
 const TITLE_CHARS: usize = 200;
