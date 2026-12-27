@@ -47,6 +47,13 @@ fn only_a_terminal_command_can_file_the_kept_draft_as_a_reader() {
     );
     assert!(github.writes_to_issues().is_empty());
     let events = support::logged(&world.at("state"), "issue.kept_local");
+    let logged = json!(events).to_string();
+    for field in ["title", "body", "source_key"] {
+        assert!(
+            !logged.contains(draft[field].as_str().unwrap()),
+            "Keep the draft's {field} in the file and log only its location and the permission decision"
+        );
+    }
     let kept = events[0]["path"].as_str().unwrap();
     assert!(std::path::Path::new(kept).starts_with(world.at("state/drafts")));
     assert!(
