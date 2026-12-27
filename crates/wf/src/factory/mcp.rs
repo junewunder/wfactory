@@ -547,10 +547,15 @@ impl Factory {
             None => Err(String::from(NO_SESSION_TO_HOLD)),
         };
         let program = lock.and_then(|()| {
+            let personal = self
+                .personal_settings(false)
+                .map_err(|error| format!("{error:#}"))?;
+            server.passed_env.extend(personal.variables());
             self.owners_program(
                 state_dir,
                 (holder, &owner.ids),
                 &taking.handover,
+                server.passed_env.clone(),
                 span.clone(),
             )
         });
@@ -864,6 +869,7 @@ impl Factory {
         state_dir: &Path,
         (holder, ids): (&str, &lane::SessionIds),
         handover: &std::sync::Arc<lane::Handover>,
+        passed_env: std::collections::BTreeMap<String, String>,
         span: tracing::Span,
     ) -> Result<std::sync::mpsc::Sender<tracker::Claim>, String> {
         let root = crate::logging::main_checkout().map_err(|why| {
@@ -895,7 +901,6 @@ impl Factory {
                 .into(),
             ..self.settings(holder, vec![exe.clone(), String::from("submit")])
         };
-        let passed_env = self.passed_env();
         let prepare = self.prepare;
         let scopes = self.scoped.clone();
         let landing_limit = self.landing_limit();

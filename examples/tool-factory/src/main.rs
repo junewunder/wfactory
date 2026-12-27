@@ -44,6 +44,11 @@ pub const STARTS_NOTHING: &str = "starts_nothing";
 pub const FAILS_SOME: &str = "fails_some";
 pub const PREPARED: &str = "prepared.txt";
 pub const NOTES_ROUNDS: usize = 3;
+const SHOW_TITLE: wf::Personal<bool> = wf::Personal {
+    name: "show_title",
+    default: false,
+    help: "Include the unit title in the notes prompt.",
+};
 
 fn main() -> ExitCode {
     let factory = Factory::new("tool-factory")
@@ -55,6 +60,7 @@ fn main() -> ExitCode {
             .main(wf::revision!());
     }
     let factory = factory
+        .personal(SHOW_TITLE)
         .program("unit", works_nothing)
         .program(NOTES, write_notes_naming_the_build)
         .program(NOTES_WITHOUT_JOBS, write_notes)
@@ -280,13 +286,18 @@ fn write_notes_naming_the_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome,
 }
 
 fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let title = if cx.personal(SHOW_TITLE)? {
+        format!("\n\n{}", unit.title)
+    } else {
+        String::new()
+    };
     let gate = [Check::Run(says_done())];
     let workspace = cx.workspace()?;
     let mut feedback = String::new();
     for _ in 0..NOTES_ROUNDS {
         let ask = Ask {
             prompt: format!(
-                "Write the word done into notes.txt.\n\n{}{feedback}",
+                "Write the word done into notes.txt.{title}\n\n{}{feedback}",
                 unit.body
             ),
             may_run: vec![says_done()],

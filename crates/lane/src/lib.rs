@@ -1210,9 +1210,17 @@ impl<'a> Cx<'a> {
 
     pub fn personal<T: std::str::FromStr>(&self, setting: Personal<T>) -> Result<T, Stop> {
         let variable = setting.variable();
-        let Some(value) = self.passed_env.get(&variable) else {
-            return Ok(setting.default);
-        };
+        let value = self
+            .passed_env
+            .get(&variable)
+            .ok_or_else(|| Stop::GatherFailed {
+                name: variable.clone(),
+                why: format!(
+                    "declare {} with Factory::personal and pass {variable} to the unit's program",
+                    setting.name
+                ),
+                cause: ending::EndedBy::GatherFailed.into(),
+            })?;
         value.parse().map_err(|_| Stop::GatherFailed {
             name: variable,
             why: format!("give {} a value of the declared type", setting.name),

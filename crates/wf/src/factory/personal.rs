@@ -9,6 +9,8 @@ use toml::{Table, Value};
 
 use super::Factory;
 use crate::cli::FactoryCommand;
+use crate::first_look::work_tree::repository_of;
+use crate::logging::toplevel_by_files_or_git;
 use crate::output::Render;
 
 #[derive(Default, Deserialize)]
@@ -63,13 +65,19 @@ fn read(file: &Path) -> anyhow::Result<File> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
         other => other?,
     };
-    for dir in resolved.ancestors().skip(1) {
-        let git = dir.join(".git");
-        ensure!(
-            !git.is_file() && !git.join("HEAD").try_exists()?,
-            "move personal.toml outside the checkout at {}",
-            dir.display()
-        );
+    if let Some(top) = toplevel_by_files_or_git() {
+        let repository = repository_of(&top);
+        for dir in resolved.ancestors().skip(1) {
+            let in_project = dir == top
+                || repository
+                    .as_ref()
+                    .is_some_and(|own| repository_of(dir).as_ref() == Some(own));
+            ensure!(
+                !in_project,
+                "move personal.toml outside the checkout at {}",
+                dir.display()
+            );
+        }
     }
     Ok(toml::from_str(&std::fs::read_to_string(resolved)?)?)
 }
@@ -110,7 +118,7 @@ impl Declaration {
 }
 
 impl Listed {
-    fn variables(self) -> impl Iterator<Item = (String, String)> {
+    pub(super) fn variables(self) -> impl Iterator<Item = (String, String)> {
         self.settings
             .into_iter()
             .map(|s| (s.variable, passed(&s.value)))
@@ -168,8 +176,15 @@ impl Factory {
         let inherited = match command {
             FactoryCommand::Keep => true,
             FactoryCommand::Lane(args) => args.run.is_some(),
+            FactoryCommand::Lander(args) => args.run.is_some(),
             FactoryCommand::StackLander(args) => args.run.is_some(),
-            FactoryCommand::Up(_) | FactoryCommand::At(_) | FactoryCommand::Lander(_) => false,
+            FactoryCommand::Mcp(args)
+                if args.unit.is_some() && !args.install && args.review.is_none() =>
+            {
+                true
+            }
+            FactoryCommand::Up(_) => false,
+            FactoryCommand::At(args) if args.command.is_none() && args.plan.is_some() => false,
             _ => return Ok(()),
         };
         let listed = self.personal_settings(inherited)?;
@@ -332,22 +347,6 @@ mod tests {
         let kept = runs.as_a_last_run(run.id).unwrap().variables.unwrap().kept;
         assert_eq!(kept["WF_PERSONAL_COPIES"], "4");
         assert_eq!(kept["WF_PERSONAL_PAPER"], "lined");
-    }
-
-    #[test]
-    fn an_empty_git_directory_is_not_a_checkout_but_a_worktree_file_is() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("personal.toml");
-        std::fs::write(&path, "[all]\ncopies = 2").unwrap();
-        let git = dir.path().join(".git");
-        std::fs::create_dir(&git).unwrap();
-        assert_eq!(read(&path).unwrap().all["copies"].as_integer(), Some(2));
-        std::fs::remove_dir(&git).unwrap();
-        std::fs::write(git, "gitdir: ../store/worktrees/example").unwrap();
-        assert!(
-            read(&path).is_err(),
-            "keep worktree files out of personal settings"
-        );
     }
 
     #[test]

@@ -149,6 +149,65 @@ fn personal_settings_name_each_winning_source_and_pass_the_same_value_to_lanes()
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the command lists plans against the real clock"
+)]
+fn breaking_the_personal_file_after_up_spares_the_runs_lander_and_existing_plans() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    std::fs::create_dir(config.path().join("wf")).unwrap();
+    let file = config.path().join("wf/personal.toml");
+    std::fs::write(&file, "[all]\nshow_pr_usage = false").unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    let state = checkout.at().join(".wf");
+    std::fs::create_dir_all(&state).unwrap();
+    let mut store =
+        store::Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::now_v7()).unwrap();
+    let now = jiff::Timestamp::now();
+    let plan = tracker::PlannedCommands::new(&mut store)
+        .plan(
+            &["up".into(), "--lanes".into(), "1".into()],
+            now + jiff::SignedDuration::from_hours(8),
+            now,
+        )
+        .unwrap();
+    let run = tracker::Runs::new(&mut store)
+        .up(
+            &tracker::Up {
+                lanes: Some(1),
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap()
+        .run;
+    drop(store);
+    std::fs::write(file, "[broken").unwrap();
+    let inherited = [home, (SHOW_USAGE, "false")];
+    for words in [
+        &["at", "8h", "--", "up", "--lanes", "1"][..],
+        &["lander", "--once"],
+    ] {
+        assert!(refusal(&checkout.says(words, &inherited)).contains("personal.toml"));
+    }
+    let lander = checkout.says(
+        &["lander", "--once", "--run", &run.id.to_string()],
+        &inherited,
+    );
+    assert!(lander.status.success(), "{lander:?}");
+    let listed = || {
+        let out = checkout.says(&["--json", "at", "list"], &[home]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<wf::Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(listed()[0]["state"], "planned");
+    let cancelled = checkout.says(&["at", "cancel", &plan.id.to_string()], &[home]);
+    assert!(cancelled.status.success(), "{cancelled:?}");
+    assert_eq!(listed()[0]["state"], "cancelled");
+}
+
+#[test]
 fn a_misspelling_or_bad_type_is_refused_even_under_an_override() {
     let checkout = Checkout::new();
     let config = tempfile::tempdir().unwrap();
@@ -194,6 +253,34 @@ fn a_committed_personal_file_cannot_supply_settings_even_through_a_symlink() {
     );
     std::os::unix::fs::symlink(folder, config.path().join("wf")).unwrap();
     assert!(refusal(&checkout.says(PERSONAL, &[home])).contains("outside the checkout"));
+    let linked = config.path().join("linked");
+    support::git(
+        checkout.at(),
+        &["worktree", "add", "--detach", linked.to_str().unwrap()],
+    );
+    let home = ("XDG_CONFIG_HOME", linked.to_str().unwrap());
+    assert!(refusal(&checkout.says(PERSONAL, &[home])).contains("outside the checkout"));
+}
+
+#[test]
+fn a_personal_file_linked_into_an_unrelated_repository_is_read() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    let private = tempfile::tempdir().unwrap();
+    support::git(private.path(), &["init", "-q"]);
+    let file = private.path().join("personal.toml");
+    std::fs::write(&file, "[all]\nshow_pr_usage = false").unwrap();
+    support::git(private.path(), &["add", "personal.toml"]);
+    support::git(private.path(), &["commit", "-qm", "fixture"]);
+    std::fs::create_dir(config.path().join("wf")).unwrap();
+    std::os::unix::fs::symlink(file, config.path().join("wf/personal.toml")).unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    let out = checkout.says(PERSONAL, &[home]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("show_pr_usage = false (from all projects"),
+        "{out:?}"
+    );
 }
 
 #[test]

@@ -1267,6 +1267,35 @@ fn a_review_is_offered_another_approach_only_where_its_program_allows_it() {
 }
 
 #[test]
+fn a_lane_sessions_jobs_inherit_the_runs_settings_even_if_the_file_is_now_broken() {
+    let session = Session::with_stand_in_services();
+    let config = session.state_dir.join("config");
+    std::fs::create_dir_all(config.join("wf")).unwrap();
+    std::fs::write(config.join("wf/personal.toml"), "[broken").unwrap();
+    session.open_step_starting(
+        3,
+        vec![shell_job(
+            "setting",
+            "echo \"$WF_PERSONAL_SHOW_TITLE\"",
+            SignedDuration::from_mins(1),
+        )],
+    );
+    let mut mcp = session.mcp_with(
+        1,
+        3,
+        &[
+            ("XDG_CONFIG_HOME", config.as_os_str()),
+            ("WF_PERSONAL_SHOW_TITLE", OsStr::new("true")),
+        ],
+    );
+    let (refused, started) = mcp.call("start_job", json!({"name": "setting"}));
+    assert!(!refused, "{started}");
+    let id = &jobs(&session.state_dir)[0]["id"];
+    let (_, ended) = mcp.call("job", json!({"id": id, "wait_seconds": 60}));
+    assert!(ended.ends_with("true\n"), "{ended}");
+}
+
+#[test]
 fn a_session_starts_a_job_looks_in_on_it_and_submits_waits_on_it_only_if_it_started_it() {
     let session = Session::new();
     session.open_step_starting(
