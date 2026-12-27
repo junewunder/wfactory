@@ -2045,6 +2045,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
                 at: at(7),
             },
         ],
+        assigned_elsewhere: Default::default(),
         issue_kinds: Vec::new(),
         from_earlier: false,
         held_by_level: tracker::HeldByLevel::default(),

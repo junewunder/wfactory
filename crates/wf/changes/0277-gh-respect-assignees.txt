@@ -1,0 +1,2 @@
+What changed: Gh::respect_assignees lets a factory leave assigned issues to their assignees. With it on, a lane takes an issue only if it has no assignees or the signed-in account is one of them. The lane checks again before claiming it. Status names the assignees and says when work already in progress continues.
+What to do: Set respect_assignees to true in the Gh passed to Factory::gh to opt in. To keep the previous behavior, set it to false or keep using ..Gh::on(clock).

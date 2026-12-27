@@ -152,6 +152,40 @@ impl Issue {
     pub fn has_label(&self, name: &str) -> bool {
         self.labels.iter().any(|label| label.name == name)
     }
+
+    pub fn assigned_elsewhere(&self, viewer: Option<&str>) -> Option<String> {
+        let viewer = viewer
+            .and_then(crate::claim_part::shown_login)
+            .filter(|name| {
+                !name.eq_ignore_ascii_case(crate::words::GITHUBS_NAME_FOR_A_DELETED_ACCOUNT)
+            });
+        if self.assignees.is_empty()
+            || self.assignees.iter().any(|who| {
+                viewer
+                    .as_ref()
+                    .is_some_and(|login| who.login.eq_ignore_ascii_case(login))
+            })
+        {
+            return None;
+        }
+        let names = self
+            .assignees
+            .iter()
+            .map(|who| {
+                crate::claim_part::shown_login(&who.login).map_or_else(
+                    || "an unknown account".to_owned(),
+                    |login| format!("@{login}"),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let unknown = if viewer.is_none() {
+            " (the signed-in account is unknown)"
+        } else {
+            ""
+        };
+        Some(format!("assigned to {names}{unknown}"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -768,6 +802,13 @@ impl Issues {
             }
         };
         if matches!(offered, OfferedBy::Factory) {
+            if self.gh.respect_assignees {
+                for record in crate::issue_queue::records(self, &[at.number], true, false)? {
+                    if let Err(error) = record.check_assignment() {
+                        return if take.by_key() { Err(error) } else { Ok(None) };
+                    }
+                }
+            }
             match self.require_trusted_text(at.number) {
                 Ok(()) => {}
                 Err(error @ Error::IssueByOthers { .. }) if !take.by_key() => {

@@ -189,6 +189,32 @@ fn just_works() -> Programs {
 }
 
 #[test]
+fn a_factory_listing_its_own_issues_also_checks_assignees_before_claiming() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let number = fake.issue_opened("fix the greeting", "", &["ready"]);
+    let mut opened = fake.issue(number);
+    opened["assignees"] = serde_json::json!([account("colleague")]);
+    let path = fake.holds_issues().join(number.to_string());
+    std::fs::write(&path, opened.to_string()).unwrap();
+    let gh = Gh {
+        respect_assignees: true,
+        ..fake.gh()
+    };
+    let machine = Machine::first(&harness);
+    let take = || machine.take(&gh, number, harness.clock.now());
+    let why = take().unwrap_err().to_string();
+    assert!(
+        why.contains("@colleague") && why.contains("assign yourself"),
+        "{why}"
+    );
+    assert!(machine.units().is_empty());
+    opened["assignees"] = serde_json::json!([]);
+    std::fs::write(path, opened.to_string()).unwrap();
+    assert!(take().unwrap().is_some());
+}
+
+#[test]
 fn a_lane_that_lists_its_own_issues_records_the_opener_without_guessing_an_approver() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
@@ -4144,6 +4170,7 @@ struct HeldQueue {
     kind: LaneKind,
     words_from: WordsFrom,
     labels_from: LabelsFrom,
+    respect_assignees: bool,
 }
 
 impl HeldQueue {
@@ -4194,6 +4221,7 @@ impl HeldQueue {
             kind,
             words_from: WordsFrom::Everyone,
             labels_from: LabelsFrom::Anyone,
+            respect_assignees: false,
         }
     }
 
@@ -4201,6 +4229,7 @@ impl HeldQueue {
         Gh {
             words_from: self.words_from,
             labels_from: self.labels_from,
+            respect_assignees: self.respect_assignees,
             ..self.fake.gh()
         }
     }
@@ -4284,6 +4313,102 @@ fn listed(held: &HeldQueue) -> Result<lane::IssueListing, lane::TakeFailed> {
     let issues = Issues::new(&gh, &held.harness.root, REPO);
     let queue = held.kind.issue_queue().unwrap();
     queue.listing(&issues, &held.harness.store(), held.harness.clock.now())
+}
+
+fn assigned_issues(viewer: Option<&str>, assigned_at_claim: bool) -> HeldQueue {
+    let mut held = HeldQueue::asking(|_| Ok(BTreeMap::new()), "");
+    held.respect_assignees = true;
+    for file in ["listing", "fresh"] {
+        let at = held.fake.state.join(file);
+        let mut answer: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+        answer["data"]["viewer"] = viewer.map(account).into();
+        let records = &mut answer["data"]["repository"];
+        let colleague = account("colleague");
+        let first = if assigned_at_claim && file == "listing" {
+            vec![]
+        } else {
+            vec![colleague.clone()]
+        };
+        records["i61"]["assignees"] = serde_json::json!({"nodes": first});
+        records["i62"]["assignees"] = serde_json::json!({"nodes": [colleague, account("Keeper")]});
+        records["i63"]["assignees"] = serde_json::json!({"nodes": []});
+        std::fs::write(at, answer.to_string()).unwrap();
+    }
+    held
+}
+
+#[test]
+fn only_an_assignee_can_take_an_assigned_issue_and_it_keeps_its_place() {
+    let held = assigned_issues(Some("keeper"), false);
+    let listing = listed(&held).unwrap();
+    assert_eq!(
+        listing
+            .assigned_elsewhere
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [61]
+    );
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.state_of(62), Some(State::Done));
+    assert_eq!(held.state_of(63), None);
+    assert_eq!(held.state_of(61), None);
+    let calls = held.fake.calls();
+    let reads: Vec<_> = calls
+        .iter()
+        .filter(|call| call.contains("IssueRecords"))
+        .collect();
+    assert!(
+        reads
+            .iter()
+            .all(|call| call.contains("assignees(first:100){nodes{login}}")
+                && call.contains("blockedBy("))
+    );
+    assert!(
+        !reads
+            .iter()
+            .any(|call| !call.contains("--cache") && call.contains("issue(number:61)"))
+    );
+
+    let mut off = assigned_issues(Some("keeper"), false);
+    off.respect_assignees = false;
+    assert_eq!(off.work_once(), 1);
+    assert_eq!(off.state_of(61), Some(State::Done));
+    assert!(
+        !off.fake
+            .calls()
+            .iter()
+            .any(|call| call.contains("assignees("))
+    );
+}
+
+#[test]
+fn assigning_an_issue_after_listing_prevents_a_claim_even_by_key() {
+    let held = assigned_issues(Some("keeper"), true);
+    assert!(listed(&held).unwrap().assigned_elsewhere.is_empty());
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.state_of(61), None);
+    assert_eq!(held.state_of(62), Some(State::Done));
+    let why = try_take_by_key(&held, 61).unwrap_err().to_string();
+    for words in ["#61", "@colleague", "assign yourself", "remove"] {
+        assert!(why.contains(words), "{why}");
+    }
+    assert_eq!(held.state_of(61), None);
+}
+
+#[test]
+fn without_a_viewer_an_issue_lane_takes_only_unassigned_issues() {
+    let held = assigned_issues(None, false);
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.state_of(63), Some(State::Done));
+    assert_eq!(held.state_of(61), None);
+    assert_eq!(held.state_of(62), None);
+    let why = try_take_by_key(&held, 62).unwrap_err().to_string();
+    assert!(
+        why.contains("@colleague") && why.contains("@Keeper") && why.contains("unknown"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -4501,6 +4626,10 @@ fn queue_that_asks_who_applied(
 }
 
 fn take_by_key(held: &HeldQueue, number: u64) -> Claim {
+    try_take_by_key(held, number).map(claimed).unwrap().unwrap()
+}
+
+fn try_take_by_key(held: &HeldQueue, number: u64) -> Result<Took, TakeFailed> {
     let harness = &held.harness;
     lane::take_by_key(
         &mut harness.store(),
@@ -4517,9 +4646,6 @@ fn take_by_key(held: &HeldQueue, number: u64) -> Claim {
             held_by_level: &tracker::HeldByLevel::default(),
         },
     )
-    .map(claimed)
-    .unwrap()
-    .unwrap()
 }
 
 #[test]

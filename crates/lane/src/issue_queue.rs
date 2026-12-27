@@ -154,6 +154,7 @@ pub struct IssueListing {
     pub pull_requests: Vec<OpenPullRequest>,
     pub graph: BTreeMap<u64, BTreeSet<u64>>,
     pub holds: BTreeMap<u64, Vec<String>>,
+    pub assigned_elsewhere: BTreeMap<u64, String>,
     pub factory_holds: BTreeMap<u64, IssueHold>,
     pub holds_failed: bool,
     pub complete: bool,
@@ -164,6 +165,7 @@ impl IssueListing {
     fn waits_on_nothing(&self, number: u64) -> bool {
         self.graph.get(&number).is_none_or(BTreeSet::is_empty)
             && !self.holds.contains_key(&number)
+            && !self.assigned_elsewhere.contains_key(&number)
             && !self.factory_holds.contains_key(&number)
     }
 
@@ -173,6 +175,7 @@ impl IssueListing {
             pull_requests,
             graph,
             holds,
+            assigned_elsewhere,
             factory_holds,
             holds_failed: _,
             complete: _,
@@ -183,6 +186,7 @@ impl IssueListing {
         self.pull_requests.extend(pull_requests);
         self.graph.extend(graph);
         self.holds.extend(holds);
+        self.assigned_elsewhere.extend(assigned_elsewhere);
         self.factory_holds.extend(factory_holds);
     }
 }
@@ -258,6 +262,17 @@ pub(crate) struct Record {
     links: Links,
     #[serde(skip)]
     pub(crate) trusted: bool,
+    #[serde(skip)]
+    assigned_elsewhere: Option<String>,
+}
+
+impl Record {
+    pub(crate) fn check_assignment(&self) -> Result<(), TakeFailed> {
+        if let Some(why) = &self.assigned_elsewhere {
+            return Err(format!("#{} is {why}. To take it, assign yourself or remove the other assignees on GitHub.", self.issue.number).into());
+        }
+        Ok(())
+    }
 }
 
 fn parse(raw: &str, numbers: &[u64], issues: &Issues) -> Result<Vec<Record>, TakeFailed> {
@@ -277,6 +292,11 @@ fn parse(raw: &str, numbers: &[u64], issues: &Issues) -> Result<Vec<Record>, Tak
                 return Err(format!("cannot verify labels for #{n}").into());
             }
             value["labels"] = value["labels"]["nodes"].take();
+            if value["assignees"]["nodes"].is_array() {
+                value["assignees"] = value["assignees"]["nodes"].take();
+            } else if issues.gh.respect_assignees {
+                return Err(format!("cannot verify assignees for #{n}").into());
+            }
             let trusted = judge.trusts(&value)?;
             let mut record: Record =
                 serde_json::from_value(value).map_err(|e| format!("cannot read #{n}: {e}"))?;
@@ -284,6 +304,11 @@ fn parse(raw: &str, numbers: &[u64], issues: &Issues) -> Result<Vec<Record>, Tak
                 return Err(format!("incomplete blocker list for #{n}").into());
             }
             record.trusted = trusted;
+            if issues.gh.respect_assignees {
+                record.assigned_elsewhere = record
+                    .issue
+                    .assigned_elsewhere(data["data"]["viewer"]["login"].as_str());
+            }
             Ok(record)
         })
         .collect()
@@ -304,9 +329,14 @@ pub(crate) fn records(
         .then(crate::labels_from::labelings_query)
         .unwrap_or_default();
     let written = issues.gh.words_from.written_fields();
+    let assignees = if issues.gh.respect_assignees {
+        "assignees(first:100){nodes{login}} "
+    } else {
+        ""
+    };
     let fields: String = batch.iter().map(|n| format!(
         "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {written} \
-        blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}} \
+        {assignees}blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}} \
         timelineItems(itemTypes:[CLOSED_EVENT],last:1){{nodes{{... on ClosedEvent{{createdAt}}}}}} {labelings}\
         closedByPullRequestsReferences(first:20){{nodes{{number state headRefName isCrossRepository repository{{nameWithOwner}}}}}}}} "
     )).collect();
@@ -507,6 +537,9 @@ impl IssueQueue {
         let mut approvers = with_labelings.then(|| Approvers::of(issues, self.label, fresh));
         for batch in numbers.chunks(ASKED_AT_ONCE) {
             for record in records(issues, batch, fresh, with_labelings)? {
+                if fresh {
+                    record.check_assignment()?;
+                }
                 let Record {
                     issue,
                     author,
@@ -515,6 +548,7 @@ impl IssueQueue {
                     labelings,
                     links,
                     trusted,
+                    assigned_elsewhere,
                 } = record;
                 let n = issue.number;
                 listing
@@ -543,6 +577,9 @@ impl IssueQueue {
                     }
                     ReadFor::Listing if !self.admits(&issue) => continue,
                     _ => {}
+                }
+                if let Some(why) = assigned_elsewhere {
+                    listing.assigned_elsewhere.insert(n, why);
                 }
                 if !trusted {
                     if fresh {

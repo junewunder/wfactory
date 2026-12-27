@@ -323,6 +323,8 @@ pub struct Setup {
     pub reads_github_words_from_chosen_by: Option<ChosenBy>,
     pub counts_labels_from: Printable,
     pub counts_labels_from_chosen_by: Option<ChosenBy>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub respect_assignees: bool,
     pub env: Vec<Printable>,
     pub prepares_work_trees: bool,
     pub deciding_files: Option<Vec<Printable>>,
@@ -971,6 +973,9 @@ impl Setup {
                 and_whose(self.counts_labels_from_chosen_by)
             ),
         ));
+        if self.respect_assignees {
+            rows.push(fact("assigned issues", "only the assignees may take them"));
+        }
         let values = if self.env.is_empty() {
             ""
         } else {

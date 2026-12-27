@@ -247,6 +247,7 @@ impl Hand<'_> {
             pull_requests: _,
             graph,
             mut holds,
+            assigned_elsewhere,
             factory_holds,
             holds_failed,
             complete: _,
@@ -288,6 +289,15 @@ impl Hand<'_> {
             }
         }
         let mut by_factory = BTreeMap::new();
+        for number in assigned_elsewhere.keys() {
+            let key = crate::issue_key(issues.repo(), *number);
+            if known
+                .get(&key)
+                .is_none_or(|unit| unit.state == crate::UnitState::Queued)
+            {
+                pending.remove(number);
+            }
+        }
         for (number, hold) in factory_holds {
             let in_hand = known
                 .get(&crate::issue_key(issues.repo(), number))
@@ -489,6 +499,7 @@ mod tests {
             pull_requests: Vec::new(),
             graph: BTreeMap::from([(1, parents.iter().copied().collect()), (2, BTreeSet::new())]),
             holds: BTreeMap::new(),
+            assigned_elsewhere: BTreeMap::new(),
             factory_holds: BTreeMap::new(),
             holds_failed: false,
             complete: true,
@@ -898,6 +909,7 @@ mod tests {
                     (3, BTreeSet::new()),
                 ]),
                 holds: BTreeMap::new(),
+                assigned_elsewhere: BTreeMap::new(),
                 factory_holds: BTreeMap::new(),
                 holds_failed: false,
                 complete: true,

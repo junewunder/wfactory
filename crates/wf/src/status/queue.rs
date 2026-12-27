@@ -55,9 +55,36 @@ pub struct QueueSeen {
     pub listed: Vec<Listed>,
     pub unknown: Vec<String>,
     pub held: Vec<HeldSeen>,
+    pub assigned_elsewhere: BTreeMap<String, HeldSeen>,
     pub issue_kinds: Vec<String>,
     pub from_earlier: bool,
     pub held_by_level: HeldByLevel,
+}
+
+impl QueueSeen {
+    pub(super) fn check_assignments(&mut self, viewer: Option<&str>) {
+        for listed in &self.listed {
+            for issue in &listed.listing.issues {
+                let Some(why) = issue.assigned_elsewhere(viewer) else {
+                    continue;
+                };
+                let key = lane::issue_key(&listed.repo, issue.number);
+                self.assigned_elsewhere.insert(
+                    key.clone(),
+                    HeldSeen {
+                        key,
+                        pull_request: None,
+                        url: None,
+                        head: None,
+                        permission_unknown: None,
+                        why: Some(why),
+                        by: "status".to_owned(),
+                        at: listed.listing.at,
+                    },
+                );
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
@@ -421,6 +448,8 @@ pub struct Queue {
     pub waiting: Vec<UnitId>,
     pub held_elsewhere: Vec<HeldLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub work_continues: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub under_their_level: Vec<UnderLevelLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub to_land_under_their_level: Vec<UnderLevelLine>,
@@ -626,6 +655,9 @@ impl Queue {
 
     pub fn human(&self, text: &mut String) {
         self.units_and_issues(text);
+        for notice in &self.work_continues {
+            text.push_str(&format!("  {notice}\n"));
+        }
         for held in &self.to_land_under_their_level {
             text.push_str(&held.line("waits to land, passed over for its pause level"));
         }
@@ -811,6 +843,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     let held: BTreeMap<&str, &HeldSeen> = seen
         .held
         .iter()
+        .chain(seen.assigned_elsewhere.values())
         .map(|held| (held.key.as_str(), held))
         .collect();
     let listing_of = |unit: &tracker::Unit| {
@@ -836,6 +869,23 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     };
     let mut takeable_issues = Vec::new();
     let mut shown = Queue {
+        work_continues: all
+            .iter()
+            .filter(|unit| {
+                matches!(
+                    unit.state,
+                    State::Claimed | State::Waiting | State::ReadyToLand | State::Landing
+                )
+            })
+            .filter_map(|unit| {
+                let key = unit.key.as_ref()?;
+                let why = seen.assigned_elsewhere.get(key)?.why.as_ref()?;
+                Some(format!(
+                    "{key} is {why}. Work on unit {} continues.",
+                    unit.id
+                ))
+            })
+            .collect(),
         factory_holds_since: factory_holds.iter().map(|hold| hold.since).min(),
         to_land_under_their_level: all
             .iter()

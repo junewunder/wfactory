@@ -411,6 +411,14 @@ fn held_by_the_factorys_look(state_dir: &Path, key: &str) -> anyhow::Result<Vec<
 }
 
 fn held_elsewhere(seen: &QueueSeen, key: &str) -> Option<Held> {
+    if let Some(assignment) = seen.assigned_elsewhere.get(key) {
+        return Some(Held::new(
+            Reason::HeldElsewhere,
+            Lasts::WhileOthersWork,
+            assignment.why.clone()?,
+            "you assign yourself or remove the other assignees on GitHub",
+        ));
+    }
     let held = seen.held.iter().find(|held| held.key == key)?;
     let (why, ends_when) = match (held.pull_request, &held.permission_unknown) {
         (Some(number), Some(why)) => (

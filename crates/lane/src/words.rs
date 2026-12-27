@@ -267,7 +267,7 @@ impl Trusted {
 }
 
 impl Gh {
-    pub(crate) fn signed_in_login(&self, dir: &Path) -> Result<String, Error> {
+    pub fn signed_in_login(&self, dir: &Path) -> Result<String, Error> {
         let query = format!("query=query SignedInAccount{{{VIEWER_FIELD}}}");
         let answer: Value =
             serde_json::from_str(&self.run(dir, &["api", "graphql", "-f", &query])?)?;

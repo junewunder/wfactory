@@ -286,6 +286,88 @@ fn the_tool_answers_a_long_diff_with_its_files_whole_and_a_trial_with_neither_li
 }
 
 #[test]
+fn status_names_assignees_once_and_leaves_a_claim_in_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let factory = factory(dir.path(), Everyone);
+    let gh = Gh {
+        respect_assignees: true,
+        ..factory.gh.clone()
+    };
+    let factory = factory.gh(gh);
+    let graph = dir.path().join("api graphql");
+    let mut answer: Value = serde_json::from_slice(&std::fs::read(&graph).unwrap()).unwrap();
+    let mut listed = Vec::new();
+    for (n, names) in [
+        (1, vec!["first"]),
+        (2, vec!["second", "Keeper"]),
+        (3, vec!["third"]),
+    ] {
+        let assignees: Vec<_> = names.into_iter().map(account).collect();
+        let issue = &mut answer["data"]["repository"][format!("i{n}")];
+        issue["assignees"] = json!({"nodes": assignees});
+        listed.push(
+            json!({"number": n, "title": issue["title"], "state": "OPEN", "assignees": assignees}),
+        );
+    }
+    std::fs::write(graph, answer.to_string()).unwrap();
+    std::fs::write(dir.path().join("issue list"), json!(listed).to_string()).unwrap();
+    let state_dir = dir.path().join("state");
+    let now = Timestamp::UNIX_EPOCH;
+    let mut store = crate::commands::open_store(&state_dir, now).unwrap();
+    let show = |store: &mut store::Store| {
+        let (seen, not_read) = seen_by(&factory, &state_dir, now);
+        assert!(not_read.is_empty());
+        let queue = crate::status::queue(store, now, &seen).unwrap();
+        let mut text = String::new();
+        queue.human(&mut text);
+        (queue, text)
+    };
+    let (queue, text) = show(&mut store);
+    assert_eq!(queue.new.len(), 1, "{text}");
+    assert_eq!(queue.new[0].key, "github:o/r#2");
+    assert_eq!(queue.held_elsewhere.len(), 2, "{text}");
+    assert!(text.contains("assigned to @first"), "{text}");
+    imports(&factory, dir.path(), &mut store);
+    let mut tracker = tracker::Tracker::new(&mut store);
+    assert!(tracker.list(None).unwrap().is_empty());
+    for n in [1, 3] {
+        tracker
+            .ensure_outside(
+                &lane::issue_key("o/r", n),
+                &tracker::NewUnit {
+                    title: "task",
+                    kind: QUEUE.kind,
+                    labels: &[QUEUE.label.to_owned()],
+                    ..Default::default()
+                },
+                now,
+            )
+            .unwrap();
+    }
+    let claim = tracker
+        .claim("worker", SignedDuration::from_mins(5), now)
+        .unwrap()
+        .unwrap();
+    imports(&factory, dir.path(), &mut store);
+    let (queue, text) = show(&mut store);
+    assert_eq!(queue.queued.held_elsewhere, 1, "{text}");
+    assert_eq!(text.matches("@first").count(), 1, "{text}");
+    assert!(
+        text.contains(&format!("Work on unit {} continues", claim.unit.id)),
+        "{text}"
+    );
+    assert!(text.contains("assigned to @third"), "{text}");
+    assert_eq!(
+        tracker::Tracker::new(&mut store)
+            .show(claim.unit.id)
+            .unwrap()
+            .0
+            .state,
+        crate::UnitState::Claimed
+    );
+}
+
+#[test]
 fn status_names_the_account_whose_label_does_not_count() {
     let dir = tempfile::tempdir().unwrap();
     let factory = factory(dir.path(), Everyone);
