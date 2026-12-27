@@ -393,6 +393,7 @@ field FreshReviewer::prompt: String
 field FreshReviewer::time_limit: jiff::SignedDuration
 field FreshReviewer::worker: WorkerChoice
 field Gh::about: Option<String>
+field Gh::approval_for: Option<(IssueRef, &'static str)>
 field Gh::backoff: lane::github::Backoff
 field Gh::clock: lane::clock::SharedClock
 field Gh::factory: Option<String>
@@ -1341,6 +1342,7 @@ field lane::error::Error::Io::path: std::path::PathBuf
 field lane::error::Error::Io::source: std::io::Error
 field lane::error::Error::Io::what: &'static str
 field lane::error::Error::IssueByOthers::key: String
+field lane::error::Error::IssueByOthers::why: String
 field lane::error::Error::Jobs::0: jobs::error::Error
 field lane::error::Error::JoinedARun::job: i64
 field lane::error::Error::Json::0: serde_json::Error

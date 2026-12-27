@@ -13,7 +13,7 @@ use tracker::{
 
 use crate::issue_titles::Titles;
 use crate::issues::{KEEP_LISTING, OfferedBy, issue_key, issue_of_key};
-use crate::labels_from::{Approval, Approvers, Labelings, LabelsFrom};
+use crate::labels_from::{Approval, Approvers, Edits, Labelings, LabelsFrom};
 use crate::words::{Account, NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WordsFrom};
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
 
@@ -254,10 +254,24 @@ pub(crate) struct Record {
     closings: Closings,
     #[serde(default)]
     labelings: Option<Labelings>,
+    #[serde(flatten)]
+    edits: Edits,
     #[serde(rename = "blockedBy")]
     links: Links,
     #[serde(skip)]
     pub(crate) trusted: bool,
+}
+
+impl Record {
+    pub(crate) fn approval(
+        &mut self,
+        approvers: &mut Approvers<'_>,
+    ) -> Result<Approval, TakeFailed> {
+        let edits = (!self.trusted).then_some(&self.edits);
+        let approved = approvers.approval(self.issue.number, self.labelings.take(), edits)?;
+        self.trusted |= matches!(approved, Approval::By(_));
+        Ok(approved)
+    }
 }
 
 fn parse(raw: &str, numbers: &[u64], issues: &Issues) -> Result<Vec<Record>, TakeFailed> {
@@ -406,7 +420,7 @@ impl IssueQueue {
             return Ok(listing);
         }
         let numbers = numbers_in_order(&listing.issues);
-        let mut titles = Titles::of(issues).among(&numbers, kept);
+        let mut titles = Titles::of(issues).among(&numbers, kept, self.label);
         for issue in &mut listing.issues {
             issue.title = match titles.remove(&issue.number) {
                 Some(Some(title)) => title,
@@ -506,23 +520,16 @@ impl IssueQueue {
         };
         let mut approvers = with_labelings.then(|| Approvers::of(issues, self.label, fresh));
         for batch in numbers.chunks(ASKED_AT_ONCE) {
-            for record in records(issues, batch, fresh, with_labelings)? {
-                let Record {
-                    issue,
-                    author,
-                    closing,
-                    closings,
-                    labelings,
-                    links,
-                    trusted,
-                } = record;
+            for mut record in records(issues, batch, fresh, with_labelings)? {
+                let issue = &record.issue;
                 let n = issue.number;
                 listing
                     .closed_before
                     .extend(
-                        closings
+                        record
+                            .closings
                             .nodes
-                            .into_iter()
+                            .iter()
                             .flatten()
                             .map(|closed| ClosedIssue {
                                 key: issue_key(issues.repo(), n),
@@ -536,40 +543,59 @@ impl IssueQueue {
                         )
                         .into());
                     }
-                    ReadFor::Verify | ReadFor::Take if !self.admits(&issue) => {
+                    ReadFor::Verify | ReadFor::Take if !self.admits(issue) => {
                         return Err(
                             format!("open #{n} and apply {} before taking it", self.label).into(),
                         );
                     }
-                    ReadFor::Listing if !self.admits(&issue) => continue,
+                    ReadFor::Listing if !self.admits(issue) => continue,
                     _ => {}
                 }
-                if !trusted {
+                let checks_label =
+                    issues.gh.labels_from != LabelsFrom::Anyone && issue.has_label(self.label);
+                if !record.trusted && !checks_label {
                     if fresh {
                         let key = issue_key(issues.repo(), n);
-                        return Err(crate::Error::IssueByOthers { key }.into());
+                        return Err(crate::Error::IssueByOthers {
+                            key,
+                            why: NOT_THE_FACTORYS_WORDS.to_owned(),
+                        }
+                        .into());
                     }
                     listing
                         .factory_holds
                         .insert(n, NOT_THE_FACTORYS_WORDS.to_owned().into());
                 }
                 let approved_by = match (&mut approvers, read_for) {
-                    (Some(approvers), ReadFor::OptionalApproval(operator)) => {
+                    (Some(approvers), ReadFor::OptionalApproval(operator)) if record.trusted => {
                         if issue.has_label(self.label) {
-                            approvers.applied_by(n, labelings)?
+                            approvers.applied_by(n, record.labelings.take())?
                         } else {
                             Some(operator.to_owned())
                         }
                     }
-                    (Some(approvers), _) => match approvers.approval(n, labelings)? {
+                    (Some(approvers), _) if checks_label => match record.approval(approvers)? {
                         Approval::By(login) => Some(login),
                         Approval::Held(why) => {
                             listing.holds.entry(n).or_default().push(why);
                             None
                         }
                     },
+                    (Some(approvers), _) => approvers.applied_by(n, record.labelings.take())?,
                     (None, _) => None,
                 };
+                let Record {
+                    mut issue,
+                    author,
+                    closing,
+                    links,
+                    trusted,
+                    ..
+                } = record;
+                if !trusted && checks_label {
+                    issue.title = TITLE_LEFT_OUT.to_owned();
+                    issue.body.clear();
+                }
                 if matches!(read_for, ReadFor::Take | ReadFor::OptionalApproval(_)) {
                     people = Some(crate::issues::issue_people(
                         author.map(Account::login_to_ask_about),

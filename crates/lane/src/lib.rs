@@ -419,7 +419,7 @@ pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
     TREE_MADE_FOR,
 };
-pub use crate::labels_from::{LabelsFrom, WAITS_FOR_AN_APPROVER};
+pub use crate::labels_from::{EDITED_AFTER_APPROVAL, LabelsFrom, WAITS_FOR_AN_APPROVER};
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::landed_change::landed_heads;
 pub use crate::lander::{
@@ -1004,6 +1004,7 @@ impl Stop {
 }
 
 pub struct Cx<'a> {
+    gh: Gh,
     store: &'a mut Store,
     os: &'a dyn Os,
     clock: &'a dyn Clock,
@@ -1043,7 +1044,17 @@ pub struct Cx<'a> {
 
 impl<'a> Cx<'a> {
     pub fn new(setup: &'a mut Setup<'_>, claim: &Claim) -> Cx<'a> {
+        let mut gh = setup.settings.gh.clone();
+        if gh.labels_from != LabelsFrom::Anyone
+            && gh.words_from != WordsFrom::Everyone
+            && let Some(queue) = setup.kind.as_ref().and_then(LaneKind::issue_queue)
+            && claim.unit.kind == queue.kind
+            && let Some(at) = claim.unit.key.as_deref().and_then(issue_of_key)
+        {
+            gh.approval_for = Some((at, queue.label));
+        }
         Cx {
+            gh,
             store: &mut *setup.store,
             os: setup.os,
             clock: setup.clock,
@@ -1092,6 +1103,7 @@ impl<'a> Cx<'a> {
 
     fn landing(setup: &'a mut Setup<'_>, entry: &Entry, lander: &LanderOf) -> Cx<'a> {
         Cx {
+            gh: setup.settings.gh.clone(),
             store: &mut *setup.store,
             os: setup.os,
             clock: setup.clock,
@@ -1195,7 +1207,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn gh(&self) -> &Gh {
-        &self.settings.gh
+        &self.gh
     }
 
     pub fn repo(&self) -> &Repo {

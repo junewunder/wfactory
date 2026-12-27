@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::check_reports::{A_RUN_LEFT_NOTHING, left_by_job};
 use crate::job_log::{in_the_log, whole_log_of};
+use crate::labels_from::{Approval, Approvers, Edits, Labelings, LabelsFrom, labelings_query};
 use crate::pull_request::may_be_read_later;
 use crate::{Error, Gh, May, Roles, ToolAnswer, ToolError};
 
@@ -247,6 +248,7 @@ impl Gh {
 pub struct Trusted {
     from: WordsFrom,
     ids: BTreeSet<String>,
+    issue: Option<(String, Approval)>,
 }
 
 impl Trusted {
@@ -254,15 +256,26 @@ impl Trusted {
         Trusted {
             from: WordsFrom::Everyone,
             ids: BTreeSet::new(),
+            issue: None,
         }
     }
 
     pub fn text(&self, id: &str) -> bool {
-        self.from == WordsFrom::Everyone || self.ids.contains(id)
+        self.from == WordsFrom::Everyone
+            || self.ids.contains(id)
+            || matches!(&self.issue, Some((approved, Approval::By(_))) if id == approved)
+    }
+
+    pub(crate) fn left_out(&self, id: &str) -> &str {
+        match &self.issue {
+            Some((held, Approval::Held(why))) if id == held => why,
+            _ => NOT_THE_FACTORYS_WORDS,
+        }
     }
 
     pub fn comment(&self, id: &str) -> bool {
-        self.from != WordsFrom::Nobody && self.text(id)
+        self.from == WordsFrom::Everyone
+            || (self.from != WordsFrom::Nobody && self.ids.contains(id))
     }
 }
 
@@ -310,10 +323,16 @@ impl Gh {
         let mut trusted = Trusted {
             from: self.words_from,
             ids: BTreeSet::new(),
+            issue: None,
         };
         let fields = self.words_from.written_fields();
+        let scope = self
+            .approval_for
+            .as_ref()
+            .filter(|_| self.labels_from != LabelsFrom::Anyone);
+        let issue = scope.map(|_| format!("... on Issue{{number repository{{nameWithOwner}} labels(first:100){{nodes{{name}}}} {}}}", labelings_query())).unwrap_or_default();
         let query = format!(
-            "query=query Writers($ids:[ID!]!){{{VIEWER_FIELD} nodes(ids:$ids){{id ... on Comment{{{fields}}}}}}}"
+            "query=query Writers($ids:[ID!]!){{{VIEWER_FIELD} nodes(ids:$ids){{id ... on Comment{{{fields}}} {issue}}}}}"
         );
         let mut writers = None;
         for batch in ids.chunks(ASKED_AT_ONCE) {
@@ -331,10 +350,29 @@ impl Gh {
                 none => none.insert(self.judge(dir, None, &answer["data"]["viewer"])?),
             };
             for node in answer["data"]["nodes"].as_array().into_iter().flatten() {
-                if let Some(id) = node["id"].as_str().filter(|id| batch.contains(id))
-                    && judge.trusts(node)?
-                {
+                let Some(id) = node["id"].as_str().filter(|id| batch.contains(id)) else {
+                    continue;
+                };
+                if judge.trusts(node)? {
                     trusted.ids.insert(id.to_owned());
+                } else if let Some((at, label)) = scope
+                    && node["number"] == at.number
+                    && node["repository"]["nameWithOwner"]
+                        .as_str()
+                        .is_some_and(|repo| repo.eq_ignore_ascii_case(&at.repo))
+                    && node["labels"]["nodes"]
+                        .as_array()
+                        .is_some_and(|labels| labels.iter().any(|item| item["name"] == *label))
+                {
+                    let issues = crate::Issues::new(self, dir, &at.repo);
+                    let edits = Edits::deserialize(node)?;
+                    let latest = Option::<Labelings>::deserialize(&node["labelings"])?;
+                    let approval = Approvers::of(&issues, label, true).judged(
+                        at.number,
+                        latest,
+                        Some(&edits),
+                    )?;
+                    trusted.issue = Some((id.to_owned(), approval));
                 }
             }
             if self.words_from != WordsFrom::WhoCanPush {
@@ -477,7 +515,7 @@ pub fn github_read(
         });
         left_out.insert(
             String::from("titleAndBody"),
-            Value::from(NOT_THE_FACTORYS_WORDS),
+            Value::from(trusted.left_out(&id(&shown))),
         );
     }
     if let Some(assignees) = kept.get_mut(ASSIGNEES).and_then(Value::as_array_mut) {
@@ -665,6 +703,7 @@ mod tests {
         let trusted = |from| Trusted {
             from,
             ids: [String::from("own")].into(),
+            issue: None,
         };
         assert!(trusted(Nobody).text("own") && !trusted(Nobody).comment("own"));
         assert!(!trusted(Nobody).text("other"));

@@ -5,10 +5,11 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::Issues;
 use crate::github::{hold_github, write_github};
 use crate::issue_queue::{ASKED_AT_ONCE, Record, records};
 use crate::issues::HELD_ELSEWHERE_RELOOK;
+use crate::labels_from::Approvers;
+use crate::{Issues, LabelsFrom};
 
 const BATCHES_TOGETHER: usize = 8;
 
@@ -27,7 +28,9 @@ pub(crate) struct Titles<'a> {
 
 impl<'a> Titles<'a> {
     pub(crate) fn of(issues: &'a Issues) -> Titles<'a> {
-        if issues.gh.words_from == crate::WordsFrom::WhoCanPush {
+        if issues.gh.words_from == crate::WordsFrom::WhoCanPush
+            || issues.gh.labels_from != LabelsFrom::Anyone
+        {
             return Titles { issues, file: None };
         }
         let file = issues.gh.backoff.file().map(|file| {
@@ -73,6 +76,7 @@ impl<'a> Titles<'a> {
         &self,
         numbers: &[u64],
         kept: SignedDuration,
+        label: &str,
     ) -> BTreeMap<u64, Option<String>> {
         let missing = |known: &Known| -> Vec<u64> {
             let mut missing: Vec<u64> = numbers.to_vec();
@@ -87,7 +91,7 @@ impl<'a> Titles<'a> {
                 .as_ref()
                 .map(|file| hold_github(&file.with_extension("asked.json")));
             known.extend(self.known(kept));
-            known.extend(self.asked(&missing(&known)));
+            known.extend(self.asked(&missing(&known), label));
             drop(turn);
         }
         known
@@ -96,7 +100,7 @@ impl<'a> Titles<'a> {
             .collect()
     }
 
-    fn asked(&self, missing: &[u64]) -> Known {
+    fn asked(&self, missing: &[u64], label: &str) -> Known {
         let mut known = Known::new();
         let batches: Vec<&[u64]> = missing.chunks(ASKED_AT_ONCE).collect();
         let span = tracing::Span::current();
@@ -104,7 +108,7 @@ impl<'a> Titles<'a> {
             std::thread::scope(|scope| {
                 let asking: Vec<_> = together
                     .iter()
-                    .map(|batch| scope.spawn(|| span.in_scope(|| self.ask(batch))))
+                    .map(|batch| scope.spawn(|| span.in_scope(|| self.ask(batch, label))))
                     .collect();
                 for answer in asking {
                     known.extend(answer.join().unwrap_or_default());
@@ -114,9 +118,21 @@ impl<'a> Titles<'a> {
         known
     }
 
-    fn ask(&self, batch: &[u64]) -> Known {
+    fn ask(&self, batch: &[u64], label: &str) -> Known {
         let asked_at = self.issues.gh.clock.now();
-        match records(self.issues, batch, false, false) {
+        let checked = self.issues.gh.labels_from != LabelsFrom::Anyone;
+        let read = records(self.issues, batch, false, checked).and_then(|mut read| {
+            if checked {
+                let mut approvers = Approvers::of(self.issues, label, false);
+                for record in &mut read {
+                    if !record.trusted && record.issue.has_label(label) {
+                        record.approval(&mut approvers)?;
+                    }
+                }
+            }
+            Ok(read)
+        });
+        match read {
             Ok(read) => vetted(asked_at, &read).collect(),
             Err(error) => {
                 tracing::warn!(name: "issues.writers_unknown", repo = self.issues.repo(), why = %error, "issues.writers_unknown");
@@ -195,7 +211,7 @@ mod tests {
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
-                    let titles = Titles::of(&issues).among(&numbers, KEPT);
+                    let titles = Titles::of(&issues).among(&numbers, KEPT, "ready");
                     assert_eq!(titles.len(), numbers.len());
                     assert_eq!(titles[&8].as_deref(), Some("issue 8"));
                     assert_eq!(titles[&7], None, "another account wrote it");
@@ -210,7 +226,7 @@ mod tests {
             ..gh.clone()
         };
         let issues = Issues::new(&everyone, dir.path(), "o/r");
-        let titles = Titles::of(&issues).among(&[7], KEPT);
+        let titles = Titles::of(&issues).among(&[7], KEPT, "ready");
         assert_eq!(
             titles[&7].as_deref(),
             Some("issue 7"),
@@ -224,7 +240,7 @@ mod tests {
         let gh = answers_only_once_every_batch_is_asked(dir.path(), 1);
         let issues = Issues::new(&gh, dir.path(), "o/r");
         assert!(crate::issue_queue::records(&issues, &[1, 2], true, false).is_ok());
-        let titles = Titles::of(&issues).among(&[1, 2], KEPT);
+        let titles = Titles::of(&issues).among(&[1, 2], KEPT, "ready");
         assert_eq!(titles[&2].as_deref(), Some("issue 2"));
         assert_eq!(
             std::fs::read_dir(dir.path().join("asked")).unwrap().count(),
