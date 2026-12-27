@@ -1,6 +1,6 @@
 """Test of bridge.py against fake factories, a fake ssh and a fake systemctl. Makes no model calls and
 touches no real factory or service. Run it beside bridge.py and overseer.md, or from tools/wf-t3 in the repo."""
-import datetime, faulthandler, fcntl, json, pathlib, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time, traceback
+import datetime, faulthandler, fcntl, json, os, pathlib, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 
 from bridge import longest_wait, wait_minutes
@@ -14,7 +14,7 @@ GUIDE = HERE/'overseer.md' if (HERE/'overseer.md').exists() else HERE.parent.par
 FACTORY = """#!/bin/sh
 me=$(basename "$(pwd)")
 case "$1" in
-status|news|attend|spent) ;;
+status|news|attend|spent|goals) ;;
 *) printf '%s\\0' "$@" >> actions;;
 esac
 case "$1" in
@@ -26,6 +26,7 @@ up) if test -f in-flight; then
   fi
   echo "$@" >> starts; touch running;;
 status) if test -f slow; then echo looked >> slow-looks; exec sleep 60; fi
+  if test -p digest; then echo "beside status" > digest; fi
   if test -f partial; then partial=,$(cat partial); else partial=; fi
   if test -f until; then until=',"grace":1200000,"until":"'$(cat until)'"'; else until=; fi
   if test -f running; then run='{"id":7,"lanes":1'"$until"'}'; else run=null; fi
@@ -37,6 +38,14 @@ status) if test -f slow; then echo looked >> slow-looks; exec sleep 60; fi
   if test -f goal-lanes; then goal_lanes=$(cat goal-lanes); else goal_lanes='[]'; fi
   if test -f waiting; then waiting=$(cat waiting); else waiting='[]'; fi
   echo '{"run":'"$run"',"attended":'"$attended"',"faults":'"$faults"',"needs_the_owner":'"$needs"',"waits":{"waiting":'"$waiting"'},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"goal_lanes":'"$goal_lanes"',"counts":{"claimed":1}'"$partial"'}';;
+goals) test "$*" = "goals digest" || exit 1
+  if test -f digest-hangs; then sleep 60; fi
+  if test -e digest; then cat digest; else
+    echo "2026-12-19T01:58:30Z INFO opened" >&2
+    echo "error: unrecognized subcommand 'goals'" >&2
+    echo "Usage: factory" >&2
+    exit 2
+  fi;;
 spent) echo "$@" >> spent-args
   if test -f hangs; then sleep 60; fi
   if test -f trend; then cat trend; else echo "2026-12-19T01:58:30Z INFO opened" >&2; echo "error: unrecognized subcommand 'trend'" >&2; echo >&2; echo "Usage: factory spent" >&2; exit 2; fi;;
@@ -230,6 +239,7 @@ def replays():
 
 CASES = (
     'starts_and_acts',
+    'reads_the_owner_digest_beside_status',
     'waits_and_records',
     'tells_trends_and_how_a_wait_ended',
     'reports',
@@ -515,6 +525,35 @@ def overseen(case):
             shutil.copy(HERE/'test_bridge.py', root)
             subprocess.run(bridge + ['install', str(installed)], check=True, capture_output=True)
             assert {f.name for f in installed.iterdir()} >= {'bridge.py', 'test_bridge.py', 'overseer.md'}
+
+        def reads_the_owner_digest_beside_status():
+            here, there = root/'digest', root/'other'/'digest'
+            here.write_text('Needs a decision\n  Pick a format\n')
+            there.write_text('Landed\n  Split the lexer\n')
+            for tool in ('start', 'take_over', 'status'):
+                seen = call(tool)['machines']
+                assert seen['local']['owner_digest'] == here.read_text().rstrip(), seen
+                assert seen['other']['owner_digest'] == there.read_text().rstrip(), seen
+
+            quiet, _ = wait('quiet', 'quiet')
+            there.unlink()
+            seen = call('status')['machines']
+            other = seen['other']
+            assert other['run']['id'] == 7 and other['owner_digest'] is None, 'keep the status when goals fails'
+            assert other['owner_digest_error'] == "error: unrecognized subcommand 'goals'", other
+            assert seen['local']['owner_digest'] == here.read_text().rstrip(), seen
+            assert wait('quiet', 'quiet')[0] == quiet, 'neither the digest nor its error changes what wait prints'
+
+            os.mkfifo(there)
+            other = call('status')['machines']['other']
+            assert other['owner_digest'] == 'beside status', 'run goals digest and status together so the pipe can open'
+            there.unlink()
+            (root/'other'/'digest-hangs').touch()
+            began = time.monotonic()
+            other = call('status')['machines']['other']
+            assert time.monotonic() - began < 10, 'stop a hanging digest and its children at the five-second limit'
+            assert other['run']['id'] == 7 and other['owner_digest'] is None, other
+            assert other['owner_digest_error'] == 'no answer within 5 seconds', other
 
         def waits_and_records():
             begin()
@@ -1199,7 +1238,7 @@ def overseen(case):
             assert 'stopped' in lines(call('stop'))['local'] and (root/'downs').read_text().split() == ['down'], 'with no run open there is nothing to stop'
 
         cases = {found.__name__: found for found in (
-            starts_and_acts, waits_and_records, tells_trends_and_how_a_wait_ended,
+            starts_and_acts, reads_the_owner_digest_beside_status, waits_and_records, tells_trends_and_how_a_wait_ended,
             reports, tells_each_fault_once, tells_a_slow_machine_once, tells_a_slow_machine_that_is_lost,
             clears_no_fault_it_could_not_judge, tells_a_late_pull_request_once, tells_faults_during_a_wait,
             backs_off_and_tells_a_machine_that_is_down, prints_a_default_wait_before_it_is_killed,
