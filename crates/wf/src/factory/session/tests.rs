@@ -204,3 +204,38 @@ fn a_step_an_owners_session_did_has_no_output_of_wfs_to_read() {
     assert!(!shown.contains("Prompt:"), "{shown}");
     assert!(shown.contains("wf recorded: done: By hand."), "{shown}");
 }
+
+#[test]
+fn hide_checkout_secrets_after_the_attempt_tree_is_gone_with_external_state() {
+    const CHILD: &str = "WF_TEST_EXTERNAL_SESSION";
+    if std::env::var_os(CHILD).is_none() {
+        let checkout = tempfile::tempdir().unwrap();
+        let git = lane::Git::limited_to(lane::DEFAULT_GIT_LIMIT);
+        git.run(checkout.path(), &["init", "-q", "-b", "main"])
+            .unwrap();
+        std::fs::write(checkout.path().join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(checkout.path().join(".env"), "TOKEN=synthetic-value-9137\n").unwrap();
+        let ran = std::process::Command::new(os::executable().unwrap())
+            .arg("hide_checkout_secrets_after_the_attempt_tree_is_gone_with_external_state")
+            .env(CHILD, "1")
+            .current_dir(checkout.path())
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success(),
+            "hide the checkout's ignored values: {ran:?}"
+        );
+        return;
+    }
+    let unit = Unit::claimed();
+    let said = json!({"said":"done","commit":"c","report":"finished"});
+    let output = unit.step(2, "session", asked(None), Some(said));
+    std::fs::write(output, claude_said("read synthetic-value-9137")).unwrap();
+    for words in [&[][..], &["--json"][..]] {
+        let shown = unit.shown(words);
+        assert!(
+            shown.contains("read (hidden)") && !shown.contains("synthetic-value-9137"),
+            "{shown}"
+        );
+    }
+}

@@ -61,7 +61,12 @@ impl Factory {
             .iter()
             .map(|ran| lane::work_tree(state_dir, id, ran.attempt))
             .collect();
-        let secrets = lane::secrets_near(trees.iter().map(std::path::PathBuf::as_path));
+        let secrets = lane::secrets_near(
+            trees
+                .iter()
+                .map(std::path::PathBuf::as_path)
+                .chain(root.as_deref()),
+        );
         let mut shown = Shown {
             to,
             secrets: &secrets,
