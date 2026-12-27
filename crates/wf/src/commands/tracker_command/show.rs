@@ -134,6 +134,7 @@ fn standing_locally(thing: &Standing, times: &mut LocalTimes) -> Standing {
     let mut thing = thing.clone();
     if let Stands::Going { now }
     | Stands::GoesOnWithoutTheOwner { now }
+    | Stands::WaitsFor { now, .. }
     | Stands::NeedsAPerson { now } = &mut thing.stands
     {
         *now = times.first_time_in(now);
@@ -175,15 +176,36 @@ fn wait_lines(
                 )
             },
         ));
-    } else if let Some(owner) = waiting.only_the_operator_moves() {
-        lines.push(format!(
-            "only a person can move it: {}",
-            owner
-                .iter()
-                .map(|thing| standing_locally(thing, times).for_the_operator())
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
+    } else {
+        if let Some(owner) = waiting.only_the_operator_moves() {
+            let who = if waiting.people().is_empty() {
+                "only the owner can move it"
+            } else {
+                "waits on you"
+            };
+            lines.push(format!(
+                "{who}: {}",
+                owner
+                    .iter()
+                    .map(|thing| standing_locally(thing, times).for_the_operator())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        if waiting.waits_on_others() {
+            for thing in &waiting.things {
+                if let Stands::WaitsFor {
+                    you: false, people, ..
+                } = &thing.stands
+                {
+                    lines.push(format!(
+                        "waits on others: {} ({})",
+                        people.join(", "),
+                        thing.on
+                    ));
+                }
+            }
+        }
     }
     lines
 }

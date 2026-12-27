@@ -1465,6 +1465,553 @@ fn no_check_yet(_: &str) -> Result<tracker::Probing, String> {
     })
 }
 
+const THREE_DAYS: i64 = 3 * 24 * 60 * 60;
+
+fn wake_items(store: &Store, after: Cursor, second: i64) -> tracker::News {
+    let now = at(second) + tracker::SETTLED_AFTER;
+    let mut told = news(store.sql().unwrap(), after, now, USAGE).unwrap();
+    told.items.retain(|item| item.kind.tier() == Tier::Wake);
+    told
+}
+
+#[test]
+fn only_a_review_you_can_give_wakes_you_before_three_days() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    add(&mut tracker, "review the fix", &[], 0);
+    let claimed = claim(&mut tracker, 1);
+    let on = On::Probe {
+        name: String::from("owner-pr"),
+        arg: String::from("3@abc"),
+    };
+    wait_in_session(&mut store, &claimed, vec![on], 2);
+    assert!(
+        wake_items(&store, Cursor::START, 4).items.is_empty(),
+        "first confirm who can act on the pull request"
+    );
+    let review = |store: &mut Store, second, you| {
+        let probe = tracker::Probe::new("owner-pr", SignedDuration::ZERO, move |_| {
+            let mut people = vec![String::from("reviewer")];
+            if you {
+                people.push(String::from("operator"));
+            }
+            Ok(tracker::Probing::WaitsFor {
+                action: tracker::RequestedAction::Review,
+                why: String::from("pull request #3 needs review"),
+                people,
+                you,
+            })
+        });
+        tracker::Probes::new(store)
+            .run_due(&[probe], &|| at(second))
+            .unwrap();
+    };
+    review(&mut store, 10, false);
+    review(&mut store, 50, false);
+    let idle = Tracker::new(&mut store)
+        .claim("lane", TTL, at(51))
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        idle.waits_on_others() && idle.to_string().contains("reviewer"),
+        "{idle}"
+    );
+    let before = wake_items(&store, Cursor::START, 10 + THREE_DAYS - 1);
+    assert!(before.items.is_empty(), "{:?}", before.items);
+    let reminder = wake_items(&store, before.cursor, 10 + THREE_DAYS);
+    assert_eq!(reminder.items.len(), 1, "{:?}", reminder.items);
+    let item = &reminder.items[0];
+    assert_eq!(item.kind, NewsKind::WaitingOnPeople);
+    assert_eq!(item.unit, Some(claimed.unit.id));
+    assert!(item.says.contains("reviewer"), "{}", item.says);
+    assert!(
+        wake_items(&store, reminder.cursor, 20 + THREE_DAYS)
+            .items
+            .is_empty()
+    );
+    review(&mut store, 30 + THREE_DAYS, true);
+    let mine = wake_items(&store, reminder.cursor, 30 + THREE_DAYS);
+    assert_eq!(
+        mine.items.len(),
+        1,
+        "a probe alone can change who should act"
+    );
+    assert!(mine.items[0].says.contains("waits on you"));
+    review(&mut store, 40 + THREE_DAYS, true);
+    assert!(
+        wake_items(&store, mine.cursor, 50 + THREE_DAYS)
+            .items
+            .is_empty()
+    );
+}
+
+fn wait_for_pull_request(store: &mut Store) -> UnitId {
+    let mut tracker = Tracker::new(store);
+    add(&mut tracker, "review the fix", &[], 0);
+    let claimed = claim(&mut tracker, 1);
+    wait_in_session(
+        store,
+        &claimed,
+        vec![On::Probe {
+            name: String::from("owner-pr"),
+            arg: String::from("7@abc"),
+        }],
+        2,
+    );
+    claimed.unit.id
+}
+
+fn requested(
+    store: &mut Store,
+    second: i64,
+    action: tracker::RequestedAction,
+    names: &[&str],
+    you: bool,
+) {
+    let answer = if names.is_empty() {
+        tracker::Probing::GoesOn {
+            why: String::from("checks running"),
+        }
+    } else {
+        tracker::Probing::WaitsFor {
+            action,
+            why: format!("{action:?} required"),
+            people: names.iter().map(|name| (*name).to_owned()).collect(),
+            you,
+        }
+    };
+    let probe = tracker::Probe::new(
+        "owner-pr",
+        SignedDuration::ZERO,
+        move |_| Ok(answer.clone()),
+    );
+    tracker::Probes::new(store)
+        .run_due(&[probe], &|| at(second))
+        .unwrap();
+}
+
+#[test]
+fn reviewing_then_merging_the_same_head_wakes_you_for_each_action() {
+    use tracker::RequestedAction::{Merge, Review, RunChecks};
+
+    let db = Db::new();
+    let mut store = db.store();
+    let id = wait_for_pull_request(&mut store);
+    requested(&mut store, 10, Review, &["operator", "ada"], true);
+    let review = wake_items(&store, Cursor::START, 10);
+    assert_eq!(review.items.len(), 1);
+    requested(&mut store, 20, Review, &["ada"], false);
+    let others = wake_items(&store, review.cursor, 30);
+    assert!(others.items.is_empty());
+    let merge_at = 24 * 60 * 60;
+    requested(&mut store, merge_at, Merge, &["anyone who may merge"], true);
+    let waiting = tracker::wait_of(store.sql().unwrap(), id, at(merge_at))
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(waiting.things[0].stands, Stands::WaitsFor { since, .. } if since == at(merge_at)),
+        "show the age of the merge from the last approval"
+    );
+    let merge = wake_items(&store, others.cursor, merge_at);
+    assert_eq!(merge.items.len(), 1, "the merge needs its own wake");
+    assert!(merge.items[0].says.contains("anyone who may merge"));
+
+    requested(
+        &mut store,
+        merge_at + 10,
+        RunChecks,
+        &["anyone who may run the checks"],
+        true,
+    );
+    let checks = wake_items(&store, merge.cursor, merge_at + 10);
+    assert_eq!(checks.items.len(), 1, "a held check needs its own wake");
+    requested(
+        &mut store,
+        merge_at + 20,
+        Merge,
+        &["anyone who may merge"],
+        true,
+    );
+    assert!(
+        wake_items(&store, checks.cursor, merge_at + 20)
+            .items
+            .is_empty(),
+        "running the check must not repeat the merge wake"
+    );
+}
+
+#[test]
+fn replacing_the_last_reviewer_before_three_days_moves_the_reminder() {
+    use tracker::RequestedAction::Review;
+
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    requested(&mut store, 10, Review, &["ada"], false);
+    let replaced = THREE_DAYS - 3600;
+    requested(&mut store, replaced, Review, &["bo"], false);
+    let early = wake_items(&store, Cursor::START, replaced + THREE_DAYS - 1);
+    assert!(
+        early.items.is_empty(),
+        "bo was asked later than ada: {:?}",
+        early.items
+    );
+    let reminder = wake_items(&store, early.cursor, replaced + THREE_DAYS);
+    assert_eq!(reminder.items.len(), 1);
+    assert!(reminder.items[0].says.contains("bo"));
+    requested(
+        &mut store,
+        replaced + THREE_DAYS + 10,
+        Review,
+        &["cy"],
+        false,
+    );
+    assert!(
+        wake_items(&store, reminder.cursor, replaced + 2 * THREE_DAYS + 10)
+            .items
+            .is_empty(),
+        "only one reminder per review wait"
+    );
+}
+
+#[test]
+fn a_review_that_still_needs_a_colleague_after_you_approve_can_already_be_due() {
+    use tracker::RequestedAction::Review;
+
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    requested(&mut store, 10, Review, &["ada"], false);
+    requested(&mut store, 30, Review, &["operator", "bo"], true);
+    let mine = wake_items(&store, Cursor::START, 40 + THREE_DAYS);
+    assert_eq!(mine.items.len(), 1);
+    requested(&mut store, 50 + THREE_DAYS, Review, &["bo"], false);
+    let reminder = wake_items(&store, mine.cursor, 50 + THREE_DAYS);
+    assert_eq!(reminder.items.len(), 1, "bo has already waited three days");
+    assert!(reminder.items[0].says.contains("bo"));
+}
+
+#[test]
+fn a_merge_by_someone_else_has_its_own_three_day_reminder() {
+    use tracker::RequestedAction::{Merge, Review};
+
+    for approved in [THREE_DAYS - 3600, THREE_DAYS + 3600] {
+        let db = Db::new();
+        let mut store = db.store();
+        wait_for_pull_request(&mut store);
+        requested(&mut store, 10, Review, &["ada"], false);
+        let review = wake_items(&store, Cursor::START, approved - 10);
+        assert_eq!(review.items.len(), usize::from(approved > THREE_DAYS));
+        requested(
+            &mut store,
+            approved,
+            Merge,
+            &["anyone who may merge"],
+            false,
+        );
+        let early = wake_items(&store, review.cursor, approved + THREE_DAYS - 1);
+        assert!(early.items.is_empty(), "start the merge wait at approval");
+        let reminder = wake_items(&store, early.cursor, approved + THREE_DAYS);
+        assert_eq!(
+            reminder.items.len(),
+            1,
+            "a review reminder cannot cover a merge"
+        );
+        assert!(reminder.items[0].says.contains("anyone who may merge"));
+    }
+}
+
+#[test]
+fn changing_reviewers_and_rerunning_checks_do_not_restart_the_same_heads_wakes() {
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    let check = |store: &mut Store, second, names: &[&str]| {
+        requested(
+            store,
+            second,
+            tracker::RequestedAction::Review,
+            names,
+            names.contains(&"operator"),
+        );
+    };
+    check(&mut store, 10, &["ada"]);
+    check(&mut store, 10 + THREE_DAYS * 2 / 3, &["ada", "bo"]);
+    let before = wake_items(&store, Cursor::START, 9 + THREE_DAYS);
+    assert!(before.items.is_empty());
+    let reminder = wake_items(&store, before.cursor, 10 + THREE_DAYS);
+    assert_eq!(
+        reminder.items.len(),
+        1,
+        "adding bo must not postpone ada's reminder"
+    );
+    assert_eq!(reminder.items[0].kind, NewsKind::WaitingOnPeople);
+    let says = &reminder.items[0].says;
+    assert!(
+        says.contains("ada") && !says.contains("bo"),
+        "only ada has waited three days: {says}"
+    );
+    check(&mut store, 20 + THREE_DAYS, &["ada", "bo", "cy"]);
+    check(&mut store, 30 + THREE_DAYS, &["bo", "cy"]);
+    check(&mut store, 40 + THREE_DAYS, &[]);
+    check(&mut store, 50 + THREE_DAYS, &["bo", "cy"]);
+    let later = wake_items(&store, reminder.cursor, 60 + 2 * THREE_DAYS);
+    assert!(later.items.is_empty(), "{:?}", later.items);
+    check(&mut store, 70 + 2 * THREE_DAYS, &["operator", "cy"]);
+    let mine = wake_items(&store, later.cursor, 70 + 2 * THREE_DAYS);
+    assert_eq!(
+        mine.items.len(),
+        1,
+        "tell the operator when first requested"
+    );
+    check(&mut store, 80 + 2 * THREE_DAYS, &[]);
+    check(&mut store, 90 + 2 * THREE_DAYS, &["operator"]);
+    assert!(
+        wake_items(&store, mine.cursor, 100 + 2 * THREE_DAYS)
+            .items
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_owner_probe_still_wakes_you_alongside_a_colleagues_review() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let review = add(&mut tracker, "review the fix", &[], 0);
+    let claimed = claim(&mut tracker, 1);
+    wait_in_session(
+        &mut store,
+        &claimed,
+        vec![On::Probe {
+            name: String::from("owner-pr"),
+            arg: String::from("3@abc"),
+        }],
+        2,
+    );
+    let probe = tracker::Probe::new("owner-pr", TTL, |_| {
+        Ok(tracker::Probing::WaitsFor {
+            action: tracker::RequestedAction::Review,
+            why: String::from("review required"),
+            people: vec![String::from("reviewer")],
+            you: false,
+        })
+    });
+    tracker::Probes::new(&mut store)
+        .run_due(&[probe], &|| at(3))
+        .unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    let approve = add(&mut tracker, "approve deployment", &[], 4);
+    let claimed = claim(&mut tracker, 5);
+    wait_in_session(
+        &mut store,
+        &claimed,
+        vec![On::Probe {
+            name: String::from("owner-deploy"),
+            arg: String::from("stage"),
+        }],
+        6,
+    );
+    let told = wake_items(&store, Cursor::START, 10);
+    assert_eq!(told.items.len(), 1, "{:?}", told.items);
+    let item = &told.items[0];
+    assert_eq!(item.kind, NewsKind::AllWaitOnTheOperator);
+    assert!(
+        item.says.contains(&format!("unit {approve}"))
+            && !item.says.contains(&format!("unit {review}")),
+        "{}",
+        item.says
+    );
+    assert!(wake_items(&store, told.cursor, 15).items.is_empty());
+}
+
+fn question_to_post(store: &mut Store) -> tracker::Question {
+    Runs::new(store)
+        .up(
+            &Up {
+                lanes: Some(1),
+                ..Up::default()
+            },
+            at(0),
+        )
+        .unwrap();
+    let mut tracker = Tracker::new(store).with_issue_people(Some(tracker::IssuePeople {
+        asked_by: "author".into(),
+        approved_by: "reviewer".into(),
+    }));
+    let claimed = tracker
+        .claim_outside(
+            "lane-1",
+            TTL,
+            at(1),
+            &[tracker::Outside::new(
+                "github:o/r#4",
+                "review the fix",
+                "unit",
+            )],
+        )
+        .unwrap()
+        .unwrap();
+    let question = tracker
+        .add_question(
+            &NewQuestion {
+                title: "Which option?",
+                options: &[
+                    "keep=Keep::No change".parse().unwrap(),
+                    "drop=Drop::Remove it".parse().unwrap(),
+                ],
+                asked_by: Some(tracker::AskedBy {
+                    unit: claimed.unit.id,
+                    attempt: claimed.attempt,
+                }),
+                ..NewQuestion::default()
+            },
+            at(2),
+        )
+        .unwrap();
+    wait_in_session(store, &claimed, vec![On::Question(question.reference())], 3);
+    question
+}
+
+fn posting_wakes(store: &Store, after: Cursor, second: i64) -> tracker::News {
+    let reader = tracker::NewsReader {
+        usage_limit_ended: USAGE,
+        posts_questions: true,
+    };
+    let mut news = reader
+        .read(
+            store.sql().unwrap(),
+            after,
+            at(second) + tracker::SETTLED_AFTER,
+        )
+        .unwrap();
+    news.items.retain(|item| item.kind.tier() == Tier::Wake);
+    news
+}
+
+fn end_posting_run(store: &mut Store, second: i64) {
+    let mut runs = Runs::new(store);
+    let down = runs.down(Some(SignedDuration::ZERO), at(second)).unwrap();
+    assert!(runs.close(&down, || at(second)).unwrap());
+}
+
+#[test]
+fn an_unposted_question_wakes_once_after_six_minutes_or_when_its_run_ends() {
+    for due in [2 + 6 * 60, 30] {
+        let db = Db::new();
+        let mut store = db.store();
+        let question = question_to_post(&mut store);
+        let pending = posting_wakes(&store, Cursor::START, due - 1);
+        assert!(pending.items.is_empty(), "{pending:?}");
+        if due == 30 {
+            end_posting_run(&mut store, due);
+        }
+        let told = posting_wakes(&store, pending.cursor, due);
+        let asked = told
+            .items
+            .iter()
+            .find(|item| item.kind == NewsKind::QuestionAsked)
+            .expect("tell the operator even when question-comments never runs");
+        assert_eq!(asked.at, at(due));
+        assert!(posting_wakes(&store, told.cursor, 600).items.is_empty());
+        tracker::record_question_recipient(
+            &mut store,
+            question.id,
+            "reviewer",
+            "reviewer",
+            at(610),
+        )
+        .unwrap();
+        assert!(
+            posting_wakes(&store, told.cursor, 620).items.is_empty(),
+            "a late post must not repeat the question"
+        );
+    }
+}
+
+#[test]
+fn a_question_open_before_the_recipient_migration_is_told_by_id_even_after_posting() {
+    let db = Db::new();
+    let mut store = db.store();
+    let question = question_to_post(&mut store);
+    let told = news(store.sql().unwrap(), Cursor::START, at(3), USAGE).unwrap();
+    assert!(
+        told.items
+            .iter()
+            .any(|item| item.kind == NewsKind::QuestionAsked)
+    );
+    assert!(told.cursor.at < question.created_at.as_millisecond());
+    end_posting_run(&mut store, 30);
+    drop(store);
+    store::rewrite_as_of(&db.path, "run_mine").unwrap();
+    let mut store = db.store();
+    tracker::record_question_recipient(&mut store, question.id, "reviewer", "reviewer", at(40))
+        .unwrap();
+    let asked = |after| {
+        posting_wakes(&store, after, 100)
+            .items
+            .iter()
+            .any(|item| item.kind == NewsKind::QuestionAsked)
+    };
+    assert!(
+        !asked(told.cursor),
+        "a new posting time must not repeat an old question"
+    );
+    assert!(
+        asked(Cursor::START),
+        "still tell a reader who has not passed its id"
+    );
+}
+
+#[test]
+fn a_question_asked_of_a_colleague_wakes_only_once_after_three_days() {
+    let db = Db::new();
+    let mut store = db.store();
+    let question = question_to_post(&mut store);
+    let pending = posting_wakes(&store, Cursor::START, 15);
+    assert!(
+        pending.items.is_empty(),
+        "wait for posting: {:?}",
+        pending.items
+    );
+    assert_eq!(pending.cursor.question, question.id.0);
+    assert!(
+        wake_items(&store, Cursor::START, 15)
+            .items
+            .iter()
+            .any(|item| item.kind == NewsKind::QuestionAsked),
+        "tell local questions immediately in a factory that does not post"
+    );
+    tracker::record_question_recipient(&mut store, question.id, "reviewer", "operator", at(300))
+        .unwrap();
+    let before = posting_wakes(&store, pending.cursor, 300 + THREE_DAYS - 1);
+    assert!(before.items.is_empty(), "{:?}", before.items);
+    let reminder = posting_wakes(&store, before.cursor, 300 + THREE_DAYS);
+    assert_eq!(reminder.items.len(), 1, "{:?}", reminder.items);
+    let item = &reminder.items[0];
+    assert_eq!(item.kind, NewsKind::WaitingOnPeople);
+    assert!(item.says.contains("reviewer"), "{}", item.says);
+    assert!(
+        posting_wakes(&store, reminder.cursor, 301 + THREE_DAYS)
+            .items
+            .is_empty()
+    );
+    let mut messages = tracker::Messages::new(&mut store);
+    let now = at(310 + THREE_DAYS);
+    messages
+        .record(&reminder.items, reminder.cursor, now)
+        .unwrap();
+    let sent = messages
+        .send_next("test", tracker::Due::All, now)
+        .unwrap()
+        .unwrap();
+    assert!(
+        sent.message.options.is_empty(),
+        "never offer buttons to answer someone else's question"
+    );
+}
+
 #[test]
 fn a_long_wait_on_a_probe_says_why_the_probe_is_not_met_yet() {
     let db = Db::new();

@@ -161,6 +161,97 @@ fn the_open_units_are_listed_by_what_happens_next_and_the_ended_ones_only_counte
 }
 
 #[test]
+fn a_pull_request_waits_on_the_requested_reviewer_even_when_a_person_merges_it() {
+    let mut units = Units::new();
+    let now = units.now;
+    units.add("Change parser", 1, &[]);
+    let unit = units.claim("lane");
+    let input = serde_json::json!({
+        "on": [{"probe": {"name": lane::OWNER_PR_PROBE, "arg": "7@abc/t1.a1"}}],
+        "wake_on_stalled": false,
+    });
+    units.store.sql().unwrap().execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 0, 'wait', ?2, ?3)",
+        rusqlite::params![unit.0, input.to_string(), now.as_millisecond()],
+    ).unwrap();
+    units.tracker().suspend(unit, 1, "waits", now).unwrap();
+    let probe = tracker::Probe::new(lane::OWNER_PR_PROBE, HOUR, |_| {
+        Ok(tracker::Probing::WaitsFor {
+            action: tracker::RequestedAction::Review,
+            why: String::from("pull request #7 needs a review by reviewer"),
+            people: vec![String::from("reviewer")],
+            you: false,
+        })
+    });
+    tracker::Probes::new(&mut units.store)
+        .run_due(&[probe], &|| now)
+        .unwrap();
+    let words = units.says(&[]);
+    assert!(
+        words.contains("waits on others") && words.contains("reviewer"),
+        "{words}"
+    );
+    let json: Value = serde_json::from_str(&units.says(&["--json"])).unwrap();
+    let wait = &json[0]["waiting"];
+    assert_eq!(wait["people"], serde_json::json!(["reviewer"]));
+    assert_eq!(wait["only_the_owner_moves"], false);
+}
+
+#[test]
+fn show_keeps_a_stuck_child_apart_from_a_question_asked_of_a_colleague() {
+    let mut units = Units::new();
+    let now = units.now;
+    let child = units.stuck();
+    let question = units
+        .tracker()
+        .add_question(
+            &tracker::NewQuestion {
+                title: "Which grammar?",
+                ..tracker::NewQuestion::default()
+            },
+            now,
+        )
+        .unwrap();
+    tracker::record_question_recipient(&mut units.store, question.id, "ada", "operator", now)
+        .unwrap();
+    units.add("Change parser", 1, &[]);
+    let unit = units.claim("lane");
+    let input = serde_json::to_string(&tracker::WaitInput {
+        on: vec![On::Unit(child), On::Question(question.reference())],
+        wake_on_stalled: false,
+        give_up_after: None,
+    })
+    .unwrap();
+    units.store.sql().unwrap().execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 0, 'wait', ?2, ?3)",
+        rusqlite::params![unit.0, input, now.as_millisecond()],
+    ).unwrap();
+    units.tracker().suspend(unit, 1, "waits", now).unwrap();
+    let shown = tracker(units.state.path(), "show", &[&unit.to_string()]);
+    let yours = shown
+        .lines()
+        .find(|line| line.starts_with("waits on you:"))
+        .unwrap();
+    assert!(
+        yours.contains("is stuck") && !yours.contains("ada"),
+        "{shown}"
+    );
+    assert!(shown.contains("waits on others: ada"), "{shown}");
+    let listed = units.says(&[]);
+    assert!(
+        listed.contains("waits on you:") && listed.contains("waits on others (ada)"),
+        "{listed}"
+    );
+
+    units.add("Publish", 1, &[On::Question(question.reference())]);
+    let listed = units.says(&["--state", "queued"]);
+    assert!(
+        listed.contains("waits on others (ada) to answer") && listed.contains("Which grammar?"),
+        "{listed}"
+    );
+}
+
+#[test]
 fn queued_units_are_listed_in_the_order_two_lanes_then_claim_them() {
     let mut units = Units::new();
     let first = units.add("first added", 0, &[]);

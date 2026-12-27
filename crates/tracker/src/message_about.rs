@@ -98,8 +98,22 @@ impl About {
                 .any(|hold| self.units.contains(&hold.unit.0)),
             NewsKind::AllWaitOnTheOperator => {
                 let as_of_now = Cursor::now(conn, Cursor::START, now)?;
-                crate::news::all_wait_on_the_owner(conn, as_of_now, now)?.is_none()
+                crate::news::all_wait_on_the_owner(conn, as_of_now, now, false)?.is_none()
             }
+            NewsKind::WaitingOnPeople => match (self.question, self.units.first()) {
+                (Some(id), _) => crate::load_question(conn, &QuestionRef::Id(QuestionId(id)))?
+                    .resolution
+                    .is_some(),
+                (_, Some(unit)) => {
+                    let unit = crate::load(conn, UnitId(*unit))?;
+                    unit.state != State::Waiting
+                        || crate::wait_of(conn, unit.id, now)?
+                            .as_ref()
+                            .and_then(crate::news::wake_at)
+                            .is_none_or(|at| at.as_millisecond() != self.at)
+                }
+                _ => false,
+            },
             NewsKind::PlannedCommandFailed | NewsKind::PlannedCommandMissed => {
                 !crate::planned_commands::went_wrong(conn, 0, up_to)?
                     .iter()

@@ -25,14 +25,18 @@ impl Factory {
 
 pub(super) fn post(hand: &mut Hand<'_>) -> Result<(), String> {
     let root = hand.root().map_err(|error| error.to_string())?.to_owned();
-    let now = hand.now();
-    round(hand.store, &root, &hand.gh.impatient(), now).map_err(|error| format!("{error:#}"))
+    round(hand.store, &root, &hand.gh.impatient(), hand.clock).map_err(|error| format!("{error:#}"))
 }
 
-fn round(store: &mut Store, root: &Path, gh: &Gh, now: Timestamp) -> anyhow::Result<()> {
+fn round(
+    store: &mut Store,
+    root: &Path,
+    gh: &Gh,
+    clock: &dyn Fn() -> Timestamp,
+) -> anyhow::Result<()> {
     let lock = File::create(store.state_dir().join("question-comments.lock"))?;
     lock.lock()?;
-    let (through, changes) = tracker::question_changes(store, now)?;
+    let (through, changes) = tracker::question_changes(store, clock())?;
     let secrets = secrets_for(
         store,
         Some(root),
@@ -70,7 +74,7 @@ fn round(store: &mut Store, root: &Path, gh: &Gh, now: Timestamp) -> anyhow::Res
                 root,
                 issue: &issue,
                 secrets: &secrets,
-                now,
+                clock,
             };
             for (mut change, text) in questions {
                 let question = &change.question;
@@ -82,14 +86,10 @@ fn round(store: &mut Store, root: &Path, gh: &Gh, now: Timestamp) -> anyhow::Res
                     issue = issue.number
                 )
                 .entered();
-                let people = match question.asked_by {
-                    Some(by) => tracker::issue_people_at(store.sql()?, by.unit, Some(by.attempt))?,
-                    None => None,
-                };
-                let approver = people.as_ref().map(|people| people.approved_by.as_str());
-                let written = comments
-                    .as_ref()
-                    .map(|comments| thread.reflect(store, &mut change, &text, comments, approver));
+                let approver = tracker::question_approver(store.sql()?, question.asked_by)?;
+                let written = comments.as_ref().map(|comments| {
+                    thread.reflect(store, &mut change, &text, comments, approver.as_deref())
+                });
                 let error = match &written {
                     Ok(Ok(())) => continue,
                     Ok(Err(error)) => error,
@@ -112,7 +112,7 @@ fn round(store: &mut Store, root: &Path, gh: &Gh, now: Timestamp) -> anyhow::Res
             }
         }
     }
-    tracker::record_question_comments(store, through, &retry)?;
+    tracker::record_question_comments(store, through, &retry, clock())?;
     if let Some(error) = failed {
         return Err(error);
     }
@@ -294,7 +294,7 @@ struct Thread<'a> {
     root: &'a Path,
     issue: &'a IssueRef,
     secrets: &'a Secrets,
-    now: Timestamp,
+    clock: &'a dyn Fn() -> Timestamp,
 }
 
 fn instructions(question: &Question, command: &str) -> String {
@@ -408,7 +408,7 @@ impl Thread<'_> {
             key,
             note,
             &source,
-            self.now,
+            (self.clock)(),
         ) {
             Ok(settled) => {
                 change.question = settled.question;
@@ -447,15 +447,8 @@ impl Thread<'_> {
             question.id.0
         );
         let command = format!("wf answer {id}");
-        let mention = approver
-            .filter(|login| {
-                !login.is_empty()
-                    && *login != "unknown"
-                    && login
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                    && private(login, self.secrets).is_none()
-            })
+        let recipient = approver.filter(|login| private(login, self.secrets).is_none());
+        let mention = recipient
             .map(|login| format!("@{login}\n\n"))
             .unwrap_or_default();
         let mut body = format!(
@@ -463,6 +456,19 @@ impl Thread<'_> {
             quote(text),
             instructions(question, &command)
         );
+        let question_id = question.id;
+        let remember = |store: &mut Store, viewer: &str| -> Result<(), lane::Error> {
+            if let Some(login) = recipient {
+                tracker::record_question_recipient(
+                    store,
+                    question_id,
+                    login,
+                    viewer,
+                    (self.clock)(),
+                )?;
+            }
+            Ok(())
+        };
         let mut following = comments.iter();
         let found = following.find(|comment| {
             comment.viewer_did_author && comment.body.lines().next() == Some(&marker)
@@ -485,12 +491,15 @@ impl Thread<'_> {
                     body.push_str(&feedback);
                 }
                 if comment.body.replace("\r\n", "\n").trim_end() == body.trim_end() {
+                    if let Some(viewer) = comment.viewer_login() {
+                        remember(store, &viewer)?;
+                    }
                     return Ok(());
                 }
                 ("PATCH", format!("repos/{repo}/issues/comments/{number}"))
             }
         };
-        lane::issue_comments::Filing::Automatic.authorize(
+        let viewer = lane::issue_comments::Filing::Automatic.authorize(
             self.gh,
             self.root,
             repo,
@@ -510,7 +519,7 @@ impl Thread<'_> {
             ],
         )?;
         tracing::info!(name: "question.comment_written", method, path, "question.comment_written");
-        Ok(())
+        remember(store, &viewer.login)
     }
 }
 

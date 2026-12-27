@@ -1,13 +1,14 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use store::Store;
 
 use crate::ahead::ahead_of;
+use crate::news::REMIND_AFTER;
 use crate::wait_input::{WaitRow, open_waits};
 use crate::{Error, On, Probed, UnitId};
 
@@ -15,13 +16,37 @@ pub type ProbeFn = fn(&str) -> Result<Option<String>, String>;
 
 pub type ProbeCheck = Arc<dyn Fn(&str) -> Result<Probing, String> + Send + Sync>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestedAction {
+    Review,
+    Merge,
+    RunChecks,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probing {
-    Met { detail: String },
-    NotYet { why: String },
-    NothingReported { why: String },
-    GoesOn { why: String },
-    NeedsAPerson { why: String },
+    Met {
+        detail: String,
+    },
+    NotYet {
+        why: String,
+    },
+    NothingReported {
+        why: String,
+    },
+    GoesOn {
+        why: String,
+    },
+    NeedsAPerson {
+        why: String,
+    },
+    WaitsFor {
+        action: RequestedAction,
+        why: String,
+        people: Vec<String>,
+        you: bool,
+    },
 }
 
 impl From<Option<String>> for Probing {
@@ -64,6 +89,7 @@ impl std::fmt::Debug for Probe {
 }
 
 pub const OWNER_PROBE_PREFIX: &str = "owner-";
+pub const OWNER_PR_PROBE: &str = "owner-pr";
 
 pub fn waits_on_the_owner(name: &str) -> bool {
     name.starts_with(OWNER_PROBE_PREFIX)
@@ -185,26 +211,145 @@ pub(crate) fn probed(conn: &Connection, name: &str, arg: &str) -> Result<Probed,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MovedBy {
     NotSaid,
     Itself,
     APerson,
+    People {
+        people: Vec<String>,
+        you: bool,
+        since: Timestamp,
+        requested_since: BTreeMap<String, Timestamp>,
+    },
 }
 
-pub(crate) fn moved_by(conn: &Connection, name: &str, arg: &str) -> Result<MovedBy, Error> {
-    let said: Option<(Option<bool>, Option<bool>)> = conn
+#[derive(Serialize, Deserialize)]
+struct RequestedSince {
+    action: RequestedAction,
+    by_action: BTreeMap<RequestedAction, Requests>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Requests {
+    by_person: BTreeMap<String, Timestamp>,
+    you: Option<Timestamp>,
+    others: Option<Timestamp>,
+}
+
+impl RequestedSince {
+    fn update(
+        conn: &Connection,
+        name: &str,
+        arg: &str,
+        action: RequestedAction,
+        people: &[String],
+        you: bool,
+        now: Timestamp,
+    ) -> Result<String, Error> {
+        let previous: Option<String> = conn
+            .query_row(
+                "SELECT requested_since FROM probe WHERE name = ?1 AND arg = ?2",
+                params![name, arg],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let mut history: Self = previous
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_else(|| Self {
+                action,
+                by_action: BTreeMap::new(),
+            });
+        history.action = action;
+        history
+            .by_action
+            .entry(action)
+            .or_default()
+            .update(people, you, now);
+        Ok(serde_json::to_string(&history)?)
+    }
+}
+
+impl Requests {
+    fn update(&mut self, people: &[String], you: bool, now: Timestamp) {
+        self.by_person = people
+            .iter()
+            .map(|name| {
+                let since = self
+                    .by_person
+                    .iter()
+                    .find(|(old, _)| old.eq_ignore_ascii_case(name))
+                    .map_or(now, |(_, since)| *since);
+                (name.clone(), since)
+            })
+            .collect();
+        if you {
+            self.you.get_or_insert(now);
+        }
+        let already_due = self
+            .others
+            .is_some_and(|since| now.duration_since(since) >= REMIND_AFTER);
+        if !already_due {
+            self.others = (!you).then(|| {
+                let first = self.by_person.values().copied().min().unwrap_or(now);
+                first.max(now.checked_sub(REMIND_AFTER).unwrap_or(Timestamp::MIN))
+            });
+        }
+    }
+}
+
+pub(crate) fn moved_by(
+    conn: &Connection,
+    name: &str,
+    arg: &str,
+) -> Result<(MovedBy, Option<Timestamp>), Error> {
+    let said = conn
         .query_row(
-            "SELECT goes_on, needs_a_person FROM probe WHERE name = ?1 AND arg = ?2",
+            "SELECT goes_on, needs_a_person, people, you, requested_since, answered_at FROM probe WHERE name = ?1 AND arg = ?2",
             params![name, arg],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get::<_, Option<bool>>(0)?, row.get::<_, Option<bool>>(1)?,
+                row.get::<_, Option<String>>(2)?, row.get::<_, Option<bool>>(3)?,
+                row.get::<_, Option<String>>(4)?, row.get::<_, Option<i64>>(5)?)),
         )
         .optional()?;
-    Ok(match said {
-        Some((_, Some(true))) => MovedBy::APerson,
-        Some((Some(true), _)) => MovedBy::Itself,
+    let Some((goes_on, needs_a_person, people, you, since, answered)) = said else {
+        return Ok((MovedBy::NotSaid, None));
+    };
+    let time = |column, at| {
+        Timestamp::from_millisecond(at).map_err(|_| Error::CorruptProbe {
+            probe: format!("{name}:{arg}"),
+            column,
+            value: at.to_string(),
+        })
+    };
+    let by = match (people, you, since) {
+        (Some(names), Some(you), Some(json)) => {
+            let mut history: RequestedSince = serde_json::from_str(&json)?;
+            let corrupt = || Error::CorruptProbe {
+                probe: format!("{name}:{arg}"),
+                column: "requested_since",
+                value: json.clone(),
+            };
+            let asked = history
+                .by_action
+                .remove(&history.action)
+                .ok_or_else(corrupt)?;
+            let since = if you { asked.you } else { asked.others }.ok_or_else(corrupt)?;
+            MovedBy::People {
+                people: serde_json::from_str(&names)?,
+                you,
+                since,
+                requested_since: asked.by_person,
+            }
+        }
+        _ if needs_a_person == Some(true) => MovedBy::APerson,
+        _ if goes_on == Some(true) => MovedBy::Itself,
         _ => MovedBy::NotSaid,
-    })
+    };
+    Ok((by, answered.map(|at| time("answered_at", at)).transpose()?))
 }
 
 pub(crate) fn was_ever_answered(conn: &Connection, name: &str, arg: &str) -> Result<bool, Error> {
@@ -317,7 +462,22 @@ fn record(
 ) -> Result<Probed, Error> {
     let at = now.as_millisecond();
     let goes_on = matches!(said, Ok(Probing::GoesOn { .. }));
-    let needs_a_person = matches!(said, Ok(Probing::NeedsAPerson { .. }));
+    let (people, you, requested_since) = match &said {
+        Ok(Probing::WaitsFor {
+            action,
+            people,
+            you,
+            ..
+        }) => (
+            Some(serde_json::to_string(people)?),
+            Some(*you),
+            Some(RequestedSince::update(
+                conn, name, arg, *action, people, *you, now,
+            )?),
+        ),
+        _ => (None, None, None),
+    };
+    let needs_a_person = people.is_some() || matches!(said, Ok(Probing::NeedsAPerson { .. }));
     let nothing_reported = matches!(said, Ok(Probing::NothingReported { .. }));
     let (met_at, detail, error, why) = match said {
         Ok(Probing::Met { detail }) => (Some(at), Some(detail), None, None),
@@ -325,6 +485,7 @@ fn record(
             Probing::NotYet { why }
             | Probing::NothingReported { why }
             | Probing::GoesOn { why }
+            | Probing::WaitsFor { why, .. }
             | Probing::NeedsAPerson { why },
         ) => (None, None, None, Some(why).filter(|why| !why.is_empty())),
         Err(error) => {
@@ -337,12 +498,17 @@ fn record(
         }
     };
     let recorded = conn.execute(
-        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why, goes_on, needs_a_person) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why, goes_on, needs_a_person, people, you, requested_since, answered_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CASE WHEN ?4 IS NULL THEN ?3 END)
          ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, met_at = excluded.met_at, detail = excluded.detail, why = excluded.why,
+           answered_at = coalesce(excluded.answered_at, probe.answered_at),
+           requested_since = coalesce(excluded.requested_since, probe.requested_since),
+           people = CASE WHEN excluded.error IS NULL THEN excluded.people ELSE probe.people END,
+           you = CASE WHEN excluded.error IS NULL THEN excluded.you ELSE probe.you END,
            goes_on = CASE WHEN excluded.error IS NULL THEN excluded.goes_on ELSE probe.goes_on END,
            needs_a_person = CASE WHEN excluded.error IS NULL THEN excluded.needs_a_person ELSE probe.needs_a_person END
          WHERE probe.met_at IS NULL",
-        params![name, arg, at, error, met_at, detail, why, goes_on, needs_a_person],
+        params![name, arg, at, error, met_at, detail, why, goes_on, needs_a_person, people, you, requested_since],
     )?;
     if recorded > 0 && error.is_none() {
         conn.execute(

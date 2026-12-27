@@ -72,7 +72,7 @@ pub enum TrackerCommand {
     Withdraw(WithdrawArgs),
     #[command(
         about = "List the units that are not done or dropped, by what happens next: claimed and landing, waiting, stuck, queued in the order lanes claim them, then parked; the last line counts the done and dropped ones left out",
-        after_help = "Queued units a lane can claim now come before those that still wait on something.\n\n--json leaves out no unit unless --state, --kind, --label or --since does, and always lists in queue order, as --all does."
+        after_help = "Queued units a lane can claim now come before those that still wait on something. For reviews, merges and answers, a waiting unit names who can act and says whether it waits on you or others.\n\n--json leaves out no unit unless --state, --kind, --label or --since does, and always lists in queue order, as --all does."
     )]
     List(ListArgs),
     #[command(

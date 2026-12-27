@@ -48,7 +48,7 @@ impl World {
     }
 
     fn sync(&self, store: &mut Store) -> anyhow::Result<()> {
-        round(store, self.dir.path(), &self.gh, now())
+        round(store, self.dir.path(), &self.gh, &now)
     }
 
     fn save(&self, file: &str, value: Value) {
@@ -168,7 +168,22 @@ fn question_from_first_attempt(approver: &str) -> String {
     let _next = take(&mut store, "second");
     ask(&mut store, Some(by), "Read @team's proposal", "Migrate");
     world.sync(&mut store).unwrap();
+    let question = Tracker::new(&mut store).questions().unwrap().remove(0);
+    let recipient = (approver != "unknown")
+        .then(|| (approver.to_owned(), approver.eq_ignore_ascii_case("keeper")));
+    assert_eq!(
+        tracker::asked_of(store.sql().unwrap(), &question)
+            .unwrap()
+            .map(|asked| (asked.login, asked.you)),
+        recipient
+    );
     world.held("comments")[0][1].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_account_that_posts_the_question_can_itself_be_the_requested_approver() {
+    let body = question_from_first_attempt("Keeper");
+    assert!(body.contains("@Keeper"), "{body}");
 }
 
 #[test]
@@ -222,6 +237,91 @@ fn only_factories_that_opt_in_schedule_question_comments() {
     assert!(factory.posts_questions());
     let scheduled = crate::schedule::find(&factory.scheduled, NAME).unwrap();
     assert_eq!(scheduled.interval, interval);
+}
+
+#[test]
+fn news_returns_to_the_question_after_posting_or_keeping_it_local() {
+    let interval = SignedDuration::from_mins(5);
+    let factory = Factory::new("f").posts_questions_every(interval);
+    let news = |store: &mut Store, after, when| {
+        let args = crate::cli::NewsArgs {
+            after: Some(after),
+            since: None,
+            wait: None,
+            upto: None,
+            attended_by: None,
+        };
+        factory.news_asked(&args, store, when, &|| {}).unwrap()
+    };
+    for (approver, detail, refused) in [
+        ("Keeper", "Which format?", false),
+        ("reviewer", "Read $HOME/plan", false),
+        ("reviewer", "Which format?", true),
+        ("unknown", "Which format?", false),
+    ] {
+        let world = World::new();
+        let mut store = world.store("state");
+        tracker::Runs::new(&mut store)
+            .up(
+                &tracker::Up {
+                    lanes: Some(1),
+                    ..tracker::Up::default()
+                },
+                now(),
+            )
+            .unwrap();
+        let claimed = Tracker::new(&mut store)
+            .with_issue_people(Some(tracker::IssuePeople {
+                asked_by: "reporter".into(),
+                approved_by: approver.into(),
+            }))
+            .claim_outside(
+                "lane",
+                SignedDuration::from_hours(1),
+                now(),
+                &[Outside::new("github:o/r#4", "Choose a format", "work")],
+            )
+            .unwrap()
+            .unwrap();
+        let by = AskedBy {
+            unit: claimed.unit.id,
+            attempt: claimed.attempt,
+        };
+        ask(&mut store, Some(by), detail, "Migrate");
+        let immediate = approver == "unknown";
+        let pending = news(
+            &mut store,
+            tracker::Cursor::START,
+            now() + SignedDuration::from_secs(15),
+        );
+        assert_eq!(pending.woke, immediate, "{pending:?}");
+        assert_eq!(pending.cursor.question, 1);
+        if refused {
+            world.save("permission", json!("READ"));
+        }
+        let posted = now() + interval;
+        assert_eq!(
+            round(&mut store, world.dir.path(), &world.gh, &|| posted).is_err(),
+            refused
+        );
+        let read = news(&mut store, pending.cursor, posted + tracker::SETTLED_AFTER);
+        assert_eq!(read.woke, !immediate, "{read:?}");
+        let told = if immediate { &pending } else { &read };
+        assert_eq!(told.items.len(), 1, "{told:?}");
+        assert_eq!(told.items[0].item.kind, tracker::NewsKind::QuestionAsked);
+        assert_eq!(
+            round(&mut store, world.dir.path(), &world.gh, &|| posted
+                + interval)
+            .is_err(),
+            refused
+        );
+        let again = news(
+            &mut store,
+            read.cursor,
+            posted + interval + tracker::SETTLED_AFTER,
+        );
+        assert!(!again.woke, "tell once, including after retries: {again:?}");
+    }
 }
 
 #[test]

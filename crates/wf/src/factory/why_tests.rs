@@ -1103,6 +1103,37 @@ fn an_issue_listed_as_closed_or_without_the_label_is_told_so_and_one_past_the_li
 }
 
 #[test]
+fn a_review_needed_before_the_factory_merges_lasts_until_someone_acts() {
+    let world = World::with_a_queue();
+    world.up(Up::default());
+    let id = world.waits(
+        "fold",
+        On::Probe {
+            name: String::from("pr"),
+            arg: String::from("7@abc"),
+        },
+    );
+    let probe = tracker::Probe::new("pr", MINUTE, |_| {
+        Ok(tracker::Probing::WaitsFor {
+            action: tracker::RequestedAction::Review,
+            why: String::from("review required"),
+            people: vec![String::from("reviewer")],
+            you: false,
+        })
+    });
+    tracker::Probes::new(&mut world.store())
+        .run_due(&[probe], &start)
+        .unwrap();
+    let why = world.why(&id.to_string());
+    assert_eq!(told(&why), [Waiting]);
+    let held = &why.held_by[0];
+    assert_eq!(
+        *held,
+        Held::new(Waiting, Lasts::UntilSomeoneActs, &held.why, &held.ends_when)
+    );
+}
+
+#[test]
 fn a_waiting_unit_whose_lanes_are_down_is_told_when_one_is_tried_again() {
     for (until, tried_at) in [
         (StopTime::Clear, Some(start() + tracker::FIRST_PAUSE)),

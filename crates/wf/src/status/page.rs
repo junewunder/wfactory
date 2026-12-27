@@ -149,7 +149,7 @@ impl<'a> Page<'a> {
             .waits
             .waiting
             .iter()
-            .filter(|line| line.waits_for_a_person() && !self.shown_with_what_it_waits_on(line))
+            .filter(|line| line.waits_on_you() && !self.shown_with_what_it_waits_on(line))
             .collect();
         html.markup("<section id=\"waits\"><h2>Waits for you</h2>\n");
         if faults.is_empty()
@@ -170,7 +170,7 @@ impl<'a> Page<'a> {
         if !moved_by_the_owner.is_empty() {
             html.markup("<ul class=\"items\">\n");
             for line in moved_by_the_owner {
-                self.waiting(html, line);
+                self.waiting(html, line, &line.yours);
             }
             html.markup("</ul>");
         }
@@ -183,6 +183,26 @@ impl<'a> Page<'a> {
             }
         }
         html.markup("</section>\n");
+        let by_person = self.status.waits.by_person();
+        if !by_person.is_empty() {
+            html.markup("<section id=\"others\"><h2>Waits for others</h2>\n");
+            for (name, waits) in by_person {
+                if self.shows == Shows::Everything {
+                    html.markup("<h3>").text(name).markup("</h3>");
+                }
+                for question in waits.questions {
+                    self.question(html, question);
+                }
+                if !waits.units.is_empty() {
+                    html.markup("<ul class=\"items\">\n");
+                    for (line, details) in waits.units {
+                        self.waiting(html, line, details);
+                    }
+                    html.markup("</ul>");
+                }
+            }
+            html.markup("</section>\n");
+        }
     }
 
     fn shown_with_what_it_waits_on(&self, line: &WaitingLine) -> bool {
@@ -268,6 +288,12 @@ impl<'a> Page<'a> {
         if let Some(why) = asked.kept_local {
             html.quiet(&format!("kept local because it {why}"));
         }
+        if let (Some(login), Some(posted)) = (&asked.asked_of, asked.posted_at) {
+            self.said(
+                html,
+                &format!("Awaiting an answer from {login} {}", self.since(posted)),
+            );
+        }
         self.said(html, &question.detail);
         match self.shows {
             Shows::Everything if !question.options.is_empty() => {
@@ -307,7 +333,7 @@ impl<'a> Page<'a> {
             .markup("</span>");
     }
 
-    fn waiting(&self, html: &mut Html, line: &WaitingLine) {
+    fn waiting(&self, html: &mut Html, line: &WaitingLine, details: &super::WaitDetails) {
         html.markup("<li>");
         self.unit(html, line.unit, &line.title);
         if let Some(kept) = line.kept_after_its_wait() {
@@ -316,8 +342,8 @@ impl<'a> Page<'a> {
         } else if line.ready {
             html.quiet("Done waiting: a lane resumes it next");
         } else {
-            html.quiet(&format!("Waits {}", self.since(line.since)));
-            self.said(html, &line.on.join("\n"));
+            html.quiet(&format!("Waits {}", self.since(details.since)));
+            self.said(html, &details.on.join("\n"));
         }
         html.markup("</li>\n");
     }
@@ -464,10 +490,10 @@ impl<'a> Page<'a> {
             .waits
             .waiting
             .iter()
-            .filter(|line| !line.waits_for_a_person())
+            .filter(|line| !line.waits_on_you() && line.others.is_empty())
             .collect();
         group(html, "Begun, and waiting", &elsewhere, |html, line| {
-            self.waiting(html, line);
+            self.waiting(html, line, &line.yours);
         });
         html.markup("</section>\n");
     }
@@ -825,7 +851,7 @@ fn short(commit: &str) -> String {
     commit.chars().take(COMMIT_SHOWN).collect()
 }
 
-fn lasted(time: SignedDuration) -> String {
+pub(super) fn lasted(time: SignedDuration) -> String {
     let minutes = time.as_mins().max(0);
     match (minutes / (24 * 60), minutes / 60 % 24, minutes % 60) {
         (0, 0, 0) => String::from("under a minute"),

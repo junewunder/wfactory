@@ -1459,6 +1459,21 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
                     .unwrap()
             );
         }),
+        (NewsKind::WaitingOnPeople, |store| {
+            let probe = lane::OWNER_PR_PROBE;
+            passes_and_waits(store, "Merge the parser", probe, 20);
+            github_answers(
+                store,
+                probe,
+                tracker::Probing::WaitsFor {
+                    action: tracker::RequestedAction::Review,
+                    why: String::from("pull request #7 needs a review"),
+                    people: vec![String::from("operator")],
+                    you: true,
+                },
+                20,
+            );
+        }),
         (NewsKind::AllWaitOnTheOperator, |store| {
             let key = ask(store, "which", "Which way?", 20);
             add(store, "deploy staging", &[key], 20);
@@ -6455,13 +6470,247 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
 }
 
 #[test]
-fn status_says_when_only_the_owner_can_empty_the_full_landing_queue() {
+fn the_reviewers_and_the_person_asked_for_an_answer_are_grouped_apart_from_your_work() {
+    use crate::output::Render;
+    use crate::status::{Page, Shows};
+
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let probe = lane::OWNER_PR_PROBE;
+    passes_and_waits(&mut store, "Change parser", probe, 1);
+    let question = Tracker::new(&mut store)
+        .add_question(
+            &NewQuestion {
+                title: "Which grammar?",
+                ..NewQuestion::default()
+            },
+            at(2),
+        )
+        .unwrap();
+    tracker::record_question_recipient(&mut store, question.id, "reviewer", "operator", at(2))
+        .unwrap();
+    let needs_review = |you| tracker::Probing::WaitsFor {
+        action: tracker::RequestedAction::Review,
+        why: String::from("pull request #7 needs a review"),
+        people: if you {
+            vec![String::from("operator"), String::from("reviewer")]
+        } else {
+            vec![String::from("reviewer"), String::from("team")]
+        },
+        you,
+    };
+    github_answers(&mut store, probe, needs_review(false), 2);
+    let others = running_lanes(&mut store, 7202);
+    let text = others.human();
+    let (yours, theirs) = text.split_once("waits on others:\n").unwrap();
+    assert!(
+        !yours.contains("Which grammar?") && !yours.contains("Change parser"),
+        "{text}"
+    );
+    let (reviewer, team) = theirs.split_once("  team:\n").unwrap();
+    assert!(
+        reviewer.contains("  reviewer:\n") && reviewer.contains("Which grammar?"),
+        "{text}"
+    );
+    assert!(
+        reviewer.contains("Change parser") && reviewer.contains("2 h 0 min"),
+        "{text}"
+    );
+    assert!(team.contains("Change parser"), "{text}");
+    let idle = others.lanes[0].idle.as_ref().unwrap();
+    assert!(
+        idle.contains("waits on others") && idle.contains("reviewer"),
+        "{idle}"
+    );
+    let json = serde_json::to_value(&others).unwrap();
+    assert_eq!(json["needs_the_owner"]["questions"], json!([]));
+    assert_eq!(
+        json["waits"]["questions_for_others"][0]["asked_of"],
+        "reviewer"
+    );
+    let wait = &json["waits"]["waiting"][0];
+    assert_eq!(wait["only_the_owner_moves"], false);
+    assert_eq!(wait["people"], json!(["reviewer", "team"]));
+    let html = Page::of(
+        "toy",
+        &others,
+        &mut store,
+        Shows::Everything,
+        jiff::tz::TimeZone::UTC,
+    )
+    .unwrap()
+    .html();
+    let (yours, theirs) = html.split_once("Waits for others").unwrap();
+    assert!(
+        !yours.contains("Change parser") && theirs.contains("Change parser"),
+        "{html}"
+    );
+
+    github_answers(&mut store, probe, needs_review(true), 7203);
+    let yours = running_lanes(&mut store, 7204);
+    let text = yours.human();
+    let (mine, others) = text.split_once("waits on others:\n").unwrap();
+    assert!(
+        mine.contains("waits on you:\n") && mine.contains("Change parser"),
+        "{text}"
+    );
+    assert!(
+        others.contains("Which grammar?") && !others.contains("Change parser"),
+        "{text}"
+    );
+    let json = serde_json::to_value(&yours).unwrap();
+    assert_eq!(json["waits"]["waiting"][0]["only_the_owner_moves"], true);
+}
+
+#[test]
+fn each_reviewer_has_the_age_of_their_own_request() {
+    use crate::output::Render;
+
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let probe = lane::OWNER_PR_PROBE;
+    passes_and_waits(&mut store, "Change parser", probe, 1);
+    let review = |names: &[&str]| tracker::Probing::WaitsFor {
+        action: tracker::RequestedAction::Review,
+        why: String::from("review required"),
+        people: names.iter().map(|name| (*name).to_owned()).collect(),
+        you: false,
+    };
+    github_answers(&mut store, probe, review(&["ada"]), 2);
+    github_answers(&mut store, probe, review(&["ada", "bo"]), 7202);
+    let shown = running_lanes(&mut store, 7203);
+    let text = shown.human();
+    let (_, others) = text.split_once("  ada:\n").unwrap();
+    let (first, second) = others.split_once("  bo:\n").unwrap();
+    assert!(
+        first.contains("2 h 0 min") && second.contains("under a minute"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_stuck_unit_and_a_colleagues_question_have_different_movers() {
+    use crate::output::Render;
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let child = stick(&mut store, "Check grammar", 1);
+    let question = ask(&mut store, "grammar", "Which grammar?", 2);
+    let id = Tracker::new(&mut store).questions().unwrap()[0].id;
+    tracker::record_question_recipient(&mut store, id, "ada", "operator", at(3)).unwrap();
+    wait_in_session(
+        &mut store,
+        "Change parser",
+        vec![On::Unit(child), question],
+        4,
+    );
+    let shown = running_lanes(&mut store, 5);
+    let idle = shown.lanes[0].idle.as_ref().unwrap();
+    let (mine, others) = idle.split_once("waits on others").unwrap();
+    assert!(
+        mine.contains("waits on you")
+            && mine.contains("is stuck")
+            && !mine.contains("ada")
+            && others.contains("ada"),
+        "{idle}"
+    );
+    let text = shown.human();
+    let (mine, others) = text.split_once("waits on others:\n").unwrap();
+    assert!(
+        !mine.contains("ada")
+            && mine.contains("is stuck")
+            && others.contains("  ada:")
+            && others.contains("Which grammar?"),
+        "{text}"
+    );
+}
+
+#[test]
+fn idle_status_names_the_colleague_whose_answer_the_queue_needs() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let question = ask(&mut store, "release", "Publish now?", 1);
+    let id = Tracker::new(&mut store).questions().unwrap()[0].id;
+    tracker::record_question_recipient(&mut store, id, "reviewer", "operator", at(2)).unwrap();
+    add(&mut store, "Publish", &[question], 3);
+    let shown = running_lanes(&mut store, 4);
+    let idle = shown.lanes[0].idle.as_ref().unwrap();
+    assert!(
+        idle.contains("q:release waits on others (reviewer)") && !idle.contains("waits on you"),
+        "{idle}"
+    );
+}
+
+#[test]
+fn a_pull_request_without_a_permission_answer_is_neither_yours_nor_someone_elses() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let (unit, _) = passes_and_waits(&mut store, "open a pull request", lane::OWNER_PR_PROBE, 1);
+    let wait = Tracker::new(&mut store)
+        .claim("lane", TTL, at(2))
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        !wait.waits_on_others() && !wait.only_the_owner_ends_it(),
+        "{wait}"
+    );
+    let unknown = "who can move it is not yet known";
+    assert!(wait.to_string().contains(unknown), "{wait}");
+    add(&mut store, "Repair parser", &[], 3);
+    let probe = tracker::Probe::new(lane::OWNER_PR_PROBE, SignedDuration::ZERO, |_| {
+        Err::<tracker::Probing, _>(String::from("cannot read permission"))
+    });
+    tracker::Probes::new(&mut store)
+        .run_due(&[probe], &|| at(4))
+        .unwrap();
+    let full = with_looks(&mut store, 5, 1);
+    let idle = full.lanes[0].idle.as_ref().unwrap();
+    assert!(
+        idle.contains(unknown) && idle.contains(&format!("unit {unit}")),
+        "{idle}"
+    );
+    assert!(
+        !idle.contains("waits on others") && !idle.contains("waits on you"),
+        "{idle}"
+    );
+    let text = crate::output::Render::human(&full);
+    assert!(
+        text.contains(unknown) && !text.contains("waits on others"),
+        "{text}"
+    );
+    let json = serde_json::to_value(&full).unwrap();
+    let queue = &json["landing_queue_full"];
+    assert_eq!(queue["on_the_owner"], json!([]));
+    assert!(queue.get("on_others").is_none(), "{queue}");
+    assert!(
+        queue["unconfirmed"][0].as_str().unwrap().contains(unknown),
+        "{queue}"
+    );
+}
+
+#[test]
+fn status_says_when_the_full_landing_queue_waits_on_you() {
     let db = Db::new();
     let mut store = db.store();
     up_with_lanes(&mut store, 2, 0);
     let (asks, _) = passes_and_waits(&mut store, "open a pull request", lane::OWNER_PR_PROBE, 1);
+    github_answers(
+        &mut store,
+        lane::OWNER_PR_PROBE,
+        tracker::Probing::WaitsFor {
+            action: tracker::RequestedAction::Merge,
+            why: String::from("pull request #7 needs a merge"),
+            people: vec![String::from("anyone who may merge")],
+            you: true,
+        },
+        2,
+    );
     add(&mut store, "Repair parser", &[], 11);
-    let said = "held by 1 open pull request, and it needs a person to move it";
+    let said = "held by 1 open pull request, and waits on you";
     let waits = format!("unit {asks}: ");
 
     let full = with_looks(&mut store, 700, 1);

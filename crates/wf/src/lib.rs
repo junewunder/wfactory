@@ -185,7 +185,7 @@ pub use tracker::{EndedAttempt, FiledAs, Tried};
 pub use tracker::{
     Hours, Message, MessageKind, MessageOption, NewsKind, QuietHours, Replies, Tier,
 };
-pub use tracker::{ProbeFn, Probing};
+pub use tracker::{ProbeFn, Probing, RequestedAction};
 
 #[deprecated(note = "use LatestOperatorCheck")]
 pub type LatestOwnerCheck = LatestOperatorCheck;

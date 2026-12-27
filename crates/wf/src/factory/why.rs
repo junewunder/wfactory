@@ -151,7 +151,7 @@ fn waits_of(tracker: &Tracker<'_>, unit: &Unit, now: Timestamp) -> anyhow::Resul
                 (on, None)
                     if thing.stands.stalled()
                         || on.waits_on_the_operator()
-                        || thing.waits_on_the_operator() =>
+                        || thing.waits_on_a_person() =>
                 {
                     Lasts::UntilSomeoneActs
                 }

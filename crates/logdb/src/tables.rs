@@ -411,7 +411,7 @@ const STATE: &[Line] = &[
     Line {
         name: "probe",
         row: "one outside condition that units wait for, with its last answer",
-        columns: "id name arg checked_at:ms error met_at:ms detail why goes_on needs_a_person",
+        columns: "id name arg checked_at:ms error met_at:ms detail why goes_on needs_a_person answered_at:ms people you requested_since",
     },
     Line {
         name: "probe_answer",
@@ -420,8 +420,8 @@ const STATE: &[Line] = &[
     },
     Line {
         name: "question",
-        row: "one question for the operator, with its answer once there is one",
-        columns: "id name title detail options default_option asked_by_unit asked_by_attempt created_at:ms resolved_at:ms resolution chosen note default_after_ms waited_ms",
+        row: "one question, with its recipient when posted and its answer once there is one",
+        columns: "id name title detail options default_option asked_by_unit asked_by_attempt created_at:ms resolved_at:ms resolution chosen note default_after_ms waited_ms recipient asked_you posted_at:ms kept_local_at:ms",
     },
     Line {
         name: "review_finding",

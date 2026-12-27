@@ -25,6 +25,13 @@ pub(super) fn attend(
 }
 
 impl Factory {
+    pub(super) fn news_settings(&self) -> crate::status::NewsSettings<'_> {
+        crate::status::NewsSettings {
+            tiers: &self.news_tiers,
+            posts_questions: self.posts_questions(),
+        }
+    }
+
     pub(super) fn news(
         &self,
         args: &NewsArgs,
@@ -57,7 +64,7 @@ impl Factory {
             let upto = upto
                 .at(now, &jiff::tz::TimeZone::system())
                 .map_err(anyhow::Error::msg)?;
-            return crate::status::read_news_up_to(store, after, upto, now, &self.news_tiers);
+            return crate::status::read_news_up_to(store, after, upto, now, self.news_settings());
         }
         let after = match after {
             Some(after) => after,
@@ -73,7 +80,7 @@ impl Factory {
                 after,
                 wait,
                 &SystemClock,
-                &self.news_tiers,
+                self.news_settings(),
                 between_looks,
             ),
             (Some(wait), None) => crate::status::wait_for_news(
@@ -81,10 +88,10 @@ impl Factory {
                 after,
                 wait,
                 &SystemClock,
-                &self.news_tiers,
+                self.news_settings(),
                 between_looks,
             ),
-            (None, _) => crate::status::read_news(store, after, now, &self.news_tiers),
+            (None, _) => crate::status::read_news(store, after, now, self.news_settings()),
         }
     }
 }
