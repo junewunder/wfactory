@@ -346,7 +346,7 @@ pub enum FactoryCommand {
     GoalLane(GoalLaneCommand),
     #[command(
         subcommand,
-        about = "Set the model and effort sessions run at, for the open run, a kind of unit or one unit, with nothing to build or restart",
+        about = "Show personal settings or set the model and effort for the open run, a kind of unit or one unit",
         after_help = "The narrowest setting counts: the unit's, then its kind's, then the run's, then what the program and the worker name. Model and effort are looked up apart, and at one place a setting for the session's worker comes before one for every worker.\n\nEach session and review reads them as it starts, also one that waited for room or for the plan's usage. One that runs keeps what it started with, and so does a lane that picks it up again. A session you work yourself after take is not changed.\n\nPermission modes are the program's alone. No grant is needed under --by. The log keeps every change as owner.acted, and report decisions lists it."
     )]
     Settings(SettingsCommand),

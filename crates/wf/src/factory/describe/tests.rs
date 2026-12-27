@@ -224,6 +224,10 @@ const EXAMPLES: &[(&str, Sets)] = &[
 
 const NOT_SHOWN: &[(&str, &str)] = &[
     (
+        "personal",
+        "settings personal lists every declaration with its value and source",
+    ),
+    (
         "planned_env",
         "main reads it from the timer of a planned command, never from the factory's code",
     ),

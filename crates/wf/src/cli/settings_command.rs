@@ -19,6 +19,19 @@ pub struct SettingsOf {
 #[derive(Debug, Subcommand)]
 pub enum SettingsCommand {
     #[command(
+        about = "Show each personal setting this factory accepts, its value and where it came from",
+        after_help = r#"Use ~/.config/wf/personal.toml beside machine.toml ($XDG_CONFIG_HOME/wf/personal.toml when set), outside the checkout. Put settings under [all] for all projects or [repo."OWNER/REPO"] for the GitHub repository of the factory's remote. For example, where show_pr_usage is declared:
+
+[all]
+show_pr_usage = false
+
+[repo."OWNER/REPO"]
+show_pr_usage = true
+
+The factory's default comes first, then all projects, then this repository. The environment variable shown here wins over all three. Use true or false for a boolean. A run keeps the values it starts with. Use these settings only for values safe to show and pass to jobs."#
+    )]
+    Personal,
+    #[command(
         about = "Set the model, the effort, the worker or the share of a plan's usage at which lanes pause, for the open run, a kind of unit or one unit",
         after_help = "Without --kind or --unit it is for the open run, and ends with it. Setting a value again replaces it.\n\nA factory can pin a worker's model, and then the model changes by a pull request and is refused here; its effort can still be set.\n\n--use-worker sends sessions to another of the factory's workers, from the next one that starts, also one that waits for a paused plan. Such a session begins a new conversation in the same work tree. A step for which the program names a worker, or continues the conversation of one it named, stays there, and a model set for one worker is not passed to another. A factory can keep this choice to itself, and then says how to choose.\n\n--pause-below takes the place of the factory's pause_below. For one unit the level set with --unit counts, then the one for its --kind, then the run's, then the factory's. A lane paused under the run's level still takes a queued unit whose own level lets it start, and only such a unit. One whose own level is over what is left is passed over, status says why, and the lane takes the next. Later sessions of a unit go by its level too. In a factory whose workers use more than one plan, no unit is passed over: its session waits when its own plan is below its level. Lanes and landers read it at each look, so one that is paused goes on within a minute once more than the level is left, and a higher level stops new sessions only: what runs finishes. At 0 nothing is kept back, and lanes still pause when the provider refuses a session."
     )]
@@ -117,7 +130,7 @@ impl SettingsCommand {
     pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
         let (action, note) = match self {
             SettingsCommand::Set { note, .. } => (OwnerAction::SetSettings, note),
-            SettingsCommand::List => return None,
+            SettingsCommand::List | SettingsCommand::Personal => return None,
             SettingsCommand::Clear { note, .. } => (OwnerAction::ClearSettings, note),
         };
         Some(OwnerAct { action, note })

@@ -1,6 +1,12 @@
 use cost::Figures;
 use wf::{Cx, Stop, Workspace};
 
+pub const SHOW_PR_USAGE: wf::Personal<bool> = wf::Personal {
+    name: "show_pr_usage",
+    default: true,
+    help: "Show the unit's attempts, sessions and tokens in its pull request.",
+};
+
 pub const OBSERVED: &str = "unit_usage";
 
 pub fn observe(cx: &mut Cx<'_>, workspace: &Workspace) -> Result<Option<Figures>, Stop> {

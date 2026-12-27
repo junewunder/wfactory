@@ -108,6 +108,7 @@ impl Factory {
         Some(match method {
             "check_by_eye" => !self.checks_by_eye.is_empty(),
             "checkout_job" => !self.checkout_jobs.is_empty(),
+            "personal" => !self.personal.is_empty(),
             "job_variables" => !self.job_variables.is_empty(),
             "dev_server" => !self.dev_servers.is_empty(),
             "left_to_ci" => !self.left_to_ci.is_empty(),
@@ -283,6 +284,13 @@ mod tests {
         }),
         ("checkout_job", |f| {
             f.checkout_job(lane::Run::from(&check()))
+        }),
+        ("personal", |f| {
+            f.personal(crate::Personal {
+                name: "fold",
+                default: true,
+                help: "Fold the map.",
+            })
         }),
         ("job_variables", |f| {
             f.job_variables(crate::JobVariables::of("fold").needs(["TOKEN"]))

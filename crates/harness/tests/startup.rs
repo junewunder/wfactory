@@ -94,6 +94,108 @@ fn refusal(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+const SHOW_USAGE: &str = "WF_PERSONAL_SHOW_PR_USAGE";
+const PERSONAL: &[&str] = &["settings", "personal"];
+
+#[test]
+fn personal_settings_name_each_winning_source_and_pass_the_same_value_to_lanes() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    let path = config.path().join("wf/personal.toml");
+    std::fs::create_dir(config.path().join("wf")).unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    let shown = |env: &[(&str, &str)], value: bool, source: &str| {
+        let out = checkout.says(&["--json", "settings", "personal"], env);
+        assert!(out.status.success(), "{out:?}");
+        let list: wf::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let row = &list["settings"][0];
+        assert_eq!(row["name"], "show_pr_usage");
+        assert_eq!(row["variable"], SHOW_USAGE);
+        assert_eq!(row["value"], value);
+        assert_eq!(row["source"], source);
+        assert!(row["help"].as_str().unwrap().contains("tokens"));
+    };
+    shown(&[home], true, "default");
+    let all = "[all]\nshow_pr_usage = false\n";
+    std::fs::write(
+        &path,
+        format!("{all}[repo.\"another/project\"]\nshow_pr_usage = true"),
+    )
+    .unwrap();
+    shown(&[home], false, "all projects");
+    let seen = checkout.at().join("given-to-lanes");
+    os::write_program(
+        checkout.at().join("bin/gh"),
+        format!("#!/bin/sh\necho \"${SHOW_USAGE}\" > '{}'\n", seen.display()),
+    )
+    .unwrap();
+    let up = checkout.previews_up(&[home]);
+    assert!(up.status.success(), "{up:?}");
+    assert_eq!(std::fs::read_to_string(seen).unwrap(), "false\n");
+    support::git(
+        checkout.at(),
+        &["remote", "set-url", "origin", "https://github.com/o/r.git"],
+    );
+    shown(&[home], false, "all projects");
+    std::fs::write(&path, format!("{all}[repo.\"O/R\"]\nshow_pr_usage = true")).unwrap();
+    shown(&[home], true, "this repository");
+    shown(&[home, (SHOW_USAGE, "false")], false, "environment");
+    let human = checkout.says(PERSONAL, &[home]);
+    assert!(
+        String::from_utf8_lossy(&human.stdout)
+            .contains("show_pr_usage = true (from this repository"),
+        "{human:?}"
+    );
+}
+
+#[test]
+fn a_misspelling_or_bad_type_is_refused_even_under_an_override() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    std::fs::create_dir(config.path().join("wf")).unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    let bad = refusal(&checkout.says(PERSONAL, &[home, (SHOW_USAGE, "no")]));
+    assert!(
+        bad.contains(SHOW_USAGE) && bad.contains("true or false"),
+        "{bad}"
+    );
+    for (line, why) in [
+        ("show_price = true", "show_price"),
+        ("show_pr_usage = \"false\"", "boolean"),
+    ] {
+        std::fs::write(
+            config.path().join("wf/personal.toml"),
+            format!("[all]\n{line}"),
+        )
+        .unwrap();
+        let error = refusal(&checkout.says(PERSONAL, &[home, (SHOW_USAGE, "true")]));
+        assert!(
+            error.contains(why) && error.contains("show_pr_usage"),
+            "{error}"
+        );
+        assert!(refusal(&checkout.previews_up(&[home])).contains("show_pr_usage"));
+    }
+}
+
+#[test]
+fn a_committed_personal_file_cannot_supply_settings_even_through_a_symlink() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    let folder = checkout.at().join("wf");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("personal.toml"), "[all]\nshow_pr_usage = false").unwrap();
+    support::git(checkout.at(), &["add", "wf/personal.toml"]);
+    support::git(checkout.at(), &["commit", "-qm", "fixture"]);
+    let out = checkout.says(PERSONAL, &[home]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("show_pr_usage = true (from default"),
+        "{out:?}"
+    );
+    std::os::unix::fs::symlink(folder, config.path().join("wf")).unwrap();
+    assert!(refusal(&checkout.says(PERSONAL, &[home])).contains("outside the checkout"));
+}
+
 #[test]
 fn codex_is_required_only_once_its_model_is_set() {
     let checkout = Checkout::new();

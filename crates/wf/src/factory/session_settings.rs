@@ -34,7 +34,9 @@ pub(super) fn settings_cleared(command: &SettingsCommand) -> ClearedSettings<'_>
             pause_below: *pause_below,
             use_worker: *use_worker,
         },
-        SettingsCommand::Set { .. } | SettingsCommand::List => ClearedSettings::default(),
+        SettingsCommand::Set { .. } | SettingsCommand::List | SettingsCommand::Personal => {
+            ClearedSettings::default()
+        }
     }
 }
 
@@ -48,15 +50,20 @@ impl Factory {
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let now = clock();
-        let mut store = open_store(state_dir, now)?;
         let changed = match command {
+            SettingsCommand::Personal => {
+                out.show(&self.personal_settings(false)?)?;
+                return Ok(ExitCode::SUCCESS);
+            }
             SettingsCommand::List => {
+                let mut store = open_store(state_dir, now)?;
                 out.show(&SettingsListed {
                     settings: self.settings_shown(Runs::new(&mut store).settings()?),
                 })?;
                 return Ok(ExitCode::SUCCESS);
             }
             SettingsCommand::Set { of, .. } => {
+                let mut store = open_store(state_dir, now)?;
                 let new = self.settings_asked(command)?;
                 let set_for = self.set_for(of, &mut store)?;
                 Runs::new(&mut store)
@@ -64,6 +71,7 @@ impl Factory {
                     .set(set_for, &new, now)?
             }
             SettingsCommand::Clear { of, .. } => {
+                let mut store = open_store(state_dir, now)?;
                 let set_for = self.set_for(of, &mut store)?;
                 Runs::new(&mut store)
                     .acting(acting)

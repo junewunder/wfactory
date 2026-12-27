@@ -1,0 +1,2 @@
+What changed: Factory::personal declares a boolean, integer or string that people can set in wf/personal.toml beside machine.toml. The settings personal command shows each value and its source. A program reads the run's choice with Cx::personal.
+What to do: Nothing unless your factory wants to offer a choice. Pass the same Personal declaration to Factory::personal and Cx::personal.

@@ -1004,6 +1004,19 @@ impl Stop {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Personal<T> {
+    pub name: &'static str,
+    pub default: T,
+    pub help: &'static str,
+}
+
+impl<T> Personal<T> {
+    pub fn variable(&self) -> String {
+        format!("WF_PERSONAL_{}", self.name.to_ascii_uppercase())
+    }
+}
+
 pub struct Cx<'a> {
     store: &'a mut Store,
     os: &'a dyn Os,
@@ -1193,6 +1206,18 @@ impl<'a> Cx<'a> {
     pub fn pull_requests_beside_claim(&self) -> Result<Vec<tracker::FencePullRequest>, Stop> {
         tracker::pull_requests_beside_claim(self.store.sql()?, self.unit.id)
             .map_err(|error| Stop::Broken(Error::Tracker(error)))
+    }
+
+    pub fn personal<T: std::str::FromStr>(&self, setting: Personal<T>) -> Result<T, Stop> {
+        let variable = setting.variable();
+        let Some(value) = self.passed_env.get(&variable) else {
+            return Ok(setting.default);
+        };
+        value.parse().map_err(|_| Stop::GatherFailed {
+            name: variable,
+            why: format!("give {} a value of the declared type", setting.name),
+            cause: ending::EndedBy::GatherFailed.into(),
+        })
     }
 
     pub fn gh(&self) -> &Gh {
