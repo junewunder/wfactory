@@ -392,6 +392,7 @@ pub(crate) fn close_original(
 pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
 pub const PULL_REQUEST_PUSH_STEP: &str = "pull_request_push";
 pub const PULL_REQUEST_FINDINGS_STEP: &str = "pull_request_findings";
+pub(crate) const PREVIOUS_REMOVAL_STEP: &str = "pull_request_previous_removal";
 pub const PULL_REQUEST_MERGE_STEP: &str = "pull_request_merge";
 pub const MERGED_ALREADY_STEP: &str = "pull_request_merged_already";
 pub const IN_A_STACK_STEP: &str = "pull_request_in_a_stack";
@@ -792,6 +793,28 @@ pub fn ask_github(
             .map_err(|error| error.to_string())?
             .map(|_| PrSaid::HoldsLostCommits);
     }
+    let mut queue_wait = None;
+    if merges == Merges::Owner
+        && viewed.state.eq_ignore_ascii_case("OPEN")
+        && viewed.head_ref_oid == head
+        && matches!(
+            said,
+            None | Some(PrSaid::Conflicts { .. } | PrSaid::ChecksFailed { .. })
+        )
+        && let Some(entry) = arg.split('.').find_map(|part| part.strip_prefix(QUEUE_ARG))
+    {
+        let queue = ask_merge_queue(gh, dir, number, head, entry, said.as_ref())
+            .map_err(|error| error.to_string())?;
+        match queue {
+            tracker::Probing::NeedsAPerson { .. } => {
+                let reviews = changes_asked_for(&viewed, head);
+                said = (!reviews.is_empty()).then_some(PrSaid::ChangesRequested { reviews });
+            }
+            tracker::Probing::Met { .. } if said.is_some() => return Ok(queue),
+            _ => {}
+        }
+        queue_wait = Some(queue);
+    }
     if matches!(said, None | Some(PrSaid::ChecksPassed))
         && let Some(heard) = heard_in_arg(arg)
     {
@@ -807,23 +830,6 @@ pub fn ask_github(
             });
         }
     }
-    if merges == Merges::Owner
-        && viewed.state.eq_ignore_ascii_case("OPEN")
-        && viewed.head_ref_oid == head
-        && !matches!(said, Some(PrSaid::HoldsLostCommits))
-        && let Some(entry) = arg.split('.').find_map(|part| part.strip_prefix(QUEUE_ARG))
-    {
-        let queue =
-            ask_merge_queue(gh, dir, number, head, entry).map_err(|error| error.to_string())?;
-        if said.is_none()
-            || matches!(
-                queue,
-                tracker::Probing::Met { .. } | tracker::Probing::NeedsAPerson { .. }
-            )
-        {
-            return Ok(queue);
-        }
-    }
     match said {
         Some(PrSaid::Moved { head: reported }) if behind(&git, dir, &reported, head) => {
             Ok(tracker::Probing::GoesOn {
@@ -833,6 +839,7 @@ pub fn ask_github(
         Some(said) => serde_json::to_string(&said)
             .map(|detail| tracker::Probing::Met { detail })
             .map_err(|error| error.to_string()),
+        None if let Some(queue) = queue_wait => Ok(queue),
         None if in_the_stack_landers_hand => Ok(tracker::Probing::NotYet {
             why: format!(
                 "GitHub says pull request #{number} conflicts, but the stack lander has it in hand: it is in a stack being checked, or the stack lander settles its conflict"
@@ -895,7 +902,7 @@ const MERGE_QUEUE: &str =
     repository(owner:$owner,name:$name){pullRequest(number:$number){
         state headRefOid isInMergeQueue autoMergeRequest{enabledAt} mergeQueueEntry{headCommit{oid}}
         timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){
-            nodes{... on RemovedFromMergeQueueEvent{id reason actor{login}}}
+            nodes{... on RemovedFromMergeQueueEvent{id reason actor{login} beforeCommit{oid}}}
         }
     }}
 }";
@@ -923,10 +930,21 @@ struct Removals {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Removal {
     id: String,
+    before_commit: Option<Oid>,
     reason: Option<String>,
     actor: Option<Author>,
+}
+
+impl QueueReading {
+    fn removed_since(&self, previous: &str) -> Option<&Removal> {
+        self.timeline_items
+            .nodes
+            .last()
+            .filter(|event| event.id != previous)
+    }
 }
 
 fn queue_reading(gh: &Gh, dir: &Path, number: u64) -> Result<QueueReading, Error> {
@@ -958,6 +976,7 @@ fn ask_merge_queue(
     number: u64,
     head: &str,
     entry: &str,
+    repair: Option<&PrSaid>,
 ) -> Result<tracker::Probing, Error> {
     use tracker::Probing;
     let _span = tracing::info_span!("merge_queue", number, head).entered();
@@ -973,11 +992,14 @@ fn ask_merge_queue(
             detail: serde_json::to_string(&said)?,
         })
     };
-    let removal = reading.timeline_items.nodes.last();
     let seen = entry.split_once(':');
     if let Some(current) = reading.merge_queue_entry {
         let commit = current.head_commit.map(|head| head.oid).unwrap_or_default();
-        let previous = removal.map_or("", |event| event.id.as_str());
+        let previous = reading
+            .timeline_items
+            .nodes
+            .last()
+            .map_or("", |event| event.id.as_str());
         if seen.is_none_or(|(was, _)| !commit.is_empty() && was != commit) {
             return met(PrSaid::QueueEntry {
                 commit,
@@ -988,17 +1010,22 @@ fn ask_merge_queue(
             why: format!("pull request #{number} is in GitHub's merge queue"),
         });
     }
-    let Some((commit, previous)) = seen.filter(|_| !reading.is_in_merge_queue) else {
+    let Some((commit, removed)) =
+        seen.filter(|_| !reading.is_in_merge_queue)
+            .and_then(|(commit, previous)| {
+                reading.removed_since(previous).map(|event| (commit, event))
+            })
+    else {
+        if !reading.is_in_merge_queue && seen.is_some_and(|(commit, _)| !commit.is_empty()) {
+            return Ok(Probing::NotYet {
+                why: format!(
+                    "GitHub shows no removal of pull request #{number} from this merge queue entry yet"
+                ),
+            });
+        }
         return Ok(Probing::GoesOn {
             why: format!(
                 "waiting for GitHub to show the merge queue entry for pull request #{number}"
-            ),
-        });
-    };
-    let Some(removed) = removal.filter(|event| event.id != previous) else {
-        return Ok(Probing::NotYet {
-            why: format!(
-                "GitHub shows no removal of pull request #{number} from this merge queue entry yet"
             ),
         });
     };
@@ -1011,6 +1038,10 @@ fn ask_merge_queue(
             ),
         }),
         "CI_FAILURE" | "CHECKS_FAILED" => {
+            let commit = removed
+                .before_commit
+                .as_ref()
+                .map_or(commit, |before| before.oid.as_str());
             let checks = if commit.is_empty() {
                 Vec::new()
             } else {
@@ -1021,6 +1052,7 @@ fn ask_merge_queue(
                 checks,
             })
         }
+        _ if let Some(repair) = repair => met(repair.clone()),
         _ => met(PrSaid::QueueRemoved {
             reason: reason.to_owned(),
             retry_at: gh
@@ -1593,7 +1625,7 @@ impl Cx<'_> {
         }
         let mut head = opened.head.clone();
         let mut gated = (!checked.checks().is_empty()).then(|| checked.commit().to_owned());
-        let mut queued = false;
+        let mut queued = None;
         let mut fixes = 0;
         let mut rounds = pull_request.rounds;
         let mut conflicts = 0;
@@ -1637,7 +1669,7 @@ impl Cx<'_> {
                     Err(Gated::HandsBack { by, why }) => return Ok(self.hand_back(by, why)),
                 }
             }
-            let merges = if queued {
+            let merges = if queued.is_some() {
                 Merges::Owner
             } else {
                 pull_request.merges
@@ -1650,7 +1682,7 @@ impl Cx<'_> {
                     merges,
                     again,
                     hearing.as_ref(),
-                    queued,
+                    queued.as_deref(),
                 )? {
                     PrSaid::Conflicts { .. } if self.in_a_stack(&opened, &head, merges)? => {
                         again += 1;
@@ -1672,7 +1704,7 @@ impl Cx<'_> {
                             .aside(EndedBy::PullRequestClosed, closed_note(&opened, &comment)));
                     }
                     PrSaid::Moved { head: moved } => {
-                        queued = false;
+                        queued = None;
                         head = moved;
                         continue;
                     }
@@ -1688,7 +1720,7 @@ impl Cx<'_> {
                         fixes += 1;
                         retried_queue = true;
                         again += 1;
-                        queued = false;
+                        queued = None;
                         continue;
                     }
                     PrSaid::ChecksPassed => match self.base_before_merge(
@@ -1729,23 +1761,28 @@ impl Cx<'_> {
                                 &mut findings,
                             )?;
                             ungated = Some(head.clone());
-                            queued = false;
+                            queued = None;
                             continue;
                         }
                         BaseSeen::Contained
                             if pull_request.merges == Merges::StackLander
-                                && self.next_step_kind()?.as_deref()
-                                    != Some(PULL_REQUEST_MERGE_STEP) =>
+                                && !matches!(
+                                    self.next_step_kind()?.as_deref(),
+                                    Some(PREVIOUS_REMOVAL_STEP | PULL_REQUEST_MERGE_STEP)
+                                ) =>
                         {
                             continue;
                         }
                         BaseSeen::Contained => {
+                            let previous_removal =
+                                self.previous_removal(&opened, &head, pull_request.merges)?;
                             let ended = match self.merge(
                                 &opened,
                                 &head,
                                 method,
                                 pull_request.merges,
                                 hearing.as_ref(),
+                                &previous_removal,
                             )? {
                                 MergeStepEnded::Asked(ended) => ended,
                                 MergeStepEnded::RemarkUnheard => {
@@ -1767,7 +1804,8 @@ impl Cx<'_> {
                                     continue;
                                 }
                                 MergeEnded::Queued => {
-                                    queued = merges == Merges::Factory;
+                                    queued =
+                                        (merges == Merges::Factory).then_some(previous_removal);
                                     continue;
                                 }
                                 MergeEnded::Conflicts => Fix::Said(PrSaid::CONFLICTS_ALONE),
@@ -1966,7 +2004,7 @@ impl Cx<'_> {
                         &mut findings,
                     )?;
                     ungated = Some(head.clone());
-                    queued = false;
+                    queued = None;
                     continue;
                 }
                 Fix::Said(PrSaid::Conflicts { failed })
@@ -1982,13 +2020,16 @@ impl Cx<'_> {
                 Fix::Said(said) => {
                     let found = self.findings(workspace, &opened, &head, &said, &remarks)?;
                     let mut parts = Vec::new();
-                    if let PrSaid::QueueChecksFailed { commit, .. } = &said {
+                    if let PrSaid::QueueChecksFailed { commit, checks } = &said {
                         let on = if commit.is_empty() {
                             String::new()
                         } else {
                             format!(" at {commit}")
                         };
                         parts.push(format!("GitHub removed this pull request from the merge queue because checks failed on the combined changes{on}. The harness merged {} into the work tree. Fix the failure there.", self.repo.branch));
+                        if checks.is_empty() {
+                            parts.push(String::from("GitHub did not show a failed check for this merge queue entry, so no failure log was available."));
+                        }
                     } else if fails_on_the_base && !found.is_empty() {
                         parts.push(String::from(STACK_FINDINGS));
                     }
@@ -2049,7 +2090,7 @@ impl Cx<'_> {
                                 self.say_red_at_base(workspace, &opened, &head, &red_at_base)?;
                             }
                             ungated = (head != synced.head).then(|| head.clone());
-                            queued = false;
+                            queued = None;
                             continue;
                         }
                         Err(Gated::Fails(still)) => found = format!("{found}\n\n{still}"),
@@ -2256,7 +2297,7 @@ impl Cx<'_> {
                 self.say_red_at_base(workspace, &opened, &head, &red_at_base)?;
             }
             ungated = (head != checked.commit()).then(|| head.clone());
-            queued = false;
+            queued = None;
         }
     }
 
@@ -2458,7 +2499,7 @@ impl Cx<'_> {
         merges: Merges,
         again: u32,
         hearing: Option<&Hearing>,
-        queued: bool,
+        queued: Option<&str>,
     ) -> Result<PrSaid, Stop> {
         let mut arg = pr_arg(opened.number, head, self.unit.id, self.attempt);
         if let Some(hearing) = hearing {
@@ -2471,13 +2512,16 @@ impl Cx<'_> {
             name: merges.probe().to_owned(),
             arg: arg.clone(),
         };
-        let queue = || On::Probe {
+        let queue = |entry: &str| On::Probe {
             name: OWNER_PR_PROBE.to_owned(),
-            arg: format!("{arg}.{QUEUE_ARG}"),
+            arg: format!("{arg}.{QUEUE_ARG}{entry}"),
         };
-        let mut on = if queued { queue() } else { asks(merges) };
-        if merges == Merges::StackLander || queued {
-            for before in [asks(Merges::Factory), asks(Merges::Owner), queue()] {
+        let mut on = match queued {
+            Some(previous) => queue(&format!(":{previous}")),
+            None => asks(merges),
+        };
+        if merges == Merges::StackLander || queued.is_some() {
+            for before in [asks(Merges::Factory), asks(Merges::Owner), queue("")] {
                 let begun = tracker::WaitInput {
                     on: vec![before.clone()],
                     wake_on_stalled: false,
@@ -2904,6 +2948,34 @@ impl Cx<'_> {
         })
     }
 
+    fn previous_removal(
+        &mut self,
+        opened: &Opened,
+        head: &str,
+        merges: Merges,
+    ) -> Result<String, Stop> {
+        match self.next_step_kind()?.as_deref() {
+            Some(PREVIOUS_REMOVAL_STEP) => {}
+            None if merges == Merges::Factory => {}
+            _ => return Ok(String::new()),
+        }
+        let number = opened.number;
+        self.step(
+            PREVIOUS_REMOVAL_STEP,
+            &NumberedInput { number, head },
+            |cx, _| {
+                let gh = cx.settings.gh.asking_about("pr", [number]);
+                let reading = queue_reading(&gh, &cx.repo.root, number)?;
+                Ok(reading
+                    .timeline_items
+                    .nodes
+                    .last()
+                    .map(|event| event.id.clone())
+                    .unwrap_or_default())
+            },
+        )
+    }
+
     fn merge(
         &mut self,
         opened: &Opened,
@@ -2911,6 +2983,7 @@ impl Cx<'_> {
         method: MergeMethod,
         merges: Merges,
         hearing: Option<&Hearing>,
+        previous_removal: &str,
     ) -> Result<MergeStepEnded, Stop> {
         let input = MergeInput {
             number: opened.number,
@@ -2967,6 +3040,7 @@ impl Cx<'_> {
                     || reading.is_in_merge_queue
                     || reading.merge_queue_entry.is_some()
                     || reading.auto_merge_request.is_some()
+                    || reading.removed_since(previous_removal).is_some()
                 {
                     return Ok(MergeStepEnded::Asked(ask.ended_without_asking()?));
                 }
@@ -3027,7 +3101,9 @@ impl Cx<'_> {
             Some(MERGED_ALREADY_STEP | BASE_SYNC_STEP) => {
                 Some(BaseMoved::Rechecks { times: u32::MAX })
             }
-            Some(PULL_REQUEST_MERGE_STEP) => Some(BaseMoved::MergesAsChecked),
+            Some(PREVIOUS_REMOVAL_STEP | PULL_REQUEST_MERGE_STEP) => {
+                Some(BaseMoved::MergesAsChecked)
+            }
             _ => None,
         })
     }

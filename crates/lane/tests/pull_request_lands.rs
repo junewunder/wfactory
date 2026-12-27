@@ -933,15 +933,20 @@ fn a_merge_github_queues_is_waited_for_until_github_makes_it() {
 }
 
 fn queued(harness: &Harness, gh: &FakeGh, lane: &Lane<'_>) -> UnitId {
+    let id = ready_to_queue(harness, gh, lane);
+    lane.work(Mode::Once);
+    assert_eq!(gh.called("pr merge"), 1);
+    assert!(gh.pr(1).join("queued").exists());
+    id
+}
+
+fn ready_to_queue(harness: &Harness, gh: &FakeGh, lane: &Lane<'_>) -> UnitId {
     let id = add(harness, "factory");
     std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
     std::fs::write(gh.state.join("queue_merge"), "").unwrap();
     harness.plan(SessionPlan::done("hello, world"));
     lane.work(Mode::Once);
     lane.ask_github();
-    lane.work(Mode::Once);
-    assert_eq!(gh.called("pr merge"), 1);
-    assert!(gh.pr(1).join("queued").exists());
     id
 }
 
@@ -952,10 +957,11 @@ fn read_entry(lane: &Lane<'_>) {
 }
 
 fn removed(gh: &FakeGh, id: &str, reason: &str) {
+    let commit = std::fs::read_to_string(gh.pr(1).join("queued")).unwrap();
     std::fs::remove_file(gh.pr(1).join("queued")).unwrap();
     std::fs::write(
         gh.pr(1).join("removals"),
-        format!(r#"[{{"id":"{id}","reason":"{reason}","actor":{{"login":"keeper"}}}}]"#),
+        serde_json::json!([{"id":id,"reason":reason,"actor":{"login":"keeper"},"beforeCommit":{"oid":commit.trim()}}]).to_string(),
     )
     .unwrap();
 }
@@ -965,18 +971,7 @@ fn a_build_interrupted_after_github_queued_the_head_does_not_queue_it_twice() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
     let lane = Lane::new(&harness, &gh);
-    let id = add(&harness, "factory");
-    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
-    std::fs::write(gh.state.join("queue_merge"), "").unwrap();
-    harness.plan(SessionPlan::done("hello, world"));
-    lane.work(Mode::Once);
-    lane.ask_github();
-    assert!(support::killed_after(
-        |command| command.starts_with("pr merge"),
-        || {
-            lane.work(Mode::Once);
-        }
-    ));
+    let id = interrupted_after_queueing(&harness, &gh, &lane);
     let next = Lane {
         build: support::next_build(),
         ..Lane::new(&harness, &gh)
@@ -991,6 +986,65 @@ fn a_build_interrupted_after_github_queued_the_head_does_not_queue_it_twice() {
     assert_eq!(unit(&harness, id).state, State::Done);
 }
 
+fn interrupted_after_queueing(harness: &Harness, gh: &FakeGh, lane: &Lane<'_>) -> UnitId {
+    let id = ready_to_queue(harness, gh, lane);
+    assert!(support::killed_after(
+        |command| command.starts_with("pr merge"),
+        || {
+            lane.work(Mode::Once);
+        }
+    ));
+    id
+}
+
+#[test]
+fn a_removal_during_a_restart_is_respected_even_before_the_first_poll() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let id = interrupted_after_queueing(&harness, &gh, &Lane::new(&harness, &gh));
+    removed(&gh, "first", "MANUAL");
+    let next = Lane {
+        build: support::next_build(),
+        ..Lane::new(&harness, &gh)
+    };
+    next.work(Mode::Once);
+    read_entry(&next);
+    assert_eq!(gh.called("pr merge"), 1);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert!(answers_of_the_wait(&harness, id).contains("keeper removed pull request #1"));
+}
+
+#[test]
+fn a_queue_failure_before_the_first_poll_starts_a_repair_with_the_log() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    queued(&harness, &gh, &lane);
+    std::fs::write(gh.pr(1).join("checks.queued"), FAILED_TEST).unwrap();
+    std::fs::write(gh.state.join("log"), "the queue failed immediately").unwrap();
+    removed(&gh, "first", "CI_FAILURE");
+    harness.plan(SessionPlan::writes("fix.txt", "fixed"));
+    read_entry(&lane);
+    let starts = starts_of(&harness, "claude");
+    assert_eq!(starts.len(), 2);
+    assert!(support::prompt_of(&starts[1]).contains("the queue failed immediately"));
+    assert_eq!(gh.called("pr merge"), 1);
+}
+
+#[test]
+fn a_queue_failure_with_no_failed_check_explains_the_missing_log() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    queued(&harness, &gh, &lane);
+    removed(&gh, "first", "CI_FAILURE");
+    harness.plan(SessionPlan::writes("fix.txt", "fixed"));
+    read_entry(&lane);
+    let starts = starts_of(&harness, "claude");
+    assert_eq!(starts.len(), 2);
+    assert!(support::prompt_of(&starts[1]).contains("no failure log was available"));
+}
+
 #[test]
 fn a_failed_merge_queue_check_repairs_the_combination_even_on_another_build() {
     let harness = Harness::new();
@@ -1000,7 +1054,6 @@ fn a_failed_merge_queue_check_repairs_the_combination_even_on_another_build() {
     read_entry(&lane);
     support::push_elsewhere(&harness.origin, "base.txt", "new base");
     std::fs::write(gh.pr(1).join("queued"), "combined").unwrap();
-    read_entry(&lane);
     std::fs::write(gh.pr(1).join("checks.combined"), FAILED_TEST).unwrap();
     std::fs::write(gh.state.join("log"), "the combination broke the greeting").unwrap();
     removed(&gh, "first", "CI_FAILURE");
@@ -1043,8 +1096,14 @@ fn an_entry_not_shown_yet_and_a_previous_removal_do_not_send_the_pull_request_ba
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
     let lane = Lane::new(&harness, &gh);
-    let id = queued(&harness, &gh, &lane);
-    removed(&gh, "earlier", "CI_FAILURE");
+    let id = ready_to_queue(&harness, &gh, &lane);
+    std::fs::write(
+        gh.pr(1).join("removals"),
+        r#"[{"id":"earlier","reason":"CI_FAILURE","actor":null,"beforeCommit":null}]"#,
+    )
+    .unwrap();
+    lane.work(Mode::Once);
+    std::fs::remove_file(gh.pr(1).join("queued")).unwrap();
     read_entry(&lane);
     assert!(answers_of_the_wait(&harness, id).contains("waiting for GitHub to show"));
     std::fs::write(gh.pr(1).join("queued"), "combined").unwrap();
@@ -1072,7 +1131,7 @@ fn a_person_who_removed_the_pull_request_is_named_and_wf_does_not_queue_it_again
         gh.pr(1).join("removals"),
         r#"[
         {"id":"older","reason":"CI_FAILURE","actor":null},
-        {"id":"first","reason":"MANUAL","actor":{"login":"keeper"}}
+        {"id":"first","reason":"MANUAL","actor":{"login":"keeper"},"beforeCommit":null}
     ]"#,
     )
     .unwrap();
@@ -1086,6 +1145,56 @@ fn a_person_who_removed_the_pull_request_is_named_and_wf_does_not_queue_it_again
     }
     assert_eq!(starts_of(&harness, "claude").len(), 1);
     assert_eq!(gh.called("pr merge"), 1);
+}
+
+#[test]
+fn a_review_after_manual_removal_starts_a_fix_before_another_merge() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = queued(&harness, &gh, &lane);
+    read_entry(&lane);
+    removed(&gh, "first", "MANUAL");
+    read_entry(&lane);
+    assert!(answers_of_the_wait(&harness, id).contains("keeper removed"));
+    std::fs::write(
+        gh.pr(1).join("reviews"),
+        serde_json::json!([{
+            "author":{"login":"keeper"}, "body":"include the missing example",
+            "state":"CHANGES_REQUESTED", "commit":{"oid":gh.head_of(1)}
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    harness.plan(SessionPlan::writes("example.txt", "example"));
+    read_entry(&lane);
+    let starts = starts_of(&harness, "claude");
+    assert_eq!(starts.len(), 2);
+    assert!(support::prompt_of(&starts[1]).contains("include the missing example"));
+    assert_eq!(gh.called("pr merge"), 1);
+}
+
+#[test]
+fn a_conflict_after_the_only_queue_retry_still_gets_its_own_repair() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    queued(&harness, &gh, &lane);
+    removed(&gh, "first", "CI_TIMEOUT");
+    read_entry(&lane);
+    std::fs::write(gh.state.join("queue_merge"), "").unwrap();
+    read_entry(&lane);
+    read_entry(&lane);
+    assert_eq!(gh.called("pr merge"), 2);
+    read_entry(&lane);
+    support::push_elsewhere(&harness.origin, GREETING, "hi");
+    removed(&gh, "second", "MERGE_CONFLICT");
+    harness.plan(SessionPlan::done("hello, world"));
+    read_entry(&lane);
+    let starts = starts_of(&harness, "claude");
+    assert_eq!(starts.len(), 2);
+    assert!(support::prompt_of(&starts[1]).contains(lane::CONFLICT_FINDINGS));
+    assert_eq!(gh.called("pr merge"), 2);
 }
 
 #[test]

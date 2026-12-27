@@ -375,6 +375,37 @@ fn a_remark_made_after_the_checks_were_seen_green_holds_the_merge_back() {
     assert_eq!(unit(&harness, id).state, State::Done);
 }
 
+#[test]
+fn an_unheard_remark_after_manual_removal_reaches_a_session_even_when_the_head_fails() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = on(&harness, &gh, factory_hears);
+    let id = opened(&harness, &lane);
+    all_green(&gh);
+    std::fs::write(gh.state.join("queue_merge"), "").unwrap();
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    lane.work(Mode::Once);
+    std::fs::remove_file(gh.pr(1).join("queued")).unwrap();
+    std::fs::write(
+        gh.pr(1).join("removals"),
+        r#"[{"id":"first","reason":"MANUAL","actor":{"login":"keeper"},"beforeCommit":null}]"#,
+    )
+    .unwrap();
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert!(answers_of_the_wait(&harness, id).contains("keeper removed"));
+    gh.commented(1, "IC_1", RENAME);
+    quiet_passes(&harness);
+    harness.plan(SessionPlan::writes("notes.txt", "renamed"));
+    lane.ask_github();
+    lane.work(Mode::WithoutWaiting);
+    assert_eq!(sessions(&harness), 2);
+    assert!(last_prompt(&harness).contains(RENAME));
+    assert_eq!(gh.called("pr merge"), 1);
+}
+
 fn refs_of_the_heard(harness: &Harness) -> String {
     let refs = ["for-each-ref", "--format=%(refname)", REMARKS_HEARD_REFS];
     support::git(&harness.origin, &refs)
