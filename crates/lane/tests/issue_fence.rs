@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/signing.rs"]
+mod signing;
+
 mod support;
 
 use std::collections::BTreeMap;
@@ -1406,6 +1409,66 @@ fn an_issue_unit_whose_pull_request_merged_lands_though_its_branch_was_deleted()
     };
     assert_eq!(landed.commit(), support::remote_head(&harness));
     assert_eq!(fake.pull_requests(), vec![1], "no second pull request");
+}
+
+#[test]
+fn operator_signs_the_claim_and_each_commit_spliced_past_it_without_taking_over_an_author() {
+    let harness = Harness::new();
+    let root = &harness.root;
+    let fake = FakeGh::new(&harness);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.repo.commits = signing::configured(root);
+    setup.settings.gh = fake.gh();
+    setup.kind = Some(issue_kind(&fake.gh(), &[13]));
+    let base = support::remote_head(&harness);
+    let mut plan = SessionPlan::done("hello, world");
+    plan.git_first.push(
+        ["commit", "--allow-empty", "-m", "session work"]
+            .map(String::from)
+            .to_vec(),
+    );
+    let init = r#"{"type":"system","subtype":"init","model":"reported"}"#;
+    plan.output = Some(format!("{init}\n{}", support::SESSION_OUTPUT));
+    harness.plan(plan);
+    let programs = Programs::new().with(ISSUE_KIND, support::fix_and_check);
+    let (settled, capture) =
+        support::captured(|| lane::work(&mut setup, &programs, Mode::Once).unwrap());
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    signing::verified(
+        root,
+        &capture.named("land.claim_dropped")[0]["from"],
+        "reported",
+    );
+    let tip = support::remote_head(&harness);
+    signing::verified(root, &tip, "reported");
+    let session = format!("{tip}^");
+    support::git(root, &["verify-commit", &session]);
+    assert_eq!(
+        support::git(root, &["log", "-1", "--format=%an <%ae>%n%B", &session]),
+        "test <test@localhost>\nsession work"
+    );
+    assert_eq!(
+        support::git(root, &["rev-parse", &format!("{session}^")]),
+        base
+    );
+    let claim = remote_tip(&harness, &issue_branch(13)).unwrap();
+    signing::verified(root, &claim, "configured");
+    assert_eq!(
+        support::git(
+            root,
+            &[
+                "log",
+                "-1",
+                "--format=%(trailers:key=Wf-Claim,valueonly)",
+                &claim
+            ]
+        ),
+        key(13)
+    );
 }
 
 #[test]

@@ -374,7 +374,9 @@ pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
 };
-pub use crate::git::{AUTHOR, GIT_PROTOCOLS_ENV, Git, ToolError, WFS_OWN_GIT, held_by_another_git};
+pub use crate::git::{
+    AUTHOR, Commits, GIT_PROTOCOLS_ENV, Git, ToolError, WFS_OWN_GIT, held_by_another_git,
+};
 pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GITHUB_JOB, GITHUB_SIGN_IN_EXIT,
     GithubCalls, LONGEST_WAIT, PATIENCE, REFUSALS_FORGOTTEN_AFTER, Refused, github_file,
@@ -689,6 +691,7 @@ pub struct Repo {
     pub remote: String,
     pub branch: String,
     pub fork: Option<String>,
+    pub commits: Commits,
 }
 
 impl Repo {
@@ -698,6 +701,7 @@ impl Repo {
             remote: String::from("origin"),
             branch: String::from("main"),
             fork: None,
+            commits: Commits::Wf,
         }
     }
 
@@ -1232,11 +1236,9 @@ impl<'a> Cx<'a> {
     }
 
     fn git(&self) -> git::Git<'_> {
-        git::Git::limited_to(self.settings.git_limit).in_trees_of(
-            self.store,
-            self.unit.id,
-            self.attempt,
-        )
+        git::Git::limited_to(self.settings.git_limit)
+            .with_commits(&self.repo.commits)
+            .in_trees_of(self.store, self.unit.id, self.attempt)
     }
 
     fn tag(&self, seq: u32) -> String {

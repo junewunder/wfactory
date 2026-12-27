@@ -28,6 +28,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("worker", |f| f.worker(lane::Codex::new("m"))),
     ("remote", |f| f.remote("upstream", "main")),
     ("branch", |f| f.remote("origin", "trunk")),
+    ("operator_sign_off", |f| f.commits_as_operator(true)),
     ("fork", |f| f.pushes_to_fork("mine")),
     ("max_attempts", |f| f.max_attempts(71)),
     ("max_sessions", |f| f.max_sessions(72)),

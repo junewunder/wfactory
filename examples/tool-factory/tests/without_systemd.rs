@@ -324,6 +324,30 @@ fn a_job_asks_systemd_where_the_file_names_no_runner() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads the Linux process table")]
+fn job_wait_sees_a_supervised_job_running_without_ps_and_reports_its_exit_code() {
+    let machine = Machine::new();
+    machine.machine_file_says(SUPERVISOR);
+    os::write_program(machine.programs.join("ps"), "#!/bin/sh\nexit 126\n").unwrap();
+    let waits = test_services::wait_in_sh!(until "[ -f release ]", "the test to release the job");
+    let id = machine.starts(&["sh", "-c", &format!("{waits}; exit 3")]);
+    let wait = |timeout| machine.told(&["--json", "job", "wait", &id, "--timeout", timeout]);
+    let running = wait("1s");
+    let room = machine.told(&["--json", "job", "room"]);
+    std::fs::write(machine.at("repo/release"), "").unwrap();
+    let ended = wait("20s");
+
+    assert!(!said(&running).contains("job.unknown"), "{running:?}");
+    assert_eq!(json_of(&running)["job"]["state"], "running", "{running:?}");
+    assert_eq!(
+        json_of(&room)["promised"][0]["ours"].to_string(),
+        id,
+        "{room:?}"
+    );
+    assert_eq!(json_of(&ended)["job"]["ending"]["code"], 3, "{ended:?}");
+}
+
+#[test]
 fn the_shell_starts_waits_for_stops_and_counts_jobs_where_systemd_fails() {
     let machine = Machine::whose_systemd_fails();
     machine.machine_file_says(SUPERVISOR);

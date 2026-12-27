@@ -38,6 +38,7 @@ fn unit(harness: &Harness, id: UnitId) -> Unit {
 
 fn undo(harness: &Harness, id: UnitId) -> Result<Undone, NotUndone> {
     let asked = Undoing {
+        commits: &lane::Commits::Wf,
         root: &harness.root,
         remote: Some("origin"),
         branch: "origin/main",

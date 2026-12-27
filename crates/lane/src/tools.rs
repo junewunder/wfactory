@@ -732,6 +732,7 @@ impl SessionScope {
             remote: remote.to_owned(),
             branch: branch.to_owned(),
             fork: None,
+            commits: crate::Commits::Wf,
         };
         Ok(repo.own_changes_start_with(&git, &head, &head)?)
     }

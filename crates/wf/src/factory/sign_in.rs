@@ -69,7 +69,7 @@ impl Factory {
         (!refusals.is_empty()).then(|| refusals.join("\n"))
     }
 
-    fn env_of_its_jobs(&self, os: &dyn Os) -> BTreeMap<String, String> {
+    pub(super) fn env_of_its_jobs(&self, os: &dyn Os) -> BTreeMap<String, String> {
         let mut env = self.passed_env();
         let path = os.path_for_a_job(&env).path;
         env.extend(path.map(|path| (os::PATH.to_owned(), path)));
@@ -171,6 +171,7 @@ impl Factory {
         root: &Path,
         services_env: impl FnOnce() -> BTreeMap<String, String>,
         keeps_stack_lander: bool,
+        signs_commits: bool,
     ) -> anyhow::Result<Vec<String>> {
         use lane::branch_rules::LandsBy;
 
@@ -190,8 +191,13 @@ impl Factory {
             return Ok(Vec::new());
         };
         let question = self.sign_in_question_with(root, services_env(), self.passed_env());
-        way.check(&self.gh, &self.repo(root.to_owned()), &question.lanes_env)
-            .map_err(anyhow::Error::msg)
+        way.check(
+            &self.gh,
+            &self.repo(root.to_owned()),
+            &question.lanes_env,
+            signs_commits,
+        )
+        .map_err(anyhow::Error::msg)
     }
 
     pub(super) fn github_sign_in_for_up(
@@ -564,7 +570,7 @@ mod branch_rules {
     use test_services::Scripted;
 
     use super::super::in_flight::tests::{makes_the_state_impossible_to_copy, on_the_runs};
-    use super::super::up::tests::{asks_no_worker, open_run, up_of};
+    use super::super::up::tests::{asks_no_worker, open_run, operator_services, up_of};
     use super::Factory;
 
     fn checkout(url: &str, rules: &str) -> (tempfile::TempDir, Factory) {
@@ -678,6 +684,41 @@ esac
             assert_eq!(calls(dir.path()).matches("rules/branches/").count(), 2);
             assert!(os.starts().is_empty());
             assert!(!dir.path().join("state").exists());
+        }
+    }
+
+    #[test]
+    fn required_signatures_let_up_land_the_commits_an_operator_signs() {
+        let rules = r#"[{"type":"required_signatures"}]"#;
+        for sign in [true, false] {
+            let (dir, factory) = stack(rules);
+            let root = dir.path();
+            let signer = root.join("signer");
+            os::write_program(
+                &signer,
+                "#!/bin/sh\ncat > /dev/null\necho '[GNUPG:] SIG_CREATED ' >&2\necho synthetic\n",
+            )
+            .unwrap();
+            let git = lane::Git::limited_to(lane::DEFAULT_GIT_LIMIT);
+            for (key, value) in [
+                ("user.name", "Operator"),
+                ("user.email", "operator@example.test"),
+                ("gpg.program", signer.to_str().unwrap()),
+                ("commit.gpgsign", if sign { "true" } else { "false" }),
+            ] {
+                git.run(root, &["config", key, value]).unwrap();
+            }
+            let base = ["commit", "--no-gpg-sign", "--allow-empty", "-qm", "base"];
+            git.run(root, &base).unwrap();
+            let factory = factory.commits_as_operator(false);
+            let said = up_of(&factory, &operator_services(), root, KEEP[0]);
+            if sign {
+                let said = said.unwrap();
+                assert!(said.contains("wf signs the ones it makes"), "{said}");
+            } else {
+                let why = said.unwrap_err();
+                assert!(why.contains("the unsigned commits wf makes"), "{why}");
+            }
         }
     }
 

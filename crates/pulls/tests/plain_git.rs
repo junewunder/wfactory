@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../../lane/tests/support/signing.rs"]
+mod signing;
+
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -67,6 +70,7 @@ struct World {
     dir: tempfile::TempDir,
     gh: Gh,
     merging: Merging,
+    commits: lane::Commits,
     a_check_runs: Cell<bool>,
 }
 
@@ -90,6 +94,7 @@ impl World {
             dir,
             gh,
             merging: BY_SESSIONS,
+            commits: lane::Commits::Wf,
             a_check_runs: Cell::new(false),
         };
         std::fs::create_dir(world.main()).unwrap();
@@ -139,6 +144,7 @@ impl World {
         let default_branch = DefaultBranch {
             remote: String::from("origin"),
             name: String::from("main"),
+            commits: self.commits.clone(),
             ..DefaultBranch::default()
         };
         let verified = || {
@@ -149,7 +155,7 @@ impl World {
             })
         };
         let checks = |asked: &TreeToCheck<'_>| {
-            if !self.a_check_runs.get() {
+            if !self.a_check_runs.get() || git(asked.tree, &["rev-parse", "HEAD"]) != asked.commit {
                 (asked.puts_the_commit_there)().map_err(|error| format!("{error:#}"))?;
             }
             let checked = checks(asked);
@@ -373,8 +379,82 @@ fn while_a_check_runs_nothing_is_merged_and_the_next_call_checks_the_same_commit
 }
 
 #[test]
+fn the_next_call_keeps_the_signed_operator_merge_a_running_check_started_on() {
+    let mut world = World::with_a_change();
+    world.commits = signing::configured(&world.main());
+    let base = world.base();
+    let seen = RefCell::new(Vec::new());
+    let check = |asked: &TreeToCheck<'_>| {
+        assert_eq!(git(asked.tree, &["rev-parse", "HEAD"]), asked.commit);
+        let mut seen = seen.borrow_mut();
+        seen.push(asked.commit.to_owned());
+        if seen.len() == 1 {
+            still_runs()
+        } else {
+            passed()
+        }
+    };
+    let said = world.merge(&check).unwrap();
+    assert!(said.contains("job 4"), "{said}");
+    assert_eq!(world.base(), base);
+    let key = git(&world.main(), &["config", "user.signingkey"]);
+    std::fs::remove_file(key).unwrap();
+    world
+        .merge(&check)
+        .expect("resume the check without signing a fresh commit");
+    assert_eq!(seen.into_inner(), [world.base(), world.base()]);
+    signing::verified(&world.main(), "main", "configured");
+}
+
+#[test]
+fn a_change_of_operator_or_signing_requires_a_new_merge_to_check() {
+    let mut world = World::with_a_change();
+    signing::configured(&world.main());
+    world.commits = lane::Commits::Operator {
+        model: "configured".into(),
+        sign_off: false,
+    };
+    let config = |key, value| git(&world.main(), &["config", key, value]);
+    config("commit.gpgsign", "false");
+    config("user.name", "First");
+    let seen = RefCell::new(Vec::new());
+    let checking = |asked: &TreeToCheck<'_>| {
+        let mut seen = seen.borrow_mut();
+        assert!(
+            !seen.iter().any(|id| id == asked.commit),
+            "check the merge under the new settings"
+        );
+        seen.push(asked.commit.to_owned());
+        still_runs()
+    };
+    world.merge(&checking).unwrap();
+    config("user.name", "Operator");
+    world.merge(&checking).unwrap();
+    config("commit.gpgsign", "true");
+    world.merge(&checking).unwrap();
+    let signed = seen.borrow().last().unwrap().clone();
+    git(&world.main(), &["verify-commit", &signed]);
+    config("user.signingkey", "missing-new-key");
+    let refused = world.merge(&passes).unwrap_err();
+    assert!(refused.contains("commit-tree -S"), "{refused}");
+}
+
+#[test]
 fn files_a_check_changed_between_two_calls_stay_changed_so_its_pass_merges_nothing() {
-    let world = World::with_a_change();
+    for commits in [
+        lane::Commits::Wf,
+        lane::Commits::Operator {
+            model: "chosen".into(),
+            sign_off: false,
+        },
+    ] {
+        let mut world = World::with_a_change();
+        world.commits = commits;
+        changed_files_prevent_merging(&world);
+    }
+}
+
+fn changed_files_prevent_merging(world: &World) {
     let base = world.base();
     let formats = |asked: &TreeToCheck<'_>| {
         std::fs::write(asked.tree.join(LAMP), "lit by the check\n").unwrap();

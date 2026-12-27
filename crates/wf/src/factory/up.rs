@@ -213,11 +213,25 @@ impl Factory {
         if let Some(refused) = crate::up::no_manager(os) {
             anyhow::bail!(refused);
         }
+        let signs_commits = if let commits @ lane::Commits::Operator { .. } = self.commits() {
+            let mut env = os.environment().context(
+                "up started nothing because it could not read the lanes' environment to check operator commits",
+            )?;
+            env.extend(self.env_of_its_jobs(os));
+            lane::Git::limited_to(lane::DEFAULT_GIT_LIMIT)
+                .with_commits(&commits)
+                .check_commits_in(root, &env)
+                .context(
+                    "check git user.name, user.email and the signing key for operator commits in the lanes' environment. The lanes do not get variables set only in this shell, such as SSH_AUTH_SOCK, GNUPGHOME or GIT_CONFIG_GLOBAL",
+                )?
+        } else {
+            false
+        };
         let services_env = || os.environment().unwrap_or_default();
         let github_sign_in =
             self.github_sign_in_for_up(root, services_env, || self.passed_env())?;
         self.refuse_a_stack_lander_not_set_up(args)?;
-        let check_rules = |keep| self.check_branch_rules(root, services_env, keep);
+        let check_rules = |keep| self.check_branch_rules(root, services_env, keep, signs_commits);
         let checked = match args.stack_lander {
             None if self.stack_lander.is_some() => None,
             keep => Some(check_rules(keep.unwrap_or(false))?),
@@ -732,6 +746,111 @@ pub(super) mod tests {
         let mut store =
             crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH).unwrap();
         tracker::Runs::new(&mut store).open_run().unwrap()
+    }
+
+    pub(in crate::factory) fn operator_services() -> Scripted {
+        let os = Scripted::new();
+        os.set_environment(Default::default());
+        for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap()) {
+            os.add_to_every_path(dir);
+        }
+        os
+    }
+
+    #[test]
+    fn operator_commits_need_git_identity_and_a_working_signer_before_up_opens_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = lane::Git::limited_to(lane::DEFAULT_GIT_LIMIT);
+        let run = |args: &[&str]| git.run(root, args).unwrap();
+        run(&["init", "-q", "-b", "main"]);
+        run(&[
+            &lane::AUTHOR[..],
+            &["commit", "--allow-empty", "-m", "base"],
+        ]
+        .concat());
+        let os = operator_services();
+        let factory = asks_no_worker()
+            .env("HOME", root.to_str().unwrap())
+            .commits_as_operator(true)
+            .worker(lane::ClaudeCode::new("configured"));
+        let up = || up_of(&factory, &os, root, &["--lanes", "1"]);
+        let refused = |reason: &str| {
+            let error = up().unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            assert!(
+                !root.join("state").exists(),
+                "check operator commits before creating the run"
+            );
+        };
+        run(&["config", "user.name", ""]);
+        run(&["config", "user.email", ""]);
+        refused("set user.name");
+        run(&["config", "user.name", "Operator"]);
+        refused("set user.email");
+        run(&["config", "user.email", "operator@example.test"]);
+        run(&["config", "commit.gpgsign", "true"]);
+        run(&["config", "gpg.format", "ssh"]);
+        run(&["config", "user.signingkey", "missing-key"]);
+        refused("commit-tree -S");
+        run(&["config", "commit.gpgsign", "false"]);
+        up().unwrap();
+        assert_eq!(
+            factory.repo(root.to_owned()).commits,
+            lane::Commits::Operator {
+                model: String::from("configured"),
+                sign_off: true
+            }
+        );
+    }
+
+    #[test]
+    fn up_refuses_an_operator_identity_available_only_in_the_shell() {
+        if std::env::var_os("TEST_OPERATOR_SHELL").is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("shell.gitconfig");
+            std::fs::write(
+                &config,
+                "[user]\nname = Operator\nemail = operator@example.test\n",
+            )
+            .unwrap();
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let test = "up_refuses_an_operator_identity_available_only_in_the_shell";
+            let ran = std::process::Command::new(os::executable().unwrap())
+                .args(["--exact", &format!("{module}::{test}")])
+                .env("TEST_OPERATOR_SHELL", "1")
+                .env("HOME", dir.path())
+                .env("GIT_CONFIG_GLOBAL", config)
+                .output()
+                .unwrap();
+            assert!(
+                ran.status.success() && String::from_utf8_lossy(&ran.stdout).contains("1 passed"),
+                "{ran:?}"
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = lane::Git::limited_to(lane::DEFAULT_GIT_LIMIT);
+        git.run(root, &["init", "-q", "-b", "main"]).unwrap();
+        let factory = asks_no_worker().commits_as_operator(false);
+        factory
+            .commits()
+            .check(root)
+            .expect("the shell has the identity");
+        let os = operator_services();
+        let up = || up_of(&factory, &os, root, &["--lanes", "1"]);
+        let refused = up().unwrap_err();
+        assert!(
+            refused.contains("set user.name")
+                && refused.contains("lanes do not get")
+                && refused.contains("GIT_CONFIG_GLOBAL"),
+            "{refused}"
+        );
+        assert!(!root.join("state").exists());
+        let config = std::env::var("GIT_CONFIG_GLOBAL").unwrap();
+        os.set_environment([(String::from("GIT_CONFIG_GLOBAL"), config)].into());
+        up().expect("the lanes get the identity from the service manager");
     }
 
     #[test]

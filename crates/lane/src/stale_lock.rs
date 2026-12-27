@@ -64,15 +64,18 @@ struct GitDirs {
     common: PathBuf,
 }
 
-impl Git<'_> {
-    pub(crate) fn in_trees_of<'s>(self, store: &'s Store, unit: UnitId, attempt: u32) -> Git<'s> {
+impl<'g> Git<'g> {
+    pub(crate) fn in_trees_of<'s>(self, store: &'s Store, unit: UnitId, attempt: u32) -> Git<'s>
+    where
+        'g: 's,
+    {
         Git {
-            limit: self.limit,
             trees_of: Some(TreesOf {
                 store,
                 unit,
                 attempt,
             }),
+            ..self
         }
     }
 
