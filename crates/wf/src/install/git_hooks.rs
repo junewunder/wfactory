@@ -92,7 +92,13 @@ impl Render for GitHooksInstalled {
             .collect();
         lines.extend(self.left_alone.clone());
         for LineToAdd { hook, line } in &self.lines_to_add {
-            lines.push(format!("Add this line to your {hook} hook:\n{line}"));
+            let where_to = match hook {
+                GitHook::PrePush => " before anything that reads stdin",
+                GitHook::PreCommit => "",
+            };
+            lines.push(format!(
+                "Add this line to your {hook} hook{where_to}:\n{line}"
+            ));
         }
         if lines.is_empty() {
             lines.push(String::from(
@@ -173,11 +179,17 @@ impl Install {
             .iter()
             .map(|release| format!("\"$(git rev-parse --git-common-dir)/../{release}\""))
             .collect();
-        format!(
+        let line = format!(
             "wf=$(ls -t {} 2>/dev/null | head -n 1 || :); if [ -n \"$wf\" ]; then \"$wf\" {GIT_HOOK} {hook} \"$@\" || [ $? -ne {GIT_HOOK_REFUSES_EXIT} ] || exit 1; else echo \"{}\" >&2; fi",
             releases.join(" "),
             self.no_build_notice(hook)
-        )
+        );
+        match hook {
+            GitHook::PreCommit => line,
+            GitHook::PrePush => format!(
+                r#"wf_refs=$(mktemp) || exit 1; cat > "$wf_refs" || {{ rm -f "$wf_refs"; exit 1; }}; exec < "$wf_refs"; (rm -f "$wf_refs"; {line}) < "$wf_refs" || exit 1; unset wf_refs"#
+            ),
+        }
     }
 
     fn there_at(&self, path: &Path) -> anyhow::Result<There> {

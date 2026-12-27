@@ -351,9 +351,21 @@ impl Sending<'_> {
         }
     }
 
-    fn tells_a_file_named(&mut self, named: &str, folder: &Path) {
-        let there = with_home(&[named.to_owned()], std::env::home_dir().as_deref());
-        let file = folder.join(there.concat());
+    fn tells_a_file_named(&mut self, named: &str, folder: &Path, definite: bool) {
+        let home = std::env::home_dir();
+        let expanded = ["$HOME", "${HOME}"]
+            .into_iter()
+            .find_map(|prefix| named.strip_prefix(prefix))
+            .filter(|rest| rest.starts_with('/'))
+            .zip(home.as_deref())
+            .map_or_else(
+                || with_home(&[named.to_owned()], home.as_deref()).concat(),
+                |(rest, home)| format!("{}{rest}", home.display()),
+            );
+        let file = folder.join(expanded);
+        if definite && !file.is_file() && named.contains('$') && !named.starts_with("$(") {
+            self.leaves_out("a file to send could not be found by its name with a shell variable");
+        }
         let there = file.canonicalize().unwrap_or_else(|_| file.clone());
         let there = wf::guard::where_it_is_or_would_be(&there);
         if self.call.writes(&there) {
@@ -364,7 +376,7 @@ impl Sending<'_> {
 
     fn tells_a_file_or_the_input(&mut self, named: &str, found: &RanIn, folder: &Path) {
         if named != STANDARD_INPUT {
-            self.tells_a_file_named(named, folder);
+            self.tells_a_file_named(named, folder, true);
             return;
         }
         if let Some(given) = &found.given_on_its_input {
@@ -372,7 +384,7 @@ impl Sending<'_> {
             return;
         }
         for file in &found.ran.read_from {
-            self.tells_a_file_named(file, folder);
+            self.tells_a_file_named(file, folder, true);
         }
         if found.ran.read_from.is_empty() {
             self.tells_the_call(None);
@@ -389,7 +401,7 @@ impl Sending<'_> {
             let named = word[at + opens.len()..].split(')').next();
             let named = named.unwrap_or_default().trim().trim_matches(['"', '\'']);
             if !named.starts_with('<') {
-                self.tells_a_file_named(named, folder);
+                self.tells_a_file_named(named, folder, true);
             }
         }
         let holds_a_variable = word.replace("$(", "").contains('$');
@@ -407,7 +419,7 @@ impl Sending<'_> {
             }
             for named in shown.ran.paths_named.iter().chain(&shown.ran.read_from) {
                 if is_meant(named) {
-                    self.tells_a_file_named(named, folder);
+                    self.tells_a_file_named(named, folder, shown.ran.program != "sed");
                 }
             }
         }

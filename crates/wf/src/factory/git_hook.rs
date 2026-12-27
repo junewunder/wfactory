@@ -258,6 +258,10 @@ fn act_of(args: &GitHookArgs) -> anyhow::Result<GitAct> {
             std::io::stdin()
                 .read_to_string(&mut input)
                 .context("cannot read the refs git hands over")?;
+            anyhow::ensure!(
+                !input.trim().is_empty(),
+                "no refs arrived. If there was something to push, put the factory's pre-push line before anything that reads stdin"
+            );
             GitAct::Push {
                 remote: args.given.first().cloned().unwrap_or_default(),
                 refs: RefSent::each_in(&input)?,

@@ -4,7 +4,10 @@
 # code, else the main checkout's, else a run's copy. Only a build that says so refuses: one that
 # fails in any other way is passed over, and with none left git goes on after one line.
 given=
-[ @HOOK@ != pre-push ] || given=$(cat)
+if [ @HOOK@ = pre-push ]; then
+  given=$(cat) || exit 1
+  [ -n "$given" ] || exit 0
+fi
 
 @WHOSE@
 builds() (

@@ -1,0 +1,2 @@
+What changed: The outgoing text guards read files named with $HOME or ${HOME} and report unresolved variables. The pre-push line for an existing hook passes the refs on to the rest of the hook.
+What to do: Run guards install-git-hooks again if you maintain your own hook. Put the printed pre-push line before anything that reads stdin.

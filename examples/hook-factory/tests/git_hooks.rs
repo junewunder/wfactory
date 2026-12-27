@@ -153,6 +153,7 @@ impl World {
         std::fs::write(&file, input.to_string()).unwrap();
         let output = self
             .command(FACTORY, &self.repo(), &[HOLDS_MAIN])
+            .env("HOME", self.at(""))
             .args(["hook", "claude-code"])
             .stdin(std::fs::File::open(&file).unwrap())
             .output()
@@ -612,5 +613,66 @@ fn a_commit_of_2000_files_is_delayed_by_less_than_a_second() {
     assert!(
         shortest.is_some(),
         "every try was delayed by a second or more"
+    );
+}
+
+#[test]
+fn guard_files_named_through_home() {
+    let world = World::new();
+    std::fs::write(world.at("notes"), TOKEN).unwrap();
+    for command in [
+        r#"gh issue comment 5 --body-file "$HOME/notes""#,
+        r#"gh issue comment 5 --body-file "${HOME}/notes""#,
+    ] {
+        let said = world.app_hears(command);
+        assert!(
+            said.contains("notes, line 1"),
+            "read the file named by {command}: {said}"
+        );
+        assert!(!said.contains(TOKEN));
+    }
+}
+
+#[test]
+fn share_the_push_refs_with_an_existing_hook_and_warn_if_it_read_them_first() {
+    let world = World::new();
+    let hook = world.hook("pre-push");
+    os::write_program(&hook, "#!/bin/sh\ncat > .git/seen\n").unwrap();
+    let instructions = world.factory(&["--json", INSTALL[0], INSTALL[1]]);
+    let instructions: Value = serde_json::from_str(&instructions).unwrap();
+    let line = instructions["lines_to_add"][1]["line"].as_str().unwrap();
+    os::write_program(
+        &hook,
+        format!("#!/bin/sh\nset -e\n{line}\ncat > .git/seen\n"),
+    )
+    .unwrap();
+    world.write("notes", "ready");
+    world.commits("ready");
+    let push = ["push", "-q", "origin", "main"];
+    passed(&world.git(&push));
+    let seen = std::fs::read_to_string(world.repo().join(".git/seen")).unwrap();
+    assert!(
+        seen.contains("refs/heads/main"),
+        "pass git's input on to the existing hook: {seen}"
+    );
+    world.write("settings", TOKEN);
+    world.commits("settings");
+    assert!(refused(&world.git(&push)).contains("settings in commit"));
+    os::write_program(&hook, format!("#!/bin/sh\ncat > .git/seen\n{line}\n")).unwrap();
+    let said = world.git(&push);
+    let why = String::from_utf8(said.stderr).unwrap();
+    assert!(
+        why.contains("before") && why.contains("stdin"),
+        "warn about missing refs: {why}"
+    );
+}
+
+#[test]
+fn the_installed_hook_does_not_warn_when_there_is_nothing_to_push() {
+    let world = World::installed();
+    let said = passed(&world.git(&["push", "-q", "origin", "main"]));
+    assert!(
+        said.is_empty(),
+        "an up-to-date push has no refs to check: {said}"
     );
 }
