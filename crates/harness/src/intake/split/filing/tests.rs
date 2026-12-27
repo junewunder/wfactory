@@ -21,7 +21,7 @@ impl Fake {
     fn files(&self, split: Value, unit: UnitId) -> Result<Vec<String>, String> {
         check(split)
             .unwrap()
-            .file(&self.gh(), self.root(), unit)
+            .file(&self.gh(), self.root(), self.root(), unit)
             .map_err(|error| format!("{error:#}"))
     }
 }
@@ -163,7 +163,7 @@ fn a_piece_is_split_again_by_the_same_rule() {
         let before = labels_of_each(&fake).len();
         check_against(split, &again)
             .unwrap()
-            .file(&fake.gh(), fake.root(), UNIT)
+            .file(&fake.gh(), fake.root(), fake.root(), UNIT)
             .unwrap();
         let may_start = if approved { vec![READY] } else { vec![] };
         assert_eq!(
@@ -279,4 +279,19 @@ fn only_an_issue_the_factory_filed_for_this_split_is_taken_for_a_piece() {
             "Greet before the page loads (#106)"
         ]
     );
+}
+
+#[test]
+fn a_reader_keeps_the_whole_split_without_creating_linking_or_approving_any_piece() {
+    let fake = Fake::new();
+    fake.holds("permission", &json!("READ"));
+    let why = fake.files(two_pieces(), UNIT).unwrap_err();
+    let path = why.split_once("Draft kept at ").unwrap().1;
+    let kept: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(kept["pieces"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        kept["pieces"][1]["needs"],
+        two_pieces()["pieces"][1]["needs"]
+    );
+    assert!(fake.writes().is_empty());
 }

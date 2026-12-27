@@ -25,13 +25,13 @@ impl Fake {
             why,
             words,
         };
-        self.issues(|issues| request.file(issues))
+        self.issues(|issues| request.file(issues, self.root(), super::Filing::Command))
             .map(|filed| filed.shown())
             .map_err(|error| format!("{error:#}"))
     }
 
     fn attaches(&self, issue: u64, goal: u64) -> Result<Attached, String> {
-        self.issues(|issues| attach(issues, issue, goal))
+        self.issues(|issues| attach(issues, self.root(), issue, goal))
             .map_err(|error| format!("{error:#}"))
     }
 }

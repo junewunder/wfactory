@@ -23,7 +23,9 @@ def flag(name):
 with open(os.path.join(here, "calls"), "a") as calls:
     calls.write(json.dumps(args) + "\n")
 issues = json.loads(read("issues"))
-if args[:2] == ["issue", "list"]:
+if args[:2] == ["api", "graphql"]:
+    print(json.dumps({"data": {"viewer": {"login": "keeper"}, "repository": {"viewerPermission": "WRITE"}}}))
+elif args[:2] == ["issue", "list"]:
     wanted = flag("--state").upper()
     print(json.dumps([i for i in issues if wanted in ("ALL", i["state"])]))
 elif args[:2] == ["issue", "create"]:

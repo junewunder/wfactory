@@ -211,3 +211,20 @@ fn a_digest_whose_answer_was_lost_is_found_and_one_by_another_account_is_not_tou
     assert_eq!(world.writes(), [CREATES]);
     assert_eq!(world.comments()[0], theirs);
 }
+
+#[test]
+fn a_digest_for_a_reader_stays_in_the_state_directory() {
+    let world = World::new();
+    world.holds("permission", &json!("READ"));
+    let why = world
+        .posts(&target(true), Posting::Writes)
+        .unwrap_err()
+        .to_string();
+    let path = why.split_once("Draft kept at ").unwrap().1;
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains("wf goals digest")
+    );
+    assert!(world.writes().is_empty());
+}

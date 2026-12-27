@@ -210,6 +210,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "issue.fence_lost",
     "issue.hold_not_shared",
     "issue.holds_failed",
+    "issue.kept_local",
     "issue.label_unverified",
     "issue.prioritized_unread",
     "issue.settled_at_take",

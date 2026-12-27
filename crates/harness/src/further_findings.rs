@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use wf::anyhow::Result;
-use wf::{Cx, Gh, IssueRef, UnitId, as_one_list};
+use wf::{Cx, FurtherFindings, Gh, IssueRef, UnitId, as_one_list};
 
 use crate::intake::issues::Issues;
 use crate::intake::voice::Named;
@@ -23,16 +23,23 @@ pub fn file_under(cx: &mut Cx<'_>, gh: &Gh, at: &IssueRef, title: &str) {
         title: title.to_owned(),
         unit: cx.unit(),
     };
-    cx.file_further_findings(GATHERED, move |findings, tree| {
+    let state_dir = cx.state_dir().to_owned();
+    cx.file_or_keep_further_findings(GATHERED, move |findings, tree| {
         let hidden = Hidden::of(&tree.path);
         let findings: Vec<String> = findings.iter().map(|one| hidden.hide(one)).collect();
-        work.file(&gh, &tree.path, &findings)
+        work.file(&gh, &tree.path, &state_dir, &findings)
             .map_err(|error| format!("cannot file the further findings of the review: {error:#}"))
     });
 }
 
 impl Work {
-    fn file(&self, gh: &Gh, root: &Path, findings: &[String]) -> Result<String> {
+    fn file(
+        &self,
+        gh: &Gh,
+        root: &Path,
+        state_dir: &Path,
+        findings: &[String],
+    ) -> Result<FurtherFindings> {
         let number = self.at.number;
         let issues = Issues {
             gh,
@@ -40,6 +47,25 @@ impl Work {
             repo: &self.at.repo,
         };
         let of = format!("of #{number}");
+        let title = format!("What the later reviews of \"{}\" set aside", self.title);
+        let body = self.body(findings);
+        let draft = wf::json!({
+            "title": title,
+            "body": body,
+            "source_key": Named::Further(&of).to_string(),
+        });
+        let issues =
+            match issues.writing(lane::issue_comments::Filing::Automatic, state_dir, &draft) {
+                Err(
+                    kept @ lane::Error::DraftKept {
+                        lookup_failed: false,
+                        ..
+                    },
+                ) => {
+                    return Ok(FurtherFindings::KeptLocal(kept.to_string()));
+                }
+                result => result?,
+            };
         let already = issues
             .filed_as(OPEN_ISSUES, |named| {
                 (named == Named::Further(&of)).then_some(())
@@ -58,18 +84,12 @@ impl Work {
                 }
                 issue
             }
-            None => issues.propose(
-                &format!("What the later reviews of \"{}\" set aside", self.title),
-                &self.body(findings),
-                &[],
-                self.unit,
-                Named::Further(&of),
-            )?,
+            None => issues.propose(&title, &body, &[], self.unit, Named::Further(&of))?,
         };
         if !issues.under(number)?.contains(&issue.id) {
             issues.link_under(number, &issue)?;
         }
-        Ok(issue.shown())
+        Ok(FurtherFindings::Filed(issue.shown()))
     }
 
     fn body(&self, findings: &[String]) -> String {

@@ -14,7 +14,7 @@ const OPEN_ISSUES: &str = "issues?state=open&per_page=100";
 pub fn tool() -> SessionTool {
     SessionTool {
         name: TOOL.into(),
-        description: "Report a defect you met that is not part of your assignment, instead of fixing it in your change or only mentioning it in your report. It is filed as an issue without `wf-ready`, for the owner to approve or close; the factory's command `unapproved` lists such issues. If an open issue already reports the same command with the same first line of output, that issue gets a comment naming your unit and nothing new is filed. The answer is the issue's title and number. The issue can be read by anyone who can read the repository, so write ~ for a home directory and leave out names, hostnames and secrets. A refused report says what to correct and files nothing. While GitHub limits calls nothing is filed either, and the answer says until when: do not wait for it, but report the defect again after that. Either way, go on with your assignment and leave the defect as it is.".into(),
+        description: "Report a defect you met that is not part of your assignment, instead of fixing it in your change or only mentioning it in your report. Without confirmed write access the draft stays in the state directory and the answer gives its path. With write access it is filed as an issue without `wf-ready`, for the owner to approve or close; the factory's command `unapproved` lists such issues. If an open issue already reports the same command with the same first line of output, that issue gets a comment naming your unit and nothing new is filed. The answer is the issue's title and number. The issue can be read by anyone who can read the repository, so write ~ for a home directory and leave out names, hostnames and secrets. A refused report says what to correct and files nothing. While GitHub limits calls nothing is filed either, and the answer says until when: do not wait for it, but report the defect again after that. Either way, go on with your assignment and leave the defect as it is.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -64,18 +64,25 @@ fn filed_once(gh: &Gh, scope: &ToolScope<'_>, defect: &CheckedDefect) -> Result<
         root,
         repo: &repo,
     };
-    let lock = lane::state_dir_of(root)
-        .with_context(|| {
-            format!(
-                "{} is no unit's work tree in a state directory",
-                root.display()
-            )
-        })?
-        .join(LOCK_FILE);
+    let state_dir = lane::state_dir_of(root).with_context(|| {
+        format!(
+            "{} is no unit's work tree in a state directory",
+            root.display()
+        )
+    })?;
+    let fingerprint = defect.fingerprint();
+    let rendered = defect.render();
+    let named = Named::Defect(&fingerprint);
+    let draft = crate::propose::Draft::new(
+        rendered.title.clone(),
+        crate::intake::voice::marked_as(&rendered.body, scope.unit.id, named),
+        named.to_string(),
+    );
+    let issues = issues.writing(lane::issue_comments::Filing::Automatic, state_dir, &draft)?;
+    let lock = state_dir.join(LOCK_FILE);
     let _one_at_a_time = File::create(&lock)
         .and_then(|file| file.lock().map(|()| file))
         .with_context(|| format!("cannot lock {}", lock.display()))?;
-    let fingerprint = defect.fingerprint();
     let already = issues
         .filed_as(OPEN_ISSUES, |named| {
             (named == Named::Defect(&fingerprint)).then_some(())
@@ -87,16 +94,13 @@ fn filed_once(gh: &Gh, scope: &ToolScope<'_>, defect: &CheckedDefect) -> Result<
             issues.comment(&issue, &met_again_by(scope.unit), scope.unit.id)?;
             issue
         }
-        None => {
-            let rendered = defect.render();
-            issues.propose(
-                &rendered.title,
-                &rendered.body,
-                &[crate::DEFECT],
-                scope.unit.id,
-                Named::Defect(&fingerprint),
-            )?
-        }
+        None => issues.propose(
+            &rendered.title,
+            &rendered.body,
+            &[crate::DEFECT],
+            scope.unit.id,
+            named,
+        )?,
     };
     Ok(issue.shown())
 }

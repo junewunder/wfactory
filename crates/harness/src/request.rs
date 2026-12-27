@@ -5,6 +5,7 @@ use std::io::Read;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
+use lane::issue_comments::Filing;
 use wf::anyhow::{self, Context, Result, bail, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches};
 use wf::{Factory, Hand, json};
@@ -89,7 +90,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         repo: &repo,
     };
     if let (Some(issue), Some(goal)) = (args.attach, args.to) {
-        let attached = attach(&issues, issue.get(), goal.get())?;
+        let attached = attach(&issues, hand.state_dir(), issue.get(), goal.get())?;
         let how = match attached {
             Attached::Now => "is now",
             Attached::Already => "was already",
@@ -108,7 +109,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         why,
         words: &words,
     }
-    .file(&issues)?;
+    .file(&issues, hand.state_dir(), Filing::Command)?;
     hand.show(
         &filed.shown(),
         &json!({"number": filed.number, "title": filed.title}),
@@ -147,12 +148,15 @@ impl Request<'_> {
         Ok(body)
     }
 
-    pub fn file(&self, issues: &Issues<'_>) -> Result<Filed> {
+    pub fn file(&self, issues: &Issues<'_>, state_dir: &Path, filing: Filing) -> Result<Filed> {
         ensure!(
             self.title.lines().count() == 1 && !self.title.trim().is_empty(),
             "--title must be one line with a word in it"
         );
-        let filed = issues.create(self.title, &self.body()?, &[])?;
+        let body = self.body()?;
+        let issues =
+            issues.writing(filing, state_dir, &json!({"title":self.title, "body":body}))?;
+        let filed = issues.create(self.title, &body, &[])?;
         tracing::info!(
             name: "goal.requested",
             repo = issues.repo,
@@ -163,7 +167,7 @@ impl Request<'_> {
     }
 }
 
-fn attach(issues: &Issues<'_>, issue: u64, goal: u64) -> Result<Attached> {
+fn attach(issues: &Issues<'_>, state_dir: &Path, issue: u64, goal: u64) -> Result<Attached> {
     ensure!(
         issue != goal,
         "#{issue} cannot be a sub-issue of itself: give the goal's number with --to"
@@ -176,6 +180,12 @@ fn attach(issues: &Issues<'_>, issue: u64, goal: u64) -> Result<Attached> {
     if issues.under(goal)?.contains(&child.id) {
         return Ok(Attached::Already);
     }
-    issues.link_under(goal, &child)?;
+    issues
+        .writing(
+            Filing::Command,
+            state_dir,
+            &json!({"attach":issue,"to":goal}),
+        )?
+        .link_under(goal, &child)?;
     Ok(Attached::Now)
 }

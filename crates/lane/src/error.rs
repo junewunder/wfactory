@@ -327,6 +327,13 @@ pub enum Error {
     Unanswered { asked: String, why: String },
     #[error("GitHub could not find issue {repo}#{issue}")]
     NoSuchIssue { repo: String, issue: u64 },
+    #[error("nothing written to GitHub without confirmed write access to {repo} ({why}). Draft kept at {}", path.display())]
+    DraftKept {
+        repo: String,
+        why: String,
+        path: PathBuf,
+        lookup_failed: bool,
+    },
     #[error("{why}")]
     FenceLost { why: String },
     #[error("{why}")]

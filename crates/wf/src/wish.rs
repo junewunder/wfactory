@@ -22,6 +22,7 @@ pub struct Wished<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct WishedIn<'a> {
     pub root: &'a Path,
+    pub state_dir: &'a Path,
     pub gh: &'a Gh,
 }
 
@@ -179,6 +180,7 @@ impl Server<'_> {
         }
         let at = WishedIn {
             root: &repo.root,
+            state_dir: &self.state_dir,
             gh: &gh,
         };
         let asked = wish.asked();

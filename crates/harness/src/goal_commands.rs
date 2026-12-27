@@ -293,7 +293,7 @@ impl DigestArgs {
             let posting = if self.dry_run {
                 Posting::OnlyShows
             } else {
-                Posting::Writes
+                Posting::Command
             };
             let writes = post(hand, &crate::github(), &target, posting)?;
             return hand.show(
@@ -318,7 +318,7 @@ fn told_of(writes: &[CommentWrite], target: &DigestTarget, posting: Posting) -> 
             Wrote::NewDecisions => "a new comment on what needs a decision",
         };
         match posting {
-            Posting::Writes => format!("Wrote to {url}: {what}"),
+            Posting::Command | Posting::Writes => format!("Wrote to {url}: {what}"),
             Posting::OnlyShows => format!("Would write to {url}: {what}\n\n{}", write.body),
         }
     });

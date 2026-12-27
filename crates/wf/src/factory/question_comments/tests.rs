@@ -889,3 +889,61 @@ fn ten_open_questions_on_ten_issues_take_one_read_per_poll_when_each_fits_one_pa
         "take a copied option line from the right issue and preserve the writer's login"
     );
 }
+
+#[test]
+fn keep_a_question_locally_when_permission_is_unknown() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.save("permission", Value::Null);
+    let why = world.sync(&mut store).unwrap_err().to_string();
+    assert!(why.contains("Draft kept at"), "{why}");
+    assert!(world.held("comments").is_empty());
+}
+
+#[test]
+fn losing_write_access_retires_the_settled_edit_after_keeping_the_draft() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.sync(&mut store).unwrap();
+    let posted = world.posted();
+    world.save("permission", json!("READ"));
+    cli(&store, &["answer", "1", "old", "--note", "keep it"]);
+    world.sync(&mut store).unwrap();
+    let calls = world.held("calls");
+    assert!(calls.last().unwrap().to_string().contains("OwnPermission"));
+    assert_eq!(world.posted(), posted);
+    let draft = fs::read_dir(store.state_dir().join("drafts"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(
+        fs::read_to_string(draft.path())
+            .unwrap()
+            .contains("keep it")
+    );
+    world.sync(&mut store).unwrap();
+    assert_eq!(
+        world.held("calls"),
+        calls,
+        "Retire a settled edit denied by GitHub"
+    );
+}
+
+#[test]
+fn a_failed_permission_lookup_retries_the_settled_edit() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.sync(&mut store).unwrap();
+    cli(&store, &["answer", "1", "old", "--note", "keep it"]);
+    let permission = world.dir.path().join("api/permission");
+    fs::write(&permission, "invalid json").unwrap();
+    assert!(world.sync(&mut store).is_err());
+    assert!(!world.posted().contains("keep it"));
+    fs::remove_file(permission).unwrap();
+    world.sync(&mut store).unwrap();
+    assert!(world.posted().contains("keep it"));
+}

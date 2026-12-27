@@ -75,3 +75,34 @@ fn a_second_review_that_names_an_unmet_request_goes_back_to_the_session() {
 fn a_first_finding_still_open_in_the_second_review_goes_back_though_it_is_called_further() {
     goes_back_to_the_session("further", FIRST);
 }
+
+#[test]
+fn a_reader_keeps_further_findings_locally_and_the_passing_review_opens_the_pull_request() {
+    let github = GitHub::with_a_ready_issue();
+    let world = &github.world;
+    std::fs::write(world.at("gh/viewer-permission"), "READ").unwrap();
+    world.next_review_finds(FIRST);
+    world.the_review_after_it_finds("further", LATER);
+    github.works_the_issue();
+    assert_eq!(
+        github.steps().last(),
+        Some(&"pull request"),
+        "{:#}",
+        github.unit()
+    );
+    assert!(github.writes_to_issues().is_empty());
+    let state = world.at("state");
+    assert!(support::logged(&state, "review.further_filed").is_empty());
+    let kept = support::logged(&state, "issue.kept_local");
+    let path = kept[0]["path"].as_str().unwrap();
+    let draft: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(draft["body"].as_str().unwrap().contains(LATER), "{draft}");
+    let gathered = std::fs::read_to_string(
+        lane::gathered_dir(&github.work_tree()).join("further-findings.md"),
+    )
+    .unwrap();
+    assert!(
+        gathered.contains("nothing written") && gathered.contains(path),
+        "{gathered}"
+    );
+}

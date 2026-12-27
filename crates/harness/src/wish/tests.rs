@@ -32,7 +32,7 @@ fn a_wish_is_filed_in_the_persons_words_without_a_label_and_found_again_by_its_w
     let fake = Fake::new();
     let before = on(&fake, |issues| already_open(issues, &WISHED)).unwrap();
     assert_eq!((before.this_wish, before.close), (None, Vec::new()));
-    let filed = on(&fake, |issues| file(issues, &WISHED)).unwrap();
+    let filed = on(&fake, |issues| file(issues, &WISHED, fake.root())).unwrap();
     assert_eq!(filed, item(100, "Make the door obvious (#100)"));
     let made = &fake.held("issues")[0];
     let body = made["body"].as_str().unwrap();

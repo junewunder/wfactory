@@ -121,6 +121,10 @@ fn round(store: &mut Store, root: &Path, gh: &Gh, now: Timestamp) -> anyhow::Res
 
 fn permanent_refusal(error: &lane::Error) -> Option<&'static str> {
     match error {
+        lane::Error::DraftKept {
+            lookup_failed: false,
+            ..
+        } => Some("no write access"),
         lane::Error::NoSuchIssue { .. } => Some("issue missing"),
         lane::Error::Tool(lane::ToolError::Failed { stderr, .. })
             if stderr.contains("HTTP 422") && stderr.to_ascii_lowercase().contains("locked") =>
@@ -486,6 +490,13 @@ impl Thread<'_> {
                 ("PATCH", format!("repos/{repo}/issues/comments/{number}"))
             }
         };
+        lane::issue_comments::Filing::Automatic.authorize(
+            self.gh,
+            self.root,
+            repo,
+            store.state_dir(),
+            &serde_json::json!({"method":method, "path":path, "body":body}),
+        )?;
         self.gh.run(
             self.root,
             &[

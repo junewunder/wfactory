@@ -323,8 +323,19 @@ fn tell(
     at: &IssueRef,
     said: &str,
 ) -> Result<Option<Outcome>, Stop> {
-    let comment = Issues::new(cx.gh(), &workspace.path, &at.repo)
-        .comment_step(at.number, &marked(said, cx.unit()));
+    let body = marked(said, cx.unit());
+    if let Err(error) = lane::issue_comments::Filing::Automatic.authorize(
+        cx.gh(),
+        &workspace.path,
+        &at.repo,
+        cx.state_dir(),
+        &wf::json!({"issue":at, "body":body}),
+    ) {
+        return Ok(Some(Outcome::HandedBack {
+            why: error.to_string(),
+        }));
+    }
+    let comment = Issues::new(cx.gh(), &workspace.path, &at.repo).comment_step(at.number, &body);
     let ran = cx.run(workspace, comment)?;
     Ok((!ran.succeeded()).then(|| Outcome::HandedBack {
         why: format!(

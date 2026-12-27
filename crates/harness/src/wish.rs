@@ -12,7 +12,7 @@ const TITLE_LEFT_OUT: &str = "its title is left out, since another account wrote
 
 pub const WISHES: Wishes = Wishes {
     already_open: |at, wished| on_github(at, |issues| already_open(issues, wished)),
-    file: |at, wished| on_github(at, |issues| file(issues, wished)),
+    file: |at, wished| on_github(at, |issues| file(issues, wished, at.state_dir)),
 };
 
 fn on_github<T>(
@@ -70,7 +70,8 @@ fn already_open(issues: &Issues<'_>, wished: &Wished<'_>) -> Result<AlreadyOpen>
     })
 }
 
-fn file(issues: &Issues<'_>, wished: &Wished<'_>) -> Result<FiledAs> {
-    let filed = as_request(wished).file(issues)?;
+fn file(issues: &Issues<'_>, wished: &Wished<'_>, state_dir: &std::path::Path) -> Result<FiledAs> {
+    let filed =
+        as_request(wished).file(issues, state_dir, lane::issue_comments::Filing::Automatic)?;
     Ok(filed_as(issues, &filed, filed.shown()))
 }

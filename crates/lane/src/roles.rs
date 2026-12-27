@@ -18,7 +18,7 @@ const ANY_STATUS: &str = "(HTTP ";
 const GITHUBS_OWN_FAULT: &str = "Something went wrong while executing your query";
 const NO_ROLE: &str = "none";
 const BASE_ROLES_THAT_PUSH: [&str; 2] = ["admin", "write"];
-const VIEWER_PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
+pub(crate) const VIEWER_PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,7 +63,7 @@ struct Kept {
 
 type Known = BTreeMap<String, Kept>;
 
-const OWN_PERMISSION_HERE: &str = "query=query OwnPermission($owner:String!,$name:String!){viewer{login __typename} repository(owner:$owner,name:$name){viewerPermission}}";
+pub(crate) const OWN_PERMISSION_HERE: &str = "query=query OwnPermission($owner:String!,$name:String!){viewer{login __typename} repository(owner:$owner,name:$name){viewerPermission}}";
 
 #[derive(Deserialize)]
 struct Permission {
