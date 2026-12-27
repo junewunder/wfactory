@@ -808,7 +808,15 @@ impl Issues {
             None => None,
         };
         if matches!(offered, OfferedBy::Factory) {
-            if self.gh.respect_assignees && existing_fence.is_none() {
+            let check_assignment = match &existing {
+                _ if !self.gh.respect_assignees => false,
+                None => true,
+                Some(unit) => !tracker::has_issue_claim(
+                    take.store.sql().map_err(tracker::Error::from)?,
+                    unit.id,
+                )?,
+            };
+            if check_assignment {
                 for record in crate::issue_queue::records(self, &[at.number], true, false)? {
                     if let Err(error) = record.check_assignment() {
                         if take.by_key() {

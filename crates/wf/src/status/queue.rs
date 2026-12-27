@@ -79,7 +79,7 @@ impl QueueSeen {
         };
         let continues = match unit.state {
             State::Claimed | State::Waiting | State::ReadyToLand | State::Landing => true,
-            State::Queued => tracker::fence_of(store.sql()?, unit.id)?.is_some(),
+            State::Queued => tracker::has_issue_claim(store.sql()?, unit.id)?,
             _ => false,
         };
         Ok(continues.then(|| format!("{key} is {why}. Work on unit {} continues.", unit.id)))

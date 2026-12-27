@@ -545,8 +545,7 @@ impl IssueQueue {
                     && let Some(store) = store
                     && let Some(unit) =
                         crate::unit_with_key(store, &issue_key(issues.repo(), record.issue.number))?
-                    && tracker::fence_of(store.sql().map_err(tracker::Error::from)?, unit)?
-                        .is_some()
+                    && tracker::has_issue_claim(store.sql().map_err(tracker::Error::from)?, unit)?
                 {
                     record.assigned_elsewhere = None;
                 }

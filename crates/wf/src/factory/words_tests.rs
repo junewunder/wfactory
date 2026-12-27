@@ -287,6 +287,19 @@ fn the_tool_answers_a_long_diff_with_its_files_whole_and_a_trial_with_neither_li
 
 #[test]
 fn status_names_assignees_once_and_leaves_a_claim_in_progress() {
+    status_after_issue_claim(Some(tracker::NewFence {
+        repo: "o/r".into(),
+        issue: 1,
+        claim: "a".repeat(40),
+    }));
+}
+
+#[test]
+fn status_and_why_say_a_readers_work_continues_after_release() {
+    status_after_issue_claim(None);
+}
+
+fn status_after_issue_claim(fence: Option<tracker::NewFence>) {
     let dir = tempfile::tempdir().unwrap();
     let factory = factory(dir.path(), Everyone);
     let gh = Gh {
@@ -344,20 +357,19 @@ fn status_names_assignees_once_and_leaves_a_claim_in_progress() {
             )
             .unwrap();
     }
-    let claim = tracker
-        .claim_outside_fenced(
-            "worker",
-            SignedDuration::from_mins(5),
-            now,
-            &tracker::Outside::new("github:o/r#1", "task", QUEUE.kind),
-            &tracker::NewFence {
-                repo: "o/r".into(),
-                issue: 1,
-                claim: "a".repeat(40),
-            },
-        )
-        .unwrap()
-        .unwrap();
+    let issue = tracker::Outside::new("github:o/r#1", "task", QUEUE.kind);
+    let ttl = SignedDuration::from_mins(5);
+    let claim = match fence {
+        Some(fence) => tracker.claim_outside_fenced("worker", ttl, now, &issue, &fence),
+        None => tracker
+            .with_issue_people(Some(tracker::IssuePeople {
+                asked_by: "reporter".into(),
+                approved_by: "keeper".into(),
+            }))
+            .claim_outside("reader", ttl, now, &[issue]),
+    }
+    .unwrap()
+    .unwrap();
     imports(&factory, dir.path(), &mut store);
     let (queue, text) = show(&mut store);
     assert_eq!(queue.queued.held_elsewhere, 1, "{text}");
