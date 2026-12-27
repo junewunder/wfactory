@@ -208,7 +208,11 @@ impl Factory {
         let sign_in_lost_at_reboot =
             self.github_sign_in_for_up(root, services_env, || self.passed_env())?;
         self.refuse_a_stack_lander_not_set_up(args)?;
-        let branch_rules = self.check_branch_rules(root, services_env)?;
+        let check_rules = |keep| self.check_branch_rules(root, services_env, keep);
+        let checked = match args.stack_lander {
+            None if self.stack_lander.is_some() => None,
+            keep => Some(check_rules(keep.unwrap_or(false))?),
+        };
         let lingering = os.lingering();
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
@@ -265,12 +269,18 @@ impl Factory {
                 .context(crate::up::PREVIEW_FAILED),
         };
         let looked_at = clock.now();
-        let first = match look_or_hand_back(settings.changes.clone())? {
-            (first, true) => {
-                allowed(&first, looked_at)?;
-                first
+        let (first, known) = look_or_hand_back(settings.changes.clone())?;
+        let permitted = known.then(|| allowed(&first, looked_at)).transpose()?;
+        let branch_rules = match (checked, permitted, starts_from) {
+            (Some(notes), _, _) => notes,
+            (None, Some(plan), _) => check_rules(plan.settings.stack_lander)?,
+            (None, None, Some(last)) => check_rules(last.stack_lander)?,
+            (None, None, None) => {
+                let mut store =
+                    store::Store::open_to_read(&state_dir.join(crate::commands::DATABASE_FILE))?;
+                let open = tracker::Runs::new(&mut store).open_run()?;
+                check_rules(open.is_some_and(|run| run.stack_lander))?
             }
-            (unknown, false) => unknown,
         };
         let claims = std::cell::RefCell::new(None::<lane::ClaimHold<'_>>);
         let look_again = || {

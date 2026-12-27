@@ -170,6 +170,7 @@ impl Factory {
         &self,
         root: &Path,
         services_env: impl FnOnce() -> BTreeMap<String, String>,
+        keeps_stack_lander: bool,
     ) -> anyhow::Result<Vec<String>> {
         use lane::branch_rules::LandsBy;
 
@@ -177,11 +178,14 @@ impl Factory {
             return Ok(Vec::new());
         }
         let way = if let Some((_, status)) = &self.stack_lander {
-            LandsBy::Stack(status)
-        } else if self.pull_requests_every.is_some() || self.merge_method.is_some() {
-            LandsBy::PullRequest(self.merge_method)
-        } else if self.programs.kinds().next().is_some() {
-            LandsBy::Push
+            LandsBy::Stack {
+                status,
+                kept_here: keeps_stack_lander,
+            }
+        } else if let Some(method) = self.merge_method {
+            LandsBy::PullRequest(method)
+        } else if self.pull_requests_every.is_some() || self.programs.kinds().next().is_some() {
+            LandsBy::Undeclared
         } else {
             return Ok(Vec::new());
         };
@@ -512,7 +516,8 @@ mod branch_rules {
     use lane::{Gh, MergeMethod, RunCheck};
     use test_services::Scripted;
 
-    use super::super::up::tests::{asks_no_worker, up_of};
+    use super::super::in_flight::tests::{makes_the_state_impossible_to_copy, on_the_runs};
+    use super::super::up::tests::{asks_no_worker, open_run, up_of};
     use super::Factory;
 
     fn checkout(url: &str, rules: &str) -> (tempfile::TempDir, Factory) {
@@ -529,25 +534,45 @@ echo "$1 $2" >> calls
 test "$GH_TOKEN" = service || exit 1
 case "$1 $2" in
     "auth token") exit 0 ;;
-    "api repos/o/r/rules/branches/release%2Fnext") cat rules ;;
+    "api repos/o/r/rules/branches/release%2Fnext")
+        test "$5 $6" = "--paginate --slurp" || exit 1
+        echo '['
+        cat rules || exit 1
+        if test -f next; then
+            echo ','
+            cat next || exit 1
+        fi
+        echo ']' ;;
     "api repos/o/r/rulesets/7") echo '{"current_user_can_bypass":"always"}' ;;
     "api repos/o/r/rulesets/8") echo '{"current_user_can_bypass":"pull_requests_only"}' ;;
-    "api repos/o/r/branches/release%2Fnext/protection") cat protection ;;
+    "api repos/o/r/rulesets/9") echo '{"current_user_can_bypass":"never"}' ;;
+    "api repos/o/r/branches/release%2Fnext/protection")
+        if test -f protection; then cat protection; exit; fi
+        cat protection-error >&2
+        exit 1 ;;
     *) exit 1 ;;
 esac
 "#,
         )
         .unwrap();
         std::fs::write(root.join("rules"), rules).unwrap();
-        std::fs::write(root.join("protection"), "{}").unwrap();
-        let factory = asks_no_worker()
+        std::fs::write(
+            root.join("protection-error"),
+            "gh: Branch not protected (HTTP 404)\n",
+        )
+        .unwrap();
+        let factory = for_checkout(root);
+        (dir, factory)
+    }
+
+    fn for_checkout(root: &Path) -> Factory {
+        asks_no_worker()
             .gh(Gh {
-                program,
+                program: root.join("gh"),
                 ..Gh::on(crate::SystemClock)
             })
             .env("GH_TOKEN", "service")
-            .remote("project", "release/next");
-        (dir, factory)
+            .remote("project", "release/next")
     }
 
     fn stack(rules: &str) -> (tempfile::TempDir, Factory) {
@@ -566,6 +591,10 @@ esac
     }
 
     const BOTH: [&[&str]; 2] = [&["--lanes", "1", "--dry-run"], &["--lanes", "1"]];
+    const KEEP: [&[&str]; 2] = [
+        &["--lanes", "1", "--stack-lander", "--dry-run"],
+        &["--lanes", "1", "--stack-lander"],
+    ];
 
     #[test]
     fn up_and_its_preview_read_the_target_once_and_start_nothing_when_a_push_cannot_land() {
@@ -593,7 +622,7 @@ esac
         ] {
             let (dir, factory) = stack(rules);
             let os = Scripted::new();
-            for words in BOTH {
+            for words in KEEP {
                 let refused = up_of(&factory, &os, dir.path(), words).unwrap_err();
                 for part in ["o/r", "release/next", why, fix] {
                     assert!(refused.contains(part), "{part} missing from {refused}");
@@ -603,6 +632,87 @@ esac
             assert!(os.starts().is_empty());
             assert!(!dir.path().join("state").exists());
         }
+    }
+
+    #[test]
+    fn a_rule_on_a_later_page_can_stop_the_stack_lander() {
+        let (dir, factory) = stack(r#"[{"type":"future_rule"}]"#);
+        std::fs::write(dir.path().join("next"), r#"[{"type":"pull_request"}]"#).unwrap();
+        let os = Scripted::new();
+        for words in KEEP {
+            let why = up_of(&factory, &os, dir.path(), words).unwrap_err();
+            assert!(
+                why.contains("future_rule") && why.contains("pull_request"),
+                "{why}"
+            );
+        }
+        assert!(os.starts().is_empty());
+    }
+
+    #[test]
+    fn only_the_machine_keeping_the_stack_lander_needs_the_bypass() {
+        let rules = r#"[{"type":"pull_request","ruleset_id":9}]"#;
+        for flag in [None, Some("--stack-lander=false")] {
+            let (dir, factory) = stack(rules);
+            let os = Scripted::new();
+            for words in BOTH {
+                let mut words = words.to_vec();
+                words.extend(flag);
+                let said = up_of(&factory, &os, dir.path(), &words).unwrap();
+                assert!(
+                    said.contains("pull_request")
+                        && said.contains("account on the machine that keeps the stack lander"),
+                    "{said}"
+                );
+            }
+            assert!(!open_run(dir.path()).unwrap().stack_lander);
+            assert!(!calls(dir.path()).contains("rulesets/9"));
+            let why = up_of(&factory, &os, dir.path(), &["--stack-lander"]).unwrap_err();
+            assert!(why.contains("pull_request"), "{why}");
+            assert!(!open_run(dir.path()).unwrap().stack_lander);
+        }
+    }
+
+    #[test]
+    fn an_inherited_stack_lander_needs_a_bypass_unless_overridden() {
+        let (dir, factory) = stack("[]");
+        let os = Scripted::new();
+        up_of(&factory, &os, dir.path(), KEEP[1]).unwrap();
+        std::fs::write(
+            dir.path().join("rules"),
+            r#"[{"type":"pull_request","ruleset_id":9}]"#,
+        )
+        .unwrap();
+        for like_last in [false, true] {
+            let mut words = Vec::new();
+            if like_last {
+                on_the_runs(dir.path(), |runs| {
+                    let run = runs.open_run().unwrap().unwrap();
+                    assert!(runs.close(&run, || jiff::Timestamp::UNIX_EPOCH).unwrap());
+                });
+                words.push("--like-last");
+            }
+            for dry_run in [Some("--dry-run"), None] {
+                let mut args = words.clone();
+                args.extend(dry_run);
+                let why = up_of(&factory, &os, dir.path(), &args).unwrap_err();
+                assert!(why.contains("pull_request"), "{why}");
+            }
+            words.extend(["--dry-run", "--stack-lander=false"]);
+            let said = up_of(&factory, &os, dir.path(), &words).unwrap();
+            assert!(said.contains("pull_request"), "{said}");
+        }
+    }
+
+    #[test]
+    fn hand_back_still_checks_the_open_runs_stack_lander_when_the_preview_fails() {
+        let (dir, factory) = stack("[]");
+        let os = Scripted::new();
+        up_of(&factory, &os, dir.path(), KEEP[1]).unwrap();
+        makes_the_state_impossible_to_copy(dir.path());
+        std::fs::write(dir.path().join("rules"), r#"[{"type":"pull_request"}]"#).unwrap();
+        let why = up_of(&factory, &os, dir.path(), &["--hand-back"]).unwrap_err();
+        assert!(why.contains("pull_request"), "{why}");
     }
 
     #[test]
@@ -629,11 +739,63 @@ esac
     }
 
     #[test]
+    fn changing_the_declared_method_as_told_allows_up() {
+        for (rules, method, fix) in [
+            (
+                r#"[{"type":"required_linear_history"}]"#,
+                MergeMethod::Merge,
+                Some(MergeMethod::Squash),
+            ),
+            (
+                r#"[{"type":"required_signatures"}]"#,
+                MergeMethod::Merge,
+                None,
+            ),
+            (
+                r#"[{"type":"required_signatures"}]"#,
+                MergeMethod::Rebase,
+                None,
+            ),
+            (
+                r#"[{"type":"pull_request","parameters":{"allowed_merge_methods":[]}}]"#,
+                MergeMethod::Merge,
+                None,
+            ),
+        ] {
+            let (dir, factory) = checkout("https://github.com/o/r", rules);
+            let factory = factory.pull_requests(jiff::SignedDuration::from_mins(1));
+            let os = Scripted::new();
+            let run = |factory: &Factory| up_of(factory, &os, dir.path(), BOTH[1]);
+            let original = factory.checks_merge_method(method);
+            let why = run(&original).unwrap_err();
+            assert!(os.starts().is_empty());
+            let fixed = match fix {
+                Some(fit) => {
+                    assert!(
+                        why.contains(&format!(".checks_merge_method(MergeMethod::{fit:?})")),
+                        "{why}"
+                    );
+                    original.checks_merge_method(fit)
+                }
+                None => {
+                    assert!(
+                        why.contains("Remove .checks_merge_method(...)")
+                            && why.contains("Merges::Owner"),
+                        "{why}"
+                    );
+                    for_checkout(dir.path()).pull_requests(jiff::SignedDuration::from_mins(1))
+                }
+            };
+            run(&fixed).unwrap();
+        }
+    }
+
+    #[test]
     fn a_bypass_is_per_ruleset_and_a_pull_request_bypass_does_not_allow_a_stack_push() {
         let (dir, factory) = stack(
             r#"[{"type":"required_linear_history","ruleset_id":7},{"type":"pull_request","ruleset_id":7}]"#,
         );
-        let said = up_of(&factory, &Scripted::new(), dir.path(), BOTH[1]).unwrap();
+        let said = up_of(&factory, &Scripted::new(), dir.path(), KEEP[1]).unwrap();
         assert!(
             said.contains("bypasses") && said.contains("required_linear_history"),
             "{said}"
@@ -642,7 +804,7 @@ esac
         let (dir, factory) = stack(
             r#"[{"type":"required_linear_history","ruleset_id":7},{"type":"required_signatures","ruleset_id":8}]"#,
         );
-        let why = up_of(&factory, &Scripted::new(), dir.path(), BOTH[1]).unwrap_err();
+        let why = up_of(&factory, &Scripted::new(), dir.path(), KEEP[1]).unwrap_err();
         assert!(
             why.contains("bypasses") && why.contains("unsigned"),
             "{why}"
@@ -696,11 +858,16 @@ esac
         let (dir, factory) = stack(
             r#"[{"type":"future_rule"},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci/gate"}]}}]"#,
         );
-        std::fs::remove_file(dir.path().join("protection")).unwrap();
+        std::fs::write(
+            dir.path().join("protection-error"),
+            "gh: Not Found (HTTP 404)\n",
+        )
+        .unwrap();
         let said = up_of(&factory, &Scripted::new(), dir.path(), BOTH[0]).unwrap();
         assert!(
             said.contains("future_rule")
-                && said.contains("could not read classic branch protection"),
+                && said.contains("could not read classic branch protection")
+                && said.contains("Not Found (HTTP 404)"),
             "{said}"
         );
         std::fs::remove_file(dir.path().join("rules")).unwrap();
@@ -709,19 +876,41 @@ esac
             said.contains("warning: could not read GitHub branch rules"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn an_unprotected_branch_needs_no_warning() {
         let (dir, factory) = stack("[]");
-        let said = up_of(&factory, &Scripted::new(), dir.path(), BOTH[1]).unwrap();
-        assert!(!said.contains("branch rules"), "{said}");
+        for words in BOTH {
+            let said = up_of(&factory, &Scripted::new(), dir.path(), words).unwrap();
+            assert!(
+                !said.contains("branch rules") && !said.contains("classic branch protection"),
+                "{said}"
+            );
+        }
+        assert_eq!(calls(dir.path()).matches("/protection").count(), 2);
     }
 
     #[test]
     fn a_plain_push_asks_only_about_a_github_destination() {
         for (url, github) in [("../remote", false), ("https://github.com/o/r", true)] {
-            let (dir, factory) = checkout(url, r#"[{"type":"pull_request"}]"#);
+            let (dir, factory) = checkout(
+                url,
+                r#"[{"type":"pull_request"},{"type":"required_signatures"}]"#,
+            );
             let factory =
                 factory.program("work", |_, _| Ok(lane::Outcome::finished(String::new())));
-            let result = up_of(&factory, &Scripted::new(), dir.path(), BOTH[0]);
-            assert_eq!(result.is_err(), github, "{result:?}");
+            for words in BOTH {
+                let said = up_of(&factory, &Scripted::new(), dir.path(), words).unwrap();
+                for part in [
+                    "pull_request would refuse",
+                    "required_signatures would refuse",
+                    "cx.land(...)",
+                    "cx.land_by_pull_request(...)",
+                ] {
+                    assert_eq!(said.contains(part), github, "{said}");
+                }
+            }
             assert_eq!(dir.path().join("calls").exists(), github);
         }
     }

@@ -4,13 +4,13 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::fork::repository_on;
-use crate::{Forge, Gh, Git, MergeMethod, Repo, SIGN_IN_ENV};
+use crate::{Error, Forge, Gh, Git, MergeMethod, Repo, SIGN_IN_ENV, ToolError};
 
 #[derive(Clone, Copy)]
 pub enum LandsBy<'a> {
-    Push,
-    Stack(&'a str),
-    PullRequest(Option<MergeMethod>),
+    Undeclared,
+    Stack { status: &'a str, kept_here: bool },
+    PullRequest(MergeMethod),
 }
 
 #[derive(Deserialize)]
@@ -82,22 +82,20 @@ struct Branch<'a> {
 }
 
 impl Branch<'_> {
-    fn read<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+    fn read<T: DeserializeOwned>(&self, path: &str, flags: &[&str]) -> Result<T, Error> {
         let path = format!("repos/{}/{path}", self.project);
-        let answer = self
-            .gh
-            .run_with_env(
-                &self.repo.root,
-                &["api", &path, "--hostname", &self.host],
-                &self.env,
-            )
-            .map_err(|error| error.to_string())?;
-        serde_json::from_str(&answer)
-            .map_err(|error| format!("invalid answer to gh api {path}: {error}"))
+        let mut args = vec!["api", &path, "--hostname", &self.host];
+        args.extend_from_slice(flags);
+        let answer = self.gh.run_with_env(&self.repo.root, &args, &self.env)?;
+        serde_json::from_str(&answer).map_err(|error| Error::GhAnswer {
+            asked: format!("api {path}"),
+            answer: self.gh.answer_in_an_error(&answer),
+            why: error.to_string(),
+        })
     }
 
     fn bypasses(&self, id: u64, way: LandsBy<'_>, notes: &mut Vec<String>) -> bool {
-        match self.read::<Ruleset>(&format!("rulesets/{id}")) {
+        match self.read::<Ruleset>(&format!("rulesets/{id}"), &[]) {
             Ok(set) => match set.current_user_can_bypass.as_deref() {
                 Some("always" | "exempt") => true,
                 Some("pull_requests_only") => matches!(way, LandsBy::PullRequest(_)),
@@ -118,10 +116,20 @@ impl Branch<'_> {
         let mut notes = Vec::new();
         let mut refused = Vec::new();
         let mut bypass = BTreeMap::new();
-        match self.read::<Vec<Rule>>(&format!("rules/branches/{name}")) {
-            Ok(rules) => {
-                for rule in rules {
-                    if let Some(id) = rule.ruleset_id {
+        let lands_elsewhere = matches!(
+            way,
+            LandsBy::Stack {
+                kept_here: false,
+                ..
+            }
+        );
+        match self.read::<Vec<Vec<Rule>>>(
+            &format!("rules/branches/{name}"),
+            &["--paginate", "--slurp"],
+        ) {
+            Ok(pages) => {
+                for rule in pages.into_iter().flatten() {
+                    if !lands_elsewhere && let Some(id) = rule.ruleset_id {
                         let skips = bypass
                             .entry(id)
                             .or_insert_with(|| self.bypasses(id, way, &mut notes));
@@ -140,11 +148,19 @@ impl Branch<'_> {
                 "warning: could not read GitHub branch rules: {why}"
             )),
         }
-        match self.read::<Protection>(&format!("branches/{name}/protection")) {
+        match self.read::<Protection>(&format!("branches/{name}/protection"), &[]) {
             Ok(protection) => protection.describe(&mut notes),
+            Err(Error::Tool(ToolError::Failed { stderr, .. }))
+                if stderr == "gh: Branch not protected (HTTP 404)" => {}
             Err(why) => notes.push(format!(
                 "warning: could not read classic branch protection: {why}"
             )),
+        }
+        if lands_elsewhere && !refused.is_empty() {
+            notes.push(String::from(
+                "The account on the machine that keeps the stack lander decides whether these rules apply. The following changes are only needed without a bypass.",
+            ));
+            notes.append(&mut refused);
         }
         if refused.is_empty() {
             Ok(notes
@@ -239,11 +255,11 @@ impl LandsBy<'_> {
         match rule.kind.as_str() {
             "pull_request" => {
                 match self {
-                    Self::Stack(_) => refused.push(String::from(
+                    Self::Stack { .. } => refused.push(String::from(
                         "pull_request forbids the stack lander's direct push. Remove .stack_lander(...) and use cx.land_by_pull_request(...) with Merges::Factory."
                     )),
-                    Self::Push => refused.push(String::from(
-                        "pull_request forbids a direct push. Use .pull_requests(...) and cx.land_by_pull_request(...) with Merges::Factory."
+                    Self::Undeclared => notes.push(String::from(
+                        "pull_request would refuse a direct push by cx.land(...). Use cx.land_by_pull_request(...)."
                     )),
                     Self::PullRequest(_) => {}
                 }
@@ -253,30 +269,36 @@ impl LandsBy<'_> {
                 parameters.reviews(notes);
             }
             "required_linear_history" => match self {
-                Self::Stack(_) | Self::PullRequest(Some(MergeMethod::Merge)) => refused.push(String::from(
-                    "required_linear_history forbids merge commits. Use cx.land_by_pull_request(...) with Merges::Factory and MergeMethod::Squash."
+                Self::Stack { .. } => refused.push(String::from(
+                    "required_linear_history forbids merge commits. Remove .stack_lander(...) and use cx.land_by_pull_request(...) with Merges::Factory and MergeMethod::Squash."
                 )),
-                Self::PullRequest(None) => notes.push(String::from(
+                Self::PullRequest(MergeMethod::Merge) => refused.push(String::from(
+                    "required_linear_history forbids merge commits. Use MergeMethod::Squash in PullRequest.method and .checks_merge_method(MergeMethod::Squash)."
+                )),
+                Self::Undeclared => notes.push(String::from(
                     "required_linear_history needs MergeMethod::Squash or MergeMethod::Rebase"
                 )),
                 _ => {}
             },
             "required_signatures" => match self {
-                Self::PullRequest(None | Some(MergeMethod::Squash)) => notes.push(String::from(
+                Self::Undeclared => notes.push(format!(
+                    "required_signatures would refuse the unsigned push by cx.land(...). {} for a signed landing.", self.leave_to_owner()
+                )),
+                Self::PullRequest(MergeMethod::Squash) => notes.push(String::from(
                     "required_signatures needs a verified signature on the commit GitHub lands"
                 )),
-                _ => refused.push(String::from(
-                    "required_signatures forbids the unsigned commits wf makes. Use cx.land_by_pull_request(...) with Merges::Owner to leave a signed landing to the owner."
+                Self::PullRequest(_) | Self::Stack { .. } => refused.push(format!(
+                    "required_signatures forbids the unsigned commits wf makes. {} for a signed landing.", self.leave_to_owner()
                 )),
             },
             "required_status_checks" => {
                 for check in parameters.required_status_checks {
                     let context = check.context;
                     match self {
-                        Self::Stack(status) if status != context => refused.push(format!(
+                        Self::Stack { status, .. } if status != context => refused.push(format!(
                             "required_status_checks needs {context:?} but the stack lander has only {status:?}. Use RunCheck::posts_status(...) and .stack_lander(gate, {context:?}) for a single status, or cx.land_by_pull_request(...) for external checks."
                         )),
-                        Self::Stack(_) => {}
+                        Self::Stack { .. } => {}
                         _ => notes.push(format!("required_status_checks needs {context:?} to pass before landing")),
                     }
                     if let Some(app) = check.integration_id.filter(|id| *id > 0) {
@@ -291,11 +313,20 @@ impl LandsBy<'_> {
         }
     }
 
+    fn leave_to_owner(self) -> String {
+        let how = match self {
+            Self::Stack { .. } => "Remove .stack_lander(...) and use",
+            Self::PullRequest(_) => "Remove .checks_merge_method(...) and use",
+            Self::Undeclared => "Use",
+        };
+        format!("{how} cx.land_by_pull_request(...) with Merges::Owner")
+    }
+
     fn check_methods(self, methods: &[String], refused: &mut Vec<String>, notes: &mut Vec<String>) {
         let method = match self {
-            Self::Stack(_) => MergeMethod::Merge,
-            Self::PullRequest(Some(method)) => method,
-            Self::Push | Self::PullRequest(None) => {
+            Self::Stack { .. } => MergeMethod::Merge,
+            Self::PullRequest(method) => method,
+            Self::Undeclared => {
                 notes.push(format!("allowed_merge_methods is {methods:?}. Check PullRequest.method with .checks_merge_method(...)."));
                 return;
             }
@@ -315,8 +346,9 @@ impl LandsBy<'_> {
             Some(fit) => format!(
                 "Use MergeMethod::{fit:?} in PullRequest.method and .checks_merge_method(MergeMethod::{fit:?})."
             ),
-            None => String::from(
-                "Use Merges::Owner in cx.land_by_pull_request(...) and have the owner choose a permitted method.",
+            None => format!(
+                "{} to have the owner choose a permitted method.",
+                self.leave_to_owner()
             ),
         };
         refused.push(format!(
