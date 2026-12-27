@@ -208,6 +208,7 @@ impl Factory {
         let sign_in_lost_at_reboot =
             self.github_sign_in_for_up(root, services_env, || self.passed_env())?;
         self.refuse_a_stack_lander_not_set_up(args)?;
+        let branch_rules = self.check_branch_rules(root, services_env)?;
         let lingering = os.lingering();
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
@@ -335,7 +336,7 @@ impl Factory {
                     settings,
                 }),
             };
-            let line = in_flight
+            let mut line = in_flight
                 .line(
                     asked,
                     build.clone(),
@@ -345,6 +346,7 @@ impl Factory {
                     now,
                 )
                 .telling_session_settings(&up.session_settings, &was_set);
+            line.branch_rules = branch_rules.clone();
             Ok(line)
         };
         if args.dry_run {
@@ -500,6 +502,7 @@ impl Factory {
             ignored_settings: Vec::new(),
             in_flight: in_flight.units,
             sign_ins,
+            branch_rules,
             way_back,
             no_way_back,
             now,

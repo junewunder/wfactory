@@ -166,6 +166,30 @@ impl Factory {
         Ok((host, held))
     }
 
+    pub(super) fn check_branch_rules(
+        &self,
+        root: &Path,
+        services_env: impl FnOnce() -> BTreeMap<String, String>,
+    ) -> anyhow::Result<Vec<String>> {
+        use lane::branch_rules::LandsBy;
+
+        if self.fork.is_some() {
+            return Ok(Vec::new());
+        }
+        let way = if let Some((_, status)) = &self.stack_lander {
+            LandsBy::Stack(status)
+        } else if self.pull_requests_every.is_some() || self.merge_method.is_some() {
+            LandsBy::PullRequest(self.merge_method)
+        } else if self.programs.kinds().next().is_some() {
+            LandsBy::Push
+        } else {
+            return Ok(Vec::new());
+        };
+        let question = self.sign_in_question_with(root, services_env(), self.passed_env());
+        way.check(&self.gh, &self.repo(root.to_owned()), &question.lanes_env)
+            .map_err(anyhow::Error::msg)
+    }
+
     pub(super) fn github_sign_in_for_up(
         &self,
         root: &Path,
@@ -477,6 +501,228 @@ printf '{"data":{"viewer":{"login":"keeper"},"repository":{"viewerPermission":"%
             assert_eq!(missing(&factory, Some("from-the-services")), None);
             let given = factory.env("GH_TOKEN", "from-the-factory");
             assert_eq!(missing(&given, None), None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod branch_rules {
+    use std::path::Path;
+
+    use lane::{Gh, MergeMethod, RunCheck};
+    use test_services::Scripted;
+
+    use super::super::up::tests::{asks_no_worker, up_of};
+    use super::Factory;
+
+    fn checkout(url: &str, rules: &str) -> (tempfile::TempDir, Factory) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = lane::Git::limited_to(lane::DEFAULT_GIT_LIMIT);
+        git.run(root, &["init", "-q"]).unwrap();
+        git.run(root, &["remote", "add", "project", url]).unwrap();
+        let program = root.join("gh");
+        os::write_program(
+            &program,
+            r#"#!/bin/sh
+echo "$1 $2" >> calls
+test "$GH_TOKEN" = service || exit 1
+case "$1 $2" in
+    "auth token") exit 0 ;;
+    "api repos/o/r/rules/branches/release%2Fnext") cat rules ;;
+    "api repos/o/r/rulesets/7") echo '{"current_user_can_bypass":"always"}' ;;
+    "api repos/o/r/rulesets/8") echo '{"current_user_can_bypass":"pull_requests_only"}' ;;
+    "api repos/o/r/branches/release%2Fnext/protection") cat protection ;;
+    *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("rules"), rules).unwrap();
+        std::fs::write(root.join("protection"), "{}").unwrap();
+        let factory = asks_no_worker()
+            .gh(Gh {
+                program,
+                ..Gh::on(crate::SystemClock)
+            })
+            .env("GH_TOKEN", "service")
+            .remote("project", "release/next");
+        (dir, factory)
+    }
+
+    fn stack(rules: &str) -> (tempfile::TempDir, Factory) {
+        let (dir, factory) = checkout("https://github.com/o/r.git", rules);
+        (
+            dir,
+            factory.stack_lander(
+                RunCheck::posts_status("o/r", "ci/gate", "passed"),
+                "ci/gate",
+            ),
+        )
+    }
+
+    fn calls(root: &Path) -> String {
+        std::fs::read_to_string(root.join("calls")).unwrap()
+    }
+
+    const BOTH: [&[&str]; 2] = [&["--lanes", "1", "--dry-run"], &["--lanes", "1"]];
+
+    #[test]
+    fn up_and_its_preview_read_the_target_once_and_start_nothing_when_a_push_cannot_land() {
+        for (rules, why, fix) in [
+            (
+                r#"[{"type":"pull_request"}]"#,
+                "pull_request",
+                "Merges::Factory",
+            ),
+            (
+                r#"[{"type":"required_linear_history"}]"#,
+                "required_linear_history",
+                "MergeMethod::Squash",
+            ),
+            (
+                r#"[{"type":"required_signatures"}]"#,
+                "unsigned",
+                "Merges::Owner",
+            ),
+            (
+                r#"[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci/gate"},{"context":"other"}]}}]"#,
+                "other",
+                ".stack_lander(",
+            ),
+        ] {
+            let (dir, factory) = stack(rules);
+            let os = Scripted::new();
+            for words in BOTH {
+                let refused = up_of(&factory, &os, dir.path(), words).unwrap_err();
+                for part in ["o/r", "release/next", why, fix] {
+                    assert!(refused.contains(part), "{part} missing from {refused}");
+                }
+            }
+            assert_eq!(calls(dir.path()).matches("rules/branches/").count(), 2);
+            assert!(os.starts().is_empty());
+            assert!(!dir.path().join("state").exists());
+        }
+    }
+
+    #[test]
+    fn allowed_methods_are_compared_with_the_programs_method_and_reviews_are_conditions() {
+        let rules = r#"[{"type":"pull_request","parameters":{"allowed_merge_methods":["rebase"],"required_approving_review_count":2,"require_code_owner_review":true}}]"#;
+        for method in [MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase] {
+            let (dir, factory) = checkout("https://github.com/o/r", rules);
+            let factory = factory.checks_merge_method(method);
+            let result = up_of(&factory, &Scripted::new(), dir.path(), BOTH[0]);
+            if method == MergeMethod::Rebase {
+                let said = result.unwrap();
+                assert!(
+                    said.contains("2 approving review") && said.contains("code owner"),
+                    "{said}"
+                );
+            } else {
+                let why = result.unwrap_err();
+                assert!(
+                    why.contains(".checks_merge_method(MergeMethod::Rebase)"),
+                    "{why}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_bypass_is_per_ruleset_and_a_pull_request_bypass_does_not_allow_a_stack_push() {
+        let (dir, factory) = stack(
+            r#"[{"type":"required_linear_history","ruleset_id":7},{"type":"pull_request","ruleset_id":7}]"#,
+        );
+        let said = up_of(&factory, &Scripted::new(), dir.path(), BOTH[1]).unwrap();
+        assert!(
+            said.contains("bypasses") && said.contains("required_linear_history"),
+            "{said}"
+        );
+        assert_eq!(calls(dir.path()).matches("rulesets/7").count(), 1);
+        let (dir, factory) = stack(
+            r#"[{"type":"required_linear_history","ruleset_id":7},{"type":"required_signatures","ruleset_id":8}]"#,
+        );
+        let why = up_of(&factory, &Scripted::new(), dir.path(), BOTH[1]).unwrap_err();
+        assert!(
+            why.contains("bypasses") && why.contains("unsigned"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn the_pull_request_bypass_applies_to_merges_and_classic_protection_is_reported_separately() {
+        let (dir, factory) = checkout(
+            "https://github.com/o/r",
+            r#"[{"type":"required_linear_history","ruleset_id":8}]"#,
+        );
+        std::fs::write(
+            dir.path().join("protection"),
+            r#"{"required_status_checks":{"contexts":["ci/test"]}}"#,
+        )
+        .unwrap();
+        let said = up_of(
+            &factory.checks_merge_method(MergeMethod::Merge),
+            &Scripted::new(),
+            dir.path(),
+            BOTH[0],
+        )
+        .unwrap();
+        for part in ["bypasses", "classic branch protection", "ci/test"] {
+            assert!(said.contains(part), "{part} missing from {said}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_chooses_its_method_later_is_told_which_methods_fit() {
+        let (dir, factory) = checkout(
+            "https://github.com/o/r",
+            r#"[{"type":"pull_request","parameters":{"allowed_merge_methods":["rebase"]}}]"#,
+        );
+        let said = up_of(
+            &factory.pull_requests(jiff::SignedDuration::from_mins(1)),
+            &Scripted::new(),
+            dir.path(),
+            BOTH[0],
+        )
+        .unwrap();
+        assert!(
+            said.contains("rebase") && said.contains(".checks_merge_method("),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn unknown_rules_failures_and_unreadable_classic_protection_are_visible_without_blocking_up() {
+        let (dir, factory) = stack(
+            r#"[{"type":"future_rule"},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci/gate"}]}}]"#,
+        );
+        std::fs::remove_file(dir.path().join("protection")).unwrap();
+        let said = up_of(&factory, &Scripted::new(), dir.path(), BOTH[0]).unwrap();
+        assert!(
+            said.contains("future_rule")
+                && said.contains("could not read classic branch protection"),
+            "{said}"
+        );
+        std::fs::remove_file(dir.path().join("rules")).unwrap();
+        let said = up_of(&factory, &Scripted::new(), dir.path(), BOTH[1]).unwrap();
+        assert!(
+            said.contains("warning: could not read GitHub branch rules"),
+            "{said}"
+        );
+        let (dir, factory) = stack("[]");
+        let said = up_of(&factory, &Scripted::new(), dir.path(), BOTH[1]).unwrap();
+        assert!(!said.contains("branch rules"), "{said}");
+    }
+
+    #[test]
+    fn a_plain_push_asks_only_about_a_github_destination() {
+        for (url, github) in [("../remote", false), ("https://github.com/o/r", true)] {
+            let (dir, factory) = checkout(url, r#"[{"type":"pull_request"}]"#);
+            let factory =
+                factory.program("work", |_, _| Ok(lane::Outcome::finished(String::new())));
+            let result = up_of(&factory, &Scripted::new(), dir.path(), BOTH[0]);
+            assert_eq!(result.is_err(), github, "{result:?}");
+            assert_eq!(dir.path().join("calls").exists(), github);
         }
     }
 }

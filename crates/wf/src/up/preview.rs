@@ -46,6 +46,8 @@ pub struct InFlightLine {
     pub sign_in_lost_at_reboot: Option<SignInLostAtReboot>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignInLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub branch_rules: Vec<String>,
     #[serde(skip)]
     pub now: Timestamp,
 }
@@ -145,6 +147,7 @@ impl InFlight {
             lingering,
             sign_in_lost_at_reboot,
             sign_ins,
+            branch_rules: Vec::new(),
             now,
         }
     }
@@ -321,6 +324,9 @@ impl Render for InFlightLine {
         });
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
+        }
+        for line in &self.branch_rules {
+            text.push_str(&format!("\n{line}"));
         }
         text.push_str(&sign_in_lines(
             self.sign_in_lost_at_reboot.as_ref(),

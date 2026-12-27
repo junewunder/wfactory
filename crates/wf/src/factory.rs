@@ -148,6 +148,7 @@ pub struct Factory {
     kinds: Vec<lane::LaneKind>,
     gh: Chosen<lane::Gh>,
     pull_requests_every: Option<SignedDuration>,
+    merge_method: Option<lane::MergeMethod>,
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
     sends_messages_with: Option<crate::up::Sender>,
     quiet_hours: Option<crate::up::ReadsQuietHours>,
@@ -255,6 +256,7 @@ impl Factory {
                 ..lane::Gh::on(SystemClock)
             }),
             pull_requests_every: None,
+            merge_method: None,
             news_tiers: BTreeMap::new(),
             sends_messages_with: None,
             quiet_hours: None,
@@ -770,6 +772,11 @@ impl Factory {
     pub fn pull_requests(mut self, every: SignedDuration) -> Factory {
         self.pull_requests_every = Some(every);
         self.needs_github_sign_in()
+    }
+
+    pub fn checks_merge_method(mut self, method: lane::MergeMethod) -> Factory {
+        self.merge_method = Some(method);
+        self
     }
 
     pub fn gh(mut self, gh: lane::Gh) -> Factory {

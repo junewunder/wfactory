@@ -2820,6 +2820,7 @@ fn Factory::builds_make_again(self, MadeAgain) -> Factory, in impl Factory
 fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
 fn Factory::check_by_eye(self, CheckByEye) -> Factory, in impl Factory
 fn Factory::checkout_job(self, Run) -> Factory, in impl Factory
+fn Factory::checks_merge_method(self, MergeMethod) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory

@@ -281,6 +281,8 @@ pub struct Landing {
     pub branch_chosen_by: ChosenBy,
     pub pushes_to_fork: Option<Printable>,
     pub lander_chosen_by: ChosenBy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_method: Option<lane::MergeMethod>,
     pub names_each_units_scope: bool,
     pub scopes: Vec<ScopeShown>,
     pub stack_lander: Option<StackLanderShown>,
@@ -835,6 +837,12 @@ impl Landing {
             ),
             fact("lander", lander),
         ];
+        if let Some(method) = self.merge_method {
+            rows.push(fact(
+                "pull request merge method",
+                format!("up checks MergeMethod::{method:?} against the branch rules"),
+            ));
+        }
         if let Some(fork) = &self.pushes_to_fork {
             rows.push(fact(
                 "fork",
