@@ -304,7 +304,14 @@ fn not_in_its_listing(
         .find(|issue| issue.number == at.number)
     {
         if queue.admits(issue) {
-            return None;
+            return listed.passed_over(at.number).then(|| {
+                Held::new(
+                    Reason::ApprovedByOthers,
+                    Lasts::UntilSomeoneActs,
+                    "this run's issue lanes take only issues you approved or that are assigned to you",
+                    "the issue is assigned to you, you approve it or you run `up --mine=false`",
+                )
+            });
         }
         return Some(if issue.is_open() {
             Held::new(
@@ -326,6 +333,17 @@ fn not_in_its_listing(
         return None;
     }
     if !listing.complete {
+        if listed.approved_by_others.is_some() {
+            return Some(Held::new(
+                Reason::ListingNotRead,
+                Lasts::WhileOthersWork,
+                format!(
+                    "wf could not check whether this issue is among the open issues labelled {label} in {} that --mine allows",
+                    at.repo
+                ),
+                "GitHub answers with the issue's approval and assignees",
+            ));
+        }
         if lane::is_read_past_the_listing(thing.place) {
             return None;
         }
@@ -662,10 +680,13 @@ impl Factory {
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let now = clock();
-        let mut look = self.looks_outside(os::call_began(), OUTSIDE_LIMIT);
+        let mut store = open_store_to_show(state_dir, now)?;
+        let mine = Runs::new(&mut store)
+            .open_run()?
+            .is_some_and(|run| run.mine);
+        let mut look = self.looks_outside(os::call_began(), OUTSIDE_LIMIT, mine);
         let root = look.checkout().map(Path::to_owned);
         let (seen, not_read) = self.queue_seen(look, state_dir, now);
-        let mut store = open_store_to_show(state_dir, now)?;
         let asking = Asking {
             os: &*jobs::job_runner()?,
             clock: &SystemClock,
@@ -1058,7 +1079,9 @@ fn read_past_the_listing(thing: &Thing, taking: &Taking) -> Vec<String> {
     };
     let past = taking.listed.iter().filter(|listed| {
         let mut issues = listed.listing.issues.iter();
-        !listed.listing.complete && !issues.any(|issue| issue.number == at.number)
+        listed.approved_by_others.is_none()
+            && !listed.listing.complete
+            && !issues.any(|issue| issue.number == at.number)
     });
     past.map(|listed| {
         format!(

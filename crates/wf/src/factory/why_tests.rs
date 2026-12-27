@@ -333,6 +333,7 @@ impl World {
             repo: String::from(REPO),
             label: String::from(READY),
             kind: String::from("issue"),
+            approved_by_others: None,
             listing: QUEUE.listed_to_show(&issues, SignedDuration::ZERO).unwrap(),
         });
         seen.held = crate::status::held_in_log(&self.state(), self.clock.now()).unwrap();
@@ -993,6 +994,24 @@ fn holds_it(world: &World, which: &str, seen: &QueueSeen) -> Vec<Reason> {
 }
 
 #[test]
+fn why_names_the_run_filter_for_an_issue_approved_by_someone_else() {
+    let world = World::with_issues();
+    world.up(Up {
+        mine: Some(true),
+        ..Up::default()
+    });
+    let issue = world.issue("Fold", "", &[READY]);
+    let mut seen = world.seen();
+    let listed = &mut seen.listed[0];
+    listed.approved_by_others = Some([listed.listing.issues[0].number].into());
+    assert_eq!(holds_it(&world, &issue, &seen), [ApprovedByOthers]);
+    seen.listed[0].listing.issues.clear();
+    seen.listed[0].listing.complete = false;
+    seen.listed[0].approved_by_others = Some(Default::default());
+    assert_eq!(holds_it(&world, &issue, &seen), [ListingNotRead]);
+}
+
+#[test]
 fn why_explains_a_hold_when_the_lane_could_not_read_the_authors_permission() {
     let world = World::with_issues();
     let run = world.up(Up::default());
@@ -1266,7 +1285,7 @@ fn the_longest_reason_is_first_and_a_person_outlasts_every_known_time() {
 fn json_has_one_fixed_word_for_each_reason() {
     assert_eq!(
         Reason::words(),
-        "done, dropped, taken, waiting, stuck, parked, closed, unlabelled, not_listed, past_the_listing, listing_not_read, prerequisite, others_words, label_not_counted, factory_hold, held_elsewhere, closing_draft, left_running, kept_for_its_session, no_run, no_lane, other_labels, stop_time, lanes_down, held_by_hand, held_by_up, outside_hours, finishing, run_moves, landing_queue_full, wont_fit, usage_pause, github_outage, github_limit"
+        "done, dropped, taken, waiting, stuck, parked, closed, unlabelled, not_listed, past_the_listing, listing_not_read, prerequisite, others_words, label_not_counted, factory_hold, held_elsewhere, closing_draft, left_running, kept_for_its_session, no_run, no_lane, other_labels, approved_by_others, stop_time, lanes_down, held_by_hand, held_by_up, outside_hours, finishing, run_moves, landing_queue_full, wont_fit, usage_pause, github_outage, github_limit"
     );
     let world = World::with_a_queue();
     let id = world.unit("fold", &[]);

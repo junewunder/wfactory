@@ -34,6 +34,7 @@ pub enum Idle {
     RunMoves,
     UnderTheirLevel,
     NothingFits,
+    ApprovedByOthers,
     OnlyOtherLabels,
     NoReason,
 }
@@ -58,6 +59,7 @@ impl Idle {
             Idle::RunMoves => "lane.run_moves",
             Idle::UnderTheirLevel => "lane.under_their_level",
             Idle::NothingFits => "lane.nothing_fits",
+            Idle::ApprovedByOthers => "lane.approved_by_others",
             Idle::OnlyOtherLabels => "lane.only_other_labels",
             Idle::NoReason => return None,
         })

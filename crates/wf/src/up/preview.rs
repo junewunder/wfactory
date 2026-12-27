@@ -24,6 +24,8 @@ pub const PREVIEW_HOLDER: &str = "up-preview";
 pub struct InFlightLine {
     #[serde(flatten)]
     pub asked: AskedOfRun,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside_mine: Vec<String>,
     pub build: os::Build,
     pub run_build: Option<os::Build>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -136,6 +138,7 @@ impl InFlight {
                 .as_ref()
                 .and_then(|run| run.build.as_ref().map(|run| run.build.clone())),
             asked,
+            outside_mine: Vec::new(),
             build,
             restarts: self.restarts,
             settings: self.changes.settings,
@@ -266,6 +269,9 @@ impl Render for InFlightLine {
             AskedOfRun::Opens(run) => run.text(&self.build),
             AskedOfRun::Changes(run) => run.text(),
         };
+        if let Some(line) = super::outside_mine_line(&self.outside_mine) {
+            text.push_str(&format!("\n{line}"));
+        }
         text.push('\n');
         let of_the_units = if opens {
             String::from(if self.in_flight.is_empty() {

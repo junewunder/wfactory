@@ -104,7 +104,7 @@ fn seen_by(
     state_dir: &Path,
     now: Timestamp,
 ) -> (crate::status::QueueSeen, Vec<crate::status::NotRead>) {
-    let look = factory.looks_outside(os::call_began(), Duration::from_secs(120));
+    let look = factory.looks_outside(os::call_began(), Duration::from_secs(120), false);
     factory.queue_seen(look, state_dir, now)
 }
 
@@ -333,6 +333,68 @@ fn status_names_the_account_whose_label_does_not_count() {
         "{status}"
     );
     assert!(!status.contains("mai has"), "{status}");
+}
+
+#[test]
+fn status_with_mine_reads_approvals_and_assignments_and_keeps_the_count_on_a_failed_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let factory = factory(dir.path(), Everyone);
+    let graph = dir.path().join("api graphql");
+    let mut answer: Value = serde_json::from_slice(&std::fs::read(&graph).unwrap()).unwrap();
+    for (issue, login) in [("i1", "other"), ("i2", "KEEPER"), ("i3", "other")] {
+        answer["data"]["repository"][issue]["labelings"] = json!({
+            "pageInfo": {"hasPreviousPage": false, "startCursor": null},
+            "nodes": [{
+                "createdAt": "2026-02-03T04:05:06Z",
+                "actor": account(login),
+                "label": {"name": "ready"},
+            }],
+        });
+    }
+    answer["data"]["repository"]["i3"]["assignees"] = json!({"nodes": [account("keeper")]});
+    std::fs::write(&graph, answer.to_string()).unwrap();
+    let state_dir = dir.path().join("state");
+    let now = Timestamp::UNIX_EPOCH;
+    let mut store = crate::commands::open_store(&state_dir, now).unwrap();
+    let look = || {
+        let look = factory.looks_outside(os::call_began(), Duration::from_secs(120), true);
+        factory.queue_seen(look, &state_dir, now).0
+    };
+    let seen = look();
+    assert!(seen.unknown.is_empty(), "{seen:?}");
+    let queue = crate::status::queue(&mut store, now, &seen).unwrap();
+    assert_eq!(
+        serde_json::to_value(&queue).unwrap()["approved_by_others"],
+        1
+    );
+    assert_eq!(
+        queue.new.iter().map(|line| &*line.key).collect::<Vec<_>>(),
+        ["github:o/r#2", "github:o/r#3"]
+    );
+    let unfiltered = seen_by(&factory, &state_dir, now).0;
+    assert!(unfiltered.unknown.is_empty(), "{unfiltered:?}");
+    assert_eq!(
+        crate::status::queue(&mut store, now, &unfiltered)
+            .unwrap()
+            .new
+            .len(),
+        3
+    );
+    factory.gh.clock.sleep(SignedDuration::from_mins(5));
+    std::fs::remove_file(&graph).unwrap();
+    let earlier = look();
+    assert!(earlier.from_earlier);
+    assert_eq!(earlier.listed, seen.listed);
+    let queue = crate::status::queue(&mut store, now, &earlier).unwrap();
+    assert_eq!(
+        serde_json::to_value(&queue).unwrap()["approved_by_others"],
+        1
+    );
+    std::fs::remove_file(dir.path().join("issue list")).unwrap();
+    factory.gh.clock.sleep(SignedDuration::from_mins(5));
+    let earlier = seen_by(&factory, &state_dir, now).0;
+    assert!(earlier.from_earlier);
+    assert_eq!(earlier.listed, unfiltered.listed);
 }
 
 #[test]

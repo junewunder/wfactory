@@ -2050,6 +2050,11 @@ CREATE TABLE brought (
 ",
         then: None,
     },
+    Migration {
+        name: "run_mine",
+        sql: "ALTER TABLE run ADD COLUMN mine INTEGER NOT NULL DEFAULT 0 CHECK (mine IN (0, 1));",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -4058,7 +4063,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_from_before_runs_kept_a_stack_lander_keeps_none() {
+    fn a_run_from_before_stack_lander_and_mine_keeps_both_off() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = file_as_of(&path, "branch_renamed_until_claimed");
@@ -4069,12 +4074,13 @@ mod tests {
         .unwrap();
         drop(old);
         let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
-        let kept: (i64, i64) = conn
-            .query_row("SELECT lanes, stack_lander FROM run", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+        let kept: (i64, i64, i64) = conn
+            .query_row("SELECT lanes, stack_lander, mine FROM run", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .unwrap();
-        assert_eq!(kept, (2, 0));
+        assert_eq!(kept, (2, 0, 0));
+        assert!(refused(&conn, "UPDATE run SET mine = 2").contains("CHECK"));
         assert!(refused(&conn, "UPDATE run SET stack_lander = 2").contains("CHECK"));
         conn.execute("UPDATE run SET stack_lander = 1", []).unwrap();
     }

@@ -431,7 +431,7 @@ const STATE: &[Line] = &[
     Line {
         name: "run",
         row: "one run of the factory, from up to its end, with its settings",
-        columns: "id started_at:ms upped_at:ms lanes only_labels until:ms grace_ms ended_at:ms lane_kinds build build_at:ms build_schema stack_lander environment environment_at:ms hours queue_cap moving_to moving_since:ms until_empty out_of_work_at:ms finishing_since:ms finish_by:ms finished_at:ms",
+        columns: "id started_at:ms upped_at:ms lanes only_labels until:ms grace_ms ended_at:ms lane_kinds build build_at:ms build_schema stack_lander environment environment_at:ms hours queue_cap moving_to moving_since:ms until_empty out_of_work_at:ms finishing_since:ms finish_by:ms finished_at:ms mine",
     },
     Line {
         name: "schedule",

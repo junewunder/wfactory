@@ -55,6 +55,17 @@ struct Repository {
 }
 
 impl Account {
+    pub(crate) fn signed_in(viewer: &Value) -> Result<String, Error> {
+        Account::deserialize(viewer)
+            .map_err(|error| error.to_string())
+            .and_then(|account| {
+                account
+                    .name()
+                    .ok_or_else(|| String::from("GitHub names no account for this sign-in"))
+            })
+            .map_err(|why| Error::SignedInUnknown { why })
+    }
+
     pub(crate) fn of_app(slug: String) -> Account {
         Account {
             login: slug,
@@ -112,10 +123,17 @@ pub(crate) enum Judge<'a> {
         dir: &'a Path,
         repo: String,
         known: BTreeMap<String, May>,
+        recent_roles: bool,
     },
 }
 
 impl Judge<'_> {
+    pub(crate) fn use_recent_roles(&mut self) {
+        if let Judge::Writers { recent_roles, .. } = self {
+            *recent_roles = true;
+        }
+    }
+
     pub(crate) fn trusts_account(&mut self, account: Option<&Account>) -> Result<bool, Error> {
         self.hears(account.and_then(Account::name), None)
     }
@@ -132,6 +150,7 @@ impl Judge<'_> {
                 dir,
                 repo,
                 known,
+                recent_roles,
             } => {
                 if !crate::roles::can_be_a_login(&login) {
                     return Ok(false);
@@ -139,7 +158,12 @@ impl Judge<'_> {
                 let may = match known.entry(login) {
                     Entry::Occupied(entry) => *entry.get(),
                     Entry::Vacant(entry) => {
-                        let role = Roles::new(gh, dir, repo).of_now(entry.key())?;
+                        let roles = Roles::new(gh, dir, repo);
+                        let role = if *recent_roles {
+                            roles.of(entry.key())?
+                        } else {
+                            roles.of_now(entry.key())?
+                        };
                         if role.may == May::Unknown {
                             tracing::warn!(name: "words.by_association", repo = %repo, login = role.login,
                                 "GitHub did not give write access information, using only owner, member or collaborator association");
@@ -219,20 +243,14 @@ impl Gh {
                         None => crate::github_ask::repository_asked(self, dir)?,
                     },
                     known: BTreeMap::new(),
+                    recent_roles: false,
                 });
             }
             WordsFrom::Everyone => return Ok(Judge::TrustsAll),
             WordsFrom::SignedInAccount | WordsFrom::Nobody => &[],
             WordsFrom::SignedInAccountAnd(named) => named,
         };
-        let signed_in = Account::deserialize(viewer)
-            .map_err(|error| error.to_string())
-            .and_then(|account| {
-                account
-                    .name()
-                    .ok_or_else(|| String::from("GitHub names no account for this sign-in"))
-            })
-            .map_err(|why| Error::SignedInUnknown { why })?;
+        let signed_in = Account::signed_in(viewer)?;
         Ok(Judge::Trusts(
             named
                 .iter()

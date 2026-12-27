@@ -20,6 +20,9 @@ pub(crate) enum Idles<'w> {
     BlockedOnOwner(&'w Wait),
     Blocked(&'w Wait),
     LeftRunning(&'w Wait),
+    ApprovedByOthers {
+        count: usize,
+    },
     OnlyOtherLabels {
         queued: u32,
     },
@@ -60,6 +63,7 @@ enum Kind {
     BlockedOnOwner,
     Blocked,
     LeftRunning,
+    ApprovedByOthers,
     OnlyOtherLabels,
     Waiting,
     NothingFits,
@@ -93,6 +97,7 @@ impl Idles<'_> {
             Idles::BlockedOnOwner(wait) => (Kind::BlockedOnOwner, Some(wait)),
             Idles::Blocked(wait) => (Kind::Blocked, Some(wait)),
             Idles::LeftRunning(wait) => (Kind::LeftRunning, Some(wait)),
+            Idles::ApprovedByOthers { .. } => (Kind::ApprovedByOthers, None),
             Idles::OnlyOtherLabels { .. } => (Kind::OnlyOtherLabels, None),
             Idles::Waiting(wait) => (Kind::Waiting, Some(wait)),
             Idles::NothingFits(wait) => (Kind::NothingFits, Some(wait)),
@@ -159,6 +164,13 @@ impl Idles<'_> {
             Idles::LeftRunning(wait) => {
                 tracing::info!(name: "lane.left_running", holder, idle_ms, waits = %wait, "lane.left_running");
             }
+            Idles::ApprovedByOthers { count } => tracing::info!(
+                name: "lane.approved_by_others",
+                holder,
+                idle_ms,
+                count,
+                "lane.approved_by_others"
+            ),
             Idles::OnlyOtherLabels { queued } => tracing::info!(
                 name: "lane.only_other_labels",
                 holder,

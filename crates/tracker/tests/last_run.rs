@@ -46,6 +46,7 @@ fn a_full_up() -> Up {
         lanes: Some(2),
         kinds: Some(vec![String::from("issues"), String::from("docs")]),
         only: Only::Labels(vec![String::from("night")]),
+        mine: Some(true),
         until: StopTime::At(at(60)),
         until_empty: Some(true),
         hours: ClaimHours::Within("22:00-08:00".parse().unwrap()),
@@ -120,6 +121,7 @@ fn an_option_beside_the_last_run_replaces_only_its_own_part() {
         like_last: Some(first.id),
         until: StopTime::At(at(2000)),
         only: Only::Every,
+        mine: Some(false),
         stack_lander: Some(false),
         session_settings: vec![effort(None, Effort::Low)],
         ..Up::default()
@@ -134,6 +136,7 @@ fn an_option_beside_the_last_run_replaces_only_its_own_part() {
         upped_at: at(1440),
         until: Some(at(2000)),
         only: Vec::new(),
+        mine: false,
         stack_lander: false,
         ..first
     };

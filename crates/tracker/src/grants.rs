@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIter, EnumString};
 
 use crate::runs::load;
-use crate::{Acting, Error, Hours, Run, RunId, Runs};
+use crate::{Acting, Error, Run, RunId, RunSettings, Runs};
 
 const GRANT_KEY_PREFIX: &str = "grant/";
 
@@ -40,7 +40,7 @@ impl Grantable {
                 "move the stop time later or clear it, or keep the run up once it is out of work"
             }
             Grantable::WiderRun => {
-                "change the run's --only or --kind, change or drop its --hours, or add lanes past the ones its --kind named"
+                "change the run's --only, --mine or --kind, change or drop its --hours, or add lanes past the ones its --kind named"
             }
         }
     }
@@ -135,24 +135,21 @@ pub(crate) fn drop_grants_used(
     )?)
 }
 
-pub(crate) fn needed_to_change(
-    run: &Run,
-    (until, until_empty, hours): (Option<Timestamp>, bool, Option<Hours>),
-    only: &[String],
-    kinds: &[String],
-    lanes: u32,
-) -> Vec<Grantable> {
-    let stops_later = run
-        .until
-        .is_some_and(|now| until.is_none_or(|new| new.as_millisecond() > now.as_millisecond()))
-        || (run.until_empty && !until_empty)
+pub(crate) fn needed_to_change(run: &Run, settings: &RunSettings) -> Vec<Grantable> {
+    let stops_later = run.until.is_some_and(|now| {
+        settings
+            .until
+            .is_none_or(|new| new.as_millisecond() > now.as_millisecond())
+    }) || (run.until_empty && !settings.until_empty)
         || run.finish.is_some();
     let labels = |only: &[String]| only.iter().cloned().collect::<BTreeSet<_>>();
-    let adds_a_lane_of_no_named_kind =
-        !run.kinds.is_empty() && lanes > run.lanes && run.kind_of(lanes).is_none();
-    let claims_at_other_hours = run.hours.is_some() && run.hours != hours;
-    let takes_other_work = labels(&run.only) != labels(only)
-        || run.kinds != kinds
+    let adds_a_lane_of_no_named_kind = !run.kinds.is_empty()
+        && settings.lanes > run.lanes
+        && run.kind_of(settings.lanes).is_none();
+    let claims_at_other_hours = run.hours.is_some() && run.hours != settings.hours;
+    let takes_other_work = labels(&run.only) != labels(&settings.only)
+        || run.mine != settings.mine
+        || run.kinds != settings.kinds
         || adds_a_lane_of_no_named_kind
         || claims_at_other_hours;
     [

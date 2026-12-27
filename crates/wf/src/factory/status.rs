@@ -72,8 +72,9 @@ impl Factory {
     ) -> anyhow::Result<ExitCode> {
         std::fs::create_dir_all(state_dir)?;
         let now = clock();
-        let mut look = self.looks_outside(began, OUTSIDE_LIMIT);
         let mut store = part("open_the_store", || open_store_to_show(state_dir, now))?;
+        let mine = tracker::open_run_in(store.sql()?)?.is_some_and(|run| run.mine);
+        let mut look = self.looks_outside(began, OUTSIDE_LIMIT, mine);
         let (runner, picked) = jobs::job_runner_and_why(crate::status::SERVICE_READS)?;
         let keepers_service = crate::up::KeepersService::read_within(crate::status::SERVICE_READS);
         let os = AsksBriefly::of(&*runner, &keepers_service);
@@ -140,6 +141,9 @@ impl Factory {
             .run
             .as_ref()
             .is_some_and(|run| self.lacks_a_stack_lander(run.stack_lander));
+        if let Some(run) = &shown.run {
+            shown.outside_mine = self.lanes_for_up().outside_mine(&run.settings(), Some(run));
+        }
         if self.sends_messages_with.is_some() {
             part("messages", || shown.with_messages(&store))?;
         }
@@ -281,9 +285,9 @@ impl Factory {
         Ok(ExitCode::SUCCESS)
     }
 
-    pub(super) fn looks_outside(&self, began: Instant, limit: Duration) -> Look {
+    pub(super) fn looks_outside(&self, began: Instant, limit: Duration, mine: bool) -> Look {
         let queues = self.kinds.iter().filter_map(lane::LaneKind::issue_queue);
-        Look::begin(queues, self.gh.clone(), began, limit)
+        Look::begin(queues, self.gh.clone(), mine, began, limit)
     }
 
     pub(super) fn queue_seen(
@@ -336,7 +340,7 @@ mod tests {
             holds: None,
         };
         let knows = |factory: &Factory| {
-            let look = factory.looks_outside(os::call_began(), PATIENT);
+            let look = factory.looks_outside(os::call_began(), PATIENT, false);
             let (seen, _) = factory.queue_seen(look, dir.path(), jiff::Timestamp::UNIX_EPOCH);
             seen.lists_all_work
         };

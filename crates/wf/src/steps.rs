@@ -206,6 +206,7 @@ fn why_it_idles(event: &str, fields: &Fields) -> Option<String> {
         "lane.blocked" => "every queued unit waits for something",
         "lane.blocked_on_owner" => "what is left waits for the owner: see status",
         "lane.left_running" => "a queued unit waits for a job its last attempt left running",
+        "lane.approved_by_others" => "issues approved by others and not assigned to you",
         "lane.only_other_labels" => "no unit has labels this lane takes",
         "lane.take_failed" => {
             let error = error_in_short(fields.get("error").unwrap_or_default());
@@ -337,6 +338,7 @@ mod tests {
     fn a_reason_to_idle_is_said_once_until_a_unit_starts() {
         let look = || {
             tracing::info!(name: "lane.only_other_labels", queued = 2, "look");
+            tracing::info!(name: "lane.approved_by_others", count = 3, "look");
             tracing::info!(name: "lane.claims_held", why = "owner: lunch", "look");
         };
         let said = shown(true, || {
@@ -347,6 +349,7 @@ mod tests {
         });
         let reasons = [
             "idle: no unit has labels this lane takes",
+            "idle: issues approved by others and not assigned to you",
             "idle: lanes are kept from taking units: owner: lunch",
         ];
         assert_eq!(

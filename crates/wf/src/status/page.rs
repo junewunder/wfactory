@@ -336,6 +336,12 @@ impl<'a> Page<'a> {
             )),
             None => html.quiet("No run is open"),
         };
+        if status.run.as_ref().is_some_and(|run| run.mine) {
+            html.quiet(&format!("With --mine, {}", crate::up::MINE));
+            if let Some(line) = crate::up::outside_mine_line(&status.outside_mine) {
+                html.quiet(&line);
+            }
+        }
         for command in &status.planned_commands {
             html.quiet(&match self.shows {
                 Shows::Everything => format!(
@@ -625,7 +631,11 @@ impl<'a> Page<'a> {
     fn queue(&self, html: &mut Html) {
         let queue = &self.status.queue;
         html.markup("<section id=\"queue\"><h2>Queue</h2>\n");
-        if queue.takeable.is_empty()
+        if let Some(line) = queue.others_line() {
+            html.quiet(&line);
+        }
+        if queue.approved_by_others.is_empty()
+            && queue.takeable.is_empty()
             && queue.new.is_empty()
             && queue.waiting.is_empty()
             && queue.held_back.is_empty()

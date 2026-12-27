@@ -2451,6 +2451,7 @@ field tracker::runs::Run::id: tracker::runs::RunId
 field tracker::runs::Run::kinds: Vec<String>
 field tracker::runs::Run::lanes: u32
 field tracker::runs::Run::left_down: std::collections::BTreeMap<u32, tracker::runs::LeftDown>
+field tracker::runs::Run::mine: bool
 field tracker::runs::Run::moving: Option<tracker::run_move::RunMove>
 field tracker::runs::Run::only: Vec<String>
 field tracker::runs::Run::out_of_work_at: Option<jiff::Timestamp>
@@ -2472,6 +2473,7 @@ field tracker::runs::RunSettings::grace: jiff::SignedDuration
 field tracker::runs::RunSettings::hours: Option<Hours>
 field tracker::runs::RunSettings::kinds: Vec<String>
 field tracker::runs::RunSettings::lanes: u32
+field tracker::runs::RunSettings::mine: bool
 field tracker::runs::RunSettings::only: Vec<String>
 field tracker::runs::RunSettings::queue_cap: Option<std::num::NonZeroU32>
 field tracker::runs::RunSettings::stack_lander: bool
@@ -3013,6 +3015,7 @@ fn Install::write_mcp_json(&self, &std::path::Path) -> anyhow::Result<wf::instal
 fn Issue::has_label(&self, &str) -> bool, in impl Issue
 fn Issue::is_open(&self) -> bool, in impl Issue
 fn IssueQueue::admits(&self, &Issue) -> bool, in impl IssueQueue
+fn IssueQueue::listed_for_operator(&self, &Issues, jiff::SignedDuration) -> Result<(lane::issues::Listing, std::collections::BTreeSet<u64>), TakeFailed>, in impl IssueQueue
 fn IssueQueue::listed_to_show(&self, &Issues, jiff::SignedDuration) -> Result<lane::issues::Listing, lane::error::Error>, in impl IssueQueue
 fn IssueQueue::listing(&self, &Issues, &store::Store, jiff::Timestamp) -> Result<lane::issue_queue::IssueListing, TakeFailed>, in impl IssueQueue
 fn IssueQueue::search(&self) -> String, in impl IssueQueue
@@ -8067,6 +8070,7 @@ variant tracker::error::Error::KeyWithoutOptions {}
 variant tracker::error::Error::LandingWithoutCandidate {}
 variant tracker::error::Error::LikeLastBesideAnOpenRun()
 variant tracker::error::Error::MessageTooLong {}
+variant tracker::error::Error::MineNeedsIssueLane
 variant tracker::error::Error::NeedCycle {}
 variant tracker::error::Error::NeedOnJob {}
 variant tracker::error::Error::NeedsItself {}

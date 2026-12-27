@@ -252,6 +252,7 @@ impl World {
                 repo: "o/r".into(),
                 label: QUEUE.label.into(),
                 kind: QUEUE.kind.into(),
+                approved_by_others: None,
                 listing: lane::Listing {
                     at: self.now,
                     issues,

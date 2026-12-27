@@ -29,6 +29,8 @@ pub struct UpLine {
     pub unit_scopes: Vec<String>,
     pub no_stack_lander: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside_mine: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub session_settings: Vec<SettingShown>,
     pub settings: Vec<SettingChange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -78,6 +80,9 @@ impl Render for UpLine {
             self.keeper,
             self.build
         );
+        if let Some(line) = outside_mine_line(&self.outside_mine) {
+            text.push_str(&format!("\n{line}"));
+        }
         text.extend(session_settings_line(&self.session_settings));
         if self.moves {
             text.push_str(&format!(
@@ -149,6 +154,13 @@ pub(super) fn lanes_in_words(run: &RunSettings) -> String {
     }
 }
 
+pub(crate) const MINE: &str =
+    "issue lanes take only issues you approved or that are assigned to you";
+
+pub(crate) fn outside_mine_line(kinds: &[String]) -> Option<String> {
+    (!kinds.is_empty()).then(|| format!("--mine does not limit lanes of kind {}", kinds.join(", ")))
+}
+
 pub(super) fn describe_settings(
     run: &RunSettings,
     out_of_work_at: Option<Timestamp>,
@@ -190,6 +202,11 @@ pub(super) fn describe_settings(
     } else {
         format!(", only {}", run.only.join(", "))
     };
+    let mine = if run.mine {
+        format!(", {MINE} (--mine)")
+    } else {
+        String::new()
+    };
     let landers = if unit_scopes.is_empty() {
         String::from(" and a lander")
     } else {
@@ -204,7 +221,7 @@ pub(super) fn describe_settings(
         ""
     };
     format!(
-        "{lanes}{landers} {until}{until_empty} (grace {:#}){hours}{queue_cap}{only}{stack_lander}",
+        "{lanes}{landers} {until}{until_empty} (grace {:#}){hours}{queue_cap}{only}{mine}{stack_lander}",
         run.grace
     )
 }

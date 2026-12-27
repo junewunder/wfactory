@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use jiff::{SignedDuration, Timestamp};
@@ -59,6 +59,8 @@ pub struct Run {
     pub upped_at: Timestamp,
     pub lanes: u32,
     pub only: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mine: bool,
     pub kinds: Vec<String>,
     pub stack_lander: bool,
     pub until: Option<Timestamp>,
@@ -123,6 +125,7 @@ impl Run {
         RunSettings {
             lanes: self.lanes,
             only: self.only.clone(),
+            mine: self.mine,
             until: self.until,
             until_empty: self.until_empty,
             hours: self.hours,
@@ -289,6 +292,8 @@ pub struct Up {
     pub hours: ClaimHours,
     pub queue_cap: NewQueueCap,
     pub only: Only,
+    pub mine: Option<bool>,
+    pub lane_kinds: Option<LaneKinds>,
     pub kinds: Option<Vec<String>>,
     pub grace: Option<SignedDuration>,
     pub stack_lander: Option<bool>,
@@ -296,10 +301,47 @@ pub struct Up {
     pub like_last: Option<RunId>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneKinds {
+    pub first: String,
+    pub with_issue_queue: BTreeSet<String>,
+}
+
+impl LaneKinds {
+    fn selected<'a>(
+        &'a self,
+        settings: &'a RunSettings,
+        open: Option<&'a Run>,
+    ) -> BTreeSet<&'a str> {
+        let lanes = usize::try_from(settings.lanes).unwrap_or(usize::MAX);
+        let named = settings.kinds.iter().take(lanes).map(String::as_str);
+        let first = (lanes > settings.kinds.len()).then_some(self.first.as_str());
+        let goals = open
+            .into_iter()
+            .flat_map(|run| &run.goal_lanes)
+            .filter(|goal| goal.state == machines::goal_lane::State::Working)
+            .map(|goal| goal.kind.as_deref().unwrap_or(&self.first));
+        named.chain(first).chain(goals).collect()
+    }
+
+    pub fn outside_mine(&self, settings: &RunSettings, open: Option<&Run>) -> Vec<String> {
+        if !settings.mine {
+            return Vec::new();
+        }
+        self.selected(settings, open)
+            .into_iter()
+            .filter(|name| !self.with_issue_queue.contains(*name))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunSettings {
     pub lanes: u32,
     pub only: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mine: bool,
     pub until: Option<Timestamp>,
     pub until_empty: bool,
     pub hours: Option<Hours>,
@@ -321,6 +363,7 @@ impl Up {
         let RunSettings {
             lanes,
             only,
+            mine,
             until,
             until_empty,
             hours,
@@ -332,6 +375,7 @@ impl Up {
         Ok(Run {
             lanes,
             only,
+            mine,
             until,
             until_empty,
             out_of_work_at: None,
@@ -346,7 +390,7 @@ impl Up {
     }
 
     pub fn grants_needed(&self, open: &Run, now: Timestamp) -> Result<Vec<Grantable>, Error> {
-        Ok(self.settings(Some(open), now)?.grants_needed(open))
+        Ok(needed_to_change(open, &self.settings(Some(open), now)?))
     }
 
     pub fn allowed(
@@ -363,7 +407,7 @@ impl Up {
         crate::refuse_bad_settings(&self.session_settings, acting)?;
         let settings = self.settings(open.or(starts_from), now)?;
         let used = match open {
-            Some(open) => grants_used(acting, open.id, &settings.grants_needed(open), held)?,
+            Some(open) => grants_used(acting, open.id, &needed_to_change(open, &settings), held)?,
             None => Vec::new(),
         };
         Ok(AllowedUp { settings, used })
@@ -399,6 +443,9 @@ impl Up {
             (Only::Every, _) | (Only::Keep, None) => Vec::new(),
             (Only::Keep, Some(run)) => run.only.clone(),
         };
+        let mine = self
+            .mine
+            .unwrap_or_else(|| open.is_some_and(|run| run.mine));
         let lanes = match (self.lanes, open) {
             (Some(lanes), _) => lanes,
             (None, Some(run)) => run.lanes,
@@ -412,9 +459,10 @@ impl Up {
         let stack_lander = self
             .stack_lander
             .unwrap_or_else(|| open.is_some_and(|run| run.stack_lander));
-        Ok(RunSettings {
+        let settings = RunSettings {
             lanes,
             only,
+            mine,
             until,
             until_empty,
             hours,
@@ -422,19 +470,17 @@ impl Up {
             grace,
             kinds,
             stack_lander,
-        })
-    }
-}
-
-impl RunSettings {
-    fn grants_needed(&self, open: &Run) -> Vec<Grantable> {
-        needed_to_change(
-            open,
-            (self.until, self.until_empty, self.hours),
-            &self.only,
-            &self.kinds,
-            self.lanes,
-        )
+        };
+        if mine
+            && let Some(kinds) = &self.lane_kinds
+            && !kinds
+                .selected(&settings, open)
+                .iter()
+                .any(|name| kinds.with_issue_queue.contains(*name))
+        {
+            return Err(Error::MineNeedsIssueLane);
+        }
+        Ok(settings)
     }
 }
 
@@ -644,8 +690,8 @@ impl<'store> Runs<'store> {
         let (id, new) = match &found {
             None => {
                 change.sql().execute(
-                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds, stack_lander, hours, queue_cap, until_empty)
-                     VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds, stack_lander, hours, queue_cap, until_empty, mine)
+                     VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         now.as_millisecond(),
                         settings.lanes,
@@ -656,7 +702,8 @@ impl<'store> Runs<'store> {
                         settings.stack_lander,
                         hours,
                         queue_cap,
-                        settings.until_empty
+                        settings.until_empty,
+                        settings.mine
                     ],
                 )?;
                 (RunId(change.sql().last_insert_rowid()), true)
@@ -666,7 +713,7 @@ impl<'store> Runs<'store> {
                 change.sql().execute(
                     "UPDATE run SET upped_at = max(?2, started_at), lanes = ?3, only_labels = ?4,
                        until = ?5, grace_ms = ?6, lane_kinds = ?7, stack_lander = ?8, hours = ?9, queue_cap = ?10,
-                       until_empty = ?11, out_of_work_at = NULL WHERE id = ?1",
+                       until_empty = ?11, mine = ?12, out_of_work_at = NULL WHERE id = ?1",
                     params![
                         run.id.0,
                         now.as_millisecond(),
@@ -678,7 +725,8 @@ impl<'store> Runs<'store> {
                         settings.stack_lander,
                         hours,
                         queue_cap,
-                        settings.until_empty
+                        settings.until_empty,
+                        settings.mine
                     ],
                 )?;
                 if let Some(onto) = &self.onto {
@@ -728,6 +776,7 @@ impl<'store> Runs<'store> {
                 queue_cap = run.queue_cap.map(NonZeroU32::get),
                 grace_ms = grace_millis(run.grace),
                 only = ?run.only,
+                mine = run.mine,
                 kinds = ?run.kinds,
                 stack_lander = run.stack_lander,
                 like = up.like_last.map(|last| last.0),
@@ -744,6 +793,7 @@ impl<'store> Runs<'store> {
                 queue_cap = run.queue_cap.map(NonZeroU32::get),
                 grace_ms = grace_millis(run.grace),
                 only = ?run.only,
+                mine = run.mine,
                 kinds = ?run.kinds,
                 stack_lander = run.stack_lander,
                 undid_down,
@@ -1120,7 +1170,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at, hours, queue_cap, moving_to, moving_since, until_empty, out_of_work_at, finishing_since, finish_by, finished_at";
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at, hours, queue_cap, moving_to, moving_since, until_empty, out_of_work_at, finishing_since, finish_by, finished_at, mine";
 
 pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -1179,6 +1229,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let finishing_since: Option<i64> = row.get(21)?;
     let finish_by: Option<i64> = row.get(22)?;
     let finished_at: Option<i64> = row.get(23)?;
+    let mine: bool = row.get(24)?;
     Ok((|| {
         Ok(Run {
             id,
@@ -1190,6 +1241,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                 column: "only_labels",
                 value: only.clone(),
             })?,
+            mine,
             kinds: serde_json::from_str(&kinds).map_err(|_| Error::CorruptRun {
                 id,
                 column: "lane_kinds",

@@ -1,7 +1,7 @@
 use serde::Serialize;
 use tracker::{Run, RunId, RunSettings, STACK_LANDER_SEAT};
 
-use super::answers::{NO_STACK_LANDER, describe_settings, lanes_in_words};
+use super::answers::{MINE, NO_STACK_LANDER, describe_settings, lanes_in_words};
 use super::sign_ins::local_time;
 
 #[derive(Debug, Serialize)]
@@ -101,11 +101,12 @@ impl RunToChange {
     }
 }
 
-fn in_words(run: &RunSettings) -> [(&'static str, String); 8] {
+fn in_words(run: &RunSettings) -> [(&'static str, String); 9] {
     let RunSettings {
         lanes: _,
         kinds: _,
         only,
+        mine,
         until,
         until_empty,
         hours,
@@ -131,6 +132,7 @@ fn in_words(run: &RunSettings) -> [(&'static str, String); 8] {
             "labels",
             or((!only.is_empty()).then(|| only.join(", ")), "all"),
         ),
+        ("issues", kept(*mine, MINE, "any approved issue")),
         ("grace", format!("{grace:#}")),
         ("stack lander", kept(*stack_lander, "kept", "not kept")),
     ]

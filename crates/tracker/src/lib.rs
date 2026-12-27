@@ -239,7 +239,7 @@ pub use crate::run_finish::{InFlight, RunFinish, ToFinish};
 pub use crate::run_move::{Onto, ReplayedUpTo, RunMove};
 pub use crate::runs::open_run as open_run_in;
 pub use crate::runs::{
-    AllowedUp, DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild,
+    AllowedUp, DEFAULT_GRACE, LANE_HOLDER_PREFIX, LaneKinds, LeftDown, Only, Opened, Run, RunBuild,
     RunEnvironment, RunId, RunSettings, RunSpan, Runs, StopTime, StopsClaiming, Up, Waited,
     counted_attempts, handed_back_by, lane_claims_since, lane_holder, lane_of_holder,
     last_ended_run, median_finished_attempt, not_counted, queued_kinds, sessions_since_requeue,
