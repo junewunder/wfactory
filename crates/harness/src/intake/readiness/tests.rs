@@ -341,7 +341,7 @@ fn unknown_is_counted_and_rendered_apart_from_yes_and_no() {
 no: 2
   prerequisites: Is every prerequisite stated in the body or a comment also a native blocker?
     "Blocked by #12" in {ISSUE}
-  unanswered-choice: Does the issue mark a choice for the owner that nobody has answered?
+  unanswered-choice: Does the issue mark a choice for the project that nobody has answered?
 unknown, counted as neither yes nor no: 2
   place: Does the body name where, as a path or symbol in code formatting?
     "hello" in {ISSUE}

@@ -270,6 +270,11 @@ fn shell_check(name: &str, script: &str) -> RunCheck {
 }
 
 fn write_notes_naming_the_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let title = if cx.personal(SHOW_TITLE)? {
+        format!("{}\n\n", unit.title)
+    } else {
+        String::new()
+    };
     let named = std::env::var_os(BUILDS_ITSELF_ENV)
         .and_then(|_| {
             std::fs::metadata("/proc/self/exe")
@@ -279,25 +284,20 @@ fn write_notes_naming_the_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome,
         .map(|build| format!("\n\nAsked by a build of {} bytes.", build.len()))
         .unwrap_or_default();
     let unit = Unit {
-        body: format!("{}{named}", unit.body),
+        body: format!("{title}{}{named}", unit.body),
         ..unit.clone()
     };
     write_notes(cx, &unit)
 }
 
 fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    let title = if cx.personal(SHOW_TITLE)? {
-        format!("\n\n{}", unit.title)
-    } else {
-        String::new()
-    };
     let gate = [Check::Run(says_done())];
     let workspace = cx.workspace()?;
     let mut feedback = String::new();
     for _ in 0..NOTES_ROUNDS {
         let ask = Ask {
             prompt: format!(
-                "Write the word done into notes.txt.{title}\n\n{}{feedback}",
+                "Write the word done into notes.txt.\n\n{}{feedback}",
                 unit.body
             ),
             may_run: vec![says_done()],

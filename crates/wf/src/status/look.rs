@@ -17,6 +17,7 @@ enum Told {
 
 pub struct Look {
     told: Receiver<Told>,
+    viewer: Option<Receiver<String>>,
     queues: Vec<lane::IssueQueue>,
     began: Instant,
     limit: Duration,
@@ -24,7 +25,13 @@ pub struct Look {
     mine: bool,
 }
 
-fn looks(queues: &[lane::IssueQueue], gh: &lane::Gh, mine: bool, tell: &Sender<Told>) {
+fn looks(
+    queues: &[lane::IssueQueue],
+    gh: &lane::Gh,
+    mine: bool,
+    tell: &Sender<Told>,
+    viewer: Sender<String>,
+) {
     let git = tracing::info_span!(parent: None, "status.part", part = "git").entered();
     let checkout = crate::logging::git_toplevel();
     let _ = tell.send(Told::Checkout(checkout.clone()));
@@ -38,6 +45,14 @@ fn looks(queues: &[lane::IssueQueue], gh: &lane::Gh, mine: bool, tell: &Sender<T
     let _ = tell.send(Told::Repositories(repositories.clone()));
     drop(git);
     std::thread::scope(|scope| {
+        if gh.respect_assignees {
+            let root = &root;
+            scope.spawn(move || {
+                if let Ok(login) = gh.impatient().signed_in_login(root) {
+                    let _ = viewer.send(login);
+                }
+            });
+        }
         for (at, (queue, repo)) in queues.iter().zip(repositories).enumerate() {
             let Ok(repo) = repo else {
                 continue;
@@ -90,10 +105,13 @@ impl Look {
             }
         }
         let (tell, told) = mpsc::channel();
+        let (login, viewer) = mpsc::channel();
+        let viewer = gh.respect_assignees.then_some(viewer);
         let queues = once.clone();
-        std::thread::spawn(move || looks(&once, &gh, mine, &tell));
+        std::thread::spawn(move || looks(&once, &gh, mine, &tell, login));
         Look {
             told,
+            viewer,
             queues,
             began,
             limit,
@@ -118,6 +136,21 @@ impl Look {
 
     pub fn listings(
         mut self,
+        state_dir: &Path,
+        now: Timestamp,
+        seen: &mut QueueSeen,
+    ) -> Vec<NotRead> {
+        let not_read = self.read_listings(state_dir, now, seen);
+        if let Some(viewer) = self.viewer {
+            let left = self.limit.saturating_sub(self.began.elapsed());
+            let login = viewer.recv_timeout(left).ok();
+            seen.check_assignments(login.as_deref());
+        }
+        not_read
+    }
+
+    fn read_listings(
+        &mut self,
         state_dir: &Path,
         now: Timestamp,
         seen: &mut QueueSeen,

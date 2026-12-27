@@ -93,7 +93,7 @@ impl Citation {
 
 fn refusal(reserved: &ReservedDecision<'_>, why: &str) -> String {
     format!(
-        "The issue reserves `{}` for the owner.\n“{}”\n{why}. List it by key and cite a project approver's later comment or one of this unit's answers if it settles the choice. Otherwise, leave it to the owner and plan the part that does not depend on it.",
+        "The issue reserves `{}` for the project.\n“{}”\n{why}. List it by key and cite a project approver's later comment or one of this unit's answers if it settles the choice. Otherwise, leave it to the project and plan the part that does not depend on it.",
         reserved.key, reserved.passage
     )
 }

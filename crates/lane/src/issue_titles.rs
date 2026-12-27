@@ -4,12 +4,13 @@ use std::path::PathBuf;
 use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::github::{hold_github, write_github};
 use crate::issue_queue::{ASKED_AT_ONCE, ApprovalFields, Record, records};
 use crate::issues::HELD_ELSEWHERE_RELOOK;
-use crate::{Issues, TakeFailed};
+use crate::labels_from::Approvers;
+use crate::{Issues, LabelsFrom, TakeFailed};
 
 const BATCHES_TOGETHER: usize = 8;
 
@@ -29,7 +30,9 @@ pub(crate) struct Titles<'a> {
 
 impl<'a> Titles<'a> {
     pub(crate) fn of(issues: &'a Issues) -> Titles<'a> {
-        if issues.gh.words_from == crate::WordsFrom::WhoCanPush {
+        if issues.gh.words_from == crate::WordsFrom::WhoCanPush
+            || issues.gh.labels_from != LabelsFrom::Anyone
+        {
             return Titles { issues, file: None };
         }
         Self::shared(issues, None)
@@ -44,8 +47,7 @@ impl<'a> Titles<'a> {
 
     fn shared(issues: &'a Issues, label: Option<&str>) -> Titles<'a> {
         let file = issues.gh.backoff.file().map(|file| {
-            let mut key = Sha256::new();
-            key.update(issues.gh.program.as_os_str().as_encoded_bytes());
+            let mut key = issues.gh.sign_in_key();
             for part in [issues.repo(), &format!("{:?}", issues.gh.words_from)] {
                 key.update([0]);
                 key.update(part);
@@ -117,9 +119,24 @@ impl<'a> Titles<'a> {
         &self,
         numbers: &[u64],
         kept: SignedDuration,
+        label: &str,
     ) -> BTreeMap<u64, Option<String>> {
+        let checked = self.issues.gh.labels_from != LabelsFrom::Anyone;
+        let approval = if checked {
+            ApprovalFields::Approver
+        } else {
+            ApprovalFields::None
+        };
         self.answers(numbers, kept, |batch| {
-            let read = records(self.issues, batch, false, ApprovalFields::None)?;
+            let mut read = records(self.issues, batch, false, approval)?;
+            if checked {
+                let mut approvers = Approvers::of(self.issues, label, false);
+                for record in &mut read {
+                    if !record.trusted && record.issue.has_label(label) {
+                        record.approval(&mut approvers)?;
+                    }
+                }
+            }
             Ok(read
                 .into_iter()
                 .map(|record| {
@@ -284,7 +301,7 @@ mod tests {
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
-                    let titles = Titles::of(&issues).among(&numbers, KEPT);
+                    let titles = Titles::of(&issues).among(&numbers, KEPT, "ready");
                     assert_eq!(titles.len(), numbers.len());
                     assert_eq!(titles[&8].as_deref(), Some("issue 8"));
                     assert_eq!(titles[&7], None, "another account wrote it");
@@ -299,7 +316,7 @@ mod tests {
             ..gh.clone()
         };
         let issues = Issues::new(&everyone, dir.path(), "o/r");
-        let titles = Titles::of(&issues).among(&[7], KEPT);
+        let titles = Titles::of(&issues).among(&[7], KEPT, "ready");
         assert_eq!(
             titles[&7].as_deref(),
             Some("issue 7"),
@@ -394,7 +411,7 @@ mod tests {
         let gh = answers_only_once_every_batch_is_asked(dir.path(), 1);
         let issues = Issues::new(&gh, dir.path(), "o/r");
         assert!(crate::issue_queue::records(&issues, &[1, 2], true, ApprovalFields::None).is_ok());
-        let titles = Titles::of(&issues).among(&[1, 2], KEPT);
+        let titles = Titles::of(&issues).among(&[1, 2], KEPT, "ready");
         assert_eq!(titles[&2].as_deref(), Some("issue 2"));
         assert_eq!(
             std::fs::read_dir(dir.path().join("asked")).unwrap().count(),

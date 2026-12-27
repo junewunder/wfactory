@@ -59,7 +59,7 @@ pub fn said_of(original: &str, applied: &[Applied], unconfirmed: &[i64]) -> Stri
                 .as_ref()
                 .map(|answer| format!(", where the original answers {}", shown(answer)));
             format!(
-                "ruled by the owner (q:{question}, {:?}): {}\t=> {}{}\n",
+                "ruled by the project (q:{question}, {:?}): {}\t=> {}{}\n",
                 shown(words),
                 shown(input),
                 shown(ruled),
@@ -75,7 +75,7 @@ pub fn said_of(original: &str, applied: &[Applied], unconfirmed: &[i64]) -> Stri
 
 pub fn needs_confirmation(original: &str, question: i64) -> String {
     format!(
-        "needs confirmation: the source of {original} changed after the owner ruled on it (q:{question}). The ruling counts until the owner rules again"
+        "needs confirmation: the source of {original} changed after the project ruled on it (q:{question}). The ruling counts until the project rules again"
     )
 }
 
@@ -109,5 +109,5 @@ pub fn told_of(ruling: &Ruling) -> String {
             .map(|(input, answer)| format!("  {input}\t=> {answer}\n"))
             .collect(),
     };
-    format!("q:{question}: the owner chose {chose:?} and said {words:?}\n{wanted}")
+    format!("q:{question}: the project chose {chose:?} and said {words:?}\n{wanted}")
 }

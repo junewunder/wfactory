@@ -320,7 +320,7 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
         ));
     } else if has_programs {
         used_first.push(String::from(
-            "Ask the owner before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.",
+            "Ask the operator before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.",
         ));
     }
     if has_programs {
@@ -377,7 +377,7 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
     }
     OwnerText {
         opening: format!(
-            "This is the repo of the wfactory factory {}, in a session its owner started.",
+            "This is the repo of the wfactory factory {}, in a session someone opened.",
             rules.factory
         ),
         holds: None,
@@ -414,7 +414,7 @@ pub fn some_variables_missing(unit: bool, attempt: bool, effect: bool) -> String
             .join(" and ")
     };
     format!(
-        "mcp has {} set but not {}: a lane's session sets all three and an owner's session none, so this one lost some. A test that starts a factory of its own clears all three and sets WF_STATE_DIR",
+        "mcp has {} set but not {}: a lane's session sets all three and a session someone opened sets none, so this one lost some. A test that starts a factory of its own clears all three and sets WF_STATE_DIR",
         list(true),
         list(false)
     )
@@ -490,8 +490,8 @@ mod tests {
     }
 
     const OPENING: &str =
-        "This is the repo of the wfactory factory plain, in a session its owner started.";
-    const NO_JOB: &str = "Ask the owner before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.";
+        "This is the repo of the wfactory factory plain, in a session someone opened.";
+    const NO_JOB: &str = "Ask the operator before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.";
     const START_JOB: &str = "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone.";
     const LANES: &str = "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.";
     const GITHUB: &str = "Read GitHub with `github_read`: issues and pull requests, lists of both, a pull request's changes and failed checks, and job logs. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
@@ -649,7 +649,7 @@ mod tests {
     fn a_start_with_some_variables_names_the_ones_missing() {
         assert_eq!(
             some_variables_missing(true, true, false),
-            "mcp has WF_UNIT and WF_ATTEMPT set but not WF_EFFECT: a lane's session sets all three and an owner's session none, so this one lost some. A test that starts a factory of its own clears all three and sets WF_STATE_DIR"
+            "mcp has WF_UNIT and WF_ATTEMPT set but not WF_EFFECT: a lane's session sets all three and a session someone opened sets none, so this one lost some. A test that starts a factory of its own clears all three and sets WF_STATE_DIR"
         );
         assert!(
             some_variables_missing(false, false, true)

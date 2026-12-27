@@ -315,7 +315,7 @@ impl LimitShown {
             Some(set) => format!(
                 "{:.0} by {}, for a while{}; of the lasting value: {lasting}",
                 set.at,
-                set.by,
+                tracker::actor_in_words(&set.by),
                 reason_in_words(&set.why)
             ),
             None => lasting,
@@ -336,7 +336,11 @@ impl LimitShown {
             ),
             None => format!("{} to {to}", words(last.from)),
         };
-        let mut said = format!("{:.0} by {}, {changed}", last.at, last.by);
+        let mut said = format!(
+            "{:.0} by {}, {changed}",
+            last.at,
+            tracker::actor_in_words(&last.by)
+        );
         said.push_str(&reason_in_words(&last.why));
         if self.differs_from_last_change {
             said.push_str(" (edited in the file since, with no record of who and why)");

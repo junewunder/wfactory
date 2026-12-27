@@ -86,14 +86,18 @@ struct Round {
 fn said_by(said: PrSaid) -> SentBackFor {
     match said {
         PrSaid::Conflicts { .. } => SentBackFor::Conflict { files: Vec::new() },
-        PrSaid::ChecksFailed { checks, .. } => SentBackFor::FailedChecks {
-            checks: checks.into_iter().map(|check| check.name).collect(),
-        },
+        PrSaid::ChecksFailed { checks, .. } | PrSaid::QueueChecksFailed { checks, .. } => {
+            SentBackFor::FailedChecks {
+                checks: checks.into_iter().map(|check| check.name).collect(),
+            }
+        }
         PrSaid::ChangesRequested { .. } => SentBackFor::ChangesRequested,
         PrSaid::Remarks { .. } => SentBackFor::Remarks,
         PrSaid::Merged { .. }
         | PrSaid::Closed { .. }
         | PrSaid::Moved { .. }
+        | PrSaid::QueueEntry { .. }
+        | PrSaid::QueueRemoved { .. }
         | PrSaid::ChecksPassed
         | PrSaid::HoldsLostCommits => SentBackFor::AnotherFix,
     }

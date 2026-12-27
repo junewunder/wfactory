@@ -188,6 +188,44 @@ fn just_works() -> Programs {
     Programs::new().with(ISSUE_KIND, works)
 }
 
+fn assign_to_colleague(fake: &FakeGh, number: u64) {
+    let mut opened = fake.issue(number);
+    opened["assignees"] = serde_json::json!([account("colleague")]);
+    std::fs::write(
+        fake.holds_issues().join(number.to_string()),
+        opened.to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_factory_listing_its_own_issues_also_checks_assignees_before_claiming() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let number = fake.issue_opened("fix the greeting", "", &["ready"]);
+    assign_to_colleague(&fake, number);
+    let gh = Gh {
+        respect_assignees: true,
+        ..fake.gh()
+    };
+    let machine = Machine::first(&harness);
+    let take = || machine.take(&gh, number, harness.clock.now());
+    let why = take().unwrap_err().to_string();
+    assert!(
+        why.contains("@colleague") && why.contains("assign yourself"),
+        "{why}"
+    );
+    assert!(machine.units().is_empty());
+    let mut opened = fake.issue(number);
+    opened["assignees"] = serde_json::json!([]);
+    std::fs::write(
+        fake.holds_issues().join(number.to_string()),
+        opened.to_string(),
+    )
+    .unwrap();
+    assert!(take().unwrap().is_some());
+}
+
 #[test]
 fn a_lane_that_lists_its_own_issues_records_the_opener_without_guessing_an_approver() {
     let harness = Harness::new();
@@ -564,6 +602,54 @@ fn a_run_after_a_crash_between_the_push_and_the_pull_request_opens_it_once() {
     assert_eq!(remote_tip(&harness, &issue_branch(6)), Some(claim));
 }
 
+fn push_work(harness: &Harness, number: u64) -> String {
+    let branch = issue_branch(number);
+    support::git(&harness.root, &["fetch", "-q", "origin"]);
+    let claim = remote_tip(harness, &branch).unwrap();
+    let first = commit_on(&harness.root, &claim, "first", "first change");
+    let second = commit_on(&harness.root, &first, "second", "second change");
+    support::git(
+        &harness.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{second}:refs/heads/{branch}"),
+        ],
+    );
+    second
+}
+
+fn saved_tips(harness: &Harness) -> String {
+    support::git(
+        &harness.origin,
+        &["for-each-ref", "--format=%(refname)", "refs/wf/takeovers/"],
+    )
+}
+
+fn assert_saved(harness: &Harness, fake: &FakeGh, number: u64, tip: &str) {
+    let saved = format!("refs/wf/takeovers/{REPO}/{number}/{tip}");
+    assert_eq!(saved_tips(harness), saved);
+    let body = fake.pr_file(2, "body");
+    assert!(
+        body.contains("2 commits"),
+        "count the work and leave out the empty claim: {body}"
+    );
+    assert!(
+        body.contains(&format!("git fetch origin {saved}")),
+        "{body}"
+    );
+    let clean = harness.dir.path().join("reader");
+    std::fs::create_dir(&clean).unwrap();
+    support::git(&clean, &["init", "-q"]);
+    support::git(
+        &clean,
+        &["remote", "add", "origin", harness.origin.to_str().unwrap()],
+    );
+    support::git(&clean, &["fetch", "origin", &saved]);
+    assert_eq!(support::git(&clean, &["rev-parse", "FETCH_HEAD"]), tip);
+}
+
 #[test]
 fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_takers() {
     let harness = Harness::new();
@@ -576,7 +662,7 @@ fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_ta
         .take(&gh, 8, harness.clock.now())
         .unwrap()
         .unwrap();
-    let old_tip = remote_tip(&harness, &issue_branch(8)).unwrap();
+    let old_tip = push_work(&harness, 8);
     fake.run(&["pr", "close", "1"]);
     harness.clock.advance(SignedDuration::from_mins(1));
     fake.now(harness.clock.now() + SignedDuration::from_secs(20));
@@ -620,6 +706,7 @@ fn a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_ta
     );
     assert_eq!(fake.on_branch(&issue_branch(8)), vec![1, 2]);
     assert_eq!(fake.pr_file(2, "state"), "OPEN");
+    assert_saved(&harness, &fake, 8, &old_tip);
 }
 
 #[test]
@@ -627,7 +714,13 @@ fn a_young_claim_with_no_pull_request_yet_is_left_alone_and_an_old_one_is_taken_
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
     let elsewhere = Machine::another(&harness, "elsewhere");
-    let young = claim_commit(&elsewhere.root, 9, "origin/main", harness.clock.now());
+    let older = claim_commit(
+        &elsewhere.root,
+        9,
+        "origin/main",
+        harness.clock.now() - YOUNG_CLAIM,
+    );
+    let young = claim_commit(&elsewhere.root, 9, &older, harness.clock.now());
     support::git(
         &elsewhere.root,
         &[
@@ -663,6 +756,177 @@ fn a_young_claim_with_no_pull_request_yet_is_left_alone_and_an_old_one_is_taken_
     assert_eq!(tip, fence.claim);
     assert!(!in_history(&harness, &young, &tip));
     assert_eq!(fake.on_branch(&issue_branch(9)), vec![1]);
+    assert_eq!(saved_tips(&harness), "", "leave no ref for empty claims");
+    assert!(!fake.pr_file(1, "body").contains("git fetch"));
+}
+
+#[test]
+fn both_pushes_must_succeed_in_order_to_replace_a_branch_with_work() {
+    for refuse_save in [true, false] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        let number = issue_with_a_listening_holder(&harness, &fake);
+        let tip = push_work(&harness, number);
+        fake.run(&["pr", "close", "1"]);
+        let saved = format!("refs/wf/takeovers/{REPO}/{number}/{tip}");
+        let hook = harness.origin.join("hooks/pre-receive");
+        let refused = if refuse_save {
+            "no saved refs here"
+        } else {
+            "no replacement here"
+        };
+        let script = format!(
+            r#"#!/bin/sh
+while read old new ref; do
+    case "$ref" in
+        refs/wf/takeovers/*) if {refuse_save}; then echo 'no saved refs here' >&2; exit 1; fi ;;
+        refs/heads/*)
+            test "$(git rev-parse --verify {saved})" = "{tip}" || exit 1
+            echo 'no replacement here' >&2
+            exit 1 ;;
+    esac
+done
+"#
+        );
+        os::write_program(&hook, &script).unwrap();
+        let taker = Machine::another(&harness, "taker");
+        let error = taker
+            .take(&fake.shared(), number, harness.clock.now())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(refused),
+            "show the refusal from the right push: {error}"
+        );
+        assert_eq!(
+            remote_tip(&harness, &issue_branch(number)),
+            Some(tip.clone())
+        );
+        assert_eq!(fake.called("pr create"), 1);
+        assert_eq!(saved_tips(&harness), if refuse_save { "" } else { &saved });
+        assert!(!heard_refs(&harness).is_empty());
+        std::fs::remove_file(hook).unwrap();
+        Machine::another(&harness, "retry")
+            .take(&fake.shared(), number, harness.clock.now())
+            .unwrap()
+            .unwrap();
+        assert_saved(&harness, &fake, number, &tip);
+    }
+}
+
+#[test]
+fn a_retry_after_the_takeover_push_names_the_work_in_an_amended_claim() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let number = issue_with_a_listening_holder(&harness, &fake);
+    let branch = issue_branch(number);
+    let claim = remote_tip(&harness, &branch).unwrap();
+    let message = support::git(&harness.root, &["log", "-1", "--format=%B", &claim]);
+    let tree = harness_tree_with(&harness.root, "origin/main", "changed", "work");
+    let tip = commit_dated(
+        &harness.root,
+        &tree,
+        &["origin/main"],
+        &message,
+        harness.clock.now() - YOUNG_CLAIM,
+    );
+    support::git(
+        &harness.root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("+{tip}:refs/heads/{branch}"),
+        ],
+    );
+    fake.run(&["pr", "close", "1"]);
+    let taker = Machine::another(&harness, "taker");
+    fake.hook_before("pr-create", "echo 'cannot open yet' >&2; exit 1");
+    let error = taker
+        .take(&fake.shared(), number, harness.clock.now())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("cannot open yet"), "{error}");
+    let replacement = remote_tip(&harness, &branch).unwrap();
+    assert_ne!(replacement, tip);
+    taker
+        .take(&fake.shared(), number, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(remote_tip(&harness, &branch), Some(replacement));
+    let body = fake.pr_file(2, "body");
+    assert!(body.contains("1 commit") && body.contains(&tip), "{body}");
+}
+
+#[test]
+fn a_session_keeps_the_old_work_until_the_issue_has_been_closed_for_thirty_days() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let number = issue_with_a_listening_holder(&harness, &fake);
+    let tip = push_work(&harness, number);
+    fake.run(&["pr", "close", "1"]);
+    let person = Machine::another(&harness, "person");
+    session_starts(&person, &fake.shared(), number, true).unwrap();
+    assert_saved(&harness, &fake, number, &tip);
+    let saved = saved_tips(&harness);
+    let now = harness.clock.now();
+    let thirty_days = SignedDuration::from_hours(30 * 24);
+    let mut issue = fake.issue(number);
+    let file = fake.holds_issues().join(number.to_string());
+    issue["closedAt"] = serde_json::json!((now - thirty_days).to_string());
+    std::fs::write(&file, issue.to_string()).unwrap();
+    tidy_drafts(&harness, &fake.shared());
+    assert_eq!(saved_tips(&harness), saved, "keep a reopened issue's work");
+
+    let second = SignedDuration::from_secs(1);
+    issue["state"] = serde_json::json!("CLOSED");
+    issue["closedAt"] = serde_json::json!((now - thirty_days + second).to_string());
+    std::fs::write(file, issue.to_string()).unwrap();
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.shared();
+    lane::tidy(&mut setup).unwrap();
+    assert_eq!(
+        saved_tips(&harness),
+        saved,
+        "keep the work for all thirty days"
+    );
+    harness.clock.advance(second);
+    lane::tidy(&mut setup).unwrap();
+    assert_eq!(
+        saved_tips(&harness),
+        "",
+        "expire the saved tip on the next pass"
+    );
+}
+
+#[test]
+fn tidy_skips_an_unreadable_issue_and_a_saved_ref_that_moved() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let unreadable = fake.issue_opened("unknown date", "", &[]);
+    let closed = fake.issue_opened("finished", "", &[]);
+    let old = (harness.clock.now() - SignedDuration::from_hours(31 * 24)).to_string();
+    let tip = support::remote_head(&harness);
+    let saved = |number| format!("refs/wf/takeovers/{REPO}/{number}/{tip}");
+    for (number, date) in [(unreadable, "unknown"), (closed, old.as_str())] {
+        let mut issue = fake.issue(number);
+        issue["state"] = serde_json::json!("CLOSED");
+        issue["closedAt"] = serde_json::json!(date);
+        std::fs::write(
+            fake.holds_issues().join(number.to_string()),
+            issue.to_string(),
+        )
+        .unwrap();
+        support::git(&harness.origin, &["update-ref", &saved(number), &tip]);
+    }
+    let moved = format!("refs/wf/takeovers/{REPO}/{closed}/{}", "a".repeat(40));
+    support::git(&harness.origin, &["update-ref", &moved, &tip]);
+    tidy_drafts(&harness, &fake.shared());
+    assert_eq!(
+        saved_tips(&harness),
+        format!("{}\n{moved}", saved(unreadable))
+    );
 }
 
 fn session_tree(harness: &Harness, name: &str, branch: Option<&str>) -> PathBuf {
@@ -2744,6 +3008,62 @@ fn a_queued_issue_unit_that_cannot_be_fenced_is_escalated_and_the_queue_goes_on(
 }
 
 #[test]
+fn an_unfenced_unit_defers_to_a_colleague_only_until_the_issue_closes() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let number = fake.issue_opened("fix the greeting", "", &["ready"]);
+    let handed = unfenced_unit_handed_back(&harness, number);
+    assign_to_colleague(&fake, number);
+    let gh = Gh {
+        respect_assignees: true,
+        ..fake.gh()
+    };
+    let machine = Machine::first(&harness);
+    let poll = || machine.work(&harness, &gh, &[], &just_works(), Mode::Once);
+    let (settled, capture) = support::captured(poll);
+    assert!(settled.is_empty());
+    assert_eq!(machine.unit_under(number).unwrap().state, State::Queued);
+    let deferred = capture.named("issue.deferred");
+    assert!(
+        deferred
+            .iter()
+            .any(|event| event["key"] == key(number) && event["why"].contains("@colleague")),
+        "{deferred:?}"
+    );
+
+    fake.run(&["issue", "close", &number.to_string()]);
+    assert!(poll().is_empty());
+    let unit = machine.unit_under(number).unwrap();
+    assert_eq!(unit.id, handed.unit.id);
+    assert_eq!(unit.state, State::Parked);
+    assert_eq!(released_for(&machine, number), named("issue closed"));
+    let looks = fake.called("api graphql");
+    assert!(poll().is_empty());
+    assert_eq!(fake.called("api graphql"), looks);
+}
+
+#[test]
+fn a_take_by_key_of_a_closed_assigned_issue_says_to_reopen_it() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let number = fake.issue_opened("fix the greeting", "", &["ready"]);
+    assign_to_colleague(&fake, number);
+    fake.run(&["issue", "close", &number.to_string()]);
+    let gh = Gh {
+        respect_assignees: true,
+        ..fake.gh()
+    };
+    let why = Machine::first(&harness)
+        .take(&gh, number, harness.clock.now())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("closed") && why.contains("reopen") && !why.contains("assign yourself"),
+        "{why}"
+    );
+}
+
+#[test]
 fn a_queued_issue_unit_whose_issue_closed_is_set_aside_not_looked_at_again() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
@@ -4144,6 +4464,7 @@ struct HeldQueue {
     kind: LaneKind,
     words_from: WordsFrom,
     labels_from: LabelsFrom,
+    respect_assignees: bool,
 }
 
 impl HeldQueue {
@@ -4194,6 +4515,7 @@ impl HeldQueue {
             kind,
             words_from: WordsFrom::Everyone,
             labels_from: LabelsFrom::Anyone,
+            respect_assignees: false,
         }
     }
 
@@ -4201,6 +4523,7 @@ impl HeldQueue {
         Gh {
             words_from: self.words_from,
             labels_from: self.labels_from,
+            respect_assignees: self.respect_assignees,
             ..self.fake.gh()
         }
     }
@@ -4284,6 +4607,142 @@ fn listed(held: &HeldQueue) -> Result<lane::IssueListing, lane::TakeFailed> {
     let issues = Issues::new(&gh, &held.harness.root, REPO);
     let queue = held.kind.issue_queue().unwrap();
     queue.listing(&issues, &held.harness.store(), held.harness.clock.now())
+}
+
+fn assigned_issues(viewer: Option<&str>, assigned_at_claim: bool) -> HeldQueue {
+    let mut held = HeldQueue::asking(|_| Ok(BTreeMap::new()), "");
+    held.respect_assignees = true;
+    for file in ["listing", "fresh"] {
+        let at = held.fake.state.join(file);
+        let mut answer: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+        answer["data"]["viewer"] = viewer.map(account).into();
+        let records = &mut answer["data"]["repository"];
+        let colleague = account("colleague");
+        let first = if assigned_at_claim && file == "listing" {
+            vec![]
+        } else {
+            vec![colleague.clone()]
+        };
+        records["i61"]["assignees"] = serde_json::json!({"nodes": first});
+        records["i62"]["assignees"] = serde_json::json!({"nodes": [colleague, account("Keeper")]});
+        records["i63"]["assignees"] = serde_json::json!({"nodes": []});
+        std::fs::write(at, answer.to_string()).unwrap();
+    }
+    held
+}
+
+#[test]
+fn only_an_assignee_can_take_an_assigned_issue_and_it_keeps_its_place() {
+    let held = assigned_issues(Some("keeper"), false);
+    let listing = listed(&held).unwrap();
+    assert_eq!(
+        listing
+            .assigned_elsewhere
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [61]
+    );
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.state_of(62), Some(State::Done));
+    assert_eq!(held.state_of(63), None);
+    assert_eq!(held.state_of(61), None);
+    let calls = held.fake.calls();
+    let reads: Vec<_> = calls
+        .iter()
+        .filter(|call| call.contains("IssueRecords"))
+        .collect();
+    assert!(
+        reads
+            .iter()
+            .all(|call| call.contains("assignees(first:100){nodes{login}}")
+                && call.contains("blockedBy("))
+    );
+    assert!(
+        !reads
+            .iter()
+            .any(|call| !call.contains("--cache") && call.contains("issue(number:61)"))
+    );
+
+    let mut off = assigned_issues(Some("keeper"), false);
+    off.respect_assignees = false;
+    assert_eq!(off.work_once(), 1);
+    assert_eq!(off.state_of(61), Some(State::Done));
+    assert!(
+        !off.fake
+            .calls()
+            .iter()
+            .any(|call| call.contains("assignees("))
+    );
+}
+
+#[test]
+fn assigning_a_colleague_after_the_claim_allows_retries_by_key_and_from_the_listing() {
+    let mut held = HeldQueue::asking(|_| Ok(BTreeMap::new()), "");
+    held.respect_assignees = true;
+    let number = held.fake.issue_opened("fix the greeting", "", &[READY]);
+    let first = take_by_key(&held, number);
+    assign_to_colleague(&held.fake, number);
+    let release = |claim: &Claim| {
+        let unit = Tracker::new(&mut held.harness.store())
+            .release(
+                claim.unit.id,
+                claim.attempt,
+                "retry",
+                held.harness.clock.now(),
+            )
+            .unwrap();
+        assert_eq!(unit.state, State::Queued);
+        assert!(
+            tracker::fence_of(&held.harness.sql(), unit.id)
+                .unwrap()
+                .is_some()
+        );
+    };
+    release(&first);
+    let retry = take_by_key(&held, number);
+    assert_eq!(retry.unit.id, first.unit.id);
+    release(&retry);
+    assert!(
+        !listed(&held)
+            .unwrap()
+            .assigned_elsewhere
+            .contains_key(&number)
+    );
+    assert_eq!(held.work_once(), 1);
+    let done = Machine::first(&held.harness).unit_under(number).unwrap();
+    assert_eq!(done.id, first.unit.id);
+    assert_eq!(done.attempt, 3);
+    assert_eq!(done.state, State::Done);
+}
+
+#[test]
+fn assigning_an_issue_after_listing_prevents_a_claim_even_by_key() {
+    let held = assigned_issues(Some("keeper"), true);
+    assert!(listed(&held).unwrap().assigned_elsewhere.is_empty());
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.state_of(61), None);
+    assert_eq!(held.state_of(62), Some(State::Done));
+    let why = try_take_by_key(&held, 61).unwrap_err().to_string();
+    for words in ["#61", "@colleague", "assign yourself", "remove"] {
+        assert!(why.contains(words), "{why}");
+    }
+    assert_eq!(held.state_of(61), None);
+}
+
+#[test]
+fn without_a_viewer_an_issue_lane_takes_only_unassigned_issues() {
+    let held = assigned_issues(None, false);
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.state_of(63), Some(State::Done));
+    assert_eq!(held.state_of(61), None);
+    assert_eq!(held.state_of(62), None);
+    let why = try_take_by_key(&held, 62).unwrap_err().to_string();
+    assert!(
+        why.contains("@colleague") && why.contains("@Keeper") && why.contains("unknown"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -4501,6 +4960,10 @@ fn queue_that_asks_who_applied(
 }
 
 fn take_by_key(held: &HeldQueue, number: u64) -> Claim {
+    try_take_by_key(held, number).map(claimed).unwrap().unwrap()
+}
+
+fn try_take_by_key(held: &HeldQueue, number: u64) -> Result<Took, TakeFailed> {
     let harness = &held.harness;
     lane::take_by_key(
         &mut harness.store(),
@@ -4517,9 +4980,6 @@ fn take_by_key(held: &HeldQueue, number: u64) -> Claim {
             held_by_level: &tracker::HeldByLevel::default(),
         },
     )
-    .map(claimed)
-    .unwrap()
-    .unwrap()
 }
 
 fn operators_queue(labels: LabelsFrom, by: [&str; 3], assigned: &[u64]) -> HeldQueue {
@@ -4760,6 +5220,266 @@ fn counting_every_label_still_records_its_author_and_marks_deleted_accounts_unkn
 fn why_held(held: &HeldQueue) -> [Option<String>; 3] {
     let holds = listed(held).unwrap().holds;
     [61, 62, 63].map(|number| holds.get(&number).map(|why| why.join(", ")))
+}
+
+const EDITED: &str =
+    "edited after it was approved: read it again, then remove and re-apply the label";
+const MINUTE_LATER: &str = "2026-02-03T04:06:06Z";
+
+fn reports_by_strangers() -> HeldQueue {
+    let by = || labelings(&[applied(READY, "mai", "User")], None);
+    let mut held = queue_that_asks_who_applied(LabelsFrom::WhoMayApprove, [by(), by(), by()]);
+    held.words_from = WordsFrom::SignedInAccount;
+    for file in ["listing", "fresh"] {
+        let path = held.fake.state.join(file);
+        let mut answer: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        answer["data"]["viewer"] = account("keeper");
+        let records = &mut answer["data"]["repository"];
+        for number in [61, 62, 63] {
+            let report = &mut records[format!("i{number}")];
+            written_by(report, "stranger", None);
+            report["body"] = issue(number).body.into();
+            report["renames"] = serde_json::json!({"nodes": []});
+            report["repository"] = serde_json::json!({"nameWithOwner": REPO});
+        }
+        records["i62"]["lastEditedAt"] = MINUTE_LATER.into();
+        records["i62"]["editor"] = account("stranger");
+        records["i63"]["renames"]["nodes"] = serde_json::json!([{"createdAt": MINUTE_LATER}]);
+        std::fs::write(path, answer.to_string()).unwrap();
+    }
+    held
+}
+
+#[test]
+fn a_checked_label_covers_the_body_and_title_only_as_they_stood_at_approval() {
+    let held = reports_by_strangers();
+    assert_eq!(
+        why_held(&held),
+        [None, Some(EDITED.into()), Some(EDITED.into())]
+    );
+    for number in [62, 63] {
+        let why = verified(&held, number).unwrap_err();
+        assert!(why.contains(EDITED), "{why}");
+        let why = try_take_by_key(&held, number).unwrap_err().to_string();
+        assert!(why.contains(EDITED), "{why}");
+    }
+    let issues = Issues::new(&held.gh(), &held.harness.root, REPO);
+    let titles = held
+        .kind
+        .issue_queue()
+        .unwrap()
+        .listed_to_show(&issues, SignedDuration::ZERO)
+        .unwrap();
+    assert_eq!(
+        titles
+            .issues
+            .iter()
+            .map(|issue| issue.title.as_str())
+            .collect::<Vec<_>>(),
+        ["issue 61", lane::TITLE_LEFT_OUT, lane::TITLE_LEFT_OUT]
+    );
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.state_of(61), Some(State::Done));
+    assert!(
+        held.fake
+            .calls()
+            .iter()
+            .any(|call| call.contains("IssueRecords") && call.contains("RENAMED_TITLE_EVENT"))
+    );
+    for file in ["listing", "fresh"] {
+        let path = held.fake.state.join(file);
+        let mut answer: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let first = applied(READY, "mai", "User");
+        let mut again = first.clone();
+        again["createdAt"] = "2026-02-03T04:07:06Z".into();
+        for number in [62, 63] {
+            answer["data"]["repository"][format!("i{number}")]["labelings"] =
+                labelings(&[first.clone(), again.clone()], None);
+        }
+        std::fs::write(path, answer.to_string()).unwrap();
+    }
+    assert_eq!(why_held(&held), [None, None, None]);
+    for number in [62, 63] {
+        let released = verified(&held, number).unwrap();
+        assert_eq!(released.title, issue(number).title);
+        assert_eq!(released.body, issue(number).body);
+    }
+}
+
+fn writer(fake: &FakeGh, id: &str, node: &serde_json::Value) {
+    let fields = node.to_string();
+    fake.written(id, &fields[1..fields.len() - 1]);
+}
+
+#[test]
+fn work_start_uses_the_approved_title_and_suggests_the_queue_only_until_an_edit() {
+    let held = reports_by_strangers();
+    let harness = &held.harness;
+    let answer: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(held.fake.state.join("fresh")).unwrap()).unwrap();
+    let queue = held.kind.issue_queue().unwrap();
+    let starting = lane::Starting {
+        issue_queues: vec![
+            lane::IssueQueue {
+                label: "other",
+                ..queue
+            },
+            queue,
+        ],
+        ..lane::Starting::of(Repo::new(&harness.root))
+    };
+    for (number, draft, title, kind) in [
+        (61, 1, "issue 61", Some(ISSUE_KIND)),
+        (62, 2, "Work on o/r#62", None),
+    ] {
+        let report = &answer["data"]["repository"][format!("i{number}")];
+        writer(&held.fake, &format!("I_{number}"), report);
+        let mut shown = issue(number);
+        shown.labels.push(lane::IssueLabel { name: READY.into() });
+        std::fs::write(
+            held.fake.state.join(format!("issue_text-{number}")),
+            serde_json::to_string(&shown).unwrap(),
+        )
+        .unwrap();
+        let started = lane::WorkStart {
+            starting: &starting,
+            root: &harness.root,
+            state_dir: &harness.state_dir,
+            gh: &held.gh(),
+            on: lane::StartOn::Issue(number),
+            in_a_new_tree: false,
+        }
+        .begin()
+        .unwrap();
+        assert_eq!(held.fake.pr_file(draft, "title"), title);
+        assert_eq!(started.would_be_taken_as.as_deref(), kind);
+    }
+}
+
+#[test]
+fn a_fresh_view_needs_the_label_its_approver_and_the_edit_history() {
+    let held = reports_by_strangers();
+    let mut gh = held.gh();
+    gh.approval_for = Some((lane::issue_of_key(&key(61)).unwrap(), READY));
+    let issues = Issues::new(&gh, &held.harness.root, REPO);
+    let answer: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(held.fake.state.join("fresh")).unwrap()).unwrap();
+    let report = &answer["data"]["repository"]["i61"];
+    let refused = |report: &serde_json::Value| {
+        writer(&held.fake, "I_61", report);
+        issues.view(61).unwrap_err().to_string()
+    };
+    let mut edited = report.clone();
+    edited["lastEditedAt"] = MINUTE_LATER.into();
+    assert!(refused(&edited).contains(EDITED));
+    let approved_at = &report["labelings"]["nodes"][0]["createdAt"];
+    edited["lastEditedAt"] = approved_at.clone();
+    assert!(
+        refused(&edited).contains(EDITED),
+        "the body edit could be later in the same second"
+    );
+    let mut renamed = report.clone();
+    renamed["renames"]["nodes"] = serde_json::json!([{"createdAt": approved_at}]);
+    assert!(
+        refused(&renamed).contains(EDITED),
+        "the rename could be later in the same second"
+    );
+    let mut incomplete = report.clone();
+    incomplete["renames"] = serde_json::Value::Null;
+    assert!(refused(&incomplete).contains("edit history"));
+    let mut removed = report.clone();
+    removed["labels"]["nodes"] = serde_json::json!([]);
+    assert!(
+        refused(&removed)
+            .contains("an account that may approve work must read the issue and apply wf-ready")
+    );
+    held.fake.gives_role("mai", "read", "read");
+    assert!(refused(report).contains("mai has the role read"));
+}
+
+#[test]
+fn the_worker_reads_the_approved_report_but_no_comment_or_other_issue_by_the_reporter() {
+    let held = reports_by_strangers();
+    let harness = &held.harness;
+    let claim = take_by_key(&held, 61);
+    let answer: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(held.fake.state.join("fresh")).unwrap()).unwrap();
+    let mut report = answer["data"]["repository"]["i61"].clone();
+    writer(&held.fake, "I_61", &report);
+    report["number"] = 64.into();
+    writer(&held.fake, "I_64", &report);
+    let mut comment = serde_json::json!({});
+    written_by(&mut comment, "stranger", None);
+    writer(&held.fake, "IC_1", &comment);
+    std::fs::write(
+        held.fake.state.join("issue_text-61"),
+        serde_json::to_string(&issue(61)).unwrap(),
+    )
+    .unwrap();
+    let readings = support::Readings::default();
+    harness.plan(SessionPlan {
+        reads_what_its_prompt_names: Some(readings.clone()),
+        ..SessionPlan::done("hello again")
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.kind = Some(held.kind.clone());
+    setup.settings.gh = held.gh();
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let gh = cx.gh().clone();
+    let mut asked = ask("Read the report.");
+    asked.read_first.push(
+        cx.gather(&workspace, "issue.txt", |tree| {
+            let issues = Issues::new(&gh, &tree.path, REPO);
+            let report = issues.view(61)?;
+            let trusted = gh.trusted(&tree.path, &["I_61", "IC_1", "I_64"])?;
+            assert!(trusted.text("I_61"));
+            assert!(!trusted.comment("IC_1") && !trusted.text("I_64"));
+            Ok::<_, lane::Error>(format!("{}\n{}", report.title, report.body))
+        })
+        .unwrap(),
+    );
+    cx.session(&workspace, &asked).unwrap();
+    assert_eq!(
+        readings.lock().unwrap()[0].content,
+        "issue 61\nwhat issue 61 asks for"
+    );
+    assert!(
+        held.fake
+            .calls()
+            .iter()
+            .any(|call| call.contains("query Writers") && call.contains("RENAMED_TITLE_EVENT"))
+    );
+}
+
+#[test]
+fn a_title_change_during_gathering_stops_even_a_program_that_does_not_check_the_writer() {
+    let held = reports_by_strangers();
+    let harness = &held.harness;
+    let claim = take_by_key(&held, 61);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.kind = Some(held.kind.clone());
+    setup.settings.gh = held.gh();
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let gathered = cx.gather(&workspace, "issue.txt", |_| {
+        let answer: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(held.fake.state.join("fresh")).unwrap()).unwrap();
+        let mut report = answer["data"]["repository"]["i61"].clone();
+        report["renames"]["nodes"] = serde_json::json!([{"createdAt": MINUTE_LATER}]);
+        writer(&held.fake, "I_61", &report);
+        Ok::<_, String>(String::from("changed title"))
+    });
+    assert!(
+        matches!(gathered, Err(Stop::GatherFailed { ref why, .. }) if why.contains(EDITED)),
+        "{gathered:?}"
+    );
+    assert!(!workspace.path.join(".wf-gathered/issue.txt").exists());
+    assert!(harness.os.starts().is_empty());
 }
 
 fn verified(held: &HeldQueue, number: u64) -> Result<Issue, String> {

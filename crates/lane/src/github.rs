@@ -465,6 +465,65 @@ pub(crate) fn ran(
     }
 }
 
+pub const GITHUB_JOB: &str = "--wf-job-gh";
+pub const GITHUB_SIGN_IN_EXIT: u8 = 4;
+
+pub fn run_github_job(gh: &Gh, args: &[&str]) -> Result<crate::git::RanBytes, ToolError> {
+    let command = gh.token_command.as_ref().ok_or(ToolError::SignIn {
+        why: "no factory token command was found for this job",
+    })?;
+    let dir = Path::new(".");
+    gh.with_token(dir, args, &[], command, |env| {
+        let output = std::process::Command::new(&gh.program)
+            .args(args)
+            .envs(env.iter().copied())
+            .output()
+            .map_err(|source| ToolError::Spawn {
+                program: gh.program.display().to_string(),
+                args: crate::gh_log::shown(args),
+                dir: dir.to_owned(),
+                source,
+            })?;
+        Ok(crate::git::RanBytes {
+            code: output.status.code(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    })
+}
+
+pub(crate) fn job_launcher() -> Result<[String; 2], crate::Error> {
+    os::executable()
+        .map(|exe| [exe.to_string_lossy().into_owned(), GITHUB_JOB.to_owned()])
+        .map_err(|_| {
+            ToolError::SignIn {
+                why: "cannot find the factory executable to sign in for the job",
+            }
+            .into()
+        })
+}
+
+pub(crate) fn check_job_sign_in(job: &jobs::Job) -> Result<(), crate::Error> {
+    if let Some(jobs::Ended::Exited { code }) = job.ending.as_ref().map(|ending| &ending.ended)
+        && *code == i32::from(GITHUB_SIGN_IN_EXIT)
+    {
+        return Err(ToolError::SignIn {
+            why: "the token command failed or GitHub refused the replacement token",
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn job_args(command: &[String]) -> Vec<&str> {
+    let skip = if command.get(1).is_some_and(|arg| arg == GITHUB_JOB) {
+        2
+    } else {
+        1
+    };
+    command.iter().skip(skip).map(String::as_str).collect()
+}
+
 impl Gh {
     pub(crate) fn for_job(&self, run: &crate::Run) -> Option<Gh> {
         let path = Path::new(run.command.first()?);
@@ -482,7 +541,7 @@ impl Gh {
         request: &jobs::Request,
         waited: &mut Duration,
     ) -> Result<(), ToolError> {
-        let args: Vec<_> = request.command.iter().skip(1).map(String::as_str).collect();
+        let args = job_args(&request.command);
         wait_before(self, &request.dir, &args, &GithubCalls::default(), waited)
     }
 
@@ -494,13 +553,10 @@ impl Gh {
         let Some(ended) = job.ending.as_ref().map(|ending| &ending.ended) else {
             return Ok(());
         };
-        let args: Vec<_> = job
-            .spec
-            .command
-            .iter()
-            .skip(1)
-            .map(String::as_str)
-            .collect();
+        if job.spec.command.get(1).is_some_and(|arg| arg == GITHUB_JOB) {
+            check_job_sign_in(job)?;
+        }
+        let args = job_args(&job.spec.command);
         let unanswered = |why| crate::Error::Unanswered {
             asked: format!("gh {}", args[..args.len().min(2)].join(" ")),
             why,

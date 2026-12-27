@@ -1615,7 +1615,7 @@ fn a_unit_waiting_on_a_question_lets_its_lane_work_others_and_finishes_once_answ
     let listed = text(&["tracker", "list"]);
     assert!(
         listed.contains(
-            "    only the owner can move it: q:1 \"Go ahead?\" is open: answer or withdraw it"
+            "    only a person can move it: q:1 \"Go ahead?\" is open: answer or withdraw it"
         ),
         "{listed}"
     );

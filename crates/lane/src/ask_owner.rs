@@ -114,9 +114,10 @@ pub fn past_answers(store: &Store, words: &str) -> Result<Vec<Question>, Error> 
     Ok(tracker::past_answers(store.sql()?, words)?)
 }
 
-pub const ANSWERS_HEARD: &str = "You asked the owner, and the owner has answered. The work tree is as the last session left it: carry on from there with these answers.";
+pub const ANSWERS_HEARD: &str =
+    "Carry on with the answers below. The work tree is as the last session left it.";
 
-pub const SETTLED_WITHOUT_THE_OWNER: &str = "You asked the owner, and nobody answered all of it in the time set, so the factory took the default where it says so. That is no decision of the owner's. The work tree is as the last session left it: carry on from there.";
+pub const SETTLED_WITHOUT_THE_OWNER: &str = "Some questions went unanswered in the time set. Where indicated, the factory took the default without a decision from the operator. Carry on from the work tree the last session left.";
 
 pub fn answer_in_words(heard: &Standing) -> String {
     let what = match &heard.stands {
@@ -146,22 +147,22 @@ pub fn answer_in_words(heard: &Standing) -> String {
             option: Some(option),
             note,
         } => format!(
-            "the owner chose {} ({}), which changes this: {}. The owner's note: {note}",
+            "the operator chose {} ({}), which changes this: {}. The operator's note: {note}",
             option.key,
             option.label,
             option.changes.trim_end_matches('.')
         ),
         Stands::Answered {
             option: None, note, ..
-        } => format!("the owner answered: {note}"),
+        } => format!("the operator answered: {note}"),
         Stands::Withdrawn { note } => {
-            format!("the owner withdrew it, so decide for yourself: {note}")
+            format!("the operator withdrew it, so decide for yourself: {note}")
         }
         Stands::Defaulted {
             option: Some(option),
             note,
         } => format!(
-            "not answered by the owner, default {} ({}) taken, which changes this: {}. {note}",
+            "unanswered, default {} ({}) taken, which changes this: {}. {note}",
             option.key,
             option.label,
             option.changes.trim_end_matches('.')
@@ -218,7 +219,7 @@ mod tests {
         };
         assert_eq!(
             answer_in_words(&heard),
-            "- q:4 \"Which locale?\": the owner withdrew it, so decide for yourself: either is fine"
+            "- q:4 \"Which locale?\": the operator withdrew it, so decide for yourself: either is fine"
         );
         let ask = crate::session::Ask {
             prompt: String::from("Fix it."),

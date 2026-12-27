@@ -6,7 +6,7 @@ use crate::red_base::RedBase;
 use issue_reading::voice::Voice;
 use issue_reading::{Comment, LinkedIssue, LinkedIssues, NOT_COMPLETE, Part, Reason, Seen, parse};
 use serde::{Deserialize, Serialize};
-use wf::{IssueRef, NOT_THE_FACTORYS_WORDS};
+use wf::IssueRef;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +108,9 @@ impl Assignment {
                 answer.number
             ));
         }
+        if let Some(why) = trusted.text_refusal(&answer.id) {
+            return Err(why.to_owned());
+        }
         if answer.title.trim().is_empty() {
             return Err(
                 "its title is empty. Give the issue a title, then requeue the unit".to_owned(),
@@ -117,9 +120,6 @@ impl Assignment {
         let sub_issues = whole_list("subIssues", answer.sub_issues)?;
         let blocked_by = whole_list("blockedBy", answer.blocked_by)?;
         let blocking = whole_list("blocking", answer.blocking)?;
-        if body_voice.is_none() {
-            return Err(NOT_THE_FACTORYS_WORDS.to_owned());
-        }
         let mut linked_issues_left_out = 0;
         let mut heard = |list: LinkedIssues| {
             let all = list.nodes.len();
@@ -138,14 +138,15 @@ impl Assignment {
             (heard(sub_issues), heard(blocked_by), heard(blocking));
         let heard_parent = parent.clone().filter(|parent| trusted.text(&parent.id));
         linked_issues_left_out += usize::from(parent.is_some() && heard_parent.is_none());
-        let all_comments = answer.comments.len();
-        let comments: Vec<Comment> = answer
-            .comments
-            .into_iter()
-            .filter(|said| trusted.comment(&said.id))
-            .map(|said| said.comment)
-            .collect();
-        let comments_left_out = all_comments - comments.len();
+        let mut comments_left_out = 0;
+        let mut comments = Vec::new();
+        for said in answer.comments {
+            if !trusted.comment(&said.id) {
+                comments_left_out += 1;
+            } else if !goals::is_correction(&said.comment.body) {
+                comments.push(said.comment);
+            }
+        }
         let says_nothing = std::iter::once(&answer.body)
             .chain(comments.iter().map(|comment| &comment.body))
             .all(|text| text.trim().is_empty());

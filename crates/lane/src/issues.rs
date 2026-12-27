@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 use tracker::{Cause, NewFence, Outside, Tracker, Wait};
 
 use crate::command::Run;
@@ -39,8 +39,7 @@ struct SharedLook {
 impl SharedLook {
     fn lock(gh: &Gh, at: &IssueRef) -> Option<Self> {
         let file = gh.backoff.file()?;
-        let mut key = Sha256::new();
-        key.update(gh.program.as_os_str().as_encoded_bytes());
+        let mut key = gh.sign_in_key();
         key.update([0]);
         key.update(at.key().to_ascii_lowercase());
         let path = file.with_added_extension(format!("held-{:x}.json", key.finalize()));
@@ -151,6 +150,40 @@ impl Issue {
 
     pub fn has_label(&self, name: &str) -> bool {
         self.labels.iter().any(|label| label.name == name)
+    }
+
+    pub fn assigned_elsewhere(&self, viewer: Option<&str>) -> Option<String> {
+        let viewer = viewer
+            .and_then(crate::claim_part::shown_login)
+            .filter(|name| {
+                !name.eq_ignore_ascii_case(crate::words::GITHUBS_NAME_FOR_A_DELETED_ACCOUNT)
+            });
+        if self.assignees.is_empty()
+            || self.assignees.iter().any(|who| {
+                viewer
+                    .as_ref()
+                    .is_some_and(|login| who.login.eq_ignore_ascii_case(login))
+            })
+        {
+            return None;
+        }
+        let names = self
+            .assignees
+            .iter()
+            .map(|who| {
+                crate::claim_part::shown_login(&who.login).map_or_else(
+                    || "an unknown account".to_owned(),
+                    |login| format!("@{login}"),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let unknown = if viewer.is_none() {
+            " (the signed-in account is unknown)"
+        } else {
+            ""
+        };
+        Some(format!("assigned to {names}{unknown}"))
     }
 }
 
@@ -526,8 +559,7 @@ impl Issues {
         if crate::take::taking_by_key() || std::env::var_os(FRESH_ISSUES_ENV).is_some() {
             return ask();
         }
-        let mut key = Sha256::new();
-        key.update(self.gh.program.as_os_str().as_encoded_bytes());
+        let mut key = self.gh.sign_in_key();
         for part in [&self.repo, search, LISTED_FIELDS, &index.to_string()] {
             key.update([0]);
             key.update(part);
@@ -613,7 +645,7 @@ impl Issues {
         parse_issue(&format!("issue view {number}"), &shown)
     }
 
-    fn require_trusted_text(&self, number: u64) -> Result<(), Error> {
+    pub(crate) fn require_trusted_text(&self, number: u64) -> Result<(), Error> {
         if self.gh.words_from == crate::WordsFrom::Everyone {
             return Ok(());
         }
@@ -623,12 +655,14 @@ impl Issues {
         ];
         let id = self.gh.run(&self.dir, &args)?;
         let gh = self.gh.asking_about("issue", [number]);
-        if gh.trusted(&self.dir, &[&id])?.text(&id) {
-            return Ok(());
+        let trusted = gh.trusted(&self.dir, &[&id])?;
+        if let Some(why) = trusted.text_refusal(&id) {
+            return Err(Error::IssueByOthers {
+                key: issue_key(&self.repo, number),
+                why: why.to_owned(),
+            });
         }
-        Err(Error::IssueByOthers {
-            key: issue_key(&self.repo, number),
-        })
+        Ok(())
     }
 
     pub fn comment(&self, number: u64, body: &str) -> Result<(), Error> {
@@ -775,7 +809,33 @@ impl Issues {
                 }
             }
         };
+        let existing_fence = match &existing {
+            Some(unit) => {
+                tracker::fence_of(take.store.sql().map_err(tracker::Error::from)?, unit.id)?
+            }
+            None => None,
+        };
         if matches!(offered, OfferedBy::Factory) {
+            let check_assignment = match &existing {
+                _ if !self.gh.respect_assignees => false,
+                None => true,
+                Some(unit) => !tracker::has_issue_claim(
+                    take.store.sql().map_err(tracker::Error::from)?,
+                    unit.id,
+                )?,
+            };
+            if check_assignment {
+                let approval = crate::issue_queue::ApprovalFields::None;
+                for record in crate::issue_queue::records(self, &[at.number], true, approval)? {
+                    if let Err(error) = record.check_assignment() {
+                        if take.by_key() {
+                            return Err(error);
+                        }
+                        tracing::info!(name:"issue.deferred",key,why=%error,"issue.deferred");
+                        return Ok(None);
+                    }
+                }
+            }
             match self.require_trusted_text(at.number) {
                 Ok(()) => {}
                 Err(error @ Error::IssueByOthers { .. }) if !take.by_key() => {
@@ -785,12 +845,6 @@ impl Issues {
                 Err(error) => return Err(error.into()),
             }
         }
-        let existing_fence = match &existing {
-            Some(unit) => {
-                tracker::fence_of(take.store.sql().map_err(tracker::Error::from)?, unit.id)?
-            }
-            None => None,
-        };
         let mut gh = self.gh.impatient();
         gh.factory = gh.factory.or_else(|| take.gh.factory.clone());
         let site = crate::fence::Site {

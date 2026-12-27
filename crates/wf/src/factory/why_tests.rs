@@ -1049,7 +1049,7 @@ fn why_explains_a_hold_when_the_lane_could_not_read_the_authors_permission() {
 #[test]
 fn an_issue_is_held_while_github_limits_calls_and_until_an_up_has_moved_the_run() {
     let world = World::with_issues();
-    world.up(Up::default());
+    let run = world.up(Up::default());
     let issue = world.issue("Fold", "", &[READY]);
     let seen = world.seen();
     assert_eq!(holds_it(&world, &issue, &seen), []);
@@ -1063,6 +1063,13 @@ fn an_issue_is_held_while_github_limits_calls_and_until_an_up_has_moved_the_run(
     assert_eq!(holds_it(&world, &issue, &seen), [GithubLimit]);
     std::fs::remove_file(world.dir.path().join("github.json")).unwrap();
     assert_eq!(holds_it(&world, &issue, &seen), []);
+    lane::hold_by_hand(&state, run.id, &Acting::default(), None, start()).unwrap();
+    let why = world.why_seeing(&issue, &seen).unwrap();
+    assert_eq!(told(&why), [HeldByHand]);
+    assert!(
+        why.human().contains("the operator holds new claims"),
+        "{why:#?}"
+    );
 }
 
 #[test]
@@ -1189,6 +1196,18 @@ fn an_issue_in_another_accounts_words_says_that_and_one_of_no_lane_says_which_ki
     let why = world.why(&issue);
     assert_eq!(told(&why), [LabelNotCounted]);
     assert!(why.held_by[0].why.contains("tri has the role triage"));
+
+    let line = format!("{issue} waits on {}", lane::EDITED_AFTER_APPROVAL);
+    let waits = world.state().join(crate::issue_needs::ISSUE_WAITS);
+    std::fs::write(waits, json!([line]).to_string()).unwrap();
+    let why = world.why(&issue);
+    assert_eq!(told(&why), [LabelNotCounted]);
+    assert!(why.held_by[0].why.contains(lane::EDITED_AFTER_APPROVAL));
+    assert!(
+        why.held_by[0]
+            .ends_when
+            .contains("after reading the changes")
+    );
 
     let by_hand = world.unit("Pack", &[]);
     let why = world.why(&by_hand.to_string());

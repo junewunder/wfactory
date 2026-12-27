@@ -146,6 +146,29 @@ fn hold_by_hand(harness: &Harness, run: RunId, why: &str) {
 }
 
 #[test]
+fn a_hold_by_the_operator_names_them_in_the_idle_reason() {
+    let harness = Harness::new();
+    let run = up(&harness, &one_lane());
+    let held = lane::hold_by_hand(
+        &harness.state_dir,
+        run,
+        &tracker::Acting::default(),
+        None,
+        harness.clock.now(),
+    )
+    .unwrap();
+    assert_eq!(held.by, tracker::OWNER_ACTOR);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let (_, logs) =
+        support::captured(|| lane::work(&mut setup, &Programs::new(), Mode::Once).unwrap());
+    assert_eq!(
+        logs.named("lane.claims_held")[0]["why"],
+        "the operator: no reason given"
+    );
+}
+
+#[test]
 fn an_hour_under_a_hold_set_by_hand_logs_its_start_and_every_ten_minutes_after() {
     let harness = Harness::new();
     let run = up(&harness, &one_lane());

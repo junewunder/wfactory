@@ -156,6 +156,12 @@ impl Checkout {
         std::fs::write(self.root.join("wf.toml"), file).unwrap();
     }
 
+    fn break_github_settings(&self) {
+        let config = self.dir.path().join("config/wf");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("github.toml"), "[wf]\nfactory = [").unwrap();
+    }
+
     fn command_in(&self, folder: &Path, args: &[&str]) -> Command {
         let mut command =
             command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), self.dir.path());
@@ -169,7 +175,10 @@ impl Checkout {
         for name in of_a_session.iter().chain(wf::SET_BY_AN_AGENT_APP) {
             command.env_remove(name);
         }
-        command.env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_WF);
+        command
+            .env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_WF)
+            .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
+            .env("CLAUDE_CONFIG_DIR", self.dir.path().join("no-sessions-yet"));
         command
     }
 
@@ -518,6 +527,9 @@ fn a_repository_with_only_the_file_serves_its_checks_and_jobs_and_no_units() {
     let ended = checkout.wf(&["job", "wait", &last]);
     assert!(ended.status.success(), "{ended:?}");
 
+    checkout.break_github_settings();
+    let unknown = checkout.wf(&["run-check", "missing"]);
+    assert_eq!(unknown.status.code(), Some(2), "{unknown:?}");
     std::fs::write(checkout.root.join("broken"), "").unwrap();
     let failed = checkout.wf(&["run-check", "passes"]);
     assert_eq!(failed.status.code(), Some(1), "{failed:?}");
@@ -1762,6 +1774,7 @@ fn plain_wf_refuses_with_a_guard_of_the_file_once_a_person_accepted_it() {
     let command = "cd x && pkill -f node";
     assert_eq!(checkout.hears_before(command), Value::Null);
     checkout.accepts();
+    checkout.break_github_settings();
     let heard = RefCell::new(Value::Null);
     test_services::until("the guard to answer within a hook's half second", || {
         heard.replace(checkout.hears_before(command));

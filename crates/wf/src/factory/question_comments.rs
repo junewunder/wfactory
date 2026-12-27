@@ -266,7 +266,7 @@ fn quote(text: &str) -> String {
 
 fn settlement(question: &Question, actor: &str, secrets: &Secrets) -> String {
     let actor = if private(actor, secrets).is_none() {
-        actor
+        tracker::actor_in_words(actor)
     } else {
         "(name kept local)"
     };

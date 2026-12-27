@@ -43,7 +43,7 @@ sed "s/@OPENS@/$opens/" <<'ASK'
 @CALL@
 ASK
 } | '@FACTORY@' mcp > "$root/seen/asked.$round"
-eval "$WF_SUBMIT --outcome needs --report 'asked the owner'"
+eval "$WF_SUBMIT --outcome needs --report 'asked the project'"
 exit 0
 "#;
 

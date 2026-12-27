@@ -174,7 +174,7 @@ impl Factory {
                 time_limit: Time::from(fix.run.time_limit),
                 on_changed_files: fix.takes_files(),
             }),
-            ..shown(&check.run, "an owner's session")
+            ..shown(&check.run, "a session someone opened")
         });
         let by_eye = self.checks_by_eye.iter().map(|check| CheckShown {
             check: unprinted.prose(check.name()),
@@ -496,7 +496,7 @@ impl Factory {
             ),
             limit(
                 "owner_lease",
-                "how long the claim of an owner's session holds unless renewed",
+                "how long the claim of a session someone opened holds unless renewed",
                 &self.owner_lease,
                 time,
             ),
@@ -520,13 +520,13 @@ impl Factory {
             ),
             limit(
                 "holds_takes_while_paused",
-                "whether an owner's session waits out that pause too before it takes a unit",
+                "whether a session someone opened waits out that pause too before it takes a unit",
                 &self.holds_takes_while_paused,
                 |holds| Amount::Whether(*holds),
             ),
             limit(
                 "takes_wishes",
-                "whether an owner's session can file what a person asked for and take it in one call",
+                "whether a session someone opened can file what a person asked for and take it in one call",
                 &self.takes_wishes,
                 |wishes| Amount::Whether(wishes.is_some()),
             ),
@@ -640,6 +640,7 @@ impl Factory {
             branch_chosen_by: self.branch.by(),
             pushes_to_fork: self.fork.as_deref().map(|fork| unprinted.setting(fork)),
             lander_chosen_by: self.lander.by(),
+            merge_method: self.merge_method,
             names_each_units_scope: self.scope_of.is_some(),
             scopes: self
                 .scopes
@@ -745,6 +746,7 @@ impl Factory {
                 &self.gh.labels_from,
                 &lane::LabelsFrom::default(),
             ),
+            respect_assignees: self.gh.respect_assignees,
             env: env
                 .into_iter()
                 .map(|name| Printable::name_of_a_variable(name))

@@ -121,7 +121,11 @@ pub(crate) fn kept_holds(state_dir: &Path, key: &str) -> anyhow::Result<Vec<Kept
         .flat_map(|wait| wait.on)
         .map(|on| match on {
             words if words == NOT_THE_FACTORYS_WORDS => KeptHold::OthersWords,
-            why if why.starts_with(lane::WAITS_FOR_AN_APPROVER) => KeptHold::LabelNotCounted(why),
+            why if why == lane::EDITED_AFTER_APPROVAL
+                || why.starts_with(lane::WAITS_FOR_AN_APPROVER) =>
+            {
+                KeptHold::LabelNotCounted(why)
+            }
             issue if is_an_issue(&issue) => KeptHold::Issue(issue),
             why => KeptHold::Factorys { why, since: None },
         })
@@ -247,6 +251,7 @@ impl Hand<'_> {
             pull_requests: _,
             graph,
             mut holds,
+            assigned_elsewhere,
             factory_holds,
             holds_failed,
             complete: _,
@@ -288,6 +293,15 @@ impl Hand<'_> {
             }
         }
         let mut by_factory = BTreeMap::new();
+        for number in assigned_elsewhere.keys() {
+            let key = crate::issue_key(issues.repo(), *number);
+            if known
+                .get(&key)
+                .is_none_or(|unit| unit.state == crate::UnitState::Queued)
+            {
+                pending.remove(number);
+            }
+        }
         for (number, hold) in factory_holds {
             let in_hand = known
                 .get(&crate::issue_key(issues.repo(), number))
@@ -489,6 +503,7 @@ mod tests {
             pull_requests: Vec::new(),
             graph: BTreeMap::from([(1, parents.iter().copied().collect()), (2, BTreeSet::new())]),
             holds: BTreeMap::new(),
+            assigned_elsewhere: BTreeMap::new(),
             factory_holds: BTreeMap::new(),
             holds_failed: false,
             complete: true,
@@ -899,6 +914,7 @@ mod tests {
                     (3, BTreeSet::new()),
                 ]),
                 holds: BTreeMap::new(),
+                assigned_elsewhere: BTreeMap::new(),
                 factory_holds: BTreeMap::new(),
                 holds_failed: false,
                 complete: true,

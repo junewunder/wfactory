@@ -360,6 +360,88 @@ fn asks_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::finished(shown))
 }
 
+#[test]
+fn a_refused_token_is_replaced_once_and_a_second_refusal_costs_no_attempt() {
+    for accepts_replacement in [true, false] {
+        let harness = Harness::new();
+        let github = FakeGithub::of(&harness);
+        let token = github.dir.join("get-token");
+        os::write_program(
+            &token,
+            r#"#!/bin/sh
+echo token >> "$1/calls"
+if [ -f "$1/asked" ]; then echo synthetic-new; else touch "$1/asked"; echo synthetic-old; fi
+"#,
+        )
+        .unwrap();
+        os::write_program(
+            github.dir.join("gh"),
+            r#"#!/bin/sh
+echo "$*" >> calls
+if [ "$GH_TOKEN" = synthetic-new ] && [ -f accept ]; then echo answered; exit 0; fi
+echo "gh: Bad credentials (HTTP 401) $GH_TOKEN" >&2
+exit 1
+"#,
+        )
+        .unwrap();
+        if accepts_replacement {
+            std::fs::write(github.dir.join("accept"), "").unwrap();
+        }
+        let unit = add(&harness, &github);
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.gh.token_command = Some(vec![
+            token.display().to_string(),
+            github.dir.display().to_string(),
+        ]);
+        let programs = Programs::new().with("unit", asks_github);
+        let settled = lane::work(&mut setup, &programs, Mode::Once).unwrap();
+        assert_eq!(github.calls(), ["token", "pr view 1", "token", "pr view 1"]);
+        if accepts_replacement {
+            assert!(
+                matches!(&settled[0].ended, Ok(Outcome::Finished {note, ..}) if note == "answered")
+            );
+        } else {
+            let why = tracker::not_counted(store.sql().unwrap(), unit, 1)
+                .unwrap()
+                .expect("release a unit without charging it for a refused GitHub sign-in");
+            assert!(
+                why.contains("sign-in") && !why.contains("synthetic-"),
+                "{why}"
+            );
+            let (_, transitions) = Tracker::new(&mut store).show(unit).unwrap();
+            assert_eq!(
+                transitions.last().unwrap().cause,
+                tracker::Cause::ProviderSignIn
+            );
+        }
+    }
+}
+
+#[test]
+fn a_broken_token_command_never_falls_back_to_the_operator_or_reports_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = FakeGithub::new(dir.path());
+    let mut gh = github.gh(Duration::ZERO);
+    let token = dir.path().join("get-token");
+    gh.token_command = Some(vec![token.display().to_string()]);
+    for script in [
+        "exit 0",
+        "echo synthetic-token; exit 1",
+        "echo synthetic-token; echo extra",
+    ] {
+        os::write_program(
+            &token,
+            format!("#!/bin/sh\necho synthetic-token >&2\n{script}\n"),
+        )
+        .unwrap();
+        let error = gh.run(dir.path(), &VIEW).unwrap_err();
+        assert!(matches!(error, ToolError::SignIn { .. }));
+        assert!(!format!("{error:?} {error}").contains("synthetic-token"));
+        assert!(github.calls().is_empty());
+    }
+}
+
 fn add(harness: &Harness, github: &FakeGithub) -> UnitId {
     Tracker::new(&mut harness.store())
         .add(
@@ -578,9 +660,19 @@ fn stopped_by_the_os_at_its_limit() -> os::Observed {
     })
 }
 
+fn signed_in_job(run: &lane::Run) -> String {
+    format!(
+        "{} {} {}",
+        os::executable().unwrap().display(),
+        lane::GITHUB_JOB,
+        run.command[1..].join(" ")
+    )
+}
+
 fn an_unanswered_job_is_not_counted(
     program: lane::Program,
     verb: &str,
+    token_command: Option<Vec<String>>,
     says: &'static str,
     then: Vec<os::Observed>,
     expected: &str,
@@ -592,6 +684,7 @@ fn an_unanswered_job_is_not_counted(
     setup.settings.max_attempts = 1;
     setup.settings.poll = SignedDuration::from_mins(1);
     setup.settings.gh = github.gh(Duration::ZERO);
+    setup.settings.gh.token_command = token_command;
     let issues = Issues::new(&setup.settings.gh, &harness.root, "o/r");
     let run = match verb {
         "view" => issues.view_step(1),
@@ -603,7 +696,11 @@ fn an_unanswered_job_is_not_counted(
         .os
         .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
     let clock = harness.clock.clone();
-    harness.check_does(&run.command.join(" "), move |spec| {
+    let command = match setup.settings.gh.token_command {
+        Some(_) => signed_in_job(&run),
+        None => run.command.join(" "),
+    };
+    harness.check_does(&command, move |spec| {
         std::fs::write(&spec.output, says).unwrap();
         if then == [stopped_by_the_os_at_its_limit()] {
             clock.advance(lane::ISSUE_COMMAND_LIMIT);
@@ -644,6 +741,7 @@ fn an_issue_step_github_leaves_unanswered_begins_a_wait_and_is_not_counted() {
             an_unanswered_job_is_not_counted(
                 issue_step,
                 verb,
+                None,
                 says,
                 vec![support::exited(1)],
                 says.lines().next().unwrap(),
@@ -652,6 +750,7 @@ fn an_issue_step_github_leaves_unanswered_begins_a_wait_and_is_not_counted() {
         an_unanswered_job_is_not_counted(
             issue_step,
             verb,
+            None,
             "",
             vec![running()],
             &lane::past_its_limit(lane::ISSUE_COMMAND_LIMIT),
@@ -660,11 +759,48 @@ fn an_issue_step_github_leaves_unanswered_begins_a_wait_and_is_not_counted() {
 }
 
 #[test]
+fn a_signed_in_issue_step_can_outlast_a_direct_call_but_costs_no_attempt_at_its_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = FakeGithub::new(dir.path());
+    let mut gh = github.gh(Duration::ZERO);
+    gh.limit = Duration::from_millis(250);
+    gh.token_command = Some(vec!["echo".into(), "synthetic-token".into()]);
+    os::write_program(
+        &gh.program,
+        r#"#!/bin/sh
+test "$GH_TOKEN" = synthetic-token || exit 1
+exec sleep 0.5
+"#,
+    )
+    .unwrap();
+    let run = Issues::new(&gh, dir.path(), "o/r").comment_step(1, "working");
+    let args = run.command[1..]
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        gh.ran(dir.path(), &args),
+        Err(ToolError::TimedOut { .. })
+    ));
+    let ran = lane::run_github_job(&gh, &args).expect("let the issue job enforce its own limit");
+    assert_eq!(ran.code, Some(0));
+    an_unanswered_job_is_not_counted(
+        issue_step,
+        "comment",
+        gh.token_command,
+        "",
+        vec![running()],
+        &lane::past_its_limit(lane::ISSUE_COMMAND_LIMIT),
+    );
+}
+
+#[test]
 fn a_started_gh_job_github_leaves_unanswered_begins_a_wait_and_is_not_counted() {
     for says in UNANSWERED {
         an_unanswered_job_is_not_counted(
             started_issue_step,
             "view",
+            None,
             says,
             vec![support::exited(1)],
             says.lines().next().unwrap(),
@@ -673,6 +809,7 @@ fn a_started_gh_job_github_leaves_unanswered_begins_a_wait_and_is_not_counted() 
     an_unanswered_job_is_not_counted(
         started_issue_step,
         "view",
+        None,
         "",
         vec![stopped_by_the_os_at_its_limit()],
         &lane::past_its_limit(lane::ISSUE_COMMAND_LIMIT),
@@ -992,5 +1129,68 @@ fn a_gh_step_waiting_for_memory_checks_again_for_a_refusal_before_it_starts() {
         tracker::open_lane_waits(store.sql().unwrap())
             .unwrap()
             .is_empty()
+    );
+}
+
+#[test]
+fn a_remote_on_an_enterprise_server_uses_the_configured_token() {
+    let harness = Harness::new();
+    let github = FakeGithub::of(&harness);
+    let mut gh = github.gh(Duration::ZERO);
+    support::git(
+        &harness.root,
+        &[
+            "remote",
+            "add",
+            "enterprise",
+            "https://git.example.test/o/r.git",
+        ],
+    );
+    let host = gh.host_of(&harness.root, "enterprise").unwrap();
+    assert_eq!(host, "git.example.test");
+    os::write_program(
+        &gh.program,
+        r#"#!/bin/sh
+test "$GH_ENTERPRISE_TOKEN" = synthetic-enterprise || exit 1
+echo "$GH_ENTERPRISE_TOKEN" >&2
+echo "signed in on $4"
+"#,
+    )
+    .unwrap();
+    gh.token_command = Some(vec!["echo".into(), "synthetic-enterprise".into()]);
+    let ran = gh
+        .ran(&harness.root, &["api", "user", "--hostname", &host])
+        .unwrap();
+    assert_eq!(ran.code, Some(0), "provide GH_ENTERPRISE_TOKEN to gh");
+    assert_eq!(ran.stdout.trim(), "signed in on git.example.test");
+    assert!(!ran.stderr.contains("synthetic-enterprise"));
+}
+
+#[test]
+fn a_started_issue_step_refused_twice_reports_a_sign_in_error_even_on_replay() {
+    let harness = Harness::new();
+    let github = FakeGithub::of(&harness);
+    let claim = harness.claim("close an issue");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = github.gh(Duration::ZERO);
+    setup.settings.gh.token_command = Some(vec!["get-token".into()]);
+    let run = Issues::new(&setup.settings.gh, &harness.root, "o/r").close_step(1, "done");
+    let command = signed_in_job(&run);
+    harness.check_does(&command, |_| vec![support::exited(4)]);
+    let start = |cx: &mut Cx<'_>| {
+        let workspace = cx.workspace().unwrap();
+        cx.start(&workspace, run.clone()).unwrap()
+    };
+    let started = start(&mut Cx::new(&mut setup, &claim));
+    let mut replay = Cx::new(&mut setup, &claim);
+    assert_eq!(start(&mut replay), started);
+    let waited = replay.wait_on(lane::Wait::on([started.on()]));
+    assert!(
+        matches!(
+            &waited,
+            Err(Stop::Broken(lane::Error::Tool(ToolError::SignIn { .. })))
+        ),
+        "report the GitHub sign-in failure to the program: {waited:?}"
     );
 }

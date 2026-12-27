@@ -96,6 +96,98 @@ fn begun(harness: &Harness) -> Asks<'_> {
     asks
 }
 
+fn ends_with_reviewer_still_stopping(harness: &Harness) -> OwnerSession<'_> {
+    drop(begun(harness));
+    let mut replacement = OwnerSession::of(harness);
+    harness.os.on_stop(|_| None);
+    replacement.with_runner(|scope, runner, _, _| {
+        assert_eq!(scope.stop_started(runner).unwrap().len(), 1);
+    });
+    replacement.scope.holder = None;
+    replacement
+}
+
+#[test]
+fn session_cleanup_waits_for_a_reviewer_still_stopping_even_after_a_server_change() {
+    let harness = Harness::new();
+    let mut session = ends_with_reviewer_still_stopping(&harness);
+    let started = harness.os.starts().pop().unwrap();
+    let tree = started.dir.clone();
+    let os = harness.os.clone();
+    let ends = harness.clock.now() + SignedDuration::from_secs(3);
+    harness.clock.on_sleep(move |now| {
+        assert!(
+            started.dir.exists(),
+            "keep the copy until the reviewer exits"
+        );
+        if now >= ends {
+            os.set(
+                &started.name,
+                support::ended(os::How::Signaled { signal: 15 }),
+            );
+        }
+    });
+    session.with_runner(|scope, runner, _, _| {
+        scope
+            .stop_what_the_ended_server_still_started(runner)
+            .unwrap();
+        scope.remove_copies_after_session_end(runner, None).unwrap();
+    });
+    let state: String = harness
+        .store()
+        .sql()
+        .unwrap()
+        .query_row("SELECT state FROM asked_review", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        state, "no_verdict",
+        "settle the review without another session"
+    );
+    assert!(!tree.exists(), "remove the copy once the review is settled");
+}
+
+#[test]
+fn cleanup_leaves_a_reviewer_that_outlasts_the_stop_wait_for_another_look() {
+    let harness = Harness::new();
+    let mut session = ends_with_reviewer_still_stopping(&harness);
+    let started = harness.os.starts().pop().unwrap();
+    let before = harness.clock.now();
+    harness.clock.on_sleep(move |now| {
+        assert!(
+            now.duration_since(before) < GRACE,
+            "bound the wait for a stuck reviewer"
+        );
+    });
+    session.with_runner(|scope, runner, _, _| {
+        scope.remove_copies_after_session_end(runner, None).unwrap();
+        assert!(
+            started.dir.exists(),
+            "keep the tree of a reviewer still running"
+        );
+        harness.os.set(&started.name, support::exited(0));
+        scope.remove_copies_left(runner, None).unwrap();
+        assert!(!started.dir.exists(), "settle the review once the job ends");
+    });
+}
+
+#[test]
+fn a_review_that_ends_between_cleanup_checks_keeps_its_copy_until_settled() {
+    let harness = Harness::new();
+    ends_with_reviewer_still_stopping(&harness);
+    let started = harness.os.starts().pop().unwrap();
+    harness.os.on_stop(|_| Some(support::exited(0)));
+    let mut other = OwnerSession::of(&harness);
+    other.with_runner(|scope, runner, _, _| {
+        scope.remove_copies_left(runner, None).unwrap();
+        assert!(
+            started.dir.exists(),
+            "leave the tree for the unsettled review"
+        );
+        scope.remove_copies_left(runner, None).unwrap();
+        assert!(!started.dir.exists(), "remove the tree after settlement");
+    });
+}
+
 #[test]
 fn a_codex_review_keeps_its_temporary_folder_between_calls_until_the_job_ends() {
     let harness = Harness::new();

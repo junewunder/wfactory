@@ -157,9 +157,16 @@ impl Factory {
         };
         let holder = match &session {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
-            Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
+            Served::Owner(owner) => format!("mcp of session {} someone opened", owner.scope.server),
         };
-        let settings = self.settings(&holder, Vec::new());
+        let mut settings = self.settings(&holder, Vec::new());
+        let mut gh = self.gh.impatient();
+        if matches!(session, Served::Owner(_)) {
+            gh.token_command = None;
+            if self.fresh_reviewer.is_some() {
+                settings.session_path = self.session_path(state_dir, &Factory::exe()?)?;
+            }
+        }
         if let Err(error) = lane::cut_old_outputs(
             &mut store,
             state_dir,
@@ -242,7 +249,7 @@ impl Factory {
             })
         });
         let mut server = Server {
-            gh: self.gh.impatient(),
+            gh,
             default_branch: self.default_branch(),
             factory: &self.name,
             session,
@@ -521,7 +528,7 @@ impl Factory {
         left.copy(state_dir);
         let reviewing = self.reviewing(&settings)?;
         let reader = reviewing.as_ref().map(Reviewing::reader);
-        ended.remove_copies_left(&mut runner, reader.as_ref())?;
+        ended.remove_copies_after_session_end(&mut runner, reader.as_ref())?;
         Ok(ExitCode::SUCCESS)
     }
 
@@ -897,12 +904,16 @@ impl Factory {
             handover: handover.clone(),
         };
         let programs = self.programs.clone();
+        let kinds = self.lane_kinds();
         let worker = self.worker.clone();
         let named_workers = self.named_workers.clone();
         let repo = self.repo(root);
         let state_dir = state_dir.to_path_buf();
         let settings = Settings {
             lease_ttl: *self.owner_lease,
+            session_path: self
+                .session_path(&state_dir, &exe)
+                .map_err(|error| error.to_string())?,
             tools_command: self
                 .session_tools
                 .then(|| vec![exe.clone(), String::from("mcp")]),
@@ -952,7 +963,7 @@ impl Factory {
                         prepare,
                         watched: lane::Watched::default(),
                         between_polls: None,
-                        kind: None,
+                        kind: kinds.iter().find(|kind| kind.issue_queue().is_some_and(|queue| queue.kind == claim.unit.kind)).cloned(),
                         taken_by: Some(taken_by.clone()),
                         scopes: scopes.clone(),
                     };

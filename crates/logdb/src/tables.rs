@@ -400,7 +400,7 @@ const STATE: &[Line] = &[
     },
     Line {
         name: "owner_check_run",
-        row: "one run of a check that an owner's session started",
+        row: "one run of a check that a session someone opened started",
         columns: "job session check_name command time_limit_ms memory_max started_on verdict ended_on package_files",
     },
     Line {
@@ -420,7 +420,7 @@ const STATE: &[Line] = &[
     },
     Line {
         name: "question",
-        row: "one question for the owner, with its answer once there is one",
+        row: "one question for the operator, with its answer once there is one",
         columns: "id name title detail options default_option asked_by_unit asked_by_attempt created_at:ms resolved_at:ms resolution chosen note default_after_ms waited_ms",
     },
     Line {

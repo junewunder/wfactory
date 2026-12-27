@@ -170,12 +170,18 @@ impl Subject {
         })
     }
 
-    fn body(&self, login: Option<&str>, site: &Site<'_>, beside: &[FencePullRequest]) -> String {
+    fn body(
+        &self,
+        login: Option<&str>,
+        site: &Site<'_>,
+        beside: &[FencePullRequest],
+        claim: &str,
+    ) -> Result<String, Error> {
         match &self.issue {
-            Some(at) => site.draft_body(&at.repo, at.number, login, beside),
-            None => String::from(
+            Some(at) => site.draft_body(&at.repo, at.number, claim, login, beside),
+            None => Ok(String::from(
                 "The work on this has begun, and this draft shows it. Closing it says that nobody goes on with it.",
-            ),
+            )),
         }
     }
 }
@@ -323,13 +329,26 @@ impl WorkStart<'_> {
                 .map_err(|_| StartRefused::NoRepository(repo.remote.clone()))?,
         };
         let at = IssueRef { repo: name, number };
-        let issues = Issues::new(self.gh, self.root, &at.repo);
-        let (title, would_be_taken_as) = match issues.view(number) {
+        let mut issues = Issues::new(self.gh, self.root, &at.repo);
+        let here =
+            |queue: &IssueQueue| (queue.repository)(self.root).is_ok_and(|repo| repo == at.repo);
+        let mut approvals = queues
+            .iter()
+            .enumerate()
+            .filter(|(i, queue)| self.gh.checks_approval_for_text() && (*i == 0 || here(queue)))
+            .map(|(_, queue)| (at.clone(), queue.label))
+            .peekable();
+        let view = loop {
+            issues.gh.approval_for = approvals.next();
+            match issues.view(number) {
+                Err(Error::IssueByOthers { .. }) if approvals.peek().is_some() => continue,
+                view => break view,
+            }
+        };
+        let (title, would_be_taken_as) = match view {
             Ok(issue) => {
                 let takes = queues.iter().find(|queue| {
-                    queue.admits(&issue)
-                        && (queue.repository)(self.root).is_ok_and(|repo| repo == at.repo)
-                        && queue.verify(&issues, number).is_ok()
+                    queue.admits(&issue) && here(queue) && queue.verify(&issues, number).is_ok()
                 });
                 (issue.title, takes.map(|queue| queue.kind.to_owned()))
             }
@@ -406,7 +425,7 @@ impl Start<'_> {
         for _ in 0..FENCE_ROUNDS {
             let base = self.site.base()?;
             let local_was = self.can_be_placed(lapsed.as_deref())?;
-            let claim = self.claim_on(&base)?;
+            let claim = self.claim_on(&base, lapsed.as_deref())?;
             self.remember(&claim)?;
             let branch = &self.subject.branch;
             match self
@@ -581,7 +600,7 @@ impl Start<'_> {
         })
     }
 
-    fn claim_on(&self, base: &str) -> Result<String, Error> {
+    fn claim_on(&self, base: &str, lapsed: Option<&str>) -> Result<String, Error> {
         let Subject { key, issue, .. } = &self.subject;
         let mut message = format!(
             "Start {}\n\nThis empty commit is the claim of the session that works on it: while the branch holds it, no lane and no other session starts the same work.\n\n{CLAIM_TRAILER}: {key}\n{CLAIM_BY_TRAILER}: {} {}\n{STARTED_BY_TRAILER}: {}",
@@ -595,6 +614,12 @@ impl Start<'_> {
         );
         if !self.starting().opens_drafts {
             message.push_str(&format!("\n{DRAFT_TRAILER}: {NO_DRAFT}"));
+        }
+        if let (Some(at), Some(tip)) = (issue, lapsed)
+            && let Some(kept) = self.site.keep_tip(key, &at.repo, at.number, tip, &[base])?
+        {
+            message.push('\n');
+            message.push_str(&kept);
         }
         self.site.empty_commit(base, &message)
     }
@@ -717,7 +742,7 @@ impl Start<'_> {
         self.site.remote_tip_fetched(&self.subject.branch)?;
         let work_in = self.placed_at(claim, placed)?;
         self.pushes_where_it_was_pushed();
-        Ok((work_in, self.shown()?))
+        Ok((work_in, self.shown(claim)?))
     }
 
     fn pushes_where_it_was_pushed(&self) {
@@ -734,7 +759,7 @@ impl Start<'_> {
         }
     }
 
-    fn shown(&self) -> Result<HeldBy, StartRefused> {
+    fn shown(&self, claim: &str) -> Result<HeldBy, StartRefused> {
         if !self.starting().opens_drafts {
             return Ok(HeldBy::BranchAlone);
         }
@@ -744,7 +769,9 @@ impl Start<'_> {
         let draft = match open()? {
             Some(draft) => draft,
             None => {
-                let body = self.subject.body(self.login.as_deref(), site, &self.beside);
+                let body = self
+                    .subject
+                    .body(self.login.as_deref(), site, &self.beside, claim)?;
                 match site.new_draft(branch, title, &body) {
                     Ok(draft) => draft,
                     Err(error) => match open() {
@@ -778,7 +805,7 @@ impl Start<'_> {
                 work_in
             }
         };
-        let held_by = self.shown()?;
+        let held_by = self.shown(&claim.commit)?;
         Ok(WorkStarted {
             work_in,
             ..self.started(tip.to_owned(), true, held_by)

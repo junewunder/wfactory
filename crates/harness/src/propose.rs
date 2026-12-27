@@ -76,7 +76,7 @@ pub fn register(factory: Factory) -> Factory {
 fn command() -> Command {
     Propose::augment_args(
         Command::new(NAME)
-            .about("File one drafted issue without wf-ready, for the owner to approve or close")
+            .about("File one drafted issue without wf-ready, for someone who may approve work for the project to accept or close")
             .after_help("In a terminal, files under the signed-in account and names it. Without a terminal, requires write access or keeps the draft in the state directory. The command unapproved lists the issues nobody has approved yet. Refuses a draft that asks for a label, one whose source key is on an issue already, open or closed, one whose title is close to an open issue's unless each title holds the source key of its own proposal, and any ordinary proposal once the UTC day's cap is reached. A draft kept by report_defect is exempt from the cap and does not use it up. With write access it gets the bug label. Two titles are close when at least four fifths of their distinct words are shared, whatever the order or case."),
     )
 }
@@ -121,7 +121,7 @@ impl Draft {
     fn check(&self) -> Result<()> {
         if let Some(label) = self.labels.first() {
             bail!(
-                "the draft asks for the label {label}: a proposal is filed with none, and only the owner approves work, so remove it from the draft's labels"
+                "the draft asks for the label {label}: remove it from the draft's labels. A proposal is filed with none so that someone who may approve work for the project can decide whether to admit it"
             );
         }
         ensure!(
@@ -158,7 +158,7 @@ impl Draft {
                 || defect_key(&it.issue.body).as_deref() == Some(&self.source_key)
         }) {
             return Some(format!(
-                "issue #{} ({}) already carries the source key {}: a source is proposed once, even if the owner closed it",
+                "issue #{} ({}) already carries the source key {}: a source is proposed once, even if the issue was closed",
                 issue.number,
                 issue.state.to_lowercase(),
                 self.source_key

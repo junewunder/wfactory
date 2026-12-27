@@ -1,3 +1,5 @@
+pub(crate) mod kept;
+
 use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
@@ -1213,7 +1215,14 @@ impl Site<'_> {
                     why,
                 });
             }
-            let redated = self.redated(&fence.claim)?;
+            let kept = self.keep_tip(
+                key,
+                &fence.repo,
+                fence.issue,
+                &tip,
+                &[&self.base()?, &fence.claim],
+            )?;
+            let redated = self.redated(&fence.claim, kept.as_deref())?;
             if redated != fence.claim {
                 Tracker::new(store).fence_reclaimed(fence.unit, attempt, &redated)?;
                 tracing::info!(
@@ -1246,7 +1255,7 @@ impl Site<'_> {
         })
     }
 
-    fn redated(&self, claim: &str) -> Result<String, Error> {
+    fn redated(&self, claim: &str, kept: Option<&str>) -> Result<String, Error> {
         let shown = self
             .git
             .run(self.dir(), &["log", "-1", "--format=%P%x00%B", claim])?;
@@ -1258,7 +1267,12 @@ impl Site<'_> {
         for parent in parents.split_whitespace() {
             args.extend(["-p", parent]);
         }
-        args.extend(["-m", message.trim()]);
+        let mut message = kept::without_kept_tip(message.trim()).to_owned();
+        if let Some(kept) = kept {
+            message.push('\n');
+            message.push_str(kept);
+        }
+        args.extend(["-m", &message]);
         let env = [
             ("GIT_AUTHOR_DATE", date.as_str()),
             ("GIT_COMMITTER_DATE", date.as_str()),
@@ -1274,9 +1288,10 @@ impl Site<'_> {
         &self,
         repo: &str,
         issue: u64,
+        claim: &str,
         login: Option<&str>,
         beside: &[FencePullRequest],
-    ) -> String {
+    ) -> Result<String, Error> {
         let mut body = format!(
             "{}\n\n{}",
             closes_line(repo, issue),
@@ -1293,7 +1308,8 @@ impl Site<'_> {
                 body.push_str(&format!("\n- [#{}]({})", pull.number, pull.url));
             }
         }
-        body
+        self.note_kept_tip(&mut body, repo, issue, claim)?;
+        Ok(body)
     }
 
     pub(crate) fn open_draft(
@@ -1322,7 +1338,13 @@ impl Site<'_> {
                 "fence.login_unknown"
             );
         }
-        let body = self.draft_body(&fence.repo, fence.issue, login.ok().as_deref(), beside);
+        let body = self.draft_body(
+            &fence.repo,
+            fence.issue,
+            &fence.claim,
+            login.ok().as_deref(),
+            beside,
+        )?;
         let open = self.new_draft(&fence.branch, title, &body)?;
         if let Err(why) = self.holds(key, fence)? {
             return Ok(Err(why));

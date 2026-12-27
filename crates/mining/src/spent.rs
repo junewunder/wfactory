@@ -40,7 +40,7 @@ impl Part {
             Part::Build => "waiting for a build",
             Part::Usage => "waiting for usage",
             Part::Github => "waiting on GitHub",
-            Part::Owner => "waiting on the owner",
+            Part::Owner => "waiting on a person",
             Part::JobUnitOrTime => "waiting on a job, another unit or a time",
             Part::ToLand => "waiting to land",
             Part::BetweenAttempts => "queued between attempts",

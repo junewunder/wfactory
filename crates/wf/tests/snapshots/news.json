@@ -107,7 +107,7 @@
         "at": "2027-01-15T08:00:11Z",
         "note": "the grammar is fixed"
       },
-      "says": "stuck again for the same cause, unclassified, after owner requeued it at 2027-01-15T08:00:11Z (\"the grammar is fixed\"): still ambiguous"
+      "says": "stuck again for the same cause, unclassified, after the operator requeued it at 2027-01-15T08:00:11Z (\"the grammar is fixed\"): still ambiguous"
     },
     {
       "tier": "summary",
@@ -128,13 +128,13 @@
         "at": "2027-01-15T08:00:13Z",
         "note": "the grammar is fixed"
       },
-      "says": "finished after owner requeued it at 2027-01-15T08:00:13Z (\"the grammar is fixed\")"
+      "says": "finished after the operator requeued it at 2027-01-15T08:00:13Z (\"the grammar is fixed\")"
     },
     {
       "tier": "wake",
       "kind": "all_wait_on_the_owner",
       "at": "2027-01-15T08:00:14Z",
-      "says": "every unit left waits on the owner: 5 units move only once the owner acts"
+      "says": "all 5 units left wait for a person to act"
     }
   ]
 }

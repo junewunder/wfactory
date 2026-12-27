@@ -863,6 +863,169 @@ fn a_new_head_that_holds_a_dropped_commit_is_not_landed_with_the_round_though_no
 }
 
 #[test]
+fn a_finished_change_lands_behind_five_hundred_newer_pull_requests_in_five_calls() {
+    let stacks = Stacks::new();
+    let finished = stacks.finishes("first.txt");
+    for other in 1..=500 {
+        stacks.gh.opened(&format!("other/{other}"), "unrelated");
+    }
+    let fork = stacks.finishes("fork.txt");
+    std::fs::write(stacks.gh.pr(fork).join("fork"), "").unwrap();
+    let draft = stacks.finishes("draft.txt");
+    stacks.turns_into_a_draft(draft);
+    let calls_before = stacks.gh.calls().len();
+    assert_eq!(landings(&stacks.round()), [[finished]]);
+    let calls = stacks.gh.calls();
+    let reads = &calls[calls_before..];
+    assert!(
+        reads.len() <= 5,
+        "ask GitHub only for matching heads and their details: {reads:?}"
+    );
+    assert!(
+        reads.iter().any(|call| call.contains("head:wf/")
+            && call.contains("isDraft")
+            && call.contains("headRefOid")
+            && !call.contains("reviews")
+            && !call.contains("statusCheckRollup")),
+        "{reads:?}"
+    );
+    for call in reads
+        .iter()
+        .filter(|call| call.contains("pullRequest(number:"))
+    {
+        assert_eq!(call.matches("pullRequest(number:").count(), 1, "{call}");
+        assert!(call.contains("pullRequest(number:1)"), "{call}");
+    }
+    stacks.assert_merged(finished);
+    stacks.assert_left(fork);
+    stacks.assert_left(draft);
+}
+
+impl Stacks {
+    fn unfinished(&self, count: u64) {
+        let (_, head) = self.opens("wf/unfinished-1", "unfinished.txt", "waiting");
+        std::fs::create_dir_all(self.harness.origin.join("refs/heads/wf")).unwrap();
+        for i in 2..=count {
+            let branch = format!("wf/unfinished-{i}");
+            let reference = self.harness.origin.join("refs/heads").join(&branch);
+            std::fs::write(reference, format!("{head}\n")).unwrap();
+            self.gh.opened(&branch, "waiting");
+        }
+    }
+}
+
+#[test]
+fn all_one_hundred_and_fifty_heads_are_judged_in_batches_and_only_the_stack_is_read_before_pushing()
+{
+    let stacks = Stacks::new();
+    stacks.unfinished(149);
+    let finished = stacks.finishes("last.txt");
+    let mut unfinished = Vec::new();
+    let round = stacks
+        .lander_that_waits()
+        .round_in_company(
+            &mut |gate| Ok::<_, lane::Error>(stacks.gate(gate)),
+            &mut |alone| {
+                unfinished.extend(alone.unfinished_branches.iter().cloned());
+                Ok(false)
+            },
+        )
+        .unwrap();
+    let mut expected: Vec<_> = (1..=149).map(|i| format!("wf/unfinished-{i}")).collect();
+    expected.sort();
+    assert_eq!(unfinished, expected);
+    assert_eq!(landings(&round), [[finished]]);
+    let calls = stacks.gh.calls();
+    let batches: Vec<_> = calls
+        .iter()
+        .filter(|call| call.contains("pullRequest(number:"))
+        .collect();
+    assert!(
+        batches.len() <= 9,
+        "read the details in batches, got {} calls",
+        batches.len()
+    );
+    let last = batches.last().unwrap();
+    assert_eq!(last.matches("pullRequest(number:").count(), 1, "{last}");
+    assert!(last.contains("pullRequest(number:150)"), "{last}");
+}
+
+#[test]
+fn the_search_continues_past_githubs_thousand_results_without_skipping_tied_creation_times() {
+    let stacks = Stacks::new();
+    for n in 1..=1000 {
+        if n == 1000 {
+            stacks
+                .gh
+                .now(stacks.harness.clock.now() + SignedDuration::from_secs(1));
+        }
+        let fork = stacks.gh.opened(&format!("wf/fork-{n}"), "from a fork");
+        std::fs::write(stacks.gh.pr(fork).join("fork"), "").unwrap();
+    }
+    let last = stacks.finishes("last.txt");
+    assert_eq!(landings(&stacks.round()), [[last]]);
+    assert!(
+        stacks
+            .gh
+            .calls()
+            .iter()
+            .any(|call| call.contains("created:>="))
+    );
+}
+
+#[test]
+fn a_failed_second_page_ends_the_round_before_any_check_or_push() {
+    let stacks = Stacks::new();
+    stacks.finishes("first.txt");
+    stacks.unfinished(100);
+    let before = stacks.tip();
+    std::fs::write(
+        stacks.gh.state.join("refuse-next-page"),
+        "second page unavailable",
+    )
+    .unwrap();
+    let why = stacks
+        .lander()
+        .round(&mut |gate| Ok::<_, lane::Error>(stacks.gate(gate)))
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("second page unavailable"), "{why}");
+    assert_eq!(stacks.gates(), 0);
+    assert_eq!(stacks.tip(), before);
+}
+
+#[test]
+fn a_stale_search_head_neither_supplies_a_pass_nor_hides_the_current_heads_pass() {
+    let stacks = Stacks::new();
+    let ready = stacks.finishes("ready.txt");
+    let (waiting, head) = stacks.opens("wf/waiting", "waiting.txt", "waiting");
+    let passed = stacks.gh.head_of(ready);
+    std::fs::write(stacks.gh.pr(ready).join("indexed-head"), head).unwrap();
+    std::fs::write(stacks.gh.pr(waiting).join("indexed-head"), passed).unwrap();
+    assert_eq!(landings(&stacks.round()), [[ready]]);
+    stacks.assert_merged(ready);
+    stacks.assert_left(waiting);
+}
+
+#[test]
+fn a_failure_on_the_next_page_of_checks_holds_a_landing() {
+    let stacks = Stacks::new();
+    let ready = stacks.finishes("ready.txt");
+    let mut checks = vec![
+        serde_json::json!({"__typename":"StatusContext","context":"ci","state":"SUCCESS"});
+        100
+    ];
+    checks[0]["context"] = serde_json::json!(GATE);
+    checks
+        .push(serde_json::json!({"__typename":"StatusContext","context":"slow","state":"FAILURE"}));
+    stacks
+        .gh
+        .checks_on_head(ready, &serde_json::to_string(&checks).unwrap());
+    assert!(stacks.round().did_nothing());
+    stacks.assert_left(ready);
+}
+
+#[test]
 fn only_a_finished_pull_request_of_the_factory_lands() {
     let stacks = Stacks::new();
     let before = stacks.tip();
@@ -1924,7 +2087,7 @@ impl Stacks {
     }
 
     fn refuses_to_list(&self) {
-        self.gh.hook_before("pr-list", "exit 1");
+        self.gh.hook_before("api-graphql", "exit 1");
     }
 }
 
@@ -3667,6 +3830,22 @@ fn a_units_pass_from_before_the_toolchain_changed_lands_nothing_unchecked() {
 }
 
 #[test]
+fn repeating_an_old_hand_over_outside_a_unit_restores_the_missing_label_and_lands_it() {
+    let stacks = Stacks::new();
+    let handed = stacks.opens_outside_any_unit("chat.txt", "text");
+    let first = stacks.hands_over(handed).unwrap();
+    let label = stacks.gh.pr(handed).join("label");
+    std::fs::remove_file(&label).unwrap();
+    assert!(stacks.round().did_nothing());
+    assert_eq!(stacks.hands_over(handed).unwrap().head, first.head);
+    assert_eq!(
+        std::fs::read_to_string(label).unwrap().trim(),
+        "wf-handed-over"
+    );
+    assert_eq!(landings(&stacks.round()), [[handed]]);
+}
+
+#[test]
 fn one_handed_over_from_a_branch_no_unit_made_waits_like_any_other_and_lands_in_their_stack() {
     let stacks = Stacks::new();
     let handed = stacks.opens_outside_any_unit("chat.txt", "text");
@@ -3890,6 +4069,7 @@ fn a_draft_and_another_pull_request_of_the_same_commit_do_not_land_on_an_earlier
     stacks.hands_over(handed).unwrap();
     std::fs::write(stacks.gh.pr(handed).join("draft"), "").unwrap();
     let same = stacks.gh.opened("chat/chat.txt", "the same commit");
+    std::fs::write(stacks.gh.pr(same).join("label"), "wf-handed-over").unwrap();
     let head = stacks.gh.head_of(same);
     assert_eq!(head, stacks.gh.head_of(handed));
     assert!(stacks.round().did_nothing());

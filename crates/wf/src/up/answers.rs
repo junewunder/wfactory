@@ -9,7 +9,7 @@ use super::last_run::TakenOver;
 use super::preview::InFlightLine;
 use super::session_settings::{SettingShown, session_settings_line};
 use super::settings::{SettingChange, beside_settings_line, ignored_settings_lines, setting_lines};
-use super::sign_ins::{SignInLine, SignInLostAtReboot, local_time, sign_in_lines};
+use super::sign_ins::{GithubSignIn, SignInLine, local_time, sign_in_lines};
 use crate::output::Render;
 
 #[derive(Debug, Serialize)]
@@ -21,8 +21,8 @@ pub struct UpLine {
     pub keeper: String,
     pub installed: &'static str,
     pub lingering: Lingering,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sign_in_lost_at_reboot: Option<SignInLostAtReboot>,
+    #[serde(flatten)]
+    pub github_sign_in: Option<GithubSignIn>,
     pub build: os::Build,
     pub moves: bool,
     pub restarts: bool,
@@ -40,6 +40,8 @@ pub struct UpLine {
     pub in_flight: Vec<Preview>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignInLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub branch_rules: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub way_back: Option<crate::way_back::WayBack>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -119,10 +121,10 @@ impl Render for UpLine {
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
         }
-        text.push_str(&sign_in_lines(
-            self.sign_in_lost_at_reboot.as_ref(),
-            &self.sign_ins,
-        ));
+        for line in &self.branch_rules {
+            text.push_str(&format!("\n{line}"));
+        }
+        text.push_str(&sign_in_lines(self.github_sign_in.as_ref(), &self.sign_ins));
         text
     }
 }
@@ -344,7 +346,7 @@ impl Render for Granted {
     fn human(&self) -> String {
         let tracker::Grant { run, action, .. } = &self.0;
         format!(
-            "granted {action} in run {run}: whoever acts for the owner with --by may {} until the run ends",
+            "granted {action} in run {run}: whoever acts for the operator with --by may {} until the run ends",
             action.allows()
         )
     }

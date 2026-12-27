@@ -24,7 +24,7 @@ struct Declared {
 pub fn tool() -> SessionTool {
     SessionTool {
         name: TOOL.into(),
-        description: "Declare that the issue you were given is several changes that should land apart, instead of building it. You need not ask the owner first. Call it before you change anything, then submit done. The harness files each piece as an issue under this one, with your order as native blockers. A piece with no question for the owner is approved as this issue is, if it still is by then, and starts by itself once the pieces it needs are done; a piece with a question has no `wf-ready` until the owner approves it, and the factory's command `unapproved` lists it until then. The unit ends with nothing landed: whatever is in the work tree is left behind. A split that is refused says why and leaves nothing recorded, and you can correct it or work the issue whole. The last call counts, and only if the session that made it is the one that submits done or cant. Do not call it to fix a pull request that is already open, or in a review.".into(),
+        description: "Declare that the issue you were given is several changes that should land apart, instead of building it. You can split the issue without asking first. Call it before you change anything, then submit done. The harness files each piece as an issue under this one, with your order as native blockers. A piece without a question inherits this issue's approval if it still has it, and starts by itself once the pieces it needs are done. A piece with a question gets no `wf-ready` until a project approver admits it. The factory's command `unapproved` lists it until then. The unit ends with nothing landed: whatever is in the work tree is left behind. A split that is refused says why and leaves nothing recorded, and you can correct it or work the issue whole. The last call counts, and only if the session that made it is the one that submits done or cant. Do not call it to fix a pull request that is already open, or in a review.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -32,7 +32,7 @@ pub fn tool() -> SessionTool {
                     "type": "object",
                     "description": "The issue you were given",
                     "properties": {
-                        "repo": { "type": "string", "description": "Its repository, as owner/name" },
+                        "repo": { "type": "string", "description": "Its repository, as OWNER/REPO" },
                         "number": { "type": "integer", "description": "Its number" }
                     },
                     "required": ["repo", "number"],
@@ -40,7 +40,7 @@ pub fn tool() -> SessionTool {
                 },
                 "pieces": {
                     "type": "array",
-                    "description": "Two or more changes that together are the whole issue. At least one must be able to start without an answer from the owner",
+                    "description": "Two or more changes that together are the whole issue. At least one must be able to start without an answer from the project",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -58,7 +58,7 @@ pub fn tool() -> SessionTool {
                                 "description": "The keys of the pieces that must land before it",
                                 "items": { "type": "string" }
                             },
-                            "question": { "type": "string", "description": "What the owner must decide before it can start, if anything. Ask it here and nowhere else in the piece, since a piece without a question starts without the owner" }
+                            "question": { "type": "string", "description": "What the project must decide before it can start, if anything. Ask it here and nowhere else in the piece, since a piece without a question starts without waiting for an answer" }
                         },
                         "required": ["key", "title", "reason", "change", "doneWhen"],
                         "additionalProperties": false

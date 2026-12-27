@@ -102,7 +102,7 @@ fn each_piece_becomes_an_issue_that_keeps_the_reason_and_links_the_split_issue()
     assert_eq!(sooner.key, "sooner");
     assert_eq!(
         sooner.body,
-        "> Readers leave before the page greets them.\n> The greeting is\n\nSplit from [o/r#42](https://github.test/o/r/issues/42).\n\nSend the greeting first.\n\n## Done when\n\n- The greeting is the first line sent.\n\n## Question for the owner\n\nShould a returning reader be greeted too?\n"
+        "> Readers leave before the page greets them.\n> The greeting is\n\nSplit from [o/r#42](https://github.test/o/r/issues/42).\n\nSend the greeting first.\n\n## Done when\n\n- The greeting is the first line sent.\n\n## Question for the project\n\nShould a returning reader be greeted too?\n"
     );
 }
 
@@ -197,7 +197,10 @@ fn a_split_where_every_piece_waits_for_the_owner_is_refused() {
         split["pieces"][0]["question"] = json!("Which file?");
         split["pieces"][1]["needs"] = json!([]);
     });
-    assert_says(&both_ask, &["(asking: `file`, `sooner`)", "ask the owner"]);
+    assert_says(
+        &both_ask,
+        &["(asking: `file`, `sooner`)", "ask a project approver"],
+    );
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -487,7 +487,9 @@ fn log_ended(ended: &AskedReview, job: &Job, transcript: &Transcript) {
 pub(crate) fn settle_reviews_left(
     runner: &mut CheckRunner<'_>,
     reader: Option<&ReviewReader<'_>>,
-) -> Result<(), Error> {
+    wait_for_stops: Budget,
+) -> Result<BTreeSet<String>, Error> {
+    let mut still_needed = BTreeSet::new();
     let open: Vec<StoredReview> = runner
         .store
         .sql()?
@@ -500,15 +502,24 @@ pub(crate) fn settle_reviews_left(
         let review = stored.into_review()?;
         let copy = FilesCopy::of_an_owners_session(runner.state_dir, &review.copy)?;
         if !copy.is_let_go()? {
+            still_needed.insert(review.copy);
             continue;
         }
-        let now = runner.clock.now();
         let Some(job) = review.job else {
-            set_aside(runner.store, &review, NEVER_STARTED, now)?;
+            set_aside(runner.store, &review, NEVER_STARTED, runner.clock.now())?;
             continue;
         };
-        let job = runner.jobs().observe(job, now)?;
-        if job.state.is_final() {
+        let job = loop {
+            let now = runner.clock.now();
+            let seen = runner.jobs().observe(job, now)?;
+            let left = wait_for_stops.left(runner.clock);
+            if seen.state != machines::job::State::Stopping || left.is_zero() {
+                break seen;
+            }
+            runner.clock.sleep(runner.poll.min(left));
+        };
+        if job.state.is_final() && copy.is_let_go()? {
+            let now = runner.clock.now();
             match reader {
                 Some(reader) => reader.settle(runner.store, &review, &copy, &job, now)?,
                 None => {
@@ -516,9 +527,11 @@ pub(crate) fn settle_reviews_left(
                     settle(runner.store, &review, &copy, (&job, &unread), now)?
                 }
             };
+        } else {
+            still_needed.insert(review.copy);
         }
     }
-    Ok(())
+    Ok(still_needed)
 }
 
 fn keep_usage(
@@ -794,7 +807,7 @@ impl OwnerScope {
         )?;
         let started = copied_for.write_copy_of(&held, &commit).and_then(|()| {
             let asked = (&review, &not_settled[..]);
-            self.start_reviewer(runner, asked, offer, &held.copy, budget)
+            self.start_reviewer(runner, asked, settings, offer, &held.copy, budget)
         });
         let given_up = |runner: &mut CheckRunner<'_>, why: &str| {
             let now = runner.clock.now();
@@ -875,6 +888,7 @@ impl OwnerScope {
         &self,
         runner: &mut CheckRunner<'_>,
         (review, not_settled): (&AskedReview, &[ReviewFinding]),
+        settings: &Settings,
         offer: &ReviewerOffer<'_>,
         copy: &FilesCopy,
         budget: Budget,
@@ -918,6 +932,7 @@ impl OwnerScope {
             source,
         })?;
         let mut vars: BTreeMap<String, String> = runner.passed_env.clone();
+        settings.set_session_path(&mut vars);
         vars.extend([
             (String::from(WF_REVIEW), review.id.to_string()),
             (

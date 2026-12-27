@@ -16,7 +16,7 @@ const BEGAN_AT: &str = "attempt-began-at.txt";
 const ACCEPTED: &str = "plan.json";
 const CHANGED_SHOWN: usize = 10;
 
-const DESCRIPTION: &str = "Hand in your plan for this unit before you change any file. Work with no accepted plan is not sent to the gate. A plan that makes or omits a choice the issue reserves for the owner is refused, and the refusal quotes each such choice with its key: correct the plan and call again. Once the work tree has changed, no plan is taken. Until then a later accepted plan replaces an earlier one. A review does not call it.";
+const DESCRIPTION: &str = "Hand in your plan for this unit before you change any file. Work with no accepted plan is not sent to the gate. A plan that makes or omits a choice the issue reserves for the project is refused, and the refusal quotes each such choice with its key: correct the plan and call again. Once the work tree has changed, no plan is taken. Until then a later accepted plan replaces an earlier one. A review does not call it.";
 const NOT_SENT: &str = "This work was not sent to the gate, because no plan was accepted before it. It is kept in commit {candidate}. Put the work tree back as the attempt began with `git restore --source={start} --staged --worktree :/`, delete any file git does not track yet, and call plan. Once the plan is accepted, make the change it describes.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -83,11 +83,11 @@ fn input_schema() -> Value {
         "properties": {
             "approach": {
                 "type": "string",
-                "description": "What you will change and how, without the parts that wait for the owner"
+                "description": "What you will change and how, without the parts that wait for a project decision"
             },
             "choices": {
                 "type": "array",
-                "description": "The choices the work depends on, with every one the issue reserves for the owner",
+                "description": "The choices the work depends on, with every one the issue reserves for the project",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -109,14 +109,14 @@ fn input_schema() -> Value {
                         },
                         "reservation": {
                             "type": "object",
-                            "description": "For a choice the issue reserves for the owner",
+                            "description": "For a choice the issue reserves for the project",
                             "properties": {
                                 "key": {
                                     "type": "string",
                                     "description": "The choice's key, as a refusal gives it"
                                 },
                                 "answeredBy": {
-                                    "description": "What settled it, needed for a pick: the url of the owner's later comment, or the id of a question of this unit the owner answered",
+                                    "description": "What settled it, needed for a pick: the URL of a project approver's later comment, or the ID of a question the operator answered for this unit",
                                     "anyOf": [
                                         {
                                             "type": "object",

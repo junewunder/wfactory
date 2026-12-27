@@ -166,7 +166,9 @@ pub(crate) fn tool_failure(error: impl Fn() -> ToolError) -> ToolError {
         if let Some(errors) = failures {
             let failure = error();
             match &failure {
-                ToolError::RateLimited { .. } => errors.insert(0, failure),
+                ToolError::RateLimited { .. } | ToolError::SignIn { .. } => {
+                    errors.insert(0, failure)
+                }
                 failed if failed.unanswered().is_some() => errors.push(failure),
                 ToolError::Failed { stderr, .. } if crate::outage::unreached(stderr) => {
                     errors.push(failure)
@@ -293,10 +295,19 @@ impl Cx<'_> {
         }
         let record: GatherRecord = self.step(GATHER_STEP, &GatherInput { name }, |cx, _| {
             let failures = ToolFailures::during_gather();
-            let record = match gather(cx, workspace) {
+            let gathered = gather(cx, workspace)
+                .map_err(|why| why.to_string())
+                .and_then(|content| {
+                    if let Some((at, _)) = &cx.gh().approval_for {
+                        crate::Issues::new(cx.gh(), &workspace.path, &at.repo)
+                            .require_trusted_text(at.number)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    Ok(content)
+                });
+            let record = match gathered {
                 Ok(content) => GatherRecord::Content { content },
                 Err(why) => {
-                    let why = why.to_string();
                     let cause = failures.cause_unless_it_passes(&why)?;
                     GatherRecord::Failed { why, cause }
                 }

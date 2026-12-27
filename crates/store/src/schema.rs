@@ -4073,6 +4073,7 @@ mod tests {
         )
         .unwrap();
         drop(old);
+        assert!(!crate::Store::open_run_keeps_stack_lander(&path).unwrap());
         let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
         let kept: (i64, i64, i64) = conn
             .query_row("SELECT lanes, stack_lander, mine FROM run", [], |row| {

@@ -14,7 +14,7 @@ use tracker::{
 use wf::{Holds, SignedDuration, Timestamp, Tracker, UnitId, Value, issue_key, json};
 
 const REPO: &str = "o/r";
-const NOTHING_WAITS: &str = "Nothing needs the owner: no question is open and no unit is stuck";
+const NOTHING_WAITS: &str = "Nothing needs the operator: no question is open and no unit is stuck";
 
 fn at(second: i64) -> Timestamp {
     Timestamp::from_second(second).unwrap()
@@ -256,7 +256,7 @@ fn a_stuck_unit_has_its_reason_and_an_open_question_its_title_and_the_rest_is_co
     let summary = world.sums_up();
     let words = summary.human();
     for said in [
-        String::from("Needs the owner: 1 open question and 1 stuck unit"),
+        String::from("Needs the operator: 1 open question and 1 stuck unit"),
         String::from("- Which key? (q:1)\n  Goal: Release on Fridays (#1)"),
         format!("- Work (unit {stuck}): stuck. the key is gone\n"),
         String::from("Nothing landed during the run"),

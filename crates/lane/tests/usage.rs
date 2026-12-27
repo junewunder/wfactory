@@ -1617,6 +1617,33 @@ fn assert_soon_after(what: &str, at: Timestamp, set: Timestamp) {
 }
 
 #[test]
+fn a_pause_names_the_operator_who_set_the_level() {
+    let harness = Harness::new();
+    open_a_run(&harness);
+    let usage = left_until(&harness, 20, reset_of(&harness));
+    let now = harness.clock.now();
+    let mut store = harness.store();
+    let level = tracker::NewSetting {
+        worker: None,
+        value: tracker::SettingValue::PauseBelow {
+            percent: 30,
+            provider: None,
+        },
+    };
+    let acting = tracker::Acting::new(tracker::OWNER_ACTOR, "save some for later").unwrap();
+    let changed = tracker::Runs::new(&mut store)
+        .acting(&acting)
+        .set(tracker::SetFor::OpenRun, &[level], now)
+        .unwrap();
+    assert_eq!(changed.after[0].by, tracker::OWNER_ACTOR);
+    let plan = lane::Plan::Claude.with_level(&store, 8).unwrap();
+    assert_eq!(
+        plan.pause_in(&usage, now).unwrap().why,
+        "claude: 20% of the 5-hour window is left, under the 30% the lanes keep (set for run 1 by the operator)"
+    );
+}
+
+#[test]
 fn a_level_set_over_what_is_left_stops_new_sessions_and_not_the_one_that_runs() {
     let harness = Harness::new();
     open_a_run(&harness);

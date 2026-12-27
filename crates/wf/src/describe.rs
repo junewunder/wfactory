@@ -282,6 +282,8 @@ pub struct Landing {
     pub branch_chosen_by: ChosenBy,
     pub pushes_to_fork: Option<Printable>,
     pub lander_chosen_by: ChosenBy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_method: Option<lane::MergeMethod>,
     pub names_each_units_scope: bool,
     pub scopes: Vec<ScopeShown>,
     pub stack_lander: Option<StackLanderShown>,
@@ -324,6 +326,8 @@ pub struct Setup {
     pub reads_github_words_from_chosen_by: Option<ChosenBy>,
     pub counts_labels_from: Printable,
     pub counts_labels_from_chosen_by: Option<ChosenBy>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub respect_assignees: bool,
     pub env: Vec<Printable>,
     pub prepares_work_trees: bool,
     pub deciding_files: Option<Vec<Printable>>,
@@ -653,15 +657,15 @@ fn jobs_human(jobs: &[JobShown]) -> String {
             ]
         })
         .collect();
-    group("Jobs an owner's session may start", &rows)
+    group("Jobs a session someone opened may start", &rows)
 }
 
 impl ToolShown {
     fn given_to(&self) -> &'static str {
         match (self.lanes_sessions, self.owners_sessions) {
-            (true, true) => "lanes and owner",
+            (true, true) => "lanes and sessions someone opened",
             (true, false) => "lanes",
-            (false, true) => "owner",
+            (false, true) => "sessions someone opened",
             (false, false) => "no session",
         }
     }
@@ -839,6 +843,12 @@ impl Landing {
             ),
             fact("lander", lander),
         ];
+        if let Some(method) = self.merge_method {
+            rows.push(fact(
+                "pull request merge method",
+                format!("up checks MergeMethod::{method:?} against the branch rules"),
+            ));
+        }
         if let Some(fork) = &self.pushes_to_fork {
             rows.push(fact(
                 "fork",
@@ -975,6 +985,9 @@ impl Setup {
                 and_whose(self.counts_labels_from_chosen_by)
             ),
         ));
+        if self.respect_assignees {
+            rows.push(fact("assigned issues", "only the assignees may take them"));
+        }
         let values = if self.env.is_empty() {
             ""
         } else {

@@ -104,7 +104,7 @@ impl Moved {
             )
         } else {
             String::from(
-                "A run on this wf build stays down until up from the newer wf build moves it there: this build cannot open the database again, and status shows the run first under what waits on the owner",
+                "A run on this wf build stays down until up from the newer wf build moves it there: this build cannot open the database again, and status shows the run first under what waits on the operator",
             )
         };
         let why = format!("{self}; this process ends with status {MOVED_EXIT}. {next}");
@@ -495,6 +495,21 @@ impl Store {
 
     pub fn id_while_a_run_is_open(live: &Path) -> Result<Option<Uuid>, Error> {
         id_if_a_run_is_open(&open_read_only(live)?)
+    }
+
+    pub fn open_run_keeps_stack_lander(live: &Path) -> Result<bool, Error> {
+        let conn = open_read_only(live)?;
+        if version_of(&conn)? < schema_with("run_stack_lander")? {
+            return Ok(false);
+        }
+        Ok(conn
+            .query_row(
+                "SELECT stack_lander FROM run WHERE ended_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
     }
 
     pub fn id_if_a_run_is_open(&self) -> Result<Option<Uuid>, Error> {

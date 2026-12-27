@@ -4,7 +4,7 @@ use machines::unit::State;
 
 pub(super) fn in_the_way(unit: &Preview) -> String {
     let owner = if unit.waits_on_owner {
-        ", which goes on only once the owner acts"
+        ", which goes on only once a person acts"
     } else {
         ""
     };
@@ -107,7 +107,7 @@ fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
         Fate::Stops { why } => format!("stops when its program replays: {why}"),
     });
     let owner = if unit.waits_on_owner && unit.holds_up_a_move() {
-        "; it goes on only once the owner acts"
+        "; it goes on only once a person acts"
     } else {
         ""
     };
@@ -149,6 +149,34 @@ mod tests {
     fn of_units(text: &str) -> Vec<&str> {
         let lines = text.lines();
         lines.filter(|line| line.starts_with("  unit ")).collect()
+    }
+
+    #[test]
+    fn the_preview_keeps_the_github_login_and_the_logout_warning_under_their_own_names() {
+        use crate::up::{GithubSignIn, SignInLostAtReboot};
+
+        let json = |sign_in| {
+            let line = InFlight::default().line(
+                opens_a_run(),
+                os::Build::of(b"next"),
+                os::Lingering::On,
+                sign_in,
+                Vec::new(),
+                jiff::Timestamp::UNIX_EPOCH,
+            );
+            serde_json::to_value(line).unwrap()
+        };
+        let plain = json(None);
+        assert!(plain.get("github_login").is_none());
+        assert!(plain.get("sign_in_lost_at_reboot").is_none());
+        let login = json(Some(GithubSignIn::GithubLogin(String::from("writer"))));
+        assert_eq!(login["github_login"], "writer");
+        let lost = SignInLostAtReboot::of("git.example.test");
+        let warning = json(Some(GithubSignIn::SignInLostAtReboot(lost)));
+        assert_eq!(
+            warning["sign_in_lost_at_reboot"]["host"],
+            "git.example.test"
+        );
     }
 
     fn in_flight(fate: Fate) -> Preview {
@@ -320,9 +348,9 @@ mod tests {
         };
         let line = super::in_flight_line(&unit, jiff::Timestamp::UNIX_EPOCH);
         assert!(
-            line.ends_with("; it goes on only once the owner acts"),
+            line.ends_with("; it goes on only once a person acts"),
             "{line}"
         );
-        assert!(super::in_the_way(&unit).contains("only once the owner acts"));
+        assert!(super::in_the_way(&unit).contains("only once a person acts"));
     }
 }

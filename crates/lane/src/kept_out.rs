@@ -291,7 +291,9 @@ fn why_git_did_not_run(error: &ToolError) -> String {
     match error {
         ToolError::TimedOut { limit, .. } => format!("git gave no answer within {limit:?}"),
         ToolError::Spawn { source, .. } => format!("git cannot be run: {}", source.kind()),
-        ToolError::Failed { .. } | ToolError::RateLimited { .. } => String::from("git failed"),
+        ToolError::SignIn { .. } | ToolError::Failed { .. } | ToolError::RateLimited { .. } => {
+            String::from("git failed")
+        }
     }
 }
 

@@ -98,6 +98,51 @@ fn a_later_unit_without_needs_is_claimed_past_an_earlier_one_that_waits_on_a_uni
 }
 
 #[test]
+fn a_unit_needing_one_that_waits_for_a_merge_points_to_someone_who_may_merge() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let needed = add(&mut tracker, "add the API", &[]);
+    add(&mut tracker, "use the API", &[On::Unit(needed)]);
+    assert_eq!(claim(&mut tracker), Ok(needed));
+    let input = tracker::WaitInput {
+        on: vec![On::Probe {
+            name: tracker::OWNER_PR_PROBE.to_owned(),
+            arg: String::from("team/project#1"),
+        }],
+        wake_on_stalled: false,
+        give_up_after: None,
+    };
+    let change = store.change().unwrap();
+    change.sql().execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 0, ?2, ?3, ?4)",
+        (needed.0, tracker::WAIT_STEP, serde_json::to_string(&input).unwrap(), at(1).as_millisecond()),
+    ).unwrap();
+    change.commit().unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    tracker
+        .suspend(needed, 1, "waiting for a merge", at(1))
+        .unwrap();
+    let wait = claim(&mut tracker).unwrap_err();
+    assert_eq!(wait, blocked(0));
+    assert!(
+        wait.to_string().contains(
+            "only a person can meet now: requeue, unpark or add the unit it needs, or ask someone who may merge to land that unit's pull request"
+        ),
+        "{wait}"
+    );
+}
+
+#[test]
+fn work_that_can_finish_on_its_own_needs_no_person_to_act() {
+    let wait = Wait::Waiting {
+        moving: 2,
+        on_the_owner: Vec::new(),
+    };
+    assert!(wait.to_string().contains("without a person"), "{wait}");
+}
+
+#[test]
 fn a_unit_waiting_on_a_question_is_claimable_the_moment_it_is_answered_and_the_wait_names_it() {
     let db = Db::new();
     let mut store = db.store();
@@ -117,7 +162,7 @@ fn a_unit_waiting_on_a_question_is_claimable_the_moment_it_is_answered_and_the_w
     );
     assert!(
         wait.to_string().contains(
-            "only the owner can meet now: answer or withdraw \"The owner reviewed the API\" (q:api-review)"
+            "only a person can meet now: answer or withdraw \"The owner reviewed the API\" (q:api-review)"
         ),
         "{wait}"
     );

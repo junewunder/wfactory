@@ -13,7 +13,7 @@ use tracker::{
 
 use crate::issue_titles::Titles;
 use crate::issues::{KEEP_LISTING, OfferedBy, issue_key, issue_of_key};
-use crate::labels_from::{Approval, Approvers, Labelings, LabelsFrom};
+use crate::labels_from::{Approval, Approvers, Edits, Labelings, LabelsFrom, missing_label};
 use crate::words::{Account, NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WordsFrom};
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
 
@@ -154,6 +154,7 @@ pub struct IssueListing {
     pub pull_requests: Vec<OpenPullRequest>,
     pub graph: BTreeMap<u64, BTreeSet<u64>>,
     pub holds: BTreeMap<u64, Vec<String>>,
+    pub assigned_elsewhere: BTreeMap<u64, String>,
     pub factory_holds: BTreeMap<u64, IssueHold>,
     pub holds_failed: bool,
     pub complete: bool,
@@ -164,6 +165,7 @@ impl IssueListing {
     fn waits_on_nothing(&self, number: u64) -> bool {
         self.graph.get(&number).is_none_or(BTreeSet::is_empty)
             && !self.holds.contains_key(&number)
+            && !self.assigned_elsewhere.contains_key(&number)
             && !self.factory_holds.contains_key(&number)
     }
 
@@ -173,6 +175,7 @@ impl IssueListing {
             pull_requests,
             graph,
             holds,
+            assigned_elsewhere,
             factory_holds,
             holds_failed: _,
             complete: _,
@@ -183,6 +186,7 @@ impl IssueListing {
         self.pull_requests.extend(pull_requests);
         self.graph.extend(graph);
         self.holds.extend(holds);
+        self.assigned_elsewhere.extend(assigned_elsewhere);
         self.factory_holds.extend(factory_holds);
     }
 }
@@ -254,12 +258,35 @@ pub(crate) struct Record {
     closings: Closings,
     #[serde(default)]
     labelings: Option<Labelings>,
+    #[serde(flatten)]
+    edits: Edits,
     #[serde(rename = "blockedBy")]
     links: Option<Links>,
     #[serde(skip)]
     pub(crate) trusted: bool,
     #[serde(skip)]
+    assigned_elsewhere: Option<String>,
+    #[serde(skip)]
     operator: Option<String>,
+}
+
+impl Record {
+    pub(crate) fn check_assignment(&self) -> Result<(), TakeFailed> {
+        if let Some(why) = &self.assigned_elsewhere {
+            return Err(format!("#{} is {why}. To take it, assign yourself or remove the other assignees on GitHub.", self.issue.number).into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn approval(
+        &mut self,
+        approvers: &mut Approvers<'_>,
+    ) -> Result<Approval, TakeFailed> {
+        let edits = (!self.trusted).then_some(&self.edits);
+        let approved = approvers.approval(self.issue.number, self.labelings.take(), edits)?;
+        self.trusted |= approvers.checks_who_applied() && matches!(approved, Approval::By(_));
+        Ok(approved)
+    }
 }
 
 fn parse(
@@ -291,8 +318,10 @@ fn parse(
                 return Err(format!("cannot verify labels for #{n}").into());
             }
             value["labels"] = value["labels"]["nodes"].take();
-            if value["assignees"].is_object() {
+            if value["assignees"]["nodes"].is_array() {
                 value["assignees"] = value["assignees"]["nodes"].take();
+            } else if issues.gh.respect_assignees {
+                return Err(format!("cannot verify assignees for #{n}").into());
             }
             let trusted = judge.trusts(&value)?;
             let mut record: Record =
@@ -301,6 +330,11 @@ fn parse(
                 return Err(format!("GitHub gave the wrong issue for #{n}").into());
             }
             record.trusted = trusted;
+            if issues.gh.respect_assignees && record.issue.is_open() {
+                record.assigned_elsewhere = record
+                    .issue
+                    .assigned_elsewhere(data["data"]["viewer"]["login"].as_str());
+            }
             record.operator = operator.clone();
             Ok(record)
         })
@@ -347,14 +381,16 @@ pub(crate) fn records(
         .repo()
         .split_once('/')
         .ok_or_else(|| "expected owner/repo".to_owned())?;
-    let assignees = if approval.mine() {
+    let assignees = if approval.mine() || issues.gh.respect_assignees {
         "assignees(first:100){nodes{login}} "
     } else {
         ""
     };
-    let labelings = (approval != ApprovalFields::None)
-        .then(crate::labels_from::labelings_query)
-        .unwrap_or_default();
+    let labelings = if approval == ApprovalFields::None {
+        String::new()
+    } else {
+        issues.gh.labelings_query()
+    };
     let written = issues.gh.words_from.written_fields();
     let work = if approval == ApprovalFields::Status {
         ""
@@ -407,10 +443,10 @@ impl IssueQueue {
         let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
         let mut listing = IssueListing::default();
         while let Some(page) = pages.next()? {
-            listing.extend(self.read(
+            listing.extend(self.read_listing(
                 issues,
                 &numbers_in_order(&page.issues),
-                ReadFor::Listing,
+                store,
                 None,
             )?);
         }
@@ -467,7 +503,7 @@ impl IssueQueue {
             return Ok(listing);
         }
         let numbers = numbers_in_order(&listing.issues);
-        let mut titles = Titles::of(issues).among(&numbers, kept);
+        let mut titles = Titles::of(issues).among(&numbers, kept, self.label);
         for issue in &mut listing.issues {
             issue.title = match titles.remove(&issue.number) {
                 Some(Some(title)) => title,
@@ -514,23 +550,23 @@ impl IssueQueue {
     ) -> Result<BTreeMap<u64, ForOperator>, TakeFailed> {
         let mut approvers = Approvers::of(issues, self.label, false);
         let mut read = BTreeMap::new();
-        for record in records(issues, batch, false, ApprovalFields::Status)? {
-            let mut issue = record.issue;
-            let operator = record
-                .operator
-                .ok_or_else(|| String::from("GitHub did not name the signed-in account"))?;
-            issue.body.clear();
-            if !record.trusted {
-                issue.title = TITLE_LEFT_OUT.to_owned();
-            }
-            let approved_by = if self.admits(&issue) {
-                match approvers.approval(issue.number, record.labelings)? {
+        for mut record in records(issues, batch, false, ApprovalFields::Status)? {
+            let approved_by = if self.admits(&record.issue) {
+                match record.approval(&mut approvers)? {
                     Approval::By(login) => Some(login),
                     Approval::Held(_) => None,
                 }
             } else {
                 None
             };
+            let operator = record
+                .operator
+                .ok_or_else(|| String::from("GitHub did not name the signed-in account"))?;
+            let mut issue = record.issue;
+            issue.body.clear();
+            if !record.trusted {
+                issue.title = TITLE_LEFT_OUT.to_owned();
+            }
             read.insert(
                 issue.number,
                 ForOperator {
@@ -547,11 +583,12 @@ impl IssueQueue {
         &self,
         issues: &Issues,
         numbers: &[u64],
+        store: &Store,
         listing: &mut IssueListing,
         mut others: Option<&mut BTreeSet<u64>>,
     ) -> Result<(), TakeFailed> {
         match (
-            self.read(issues, numbers, ReadFor::Listing, others.as_deref_mut()),
+            self.read_listing(issues, numbers, store, others.as_deref_mut()),
             numbers,
         ) {
             (Ok(more), _) => listing.extend(more),
@@ -568,6 +605,7 @@ impl IssueQueue {
                     self.read_each_it_can(
                         issues,
                         std::slice::from_ref(number),
+                        store,
                         listing,
                         others.as_deref_mut(),
                     )?;
@@ -617,14 +655,16 @@ impl IssueQueue {
         }
     }
 
-    fn read(
+    fn read_listing(
         &self,
         issues: &Issues,
         numbers: &[u64],
-        read_for: ReadFor<'_>,
+        store: &Store,
         others: Option<&mut BTreeSet<u64>>,
     ) -> Result<IssueListing, TakeFailed> {
-        Ok(self.read_with_people(issues, numbers, read_for, others)?.0)
+        Ok(self
+            .read_with_people(issues, numbers, ReadFor::Listing, Some(store), others)?
+            .0)
     }
 
     fn read_with_people(
@@ -632,48 +672,66 @@ impl IssueQueue {
         issues: &Issues,
         numbers: &[u64],
         read_for: ReadFor<'_>,
+        store: Option<&Store>,
         mut others: Option<&mut BTreeSet<u64>>,
     ) -> Result<(IssueListing, Option<IssuePeople>), TakeFailed> {
         let fresh = read_for.is_fresh();
         let mut listing = IssueListing::default();
         let mut people = None;
+        let checks_approvers = issues.gh.labels_from != LabelsFrom::Anyone;
         let approval = match read_for {
             _ if others.is_some() => ApprovalFields::ApproverAndAssignees,
-            ReadFor::Listing | ReadFor::Verify if issues.gh.labels_from == LabelsFrom::Anyone => {
-                ApprovalFields::None
-            }
+            ReadFor::Listing | ReadFor::Verify if !checks_approvers => ApprovalFields::None,
             _ => ApprovalFields::Approver,
         };
         let mut approvers =
             (approval != ApprovalFields::None).then(|| Approvers::of(issues, self.label, fresh));
         for batch in numbers.chunks(ASKED_AT_ONCE) {
-            for record in records(issues, batch, fresh, approval)? {
-                let Record {
-                    issue,
-                    author,
-                    closing,
-                    closings,
-                    labelings,
-                    links,
-                    trusted,
-                    operator,
-                } = record;
+            for mut record in records(issues, batch, fresh, approval)? {
+                if record.assigned_elsewhere.is_some()
+                    && let Some(store) = store
+                    && let Some(unit) =
+                        crate::unit_with_key(store, &issue_key(issues.repo(), record.issue.number))?
+                    && tracker::has_issue_claim(store.sql().map_err(tracker::Error::from)?, unit)?
+                {
+                    record.assigned_elsewhere = None;
+                }
+                if fresh {
+                    record.check_assignment()?;
+                }
+                let issue = &record.issue;
                 let n = issue.number;
-                let links = links
+                let links = record
+                    .links
+                    .take()
                     .filter(|links| links.nodes.len() == links.count)
                     .ok_or_else(|| format!("incomplete blocker list for #{n}"))?;
                 listing
                     .closed_before
                     .extend(
-                        closings
+                        record
+                            .closings
                             .nodes
-                            .into_iter()
+                            .iter()
                             .flatten()
                             .map(|closed| ClosedIssue {
                                 key: issue_key(issues.repo(), n),
                                 at: closed.at,
                             }),
                     );
+                let checks_label = checks_approvers && issue.has_label(self.label);
+                if fresh && issue.is_open() && !record.trusted && !checks_label {
+                    let why = if checks_approvers {
+                        missing_label(self.label)
+                    } else {
+                        NOT_THE_FACTORYS_WORDS.to_owned()
+                    };
+                    return Err(crate::Error::IssueByOthers {
+                        key: issue_key(issues.repo(), n),
+                        why,
+                    }
+                    .into());
+                }
                 match read_for {
                     ReadFor::OptionalApproval(_) if !issue.is_open() => {
                         return Err(format!(
@@ -681,32 +739,31 @@ impl IssueQueue {
                         )
                         .into());
                     }
-                    ReadFor::Verify | ReadFor::Take if !self.admits(&issue) => {
+                    ReadFor::Verify | ReadFor::Take if !self.admits(issue) => {
                         return Err(
                             format!("open #{n} and apply {} before taking it", self.label).into(),
                         );
                     }
-                    ReadFor::Listing if !self.admits(&issue) => continue,
+                    ReadFor::Listing if !self.admits(issue) => continue,
                     _ => {}
                 }
-                if !trusted {
-                    if fresh {
-                        let key = issue_key(issues.repo(), n);
-                        return Err(crate::Error::IssueByOthers { key }.into());
-                    }
+                if let Some(why) = record.assigned_elsewhere.take() {
+                    listing.assigned_elsewhere.insert(n, why);
+                }
+                if !record.trusted && !checks_label {
                     listing
                         .factory_holds
                         .insert(n, NOT_THE_FACTORYS_WORDS.to_owned().into());
                 }
                 let approved_by = match (&mut approvers, read_for) {
-                    (Some(approvers), ReadFor::OptionalApproval(operator)) => {
+                    (Some(approvers), ReadFor::OptionalApproval(operator)) if record.trusted => {
                         if issue.has_label(self.label) {
-                            approvers.applied_by(n, labelings)?
+                            approvers.applied_by(n, record.labelings.take())?
                         } else {
                             Some(operator.to_owned())
                         }
                     }
-                    (Some(approvers), _) => match approvers.approval(n, labelings)? {
+                    (Some(approvers), _) => match record.approval(approvers)? {
                         Approval::By(login) => Some(login),
                         Approval::Held(why) => {
                             listing.holds.entry(n).or_default().push(why);
@@ -715,6 +772,18 @@ impl IssueQueue {
                     },
                     (None, _) => None,
                 };
+                let Record {
+                    mut issue,
+                    author,
+                    closing,
+                    trusted,
+                    operator,
+                    ..
+                } = record;
+                if !trusted && checks_label {
+                    issue.title = TITLE_LEFT_OUT.to_owned();
+                    issue.body.clear();
+                }
                 if let (Some(others), Some(operator)) = (&mut others, operator)
                     && approved_by_others(&issue, &operator, approved_by.as_deref())
                 {
@@ -808,7 +877,8 @@ impl IssueQueue {
     }
 
     pub fn verify(&self, issues: &Issues, n: u64) -> Result<Issue, TakeFailed> {
-        waits_on_nothing_else(self.read(issues, &[n], ReadFor::Verify, None)?, n)
+        let (listing, _) = self.read_with_people(issues, &[n], ReadFor::Verify, None, None)?;
+        waits_on_nothing_else(listing, n)
     }
 
     pub(crate) fn verify_to_take(
@@ -819,8 +889,13 @@ impl IssueQueue {
         operator: Option<&str>,
     ) -> Result<(Issue, IssuePeople), TakeFailed> {
         let read_for = operator.map_or(ReadFor::Take, ReadFor::OptionalApproval);
-        let (listing, people) =
-            self.read_with_people(issues, &[n], read_for, take.approved_by_others.as_mut())?;
+        let (listing, people) = self.read_with_people(
+            issues,
+            &[n],
+            read_for,
+            Some(take.store),
+            take.approved_by_others.as_mut(),
+        )?;
         Tracker::new(take.store).end_kept_priorities(&listing.closed_before, take.now)?;
         let issue = waits_on_nothing_else(listing, n)?;
         Ok((
@@ -861,10 +936,10 @@ impl IssueQueue {
         while let Some(page) = pages.next()? {
             let mut numbers = numbers_in_order(&page.issues);
             numbers.retain(|number| !listing.graph.contains_key(number));
-            let mut more = self.read(
+            let mut more = self.read_listing(
                 &issues,
                 &numbers,
-                ReadFor::Listing,
+                take.store,
                 take.approved_by_others.as_mut(),
             )?;
             if pages.on_the_first() && !pages.complete() {
@@ -878,6 +953,7 @@ impl IssueQueue {
                 self.read_each_it_can(
                     &issues,
                     &past_the_page,
+                    take.store,
                     &mut more,
                     take.approved_by_others.as_mut(),
                 )?;

@@ -1050,7 +1050,7 @@ fn a_session_finds_a_past_answer_by_a_word_in_its_note_and_asks_an_open_question
         }),
     );
     assert!(!refused, "{text}");
-    assert!(text.starts_with("asked the owner q:3 \"Count numbers as words?\". Finish what does not depend on the answer, then submit needs"), "{text}");
+    assert!(text.starts_with("asked the operator q:3 \"Count numbers as words?\". Finish what does not depend on the answer, then submit needs"), "{text}");
     let (refused, text) = mcp.call("ask_owner", json!({"question": "which locale for dates"}));
     assert!(!refused, "{text}");
     assert!(
@@ -1079,7 +1079,7 @@ fn a_session_finds_a_past_answer_by_a_word_in_its_note_and_asks_an_open_question
     assert!(!refused, "{text}");
     assert_eq!(
         text,
-        "recorded needs for unit 1 at attempt 1, asking the owner q:3 \"Count numbers as words?\", q:2 \"Which locale for dates?\": the session is over, so stop now"
+        "recorded needs for unit 1 at attempt 1, asking the operator q:3 \"Count numbers as words?\", q:2 \"Which locale for dates?\": the session is over, so stop now"
     );
 }
 
@@ -1137,7 +1137,7 @@ fn a_needs_submitted_from_the_command_line_files_its_report_as_a_question() {
     assert!(cli.status.success(), "{cli:?}");
     assert_eq!(
         String::from_utf8(cli.stdout).unwrap(),
-        "recorded needs for unit 1 at attempt 1, asking the owner q:1 \"Which locale for dates?\": the session is over, so stop now\n"
+        "recorded needs for unit 1 at attempt 1, asking the operator q:1 \"Which locale for dates?\": the session is over, so stop now\n"
     );
     let asked: (String, String, i64, i64) = session
         .sql()

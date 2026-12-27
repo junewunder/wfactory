@@ -149,6 +149,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
             ..lane::Gh::on(crate::SystemClock)
         })
     }),
+    ("merge_method", |f| {
+        f.checks_merge_method(lane::MergeMethod::Rebase)
+    }),
     ("pull_requests_every", |f| Factory {
         pull_requests_every: Some(SignedDuration::from_secs(85)),
         ..f
@@ -226,6 +229,10 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     (
         "personal",
         "settings personal lists every declaration with its value and source",
+    ),
+    (
+        "session_token_command",
+        "the operator names it in a private file on this machine and describe never prints the command",
     ),
     (
         "planned_env",
@@ -645,7 +652,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "time_limit": "7m",
             "do_this": null,
             "should_see": null,
-            "run_by": "an owner's session",
+            "run_by": "a session someone opened",
             "covers": null,
             "for_each_package": false,
             "only_when_ready": null,

@@ -159,6 +159,7 @@ impl Checkout {
         command
             .args(args)
             .current_dir(&self.root)
+            .env("XDG_CONFIG_HOME", self.told("config"))
             .env("TOOL_FACTORY_REVIEWER", self.told("reviewer.sh"))
             .env("WF_USAGE_FILE", self.told("usage.json"))
             .env("CLAUDE_CODE_SESSION_ID", SESSION);
@@ -314,6 +315,47 @@ fn usage_read(path: &Path, used_percent: u32) -> jiff::Timestamp {
     }});
     std::fs::write(path, read.to_string()).unwrap();
     resets_at
+}
+
+#[test]
+fn a_review_asked_for_by_hand_runs_gh_with_the_session_sign_in() {
+    let checkout = Checkout::with_a_change(&format!(
+        "test -z \"$GH_TOKEN\" && gh api user > \"$out/login\"\n{PASSES}"
+    ));
+    let config = checkout.told("config");
+    std::fs::create_dir_all(config.join("wf")).unwrap();
+    let token = checkout.told("token");
+    os::write_program(&token, "#!/bin/sh\necho synthetic-ticket-\"$1\"\n").unwrap();
+    std::fs::write(
+        config.join("wf/github.toml"),
+        format!(
+            "[tool-factory]\nfactory = [{token:?}, \"write\"]\nsession = [{token:?}, \"read\"]\n"
+        ),
+    )
+    .unwrap();
+    os::write_program(
+        checkout.told("gh"),
+        "#!/bin/sh\ntest \"$GH_TOKEN\" = synthetic-ticket-read && echo reader\n",
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        checkout.dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let mut mcp = Mcp::of(
+        checkout
+            .command(&["mcp"])
+            .env("XDG_CONFIG_HOME", config)
+            .env("PATH", path)
+            .env_remove("GH_TOKEN"),
+    );
+    mcp.asks(asked());
+    assert_eq!(
+        checkout.heard("login"),
+        "reader\n",
+        "use the session PATH for the reviewer's shell and give the token only to gh"
+    );
 }
 
 #[test]
@@ -606,12 +648,23 @@ fn a_verdict_handed_in_while_no_server_ran_is_told_by_the_next_and_a_changed_tre
 }
 
 #[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "needs a job that has ended by the time its stop returns, as under systemd"
-)]
 fn a_session_that_ends_ends_its_review_and_removes_the_copy() {
+    ends_session_during_review(Checkout::with_a_change(PASSES));
+}
+
+#[test]
+fn session_cleanup_also_ends_the_review_under_the_supervisor() {
     let checkout = Checkout::with_a_change(PASSES);
+    std::fs::create_dir_all(checkout.told("config/wf")).unwrap();
+    std::fs::write(
+        checkout.told("config/wf/machine.toml"),
+        "job_runner = \"supervisor\"\n",
+    )
+    .unwrap();
+    ends_session_during_review(checkout);
+}
+
+fn ends_session_during_review(checkout: Checkout) {
     checkout.holds_the_reviewer();
     let mut mcp = checkout.mcp();
     mcp.asks(at_once());

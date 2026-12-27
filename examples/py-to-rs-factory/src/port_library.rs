@@ -144,7 +144,7 @@ fn file_port(
     let body = match callees.is_empty() {
         true => String::new(),
         false => format!(
-            "It calls functions whose ports have landed, except that one the owner waived has no port. The port is one file that stands alone, so copy what it needs from theirs:\n\n{}",
+            "It calls functions whose ports have landed, except that one the project waived has no port. The port is one file that stands alone, so copy what it needs from theirs:\n\n{}",
             callees
                 .iter()
                 .map(|(callee, _)| format!("- `{}` in {}\n", callee.function, callee.port))

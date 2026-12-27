@@ -17,6 +17,7 @@ const APPLY_CHANGE: &str = "apply-change";
 const LOOK: SignedDuration = SignedDuration::from_millis(100);
 const LONG_ENOUGH_TO_ASK_GH_SEVERAL_TIMES: SignedDuration = SignedDuration::from_secs(2);
 const SPARE: SignedDuration = SignedDuration::from_mins(5);
+const METHOD: MergeMethod = MergeMethod::Merge;
 const ROUNDS: u32 = 3;
 
 #[derive(Debug, Parser)]
@@ -99,6 +100,7 @@ fn factory() -> Factory {
             ..Gh::on(wf::SystemClock)
         })
         .pull_requests(LONG_ENOUGH_TO_ASK_GH_SEVERAL_TIMES)
+        .checks_merge_method(METHOD)
         .looks_at_jobs_every(LOOK)
         .looks_for_work_every(LOOK)
         .session_tools(false)
@@ -235,7 +237,7 @@ fn land_the_change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                         title: unit.title.clone(),
                         body: unit.body.clone(),
                         merges: Merges::Factory,
-                        method: MergeMethod::Merge,
+                        method: METHOD,
                         fix: ask,
                         review: None,
                         gate,

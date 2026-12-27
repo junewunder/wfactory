@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::check_reports::{A_RUN_LEFT_NOTHING, left_by_job};
 use crate::job_log::{in_the_log, whole_log_of};
+use crate::labels_from::{Approval, Approvers, Edits, Labelings, missing_label};
 use crate::pull_request::may_be_read_later;
 use crate::{Error, Gh, May, Roles, ToolAnswer, ToolError};
 
@@ -265,6 +266,7 @@ impl Gh {
 pub struct Trusted {
     from: WordsFrom,
     ids: BTreeSet<String>,
+    issue: Option<(String, Approval)>,
 }
 
 impl Trusted {
@@ -272,25 +274,39 @@ impl Trusted {
         Trusted {
             from: WordsFrom::Everyone,
             ids: BTreeSet::new(),
+            issue: None,
         }
     }
 
     pub fn text(&self, id: &str) -> bool {
-        self.from == WordsFrom::Everyone || self.ids.contains(id)
+        self.text_refusal(id).is_none()
+    }
+
+    pub fn text_refusal(&self, id: &str) -> Option<&str> {
+        if self.from == WordsFrom::Everyone || self.ids.contains(id) {
+            return None;
+        }
+        match &self.issue {
+            Some((approved, Approval::By(_))) if id == approved => None,
+            Some((held, Approval::Held(why))) if id == held => Some(why),
+            _ => Some(NOT_THE_FACTORYS_WORDS),
+        }
     }
 
     pub fn comment(&self, id: &str) -> bool {
-        self.from != WordsFrom::Nobody && self.text(id)
+        self.from == WordsFrom::Everyone
+            || (self.from != WordsFrom::Nobody && self.ids.contains(id))
     }
 }
 
 impl Gh {
-    pub(crate) fn signed_in_login(&self, dir: &Path) -> Result<String, Error> {
+    pub fn signed_in_login(&self, dir: &Path) -> Result<String, Error> {
         let query = format!("query=query SignedInAccount{{{VIEWER_FIELD}}}");
         let answer: Value =
             serde_json::from_str(&self.run(dir, &["api", "graphql", "-f", &query])?)?;
         answer["data"]["viewer"]["login"]
             .as_str()
+            .filter(|login| !login.is_empty())
             .map(str::to_owned)
             .ok_or_else(|| Error::SignedInUnknown {
                 why: String::from("GitHub names no account for this sign-in"),
@@ -328,10 +344,22 @@ impl Gh {
         let mut trusted = Trusted {
             from: self.words_from,
             ids: BTreeSet::new(),
+            issue: None,
         };
         let fields = self.words_from.written_fields();
+        let scope = self
+            .approval_for
+            .as_ref()
+            .filter(|_| self.checks_approval_for_text());
+        let issue = match scope {
+            Some(_) => format!(
+                "... on Issue{{number repository{{nameWithOwner}} labels(first:100){{nodes{{name}}}} {}}}",
+                self.labelings_query()
+            ),
+            None => String::new(),
+        };
         let query = format!(
-            "query=query Writers($ids:[ID!]!){{{VIEWER_FIELD} nodes(ids:$ids){{id ... on Comment{{{fields}}}}}}}"
+            "query=query Writers($ids:[ID!]!){{{VIEWER_FIELD} nodes(ids:$ids){{id ... on Comment{{{fields}}} {issue}}}}}"
         );
         let mut writers = None;
         for batch in ids.chunks(ASKED_AT_ONCE) {
@@ -344,15 +372,41 @@ impl Gh {
             args.extend(ids.iter().flat_map(|id| ["-f", id.as_str()]));
             let answer: Value =
                 serde_json::from_str(&asking.as_ref().unwrap_or(self).run(dir, &args)?)?;
+            if !answer["errors"].is_null() {
+                return Err(Error::WriterUnknown {
+                    why: String::from("GitHub answered the query for writers with errors"),
+                });
+            }
             let judge = match &mut writers {
                 Some(judge) => judge,
                 none => none.insert(self.judge(dir, None, &answer["data"]["viewer"])?),
             };
             for node in answer["data"]["nodes"].as_array().into_iter().flatten() {
-                if let Some(id) = node["id"].as_str().filter(|id| batch.contains(id))
-                    && judge.trusts(node)?
-                {
+                let Some(id) = node["id"].as_str().filter(|id| batch.contains(id)) else {
+                    continue;
+                };
+                if judge.trusts(node)? {
                     trusted.ids.insert(id.to_owned());
+                } else if let Some((at, label)) = scope
+                    && node["number"] == at.number
+                    && node["repository"]["nameWithOwner"]
+                        .as_str()
+                        .is_some_and(|repo| repo.eq_ignore_ascii_case(&at.repo))
+                    && let Some(labels) = node["labels"]["nodes"].as_array()
+                {
+                    if !labels.iter().any(|item| item["name"] == *label) {
+                        trusted.issue = Some((id.to_owned(), Approval::Held(missing_label(label))));
+                        continue;
+                    }
+                    let issues = crate::Issues::new(self, dir, &at.repo);
+                    let edits = Edits::deserialize(node)?;
+                    let latest = Option::<Labelings>::deserialize(&node["labelings"])?;
+                    let approval = Approvers::of(&issues, label, true).judged(
+                        at.number,
+                        latest,
+                        Some(&edits),
+                    )?;
+                    trusted.issue = Some((id.to_owned(), approval));
                 }
             }
             if self.words_from != WordsFrom::WhoCanPush {
@@ -489,14 +543,11 @@ pub fn github_read(
     let trusted = gh.trusted(dir, &ids.iter().map(String::as_str).collect::<Vec<_>>())?;
     let mut left_out = serde_json::Map::new();
     let mut kept = shown.as_object().cloned().unwrap_or_default();
-    if !trusted.text(&id(&shown)) {
+    if let Some(why) = trusted.text_refusal(&id(&shown)) {
         kept.retain(|field, _| {
             SAFE_IN_ANYONES.contains(&field.as_str()) || DISCUSSION.contains(&field.as_str())
         });
-        left_out.insert(
-            String::from("titleAndBody"),
-            Value::from(NOT_THE_FACTORYS_WORDS),
-        );
+        left_out.insert(String::from("titleAndBody"), Value::from(why));
     }
     if let Some(assignees) = kept.get_mut(ASSIGNEES).and_then(Value::as_array_mut) {
         for assignee in assignees {
@@ -683,6 +734,7 @@ mod tests {
         let trusted = |from| Trusted {
             from,
             ids: [String::from("own")].into(),
+            issue: None,
         };
         assert!(trusted(Nobody).text("own") && !trusted(Nobody).comment("own"));
         assert!(!trusted(Nobody).text("other"));

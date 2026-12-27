@@ -20,6 +20,13 @@ use tracker::{NewFence, Tracker, Unit, UnitId};
 const CONTRIBUTOR: &str = "contributor";
 const FORK: &str = "mine";
 const ISSUE: u64 = 7;
+const QUEUE: lane::IssueQueue = lane::IssueQueue {
+    kind: "factory",
+    label: "approved",
+    repository: |_| Ok(String::from("o/r")),
+    holds: None,
+    prerequisites: None,
+};
 
 struct World {
     harness: Harness,
@@ -66,6 +73,19 @@ impl World {
         Lane::on(&self.harness, &self.gh, self.repo())
     }
 
+    fn reader_setup<'a>(&'a self, store: &'a mut store::Store, gh: lane::Gh) -> lane::Setup<'a> {
+        let mut setup = self.harness.setup(store, &self.harness.worker);
+        setup.repo = self.repo();
+        setup.settings.gh = gh;
+        setup.settings.probes = self
+            .lane()
+            .probes
+            .into_iter()
+            .map(|probe| probe.name)
+            .collect();
+        setup
+    }
+
     fn work(&self, clock: &dyn Clock) {
         self.lane()
             .work_with(Mode::UntilEmpty, clock, &|_| Between::NothingDue)
@@ -109,16 +129,9 @@ fn take_issue(
     number: u64,
     gh: &lane::Gh,
 ) -> Result<(lane::Took, String), lane::TakeFailed> {
-    let queue = lane::IssueQueue {
-        kind: "factory",
-        label: "approved",
-        repository: |_| Ok(String::from("o/r")),
-        holds: None,
-        prerequisites: None,
-    };
     lane::take_by_key_with_notice(
         &mut world.harness.store(),
-        &[lane::LaneKind::issues("issues", queue)],
+        &[lane::LaneKind::issues("issues", QUEUE)],
         &lane::ByKey {
             key: &lane::issue_key("o/r", number),
             holder: "lane",
@@ -132,6 +145,33 @@ fn take_issue(
         },
         None,
     )
+}
+
+#[test]
+fn a_reader_taking_an_unlabelled_report_by_key_is_told_how_to_get_it_approved() {
+    let world = World::new();
+    let fake = &world.gh;
+    fake.viewer_has("READ");
+    let record = serde_json::json!({"data": {
+        "viewer": {"login": "keeper", "__typename": "User"},
+        "repository": {"i61": {
+            "number": 61, "title": "issue 61", "state": "OPEN",
+            "author": {"login": "reporter", "__typename": "User"},
+            "editor": null, "lastEditedAt": null, "labels": {"nodes": []},
+            "blockedBy": {"totalCount": 0, "nodes": []}
+        }}
+    }});
+    std::fs::write(fake.state.join("fresh"), record.to_string()).unwrap();
+    let gh = lane::Gh {
+        words_from: lane::WordsFrom::SignedInAccount,
+        labels_from: lane::LabelsFrom::WhoMayApprove,
+        ..pull_requests::gh_for(fake, &world.repo())
+    };
+    let why = take_issue(&world, 61, &gh).unwrap_err().to_string();
+    assert!(
+        why.contains("an account that may approve work must read the issue and apply approved"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -277,16 +317,8 @@ fn a_reader_takes_an_unapproved_issue_locally_beside_open_pulls_then_publishes_o
     }
     world.harness.plan(SessionPlan::done("hello, world"));
     let mut store = world.harness.store();
-    let mut setup = world.harness.setup(&mut store, &world.harness.worker);
-    setup.repo = world.repo();
-    setup.settings.gh = gh;
-    setup.settings.probes = world
-        .lane()
-        .probes
-        .iter()
-        .map(|probe| probe.name.clone())
-        .collect();
-    let programs = Programs::new().with("factory", pull_requests::factory_merges);
+    let mut setup = world.reader_setup(&mut store, gh);
+    let programs = Programs::new().with(QUEUE.kind, pull_requests::factory_merges);
     let settled = lane::work_one(&mut setup, &programs, &claim);
     assert!(
         matches!(settled.ended, Err(Stop::Suspended { .. })),
@@ -299,6 +331,83 @@ fn a_reader_takes_an_unapproved_issue_locally_beside_open_pulls_then_publishes_o
     assert!(!fake.is_draft(5));
     assert!(fake.pr_file(5, "body").contains(&closes));
     assert_eq!(fake.called("pr merge"), 0);
+}
+
+#[test]
+fn a_readers_issue_can_be_taken_again_by_key_and_from_the_queue_after_assignment() {
+    let world = World::new();
+    let fake = &world.gh;
+    fake.viewer_has("READ");
+    let n = fake.issue_opened("fix the greeting", "Say hello, world.", &[QUEUE.label]);
+    let gh = lane::Gh {
+        respect_assignees: true,
+        ..pull_requests::gh_for(fake, &world.repo())
+    };
+    let take = || {
+        let (lane::Took::Claimed(claim), _) = take_issue(&world, n, &gh).unwrap() else {
+            panic!("let the reader take the issue by key")
+        };
+        claim
+    };
+    let first = take();
+    let harness = &world.harness;
+    let mut issue = fake.issue(n);
+    issue["assignees"] = serde_json::json!([{"login": "colleague"}]);
+    std::fs::write(fake.holds_issues().join(n.to_string()), issue.to_string()).unwrap();
+    let release = |claim: &tracker::Claim| {
+        assert!(
+            tracker::fence_of(&harness.sql(), claim.unit.id)
+                .unwrap()
+                .is_none()
+        );
+        let unit = Tracker::new(&mut harness.store())
+            .release(claim.unit.id, claim.attempt, "retry", harness.clock.now())
+            .unwrap();
+        assert_eq!(unit.state, State::Queued);
+    };
+    release(&first);
+    let issues = Issues::new(&gh, &harness.root, "o/r");
+    let listing = QUEUE
+        .listing(&issues, &harness.store(), harness.clock.now())
+        .unwrap();
+    assert!(listing.open.iter().any(|issue| issue.number == n));
+    assert!(
+        !listing.assigned_elsewhere.contains_key(&n),
+        "keep a reader's retry in the listing"
+    );
+    let retry = take();
+    assert_eq!(retry.unit.id, first.unit.id);
+
+    let mut store = harness.store();
+    let mut setup = world.reader_setup(&mut store, gh);
+    let programs = Programs::new().with(QUEUE.kind, pull_requests::factory_merges);
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane::work_one(&mut setup, &programs, &retry);
+    assert!(
+        matches!(settled.ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    world.is_asked_for_changes(1);
+    world.lane().ask_github();
+    let tracker::Resume::Resumed(resumed) = Tracker::new(setup.store)
+        .resume("lane", EVERY, harness.clock.now())
+        .unwrap()
+    else {
+        panic!("resume the reader's pull request for the requested changes")
+    };
+    release(&resumed);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    let settled = lane::work(&mut setup, &programs, Mode::Once).unwrap();
+    assert_eq!(
+        settled.len(),
+        1,
+        "take the reader's queued repair: {settled:?}"
+    );
+    assert_eq!(settled[0].unit, first.unit.id);
+    assert_eq!(world.state(), State::Waiting, "{settled:?}");
+    assert_eq!(fake.called("pr create"), 1);
+    let notes = format!("{}:notes.txt", fake.head_of(1));
+    assert_eq!(git(&world.fork, &["show", &notes]), "fixed");
 }
 
 #[test]
