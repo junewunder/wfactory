@@ -114,6 +114,9 @@ fn session_role(path: &str, parts: &Parts) -> Option<&'static str> {
         "crates/harness/src/main.rs" => Some("registers the worker, hooks and ground rules"),
         "crates/harness/src/worker.rs" => Some("sets the worker's allowed and denied commands"),
         "crates/harness/src/providers.rs" => Some("chooses the worker and enables Codex hooks"),
+        "crates/harness/src/settle_conflict.rs" => {
+            Some("starts Claude sessions and sets their permissions to resolve conflicts")
+        }
         "crates/lane/src/claude.rs" | "crates/lane/src/codex.rs" => {
             Some("sets permissions when starting the worker")
         }
@@ -123,8 +126,14 @@ fn session_role(path: &str, parts: &Parts) -> Option<&'static str> {
         _ if path.starts_with(".claude/") => Some("can set Claude Code hooks and instructions"),
         _ if path.starts_with(".codex/") => Some("can set Codex hooks and instructions"),
         _ if proof::is_test_file(Path::new(path)) && path.ends_with(".rs") => None,
+        _ if path == "crates/wf/src/hook.rs"
+            || (path.starts_with("crates/wf/src/hook/") && path.ends_with(".rs")) =>
+        {
+            Some("reads hook events and sends decisions back to the app")
+        }
         _ => match parts.of(path)?.kind {
             Kind::Guard => Some("decides which calls a session may make"),
+            Kind::Guide => Some("guides sessions working on the files it names"),
             Kind::Instructions => Some("gives instructions to the agent"),
             _ => None,
         },
@@ -355,6 +364,10 @@ mod tests {
             "crates/harness/src/left_to_wf.rs",
             "crates/harness/src/offered.rs",
             "crates/harness/src/rules.rs",
+            "crates/harness/src/settle_conflict.rs",
+            "crates/wf/src/hook.rs",
+            "crates/wf/src/hook/claude_code.rs",
+            "guides/unit-program.md",
         ];
         let commit = fixture.commits(&files.map(|file| (file, "\n")))?;
         let text = fixture.changes(&commit)?.to_text();
@@ -459,6 +472,8 @@ mod tests {
             ("crates/lane/src/lib.rs", "fn lane() { }\n"),
             ("crates/harness/src/landings.rs", "fn report() {}\n"),
             ("crates/harness/src/rules/tests.rs", "fn helper() {}\n"),
+            ("crates/wf/src/hook/codex/tests.rs", "fn helper() {}\n"),
+            ("crates/wf/src/hook/codex/fixtures.json", "{}\n"),
         ])?;
         let text = fixture.changes(&commit)?.to_text();
         assert!(
