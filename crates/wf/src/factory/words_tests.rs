@@ -345,7 +345,17 @@ fn status_names_assignees_once_and_leaves_a_claim_in_progress() {
             .unwrap();
     }
     let claim = tracker
-        .claim("worker", SignedDuration::from_mins(5), now)
+        .claim_outside_fenced(
+            "worker",
+            SignedDuration::from_mins(5),
+            now,
+            &tracker::Outside::new("github:o/r#1", "task", QUEUE.kind),
+            &tracker::NewFence {
+                repo: "o/r".into(),
+                issue: 1,
+                claim: "a".repeat(40),
+            },
+        )
         .unwrap()
         .unwrap();
     imports(&factory, dir.path(), &mut store);
@@ -364,6 +374,40 @@ fn status_names_assignees_once_and_leaves_a_claim_in_progress() {
             .0
             .state,
         crate::UnitState::Claimed
+    );
+    tracker::Tracker::new(&mut store)
+        .release(claim.unit.id, claim.attempt, "retry", now)
+        .unwrap();
+    imports(&factory, dir.path(), &mut store);
+    let (queue, text) = show(&mut store);
+    assert_eq!(queue.queued.held_elsewhere, 1, "{text}");
+    assert_eq!(queue.held_elsewhere[0].key, "github:o/r#3");
+    assert_eq!(queue.takeable[0].unit, claim.unit.id, "{text}");
+    assert_eq!(text.matches("@first").count(), 1, "{text}");
+    assert!(
+        text.contains(&format!("Work on unit {} continues", claim.unit.id)),
+        "{text}"
+    );
+
+    let (seen, not_read) = seen_by(&factory, &state_dir, now);
+    let asking = super::why::Asking {
+        os: &test_services::Scripted::new(),
+        clock: &lane::VirtualClock::new(now),
+        state_dir: &state_dir,
+        root: Some(dir.path()),
+        usage_file: None,
+        seen: &seen,
+        not_read: &not_read,
+    };
+    let why = factory
+        .why(&mut store, &"o/r#1".parse().unwrap(), &asking)
+        .unwrap();
+    assert_eq!(why.notes, queue.work_continues);
+    assert!(
+        !why.held_by
+            .iter()
+            .any(|held| held.reason == crate::why::Reason::HeldElsewhere),
+        "{why:?}"
     );
 }
 

@@ -40,6 +40,7 @@ struct Thing {
     issue: Option<IssueRef>,
     place: QueuePlace,
     asked: String,
+    work_continues: Option<String>,
 }
 
 struct Taking {
@@ -410,8 +411,8 @@ fn held_by_the_factorys_look(state_dir: &Path, key: &str) -> anyhow::Result<Vec<
         .collect())
 }
 
-fn held_elsewhere(seen: &QueueSeen, key: &str) -> Option<Held> {
-    if let Some(assignment) = seen.assigned_elsewhere.get(key) {
+fn held_elsewhere(seen: &QueueSeen, key: &str, continuing: bool) -> Option<Held> {
+    if !continuing && let Some(assignment) = seen.assigned_elsewhere.get(key) {
         return Some(Held::new(
             Reason::HeldElsewhere,
             Lasts::WhileOthersWork,
@@ -726,7 +727,7 @@ impl Factory {
                     complete: of.listing.complete,
                 })
                 .collect(),
-            notes: Vec::new(),
+            notes: thing.work_continues.iter().cloned().collect(),
         };
         if let Some(unit) = &thing.unit
             && let Some(held) = over_or_in_hand(&Tracker::new(store), unit)?
@@ -734,7 +735,9 @@ impl Factory {
             shown.held_by.push(held);
             return Ok(shown);
         }
-        shown.notes = notes(&thing, &taking, run.as_ref(), asking);
+        shown
+            .notes
+            .extend(notes(&thing, &taking, run.as_ref(), asking));
         let waiting = thing
             .unit
             .as_ref()
@@ -789,7 +792,12 @@ impl Factory {
                 .unwrap_or_default(),
             (None, None) => QueuePlace::default(),
         };
+        let work_continues = match &unit {
+            Some(unit) => asking.seen.work_continues(store, unit)?,
+            None => None,
+        };
         Ok(Thing {
+            work_continues,
             unit,
             issue,
             place,
@@ -938,7 +946,11 @@ impl Factory {
             if unit.is_none() {
                 held.extend(parked_here(&Tracker::new(store), &key, now)?);
             }
-            held.extend(held_elsewhere(asking.seen, &key));
+            held.extend(held_elsewhere(
+                asking.seen,
+                &key,
+                thing.work_continues.is_some(),
+            ));
         }
         held.extend(run.is_none().then(no_run));
         held.extend(no_seat_takes(taking, run, now));

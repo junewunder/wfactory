@@ -62,6 +62,29 @@ pub struct QueueSeen {
 }
 
 impl QueueSeen {
+    pub(crate) fn work_continues(
+        &self,
+        store: &Store,
+        unit: &tracker::Unit,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(key) = unit.key.as_deref() else {
+            return Ok(None);
+        };
+        let Some(why) = self
+            .assigned_elsewhere
+            .get(key)
+            .and_then(|held| held.why.as_ref())
+        else {
+            return Ok(None);
+        };
+        let continues = match unit.state {
+            State::Claimed | State::Waiting | State::ReadyToLand | State::Landing => true,
+            State::Queued => tracker::fence_of(store.sql()?, unit.id)?.is_some(),
+            _ => false,
+        };
+        Ok(continues.then(|| format!("{key} is {why}. Work on unit {} continues.", unit.id)))
+    }
+
     pub(super) fn check_assignments(&mut self, viewer: Option<&str>) {
         for listed in &self.listed {
             for issue in &listed.listing.issues {
@@ -823,7 +846,15 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     };
     let all = lane::in_lane_order(Tracker::new(store).list(None)?, &seen.issue_kinds);
     let mut people = BTreeMap::new();
+    let mut work_continues = Vec::new();
+    let mut continuing = BTreeSet::new();
     for unit in &all {
+        if let Some(key) = &unit.key
+            && let Some(notice) = seen.work_continues(store, unit)?
+        {
+            work_continues.push(notice);
+            continuing.insert(key);
+        }
         if matches!(unit.state, State::Queued | State::ReadyToLand)
             && unit.attempt > 0
             && let Some(found) =
@@ -843,7 +874,11 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     let held: BTreeMap<&str, &HeldSeen> = seen
         .held
         .iter()
-        .chain(seen.assigned_elsewhere.values())
+        .chain(
+            seen.assigned_elsewhere
+                .values()
+                .filter(|held| !continuing.contains(&held.key)),
+        )
         .map(|held| (held.key.as_str(), held))
         .collect();
     let listing_of = |unit: &tracker::Unit| {
@@ -869,23 +904,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     };
     let mut takeable_issues = Vec::new();
     let mut shown = Queue {
-        work_continues: all
-            .iter()
-            .filter(|unit| {
-                matches!(
-                    unit.state,
-                    State::Claimed | State::Waiting | State::ReadyToLand | State::Landing
-                )
-            })
-            .filter_map(|unit| {
-                let key = unit.key.as_ref()?;
-                let why = seen.assigned_elsewhere.get(key)?.why.as_ref()?;
-                Some(format!(
-                    "{key} is {why}. Work on unit {} continues.",
-                    unit.id
-                ))
-            })
-            .collect(),
+        work_continues,
         factory_holds_since: factory_holds.iter().map(|hold| hold.since).min(),
         to_land_under_their_level: all
             .iter()

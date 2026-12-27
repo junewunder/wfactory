@@ -188,15 +188,22 @@ fn just_works() -> Programs {
     Programs::new().with(ISSUE_KIND, works)
 }
 
+fn assign_to_colleague(fake: &FakeGh, number: u64) {
+    let mut opened = fake.issue(number);
+    opened["assignees"] = serde_json::json!([account("colleague")]);
+    std::fs::write(
+        fake.holds_issues().join(number.to_string()),
+        opened.to_string(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn a_factory_listing_its_own_issues_also_checks_assignees_before_claiming() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
     let number = fake.issue_opened("fix the greeting", "", &["ready"]);
-    let mut opened = fake.issue(number);
-    opened["assignees"] = serde_json::json!([account("colleague")]);
-    let path = fake.holds_issues().join(number.to_string());
-    std::fs::write(&path, opened.to_string()).unwrap();
+    assign_to_colleague(&fake, number);
     let gh = Gh {
         respect_assignees: true,
         ..fake.gh()
@@ -209,8 +216,13 @@ fn a_factory_listing_its_own_issues_also_checks_assignees_before_claiming() {
         "{why}"
     );
     assert!(machine.units().is_empty());
+    let mut opened = fake.issue(number);
     opened["assignees"] = serde_json::json!([]);
-    std::fs::write(path, opened.to_string()).unwrap();
+    std::fs::write(
+        fake.holds_issues().join(number.to_string()),
+        opened.to_string(),
+    )
+    .unwrap();
     assert!(take().unwrap().is_some());
 }
 
@@ -2770,6 +2782,62 @@ fn a_queued_issue_unit_that_cannot_be_fenced_is_escalated_and_the_queue_goes_on(
 }
 
 #[test]
+fn an_unfenced_unit_defers_to_a_colleague_only_until_the_issue_closes() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let number = fake.issue_opened("fix the greeting", "", &["ready"]);
+    let handed = unfenced_unit_handed_back(&harness, number);
+    assign_to_colleague(&fake, number);
+    let gh = Gh {
+        respect_assignees: true,
+        ..fake.gh()
+    };
+    let machine = Machine::first(&harness);
+    let poll = || machine.work(&harness, &gh, &[], &just_works(), Mode::Once);
+    let (settled, capture) = support::captured(poll);
+    assert!(settled.is_empty());
+    assert_eq!(machine.unit_under(number).unwrap().state, State::Queued);
+    let deferred = capture.named("issue.deferred");
+    assert!(
+        deferred
+            .iter()
+            .any(|event| event["key"] == key(number) && event["why"].contains("@colleague")),
+        "{deferred:?}"
+    );
+
+    fake.run(&["issue", "close", &number.to_string()]);
+    assert!(poll().is_empty());
+    let unit = machine.unit_under(number).unwrap();
+    assert_eq!(unit.id, handed.unit.id);
+    assert_eq!(unit.state, State::Parked);
+    assert_eq!(released_for(&machine, number), named("issue closed"));
+    let looks = fake.called("api graphql");
+    assert!(poll().is_empty());
+    assert_eq!(fake.called("api graphql"), looks);
+}
+
+#[test]
+fn a_take_by_key_of_a_closed_assigned_issue_says_to_reopen_it() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let number = fake.issue_opened("fix the greeting", "", &["ready"]);
+    assign_to_colleague(&fake, number);
+    fake.run(&["issue", "close", &number.to_string()]);
+    let gh = Gh {
+        respect_assignees: true,
+        ..fake.gh()
+    };
+    let why = Machine::first(&harness)
+        .take(&gh, number, harness.clock.now())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("closed") && why.contains("reopen") && !why.contains("assign yourself"),
+        "{why}"
+    );
+}
+
+#[test]
 fn a_queued_issue_unit_whose_issue_closed_is_set_aside_not_looked_at_again() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
@@ -4381,6 +4449,46 @@ fn only_an_assignee_can_take_an_assigned_issue_and_it_keeps_its_place() {
             .iter()
             .any(|call| call.contains("assignees("))
     );
+}
+
+#[test]
+fn assigning_a_colleague_after_the_claim_allows_retries_by_key_and_from_the_listing() {
+    let mut held = HeldQueue::asking(|_| Ok(BTreeMap::new()), "");
+    held.respect_assignees = true;
+    let number = held.fake.issue_opened("fix the greeting", "", &[READY]);
+    let first = take_by_key(&held, number);
+    assign_to_colleague(&held.fake, number);
+    let release = |claim: &Claim| {
+        let unit = Tracker::new(&mut held.harness.store())
+            .release(
+                claim.unit.id,
+                claim.attempt,
+                "retry",
+                held.harness.clock.now(),
+            )
+            .unwrap();
+        assert_eq!(unit.state, State::Queued);
+        assert!(
+            tracker::fence_of(&held.harness.sql(), unit.id)
+                .unwrap()
+                .is_some()
+        );
+    };
+    release(&first);
+    let retry = take_by_key(&held, number);
+    assert_eq!(retry.unit.id, first.unit.id);
+    release(&retry);
+    assert!(
+        !listed(&held)
+            .unwrap()
+            .assigned_elsewhere
+            .contains_key(&number)
+    );
+    assert_eq!(held.work_once(), 1);
+    let done = Machine::first(&held.harness).unit_under(number).unwrap();
+    assert_eq!(done.id, first.unit.id);
+    assert_eq!(done.attempt, 3);
+    assert_eq!(done.state, State::Done);
 }
 
 #[test]

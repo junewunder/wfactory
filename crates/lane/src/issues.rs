@@ -801,11 +801,21 @@ impl Issues {
                 }
             }
         };
+        let existing_fence = match &existing {
+            Some(unit) => {
+                tracker::fence_of(take.store.sql().map_err(tracker::Error::from)?, unit.id)?
+            }
+            None => None,
+        };
         if matches!(offered, OfferedBy::Factory) {
-            if self.gh.respect_assignees {
+            if self.gh.respect_assignees && existing_fence.is_none() {
                 for record in crate::issue_queue::records(self, &[at.number], true, false)? {
                     if let Err(error) = record.check_assignment() {
-                        return if take.by_key() { Err(error) } else { Ok(None) };
+                        if take.by_key() {
+                            return Err(error);
+                        }
+                        tracing::info!(name:"issue.deferred",key,why=%error,"issue.deferred");
+                        return Ok(None);
                     }
                 }
             }
@@ -818,12 +828,6 @@ impl Issues {
                 Err(error) => return Err(error.into()),
             }
         }
-        let existing_fence = match &existing {
-            Some(unit) => {
-                tracker::fence_of(take.store.sql().map_err(tracker::Error::from)?, unit.id)?
-            }
-            None => None,
-        };
         let mut gh = self.gh.impatient();
         gh.factory = gh.factory.or_else(|| take.gh.factory.clone());
         let site = crate::fence::Site {

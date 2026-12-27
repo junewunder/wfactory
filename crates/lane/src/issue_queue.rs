@@ -304,7 +304,7 @@ fn parse(raw: &str, numbers: &[u64], issues: &Issues) -> Result<Vec<Record>, Tak
                 return Err(format!("incomplete blocker list for #{n}").into());
             }
             record.trusted = trusted;
-            if issues.gh.respect_assignees {
+            if issues.gh.respect_assignees && record.issue.is_open() {
                 record.assigned_elsewhere = record
                     .issue
                     .assigned_elsewhere(data["data"]["viewer"]["login"].as_str());
@@ -381,7 +381,7 @@ impl IssueQueue {
         let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
         let mut listing = IssueListing::default();
         while let Some(page) = pages.next()? {
-            listing.extend(self.read(issues, &numbers_in_order(&page.issues), ReadFor::Listing)?);
+            listing.extend(self.read_listing(issues, &numbers_in_order(&page.issues), store)?);
         }
         listing.complete = pages.complete();
         let takeable = self.takeable(issues, store, &listing, &LabelFilter::default(), now)?;
@@ -451,9 +451,10 @@ impl IssueQueue {
         &self,
         issues: &Issues,
         numbers: &[u64],
+        store: &Store,
         listing: &mut IssueListing,
     ) -> Result<(), TakeFailed> {
-        match (self.read(issues, numbers, ReadFor::Listing), numbers) {
+        match (self.read_listing(issues, numbers, store), numbers) {
             (Ok(more), _) => listing.extend(more),
             (Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)), [number]) => {
                 tracing::warn!(
@@ -465,7 +466,7 @@ impl IssueQueue {
             }
             (Err(TakeFailed::Tracker(_) | TakeFailed::GithubCall(_)), _) => {
                 for number in numbers {
-                    self.read_each_it_can(issues, std::slice::from_ref(number), listing)?;
+                    self.read_each_it_can(issues, std::slice::from_ref(number), store, listing)?;
                 }
             }
             (Err(error), _) => return Err(error),
@@ -512,13 +513,15 @@ impl IssueQueue {
         }
     }
 
-    fn read(
+    fn read_listing(
         &self,
         issues: &Issues,
         numbers: &[u64],
-        read_for: ReadFor<'_>,
+        store: &Store,
     ) -> Result<IssueListing, TakeFailed> {
-        Ok(self.read_with_people(issues, numbers, read_for)?.0)
+        Ok(self
+            .read_with_people(issues, numbers, ReadFor::Listing, Some(store))?
+            .0)
     }
 
     fn read_with_people(
@@ -526,6 +529,7 @@ impl IssueQueue {
         issues: &Issues,
         numbers: &[u64],
         read_for: ReadFor<'_>,
+        store: Option<&Store>,
     ) -> Result<(IssueListing, Option<IssuePeople>), TakeFailed> {
         let fresh = read_for.is_fresh();
         let mut listing = IssueListing::default();
@@ -536,7 +540,16 @@ impl IssueQueue {
         };
         let mut approvers = with_labelings.then(|| Approvers::of(issues, self.label, fresh));
         for batch in numbers.chunks(ASKED_AT_ONCE) {
-            for record in records(issues, batch, fresh, with_labelings)? {
+            for mut record in records(issues, batch, fresh, with_labelings)? {
+                if record.assigned_elsewhere.is_some()
+                    && let Some(store) = store
+                    && let Some(unit) =
+                        crate::unit_with_key(store, &issue_key(issues.repo(), record.issue.number))?
+                    && tracker::fence_of(store.sql().map_err(tracker::Error::from)?, unit)?
+                        .is_some()
+                {
+                    record.assigned_elsewhere = None;
+                }
                 if fresh {
                     record.check_assignment()?;
                 }
@@ -695,7 +708,8 @@ impl IssueQueue {
     }
 
     pub fn verify(&self, issues: &Issues, n: u64) -> Result<Issue, TakeFailed> {
-        waits_on_nothing_else(self.read(issues, &[n], ReadFor::Verify)?, n)
+        let (listing, _) = self.read_with_people(issues, &[n], ReadFor::Verify, None)?;
+        waits_on_nothing_else(listing, n)
     }
 
     pub(crate) fn verify_to_take(
@@ -706,7 +720,7 @@ impl IssueQueue {
         operator: Option<&str>,
     ) -> Result<(Issue, IssuePeople), TakeFailed> {
         let read_for = operator.map_or(ReadFor::Take, ReadFor::OptionalApproval);
-        let (listing, people) = self.read_with_people(issues, &[n], read_for)?;
+        let (listing, people) = self.read_with_people(issues, &[n], read_for, Some(take.store))?;
         Tracker::new(take.store).end_kept_priorities(&listing.closed_before, take.now)?;
         let issue = waits_on_nothing_else(listing, n)?;
         Ok((
@@ -747,7 +761,7 @@ impl IssueQueue {
         while let Some(page) = pages.next()? {
             let mut numbers = numbers_in_order(&page.issues);
             numbers.retain(|number| !listing.graph.contains_key(number));
-            let mut more = self.read(&issues, &numbers, ReadFor::Listing)?;
+            let mut more = self.read_listing(&issues, &numbers, take.store)?;
             if pages.on_the_first() && !pages.complete() {
                 let past_the_page: Vec<u64> = places
                     .iter()
@@ -756,7 +770,7 @@ impl IssueQueue {
                     })
                     .map(|(number, _)| *number)
                     .collect();
-                self.read_each_it_can(&issues, &past_the_page, &mut more)?;
+                self.read_each_it_can(&issues, &past_the_page, take.store, &mut more)?;
             }
             let (closed_before, now) = (&more.closed_before, take.now);
             let mut tracker = Tracker::new(take.store);
