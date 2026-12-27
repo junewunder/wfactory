@@ -17,7 +17,7 @@ struct Machine {
     only_its_programs: bool,
 }
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
     let output = Command::new("git")
         .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
         .args(args)
@@ -25,6 +25,7 @@ fn git(dir: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
+    output.stdout
 }
 
 fn json_of(output: &Output) -> Value {
@@ -290,6 +291,7 @@ fn a_session_checks_starts_jobs_and_works_a_unit_where_systemd_fails_and_the_fil
     let added = machine.told(&["--json", "tracker", "add", "--kind", "notes", "Write done"]);
     let unit = json_of(&added)["id"].to_string();
     let asked = session.answered("take", json!({"unit": unit, "wait_seconds": 60}));
+    assert!(!asked.contains("cannot land here"), "{asked}");
     let tree = tree_named_in(&asked);
     let ended = session.hears_how_its_job_ends("count_note_lines");
     assert!(ended.contains("succeeded (exit 0)"), "{ended}");
@@ -340,24 +342,68 @@ fn the_shell_starts_waits_for_stops_and_counts_jobs_where_systemd_fails() {
 
     let help = said(&machine.told(&["job", "--help"]));
     assert!(help.contains("detached under the job supervisor"), "{help}");
-    let up = machine.told(&["up"]);
-    assert!(!up.status.success(), "{up:?}");
+}
+
+#[test]
+fn under_the_supervisor_run_commands_refuse_before_opening_the_store_or_changing_refs() {
+    let machine = Machine::whose_systemd_fails();
+    machine.machine_file_says(SUPERVISOR);
+    let repo = machine.at("repo");
+    let state = repo.join(".wf");
+    let snapshot = || {
+        (
+            std::fs::read(state.join("state.db")).ok(),
+            std::fs::read(state.join("state.db-wal")).ok(),
+            git(&repo, &["show-ref"]),
+            git(&machine.at("origin.git"), &["show-ref"]),
+        )
+    };
+    let all_refuse = || {
+        let before = snapshot();
+        let mut up = None;
+        for args in [
+            &["up"][..],
+            &["up", "--dry-run"],
+            &["up", "--back"],
+            &["down"],
+            &["lane", "--name", "a", "--once"],
+            &["lane", "--name", "a", "--once", "--run", "1"],
+            &["lander", "--once"],
+            &["stack-lander", "--once"],
+            &["stack-lander", "--once", "--run", "1"],
+        ] {
+            let refused = machine.told(args);
+            assert!(!refused.status.success(), "{args:?}: {refused:?}");
+            let message = said(&refused);
+            for part in [
+                "lanes and landers need Linux with systemd",
+                "Everything a session you start yourself uses works here",
+                "the job supervisor",
+            ] {
+                assert!(message.contains(part), "{args:?}: {message}");
+            }
+            if args[0] == "up" {
+                assert_eq!(up.get_or_insert_with(|| message.clone()), &message);
+            }
+            assert!(
+                before == snapshot(),
+                "{args:?} changed the store or git refs"
+            );
+            assert_eq!(machine.systemd_calls(), "", "{args:?}");
+        }
+    };
+    all_refuse();
+    assert!(
+        !state.exists(),
+        "refuse before creating the state directory"
+    );
     let added = machine.told(&["--json", "tracker", "add", "--kind", "notes", "Write done"]);
     let unit = json_of(&added)["id"].to_string();
-    for args in [
-        &["lane", "--name", "a", "--once"][..],
-        &["lane", "--name", "a", "--once", "--run", "1"],
-    ] {
-        let lane = machine.told(args);
-        assert!(!lane.status.success(), "{lane:?}");
-        let lane = said(&lane);
-        assert!(
-            lane.contains("the lane claimed nothing: up, lanes and landers need Linux"),
-            "{args:?}: {lane}"
-        );
-    }
+    all_refuse();
     let shown = json_of(&machine.told(&["--json", "tracker", "show", &unit]));
     assert_eq!(shown["unit"]["state"], "queued", "{shown}");
+    assert_eq!(shown["unit"]["attempt"], 0, "{shown}");
+    machine.status_names("supervisor", "machine_file");
 }
 
 #[test]
@@ -547,7 +593,8 @@ fn with_no_systemctl_and_no_machine_file_a_check_passes_and_fails_and_status_say
     assert!(lane.contains("systemctl is not on the PATH"), "{lane}");
     let up = said(&machine.told(&["up"]));
     assert!(
-        up.contains("needs Linux with a systemd user session"),
+        up.contains("lanes and landers need Linux with systemd")
+            && up.contains("systemctl is not on the PATH"),
         "{up}"
     );
 

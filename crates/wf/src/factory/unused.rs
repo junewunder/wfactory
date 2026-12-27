@@ -192,6 +192,7 @@ impl Factory {
                 .iter()
                 .any(|declared| !declared.is_of_a_pack()),
             "hook_limits" => by_factory(&self.hook_limits),
+            "program_with_lander" => !self.programs_with_lander.is_empty(),
             "prepare" => self.prepare.is_some(),
             "proves_new_tests" => self.proves_new_tests,
             "offers_reviews" => self.fresh_reviewer.is_some(),
@@ -409,6 +410,9 @@ mod tests {
         }),
         ("hook_limits", |f| {
             f.hook_limits(crate::hook::Limits::default())
+        }),
+        ("program_with_lander", |f| {
+            f.program_with_lander("unit", |_, _| Ok(lane::Outcome::finished("done")))
         }),
         ("prepare", |f| f.prepare(|_| Ok(()))),
         ("proves_new_tests", Factory::proves_new_tests),

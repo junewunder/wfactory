@@ -1,0 +1,3 @@
+What it gives: When a session takes a unit on a machine where wf cannot run a lander, take warns that the work will wait to land.
+Worth it for: factories whose programs call cx.hand_off.
+Shortest call: .program_with_lander("unit", solve)

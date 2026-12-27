@@ -1056,6 +1056,7 @@ fn a_factory_that_names_no_stack_gate_is_told_what_to_add() {
     let dir = tempfile::tempdir().unwrap();
     let refused = crate::Factory::new("toy")
         .land_stacks(
+            &test_services::Scripted::new(),
             &StackLanderArgs {
                 once: true,
                 idle: SignedDuration::from_mins(1),
@@ -1276,6 +1277,7 @@ fn the_command_the_keeper_starts_asks_the_run_it_names() {
     let ended = crate::Factory::new("toy")
         .stack_lander(fixture.check.clone(), "gate")
         .land_stacks(
+            &test_services::Scripted::new(),
             &StackLanderArgs {
                 once: false,
                 idle: MOMENT,

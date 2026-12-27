@@ -91,6 +91,7 @@ enum Built {
 pub struct Factory {
     name: String,
     programs: Programs,
+    programs_with_lander: BTreeSet<String>,
     named_workers: lane::NamedWorkers,
     worker: Chosen<std::sync::Arc<dyn Worker + Send + Sync>>,
     keeps_the_choice_of_worker: Chosen<Option<String>>,
@@ -195,6 +196,7 @@ impl Factory {
         Factory {
             name: name.to_owned(),
             programs: Programs::new(),
+            programs_with_lander: BTreeSet::new(),
             named_workers: BTreeMap::new(),
             worker: Chosen::by_wf(std::sync::Arc::new(ClaudeCode::new(DEFAULT_MODEL))),
             keeps_the_choice_of_worker: Chosen::by_wf(None),
@@ -1186,6 +1188,13 @@ A declaration that cannot be used is named as the server starts, and the other t
     }
 
     pub fn program(mut self, kind: &str, program: Program) -> Factory {
+        self.programs_with_lander.remove(kind);
+        self.programs.insert(kind, program);
+        self
+    }
+
+    pub fn program_with_lander(mut self, kind: &str, program: Program) -> Factory {
+        self.programs_with_lander.insert(kind.to_owned());
         self.programs.insert(kind, program);
         self
     }

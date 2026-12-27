@@ -105,10 +105,26 @@ impl Factory {
             Ok(acting) => acting,
             Err(refused) => return crate::exit_code(Err(refused)),
         };
+        let needs_crate = self.refuse_what_needs_a_crate(&cli.command);
+        let runner = match crate::up::service_runner_for(&cli.command) {
+            Ok(runner) => runner,
+            Err(refused) => {
+                let why = match needs_crate {
+                    Ok(()) => refused,
+                    Err(also) => anyhow::anyhow!("{refused} {also}"),
+                };
+                return crate::exit_code(Err(why));
+            }
+        };
+        let service_runner = || {
+            runner
+                .as_deref()
+                .context("include this command in service_runner_for")
+        };
         if let Err(refused) = self.hands_over_to_the_open_runs_build(&cli, &typed) {
             return crate::exit_code(Err(refused));
         }
-        if let Err(refused) = self.refuse_what_needs_a_crate(&cli.command) {
+        if let Err(refused) = needs_crate {
             return crate::exit_code(Err(refused));
         }
         if let Err(refused) = self.refuse_what_needs_the_file(&cli) {
@@ -182,7 +198,7 @@ impl Factory {
                 })
             }
             FactoryCommand::Lane(args) => crate::run(&cli.global, "lane", |state_dir, _, out| {
-                self.work_lane(args, state_dir, out)
+                self.work_lane(service_runner()?, args, state_dir, out)
             }),
             FactoryCommand::Mcp(args) if args.install => {
                 crate::run(&cli.global, "mcp", |state_dir, clock, out| {
@@ -220,12 +236,12 @@ impl Factory {
             ),
             FactoryCommand::Lander(args) => {
                 crate::run(&cli.global, "lander", |state_dir, _, out| {
-                    self.land(args, state_dir, out)
+                    self.land(service_runner()?, args, state_dir, out)
                 })
             }
             FactoryCommand::StackLander(args) => {
                 crate::run(&cli.global, "stack-lander", |state_dir, clock, out| {
-                    self.land_stacks(args, state_dir, clock, out)
+                    self.land_stacks(service_runner()?, args, state_dir, clock, out)
                 })
             }
             FactoryCommand::HandOver { pull_request } => {

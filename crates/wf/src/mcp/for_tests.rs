@@ -80,6 +80,7 @@ pub(crate) fn owner_session(takes: bool) -> Served {
             handover: Arc::default(),
             program: None,
             no_program: None,
+            programs_with_lander: Default::default(),
             kinds: Vec::new(),
             repo: Repo::new("/repo"),
             git_limit: Duration::from_secs(1),

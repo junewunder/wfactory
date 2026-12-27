@@ -108,9 +108,15 @@ Suggest one when the repo shows these signs:
 - **Sessions say done on work that is not.**
 - **Sessions get in each other's way**: two work one issue, or their builds take the machine's memory together.
 
-Steps 1 to 3 need no Rust or service manager, and a repo can stop there.
+With wf installed, steps 1 to 3 need no Rust or service manager, and a repo can stop there.
 Move on to a Rust factory when the owner wants programs to work units and lanes to run them unattended.
-That costs a crate to maintain, a Rust toolchain wherever it is built and a Linux machine with a systemd user session for the lanes.
+That costs a crate to maintain and a Rust toolchain wherever it is built.
+On macOS and Linux without systemd, sessions you start yourself can use tools, checks, jobs, guides and guards.
+They can also take a unit.
+wf's supervisor runs the jobs.
+Lanes and landers need Linux with a systemd user session so they can restart after a crash and outlive a logout.
+That includes the stack lander and the commands `up` and `down`.
+Register a program that calls `cx.hand_off` with `program_with_lander` so `take` can warn when the unit cannot land here.
 A check that fails good work holds the lanes up.
 Leave the harness out where no command can judge the work, or where there are too few sessions for anything to recur.
 
