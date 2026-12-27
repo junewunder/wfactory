@@ -192,7 +192,8 @@ impl Cx<'_> {
             let trees = cx.hold_tree_while_claimed()?;
             let git = cx.git();
             let left = format!("{}\n\n{WORK_LEFT}.", titled(WORK_LEFT)?);
-            git.commit_all(path, &left).map_err(Error::from)?;
+            let commits = git.commits.for_left_work(cx.store, cx.unit.id, cx.attempt)?;
+            git.with_commits(&commits).commit_all(path, &left).map_err(Error::from)?;
             let head = git.head(path).map_err(Error::from)?;
             let start = cx.own_changes_start(&workspace.base, &head)?;
             git.run(path, &["read-tree", "--reset", "-u", &start])

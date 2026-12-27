@@ -69,7 +69,7 @@ impl Factory {
         (!refusals.is_empty()).then(|| refusals.join("\n"))
     }
 
-    fn env_of_its_jobs(&self, os: &dyn Os) -> BTreeMap<String, String> {
+    pub(super) fn env_of_its_jobs(&self, os: &dyn Os) -> BTreeMap<String, String> {
         let mut env = self.passed_env();
         let path = os.path_for_a_job(&env).path;
         env.extend(path.map(|path| (os::PATH.to_owned(), path)));

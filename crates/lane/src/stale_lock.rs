@@ -70,13 +70,12 @@ impl<'g> Git<'g> {
         'g: 's,
     {
         Git {
-            limit: self.limit,
-            commits: self.commits,
             trees_of: Some(TreesOf {
                 store,
                 unit,
                 attempt,
             }),
+            ..self
         }
     }
 

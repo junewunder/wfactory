@@ -15,6 +15,7 @@ use crate::rules::files::{Files, escaped};
 const FOLDER: &str = "branches-described";
 const TEXT: &str = "description.md";
 const ABOUT: &str = "about.json";
+const SIGNED: &str = "signed";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct About {
@@ -64,6 +65,17 @@ impl Description {
 
     pub fn text(&self) -> anyhow::Result<String> {
         Ok(self.read_file(TEXT)?.unwrap_or_default())
+    }
+
+    pub fn signing_matches(&self, commit: &str, settings: Option<&str>) -> anyhow::Result<bool> {
+        match settings {
+            Some(settings) => Ok(self.read_file(SIGNED)? == Some(format!("{commit} {settings}"))),
+            None => Ok(true),
+        }
+    }
+
+    pub fn keep_signed(&self, commit: &str, settings: &str) -> anyhow::Result<()> {
+        self.writes(SIGNED, &format!("{commit} {settings}"))
     }
 
     fn writes(&self, name: &str, text: &str) -> anyhow::Result<()> {

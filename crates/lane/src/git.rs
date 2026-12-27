@@ -2,7 +2,7 @@ mod commits;
 
 pub use commits::Commits;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -182,6 +182,7 @@ pub struct Git<'s> {
     pub limit: Duration,
     pub(crate) commits: &'s Commits,
     pub(crate) trees_of: Option<TreesOf<'s>>,
+    pub(crate) environment: Option<&'s BTreeMap<String, String>>,
 }
 
 pub const GIT_PROTOCOLS_ENV: &str = "GIT_ALLOW_PROTOCOL";
@@ -202,11 +203,34 @@ impl Git<'static> {
             limit,
             trees_of: None,
             commits: &Commits::Wf,
+            environment: None,
         }
     }
 }
 
 impl Git<'_> {
+    fn command(&self) -> Command {
+        let mut command = Command::new(GIT_PROGRAM);
+        if let Some(env) = self.environment {
+            command.env_clear().envs(env);
+        }
+        command
+    }
+
+    fn ran_git(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: Option<&[u8]>,
+    ) -> Result<RanBytes, ToolError> {
+        let mut command = self.command();
+        command.args(args).envs(env.iter().copied());
+        let ran = ran_shown_as(shown(args), command, dir, self.limit, input)?;
+        tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");
+        Ok(ran)
+    }
+
     pub fn ran(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
         self.ran_retrying(dir, args, &[])
     }
@@ -244,9 +268,7 @@ impl Git<'_> {
         let mut env = env.to_vec();
         env.push(("GIT_TERMINAL_PROMPT", "0"));
         env.push((WFS_OWN_GIT, "1"));
-        let ran = ran_with_limit(Tool::git(), dir, args, self.limit, &env)?;
-        tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");
-        Ok(ran)
+        self.ran_git(dir, args, &env, None).map(RanBytes::text)
     }
 
     pub fn run(&self, dir: &Path, args: &[&str]) -> Result<String, ToolError> {
@@ -277,8 +299,7 @@ impl Git<'_> {
         let mut env = env.to_vec();
         env.push(("GIT_TERMINAL_PROMPT", "0"));
         env.push((WFS_OWN_GIT, "1"));
-        let ran = ran_bytes(Tool::git(), dir, args, self.limit, &env, input)?;
-        tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");
+        let ran = self.ran_git(dir, args, &env, input)?;
         if ran.code == Some(0) {
             Ok(ran.stdout)
         } else {
@@ -386,8 +407,7 @@ impl Git<'_> {
             asked.push(0);
         }
         let env = [("GIT_TERMINAL_PROMPT", "0")];
-        let ran = ran_bytes(Tool::git(), dir, &args, self.limit, &env, Some(&asked))?;
-        tracing::debug!(name: "git.run", args = shown(&args), dir = %dir.display(), code = ran.code, "git.run");
+        let ran = self.ran_git(dir, &args, &env, Some(&asked))?;
         if !matches!(ran.code, Some(0 | NONE_IGNORED)) {
             let ran = Ran {
                 code: ran.code,
@@ -425,7 +445,8 @@ impl Git<'_> {
             code: String::from("no blob"),
             stderr,
         };
-        let mut child = Command::new("git")
+        let mut child = self
+            .command()
             .args(args)
             .current_dir(dir)
             .envs(env.iter().copied())
@@ -574,18 +595,23 @@ pub fn ran_with_limit(
     limit: Duration,
     env: &[(&str, &str)],
 ) -> Result<Ran, ToolError> {
-    let ran = ran_bytes(tool, dir, args, limit, env, None)?;
-    Ok(Ran {
-        code: ran.code,
-        stdout: String::from_utf8_lossy(&ran.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
-    })
+    ran_bytes(tool, dir, args, limit, env, None).map(RanBytes::text)
 }
 
 pub struct RanBytes {
     pub code: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+}
+
+impl RanBytes {
+    fn text(self) -> Ran {
+        Ran {
+            code: self.code,
+            stdout: String::from_utf8_lossy(&self.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&self.stderr).into_owned(),
+        }
+    }
 }
 
 pub(crate) fn ran_bytes(

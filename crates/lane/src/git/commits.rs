@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
 use std::path::Path;
+
+use sha2::{Digest, Sha256};
 
 use super::{AUTHOR, Git, Ran, ToolError, failed};
 
@@ -14,12 +17,9 @@ pub enum Commits {
 
 impl Commits {
     pub fn check(&self, root: &Path) -> Result<(), ToolError> {
-        let git = Git::limited_to(crate::DEFAULT_GIT_LIMIT).with_commits(self);
-        let by = git.committer(root)?;
-        if by.signs() {
-            git.commit_tree(root, "HEAD^{tree}", &[], "Check commit signing", None)?;
-        }
-        Ok(())
+        Git::limited_to(crate::DEFAULT_GIT_LIMIT)
+            .with_commits(self)
+            .check_commits(root)
     }
 }
 
@@ -34,6 +34,25 @@ struct Operator<'a> {
 }
 
 impl<'s> Git<'s> {
+    pub fn check_commits_in(
+        self,
+        root: &Path,
+        env: &BTreeMap<String, String>,
+    ) -> Result<(), ToolError> {
+        Git {
+            environment: Some(env),
+            ..self
+        }
+        .check_commits(root)
+    }
+
+    fn check_commits(&self, root: &Path) -> Result<(), ToolError> {
+        if self.committer(root)?.signs() {
+            self.commit_tree(root, "HEAD^{tree}", &[], "Check commit signing", None)?;
+        }
+        Ok(())
+    }
+
     pub fn with_commits<'a>(self, commits: &'a Commits) -> Git<'a>
     where
         's: 'a,
@@ -62,17 +81,21 @@ impl<'s> Git<'s> {
             email: required("user.email")?,
             model,
             sign_off: *sign_off,
-            sign: self.run(
-                dir,
-                &[
-                    "config",
-                    "--bool",
-                    "--default=false",
-                    "--get",
-                    "commit.gpgsign",
-                ],
-            )? == "true",
+            sign: self.signs_commits(dir)?,
         })))
+    }
+
+    fn signs_commits(&self, dir: &Path) -> Result<bool, ToolError> {
+        Ok(self.run(
+            dir,
+            &[
+                "config",
+                "--bool",
+                "--default=false",
+                "--get",
+                "commit.gpgsign",
+            ],
+        )? == "true")
     }
 
     pub fn commit_staged(&self, dir: &Path, message: &str) -> Result<(), ToolError> {
@@ -125,6 +148,44 @@ impl<'s> Git<'s> {
             return Err(failed(dir, args, &ran));
         }
         Ok(ran.stdout.trim().to_owned())
+    }
+
+    pub fn signing_settings_digest(&self, dir: &Path) -> Result<Option<String>, ToolError> {
+        if matches!(self.commits, Commits::Wf) || !self.signs_commits(dir)? {
+            return Ok(None);
+        }
+        let keys = r"^(commit\.gpgsign|user\.signingkey|gpg\.(format|program|ssh\.defaultkeycommand|[a-z]+\.program))$";
+        let settings = self.bytes(dir, &["config", "--null", "--get-regexp", keys], None)?;
+        Ok(Some(format!("{:x}", Sha256::digest(settings))))
+    }
+
+    pub fn matches_commit(
+        &self,
+        dir: &Path,
+        commit: &str,
+        tree: &str,
+        message: &str,
+    ) -> Result<bool, ToolError> {
+        let by = self.committer(dir)?;
+        let raw = self.run(dir, &["cat-file", "commit", commit])?;
+        let Some((headers, body)) = raw.split_once("\n\n") else {
+            return Ok(false);
+        };
+        if !headers.starts_with(&format!("tree {tree}\n")) || body != by.message(message) {
+            return Ok(false);
+        }
+        let Some(op) = by.0 else {
+            return Ok(true);
+        };
+        let identity = format!("{} <{}>", op.name, op.email);
+        let matches = |role: &str| {
+            let prefix = format!("{role} {identity} ");
+            headers.lines().any(|line| line.starts_with(&prefix))
+        };
+        let signed = headers
+            .lines()
+            .any(|line| line.starts_with("gpgsig ") || line.starts_with("gpgsig-sha256 "));
+        Ok(matches("author") && matches("committer") && signed == op.sign)
     }
 
     pub fn commit_tree(
