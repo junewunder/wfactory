@@ -66,6 +66,10 @@ pub(crate) fn file_in(checkout: &Path) -> Option<PathBuf> {
     private_file(folder_in(checkout)?)
 }
 
+pub(crate) fn private_file_of(found: &SurelyFound) -> Option<PathBuf> {
+    private_file(found.state_dir()?.join(FOLDER))
+}
+
 fn private_file(folder: PathBuf) -> Option<PathBuf> {
     Some(folder.join(harness_file::FILE)).filter(|file| file.symlink_metadata().is_ok())
 }

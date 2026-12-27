@@ -161,6 +161,20 @@ impl Cli {
 }
 
 impl FactoryCli {
+    pub(crate) fn manages_this_checkouts_harness() -> bool {
+        matches!(
+            Self::try_parse().map(|cli| cli.command),
+            Ok(FactoryCommand::Wf(
+                Command::Setup(_)
+                    | Command::WriteLauncher(_)
+                    | Command::WriteCrate(_)
+                    | Command::Remove(_)
+            ) | FactoryCommand::Update(_)
+                | FactoryCommand::Install
+                | FactoryCommand::Mcp(McpArgs { install: true, .. }))
+        )
+    }
+
     pub fn acting(&self) -> anyhow::Result<Acting> {
         if let FactoryCommand::Wf(command) = &self.command
             && command.by_picks_what_is_listed()
@@ -699,7 +713,7 @@ pub enum Command {
     Setup(SetupAsked),
     #[command(
         about = "Write wf.sh at the top of this checkout: a script to commit that fetches the wf this repository pins, checks it and runs it",
-        after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` only fetches. Started as an agent app's server, `sh wf.sh mcp`, it fetches nothing: without the program it answers the app itself, and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. With a wf.toml beside it, `sh wf.sh update` moves wf.sh to a newer release. It needs no factory and leaves no state directory behind."
+        after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` only fetches. For a shared server, copy the wf entry this command prints into .mcp.json. It looks for wf.sh in the current checkout and then each superproject, and runs the first it finds with mcp. The server fetches nothing. Without the program it answers the app itself and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. With a wf.toml beside it, `sh wf.sh update` moves wf.sh to a newer release. It needs no factory and leaves no state directory behind."
     )]
     WriteLauncher(WriteLauncherAsked),
     #[command(

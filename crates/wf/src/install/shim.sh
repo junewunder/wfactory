@@ -14,7 +14,6 @@ find_harness has_manifest || {
   exit 1
 }
 if [ "$top" != "$here" ]; then
-  CDPATH= cd -- "$top" || exit 1
   printf '%s\n' "@NAME@: using the harness in $top" >&2
 fi
 

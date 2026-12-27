@@ -1591,3 +1591,47 @@ fn status_tells_of_a_bad_guard_before_anything_made_a_state_directory() {
     assert!(told.contains("there is no factory state"), "{told}");
     assert!(!state.exists());
 }
+
+#[test]
+fn doctor_starts_the_pinned_server_printed_by_write_launcher_from_a_submodule() {
+    let checkout = Checkout::accepted(LINT);
+    let module = add_submodule(&checkout.root);
+    let home = checkout.dir.path().join("home");
+    let platform = if cfg!(target_os = "macos") {
+        "apple-darwin"
+    } else {
+        "unknown-linux-musl"
+    };
+    let archive = format!(
+        "wf-{}-{}-{platform}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH
+    );
+    let checksum = "a".repeat(64);
+    checkout.put("SUMS", &format!("{checksum}  {archive}.tar.gz\n"));
+    let wrote = checkout.wf(&["write-launcher", "SUMS"]);
+    assert!(wrote.status.success(), "{wrote:?}");
+    let shown = String::from_utf8(wrote.stdout).unwrap();
+    checkout.put(".mcp.json", shown.lines().last().unwrap());
+    let packed = home.join(format!(".cache/wf/{archive}-{checksum}"));
+    std::fs::create_dir_all(&packed).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_wf-without-guides"), packed.join("wf")).unwrap();
+    let ran = checkout
+        .command_in(&module, &["--json", "doctor"])
+        .env("HOME", home)
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("MCP_TIMEOUT")
+        .output()
+        .unwrap();
+    let told: Value = serde_json::from_slice(&ran.stdout).unwrap_or_else(|_| panic!("{ran:?}"));
+    let findings = told["findings"].as_array().unwrap();
+    let about = |what: &str| findings.iter().find(|part| part["about"] == what).unwrap();
+    assert_eq!(about("server")["stands"], "working", "{told}");
+    let session = about("session");
+    assert_eq!(session["stands"], "working", "{told}");
+    assert!(
+        session["evidence"].as_str().unwrap().contains("run_check"),
+        "{told}"
+    );
+    assert!(!module.join(".wf").exists());
+}

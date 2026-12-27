@@ -363,19 +363,27 @@ fn checkouts_to_search(here: &Path) -> Option<Vec<PathBuf>> {
 
     let script = format!(
         r#"{FIND_HARNESS}
-top=$1
+top=$PWD
 list_checkout() {{ printf '%s\0' "$top"; return 1; }}
 find_harness list_checkout
 "#
     );
-    let asked = Command::new("sh")
-        .args(["-c", &script, "sh"])
-        .arg(here)
-        .output()
+    let asked = os::RunsWithInput::default()
+        .run(&os::WithInput {
+            program: Path::new("sh"),
+            args: &["-c".into(), script],
+            dir: here,
+            env: &Default::default(),
+            input: &[],
+            limit: STATE_DIR_LIMIT,
+            stdout_kept_from_its_start: usize::MAX,
+            stderr_kept_from_its_end: 0,
+        })
         .ok()?;
     Some(
         asked
             .stdout
+            .bytes
             .split(|byte| *byte == 0)
             .filter(|path| !path.is_empty())
             .map(|bytes| PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
@@ -383,14 +391,25 @@ find_harness list_checkout
     )
 }
 
-fn has_harness(top: &Path, manifest: Option<&str>) -> bool {
+fn has_shared_harness(top: &Path, manifest: Option<&str>) -> bool {
     match manifest {
         Some(manifest) => top.join(manifest).is_file(),
         None => {
             top.join(harness_file::FILE).symlink_metadata().is_ok()
-                || crate::own_harness::file_in(top).is_some()
                 || crate::install::Install::that_wrote_the_entry_in(top)
                     .is_some_and(|install| top.join(install.manifest).is_file())
+        }
+    }
+}
+
+fn superproject_without_git(manifest: Option<&str>) -> Option<PathBuf> {
+    let mut found = SurelyFound::here()?;
+    loop {
+        found = found.superproject()?;
+        if has_shared_harness(&found.top, manifest)
+            || manifest.is_none() && crate::own_harness::private_file_of(&found).is_some()
+        {
+            return Some(found.top);
         }
     }
 }
@@ -399,27 +418,44 @@ pub(crate) fn look_for_harness(manifest: Option<&str>) -> Option<String> {
     let from = std::env::current_dir().ok()?;
     let mut enclosing = from.ancestors().filter(|dir| dir.join(".git").exists());
     enclosing.nth(1)?;
-    let here = toplevel_by_files_or_git()?;
-    if has_harness(&here, manifest) {
-        return None;
+    let name = manifest.map(str::to_owned);
+    let searched =
+        crate::status::within(STATE_DIR_LIMIT, move || search_for_harness(name.as_deref()));
+    let top = match searched {
+        Some(Ok(top)) => top?,
+        Some(Err(missing)) => return Some(missing),
+        None => superproject_without_git(manifest)?,
+    };
+    if !crate::cli::FactoryCli::manages_this_checkouts_harness() {
+        let _ = SERVING_SUPERPROJECT.set(top);
     }
-    let checkouts = checkouts_to_search(&here)?;
-    if let Some(top) = checkouts
+    None
+}
+
+fn search_for_harness(manifest: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let Some(here) = toplevel_by_files_or_git() else {
+        return Ok(None);
+    };
+    let has_harness = |top: &Path| {
+        has_shared_harness(top, manifest)
+            || manifest.is_none() && crate::own_harness::file_in(top).is_some()
+    };
+    if has_harness(&here) {
+        return Ok(None);
+    }
+    let checkouts = checkouts_to_search(&here).unwrap_or_default();
+    if checkouts.len() <= 1 {
+        return Ok(None);
+    }
+    if let Some(top) = checkouts.iter().skip(1).find(|top| has_harness(top)) {
+        return Ok(Some(top.clone()));
+    }
+    let file = manifest.unwrap_or(harness_file::FILE);
+    let looked = checkouts
         .iter()
-        .skip(1)
-        .find(|top| has_harness(top, manifest))
-    {
-        let _ = SERVING_SUPERPROJECT.set(top.clone());
-        return None;
-    }
-    (checkouts.len() > 1).then(|| {
-        let file = manifest.unwrap_or(harness_file::FILE);
-        let looked = checkouts
-            .iter()
-            .map(|top| top.display().to_string())
-            .collect::<Vec<_>>();
-        format!("No {file} was found in {}", looked.join(", "))
-    })
+        .map(|top| top.display().to_string())
+        .collect::<Vec<_>>();
+    Err(format!("No {file} was found in {}", looked.join(", ")))
 }
 
 pub fn toplevel_by_files_or_git() -> Option<PathBuf> {

@@ -13,8 +13,6 @@ use super::{
 
 const ENTRY: [&str; 2] = ["mcpServers", MCP_SERVER];
 
-const PINNED_START: [&str; 2] = [PINNED_LAUNCHER, "mcp"];
-
 pub(crate) fn session_entry(top: &Path) -> anyhow::Result<Option<Value>> {
     let text = std::fs::read_to_string(top.join(MCP_JSON))?;
     Ok(Form::Json.value_at(&text, &ENTRY)?)
@@ -62,9 +60,20 @@ fn is_a_launchers_path(path: &str) -> bool {
     plain(path) && Path::new(path).file_name().is_some_and(|it| it == LAUNCHER)
 }
 
+pub(super) fn pinned_entry() -> Value {
+    let launch = start_line(MCP_SERVER, PINNED_LAUNCHER, true);
+    json!({"command": "sh", "args": ["-c", format!("{launch} mcp")]})
+}
+
+fn starts_pinned(entry: &Value) -> bool {
+    entry["command"] == "sh"
+        && (entry["args"] == json!([PINNED_LAUNCHER, "mcp"])
+            || entry["args"] == pinned_entry()["args"])
+}
+
 pub(super) fn starts_the_pinned_server(text: &str) -> Result<Option<bool>, Unfit> {
     let held = Form::Json.value_at(text, &ENTRY)?;
-    Ok(held.map(|held| held["command"] == "sh" && held["args"] == json!(PINNED_START)))
+    Ok(held.as_ref().map(starts_pinned))
 }
 
 pub(super) fn without_the_pinned_server(text: &str) -> Result<String, Unfit> {
@@ -89,8 +98,7 @@ fn starts_a_plain_wf(entry: &Value) -> bool {
         .and_then(Path::file_name)
         .is_some_and(|name| name == "wf")
         && entry["args"] == json!(["mcp"]);
-    let runs_the_pinned = entry["command"] == "sh" && entry["args"] == json!(PINNED_START);
-    says_nothing_more && (runs_wf || runs_the_pinned)
+    says_nothing_more && (runs_wf || starts_pinned(entry))
 }
 
 impl Install {

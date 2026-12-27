@@ -1047,9 +1047,9 @@ fn a_session_and_the_shim_in_a_submodule_find_the_factory_of_its_superproject() 
     );
     let ran = shim(&from);
     assert!(ran.status.success(), "{ran:?}");
-    assert!(
-        ran.stdout.starts_with(main.as_os_str().as_encoded_bytes()),
-        "{ran:?}"
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        format!("{}\n{RUNS_COPY} status heard \n", from.display())
     );
     assert!(
         String::from_utf8_lossy(&ran.stderr).contains(main.to_str().unwrap()),
