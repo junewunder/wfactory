@@ -121,6 +121,34 @@ impl Gh {
         key
     }
 
+    pub(crate) fn issue_key_for_account(&self) -> Sha256 {
+        let mut key = self.sign_in_key();
+        for name in SIGN_IN_ENV.into_iter().chain(["GH_HOST", "GH_REPO"]) {
+            key.update([0]);
+            key.update(
+                std::env::var_os(name)
+                    .unwrap_or_default()
+                    .as_encoded_bytes(),
+            );
+        }
+        if let Some(path) = crate::forge::hosts_file()
+            && let Ok(contents) = std::fs::read(path)
+        {
+            key.update([0]);
+            key.update(contents);
+        }
+        key
+    }
+
+    pub(crate) fn queue_key(&self) -> Result<Sha256, ToolError> {
+        let mut key = self.issue_key_for_account();
+        if let Some(command) = &self.token_command {
+            key.update([0]);
+            key.update(self.token(command)?);
+        }
+        Ok(key)
+    }
+
     fn token(&self, command: &[String]) -> Result<String, ToolError> {
         let failed = || sign_in_failed("the command must print one token and exit successfully");
         let (program, args) = command.split_first().ok_or_else(invalid_settings)?;

@@ -235,17 +235,33 @@ fn with_every_outside_command_slow_status_answers_and_never_waits_for_disk_usage
 }
 
 #[test]
-fn the_next_status_asks_github_nothing_again_and_the_log_says_what_each_part_took() {
-    let (github, first) = with_an_answer_from_before();
-    let asked = github.world.gh_calls().len();
+fn the_next_status_only_confirms_the_listing_and_the_log_says_what_each_part_took() {
+    let github = GitHub::with_a_ready_issue();
+    let world = &github.world;
+    let usual = world.at("bin/gh-usual");
+    std::fs::rename(world.at("bin/gh"), &usual).unwrap();
+    world.installs("gh", &format!(r#"
+case "$*" in
+    "api repos/o/r/issues?"*)
+        echo "gh $*" >> '{}'
+        case "$*" in
+            *'If-None-Match: "first"'*) printf 'HTTP/2.0 304 Not Modified\r\n\r\n' ;;
+            *) printf 'HTTP/2.0 200 OK\r\nETag: "first"\r\n\r\n[{{"updated_at":"2026-01-01T00:00:00Z"}}]\n' ;;
+        esac ;;
+    *) exec '{}' "$@" ;;
+esac"#, world.at("calls").display(), usual.display()));
+    let first = answers(status(&github));
+    assert_eq!(first["queue"]["new"][0]["title"], "Say hello", "{first:#}");
+    let asked = world.gh_calls().len();
     let again = answers(status(&github));
     assert_eq!(again["queue"]["new"], first["queue"]["new"]);
     assert_eq!(
-        github.world.gh_calls().len(),
-        asked,
-        "{:#?}",
-        github.world.gh_calls()
+        &world.gh_calls()[asked..],
+        [
+            "api repos/o/r/issues?state=all&sort=updated&direction=desc&per_page=1 --include -H If-None-Match: \"first\""
+        ]
     );
+    assert!(again["queue"]["listed"][0]["age_seconds"].is_number());
 
     let log = wf::log_path(&github.world.at("state"));
     let log = rusqlite::Connection::open(log).unwrap();

@@ -525,7 +525,7 @@ impl Issues {
         if crate::take::taking_by_key() || std::env::var_os(FRESH_ISSUES_ENV).is_some() {
             return ask();
         }
-        let mut key = self.gh.sign_in_key();
+        let mut key = self.gh.issue_key_for_account();
         for part in [&self.repo, search, LISTED_FIELDS, &index.to_string()] {
             key.update([0]);
             key.update(part);

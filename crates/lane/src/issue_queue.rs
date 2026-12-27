@@ -1,3 +1,5 @@
+mod conditional;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -12,10 +14,11 @@ use tracker::{
 };
 
 use crate::issue_titles::Titles;
-use crate::issues::{KEEP_LISTING, OfferedBy, issue_key, issue_of_key};
+use crate::issues::{OfferedBy, issue_key, issue_of_key};
 use crate::labels_from::{Approval, Approvers, Edits, Labelings, LabelsFrom, missing_label};
 use crate::words::{Account, NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WordsFrom};
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
+use conditional::{Detail, Details};
 
 pub const TITLE_LEFT_OUT: &str =
     "title left out: another account wrote the issue or edited it last";
@@ -137,14 +140,15 @@ pub struct IssueQueue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadFor<'a> {
     Listing,
+    Refresh,
     Verify,
     Take,
     OptionalApproval(&'a str),
 }
 
 impl ReadFor<'_> {
-    fn is_fresh(self) -> bool {
-        !matches!(self, ReadFor::Listing)
+    fn is_listing(self) -> bool {
+        matches!(self, ReadFor::Listing | ReadFor::Refresh)
     }
 }
 
@@ -196,7 +200,7 @@ struct Blocker {
     repository: Repository,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Repository {
     #[serde(rename = "nameWithOwner")]
     name: String,
@@ -214,7 +218,7 @@ struct Closing {
     nodes: Vec<Option<ClosingPullRequest>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ClosingPullRequest {
     number: u64,
@@ -420,17 +424,11 @@ impl IssueQueue {
         store: &Store,
         now: Timestamp,
     ) -> Result<IssueListing, TakeFailed> {
-        let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
         let mut listing = IssueListing::default();
-        while let Some(page) = pages.next()? {
-            listing.extend(self.read(
-                issues,
-                &numbers_in_order(&page.issues),
-                ReadFor::Listing,
-                None,
-            )?);
-        }
-        listing.complete = pages.complete();
+        listing.complete = self.each_page(issues, false, |details, _| {
+            listing.extend(details.into_listing(issues.repo(), None));
+            Ok(true)
+        })?;
         let takeable = self.takeable(issues, store, &listing, &LabelFilter::default(), now)?;
         match self.held_by_factory(issues, store, &listing, &takeable)? {
             Some(held) => {
@@ -475,6 +473,18 @@ impl IssueQueue {
         issues: &Issues,
         kept: SignedDuration,
     ) -> Result<Listing, crate::Error> {
+        if kept > SignedDuration::ZERO
+            && let Some(confirmation) = self.confirmation(issues, false, true)?
+        {
+            return self
+                .confirmed_status(issues, confirmation, false)
+                .map(|(listing, _)| listing)
+                .map_err(|why| crate::Error::Worker(why.to_string()));
+        }
+        self.show_pages(issues, kept)
+    }
+
+    fn show_pages(&self, issues: &Issues, kept: SignedDuration) -> Result<Listing, crate::Error> {
         let mut listing = issues.oldest_first(&self.search(), kept).into_listing()?;
         for issue in &mut listing.issues {
             issue.body.clear();
@@ -499,13 +509,41 @@ impl IssueQueue {
         issues: &Issues,
         kept: SignedDuration,
     ) -> Result<(Listing, BTreeSet<u64>), TakeFailed> {
-        let mut listing = issues.oldest_first(&self.search(), kept).into_listing()?;
+        if kept > SignedDuration::ZERO
+            && let Some(confirmation) = self.confirmation(issues, true, true)?
+        {
+            return self.confirmed_status(issues, confirmation, true);
+        }
+        self.operator_pages(issues, kept)
+    }
+
+    fn operator_pages(
+        &self,
+        issues: &Issues,
+        kept: SignedDuration,
+    ) -> Result<(Listing, BTreeSet<u64>), TakeFailed> {
+        let listing = issues.oldest_first(&self.search(), kept).into_listing()?;
         let numbers = numbers_in_order(&listing.issues);
+        self.status_among(issues, &numbers, kept, listing.at, listing.complete)
+    }
+
+    fn status_among(
+        &self,
+        issues: &Issues,
+        numbers: &[u64],
+        kept: SignedDuration,
+        at: Timestamp,
+        complete: bool,
+    ) -> Result<(Listing, BTreeSet<u64>), TakeFailed> {
         let read =
-            Titles::for_label(issues, self.label)
-                .with_approvals(&numbers, kept, |batch| self.status_batch(issues, batch))?;
-        listing.complete &= read.len() == numbers.len();
-        listing.issues.clear();
+            Titles::for_label(issues, self.label).with_approvals(numbers, kept, |batch| {
+                self.status_batch(issues, batch, kept == SignedDuration::ZERO)
+            })?;
+        let mut listing = Listing {
+            at,
+            complete: complete && read.len() == numbers.len(),
+            issues: Vec::new(),
+        };
         let mut others = BTreeSet::new();
         for ForOperator {
             issue,
@@ -527,10 +565,11 @@ impl IssueQueue {
         &self,
         issues: &Issues,
         batch: &[u64],
+        fresh: bool,
     ) -> Result<BTreeMap<u64, ForOperator>, TakeFailed> {
         let mut approvers = Approvers::of(issues, self.label, false);
         let mut read = BTreeMap::new();
-        for mut record in records(issues, batch, false, ApprovalFields::Status)? {
+        for mut record in records(issues, batch, fresh, ApprovalFields::Status)? {
             let approved_by = if self.admits(&record.issue) {
                 match record.approval(&mut approvers)? {
                     Approval::By(login) => Some(login),
@@ -640,7 +679,8 @@ impl IssueQueue {
         read_for: ReadFor<'_>,
         others: Option<&mut BTreeSet<u64>>,
     ) -> Result<IssueListing, TakeFailed> {
-        Ok(self.read_with_people(issues, numbers, read_for, others)?.0)
+        let (read, _) = self.read_with_people(issues, numbers, read_for, others.is_some())?;
+        Ok(read.into_listing(issues.repo(), others))
     }
 
     fn read_with_people(
@@ -648,21 +688,23 @@ impl IssueQueue {
         issues: &Issues,
         numbers: &[u64],
         read_for: ReadFor<'_>,
-        mut others: Option<&mut BTreeSet<u64>>,
-    ) -> Result<(IssueListing, Option<IssuePeople>), TakeFailed> {
-        let fresh = read_for.is_fresh();
-        let mut listing = IssueListing::default();
+        mine: bool,
+    ) -> Result<(Details, Option<IssuePeople>), TakeFailed> {
+        let verifying = !read_for.is_listing();
+        let mut read = Details::default();
         let mut people = None;
         let checks_approvers = issues.gh.labels_from != LabelsFrom::Anyone;
         let approval = match read_for {
-            _ if others.is_some() => ApprovalFields::ApproverAndAssignees,
-            ReadFor::Listing | ReadFor::Verify if !checks_approvers => ApprovalFields::None,
+            _ if mine => ApprovalFields::ApproverAndAssignees,
+            ReadFor::Listing | ReadFor::Refresh | ReadFor::Verify if !checks_approvers => {
+                ApprovalFields::None
+            }
             _ => ApprovalFields::Approver,
         };
-        let mut approvers =
-            (approval != ApprovalFields::None).then(|| Approvers::of(issues, self.label, fresh));
+        let mut approvers = (approval != ApprovalFields::None)
+            .then(|| Approvers::of(issues, self.label, verifying));
         for batch in numbers.chunks(ASKED_AT_ONCE) {
-            for mut record in records(issues, batch, fresh, approval)? {
+            for mut record in records(issues, batch, read_for != ReadFor::Listing, approval)? {
                 let issue = &record.issue;
                 let n = issue.number;
                 let links = record
@@ -670,21 +712,11 @@ impl IssueQueue {
                     .take()
                     .filter(|links| links.nodes.len() == links.count)
                     .ok_or_else(|| format!("incomplete blocker list for #{n}"))?;
-                listing
-                    .closed_before
-                    .extend(
-                        record
-                            .closings
-                            .nodes
-                            .iter()
-                            .flatten()
-                            .map(|closed| ClosedIssue {
-                                key: issue_key(issues.repo(), n),
-                                at: closed.at,
-                            }),
-                    );
+                for event in record.closings.nodes.iter().flatten() {
+                    read.closed.entry(n).or_default().push(event.at);
+                }
                 let checks_label = checks_approvers && issue.has_label(self.label);
-                if fresh && issue.is_open() && !record.trusted && !checks_label {
+                if verifying && issue.is_open() && !record.trusted && !checks_label {
                     let why = if checks_approvers {
                         missing_label(self.label)
                     } else {
@@ -708,14 +740,10 @@ impl IssueQueue {
                             format!("open #{n} and apply {} before taking it", self.label).into(),
                         );
                     }
-                    ReadFor::Listing if !self.admits(issue) => continue,
+                    ReadFor::Listing | ReadFor::Refresh if !self.admits(issue) => continue,
                     _ => {}
                 }
-                if !record.trusted && !checks_label {
-                    listing
-                        .factory_holds
-                        .insert(n, NOT_THE_FACTORYS_WORDS.to_owned().into());
-                }
+                let mut holds = Vec::new();
                 let approved_by = match (&mut approvers, read_for) {
                     (Some(approvers), ReadFor::OptionalApproval(operator)) if record.trusted => {
                         if issue.has_label(self.label) {
@@ -727,7 +755,7 @@ impl IssueQueue {
                     (Some(approvers), _) => match record.approval(approvers)? {
                         Approval::By(login) => Some(login),
                         Approval::Held(why) => {
-                            listing.holds.entry(n).or_default().push(why);
+                            holds.push(why);
                             None
                         }
                     },
@@ -745,40 +773,33 @@ impl IssueQueue {
                     issue.title = TITLE_LEFT_OUT.to_owned();
                     issue.body.clear();
                 }
-                if let (Some(others), Some(operator)) = (&mut others, operator)
-                    && approved_by_others(&issue, &operator, approved_by.as_deref())
-                {
-                    others.insert(n);
-                }
+                let other = operator.is_some_and(|operator| {
+                    approved_by_others(&issue, &operator, approved_by.as_deref())
+                });
                 if matches!(read_for, ReadFor::Take | ReadFor::OptionalApproval(_)) {
                     people = Some(crate::issues::issue_people(
                         author.map(Account::login_to_ask_about),
                         approved_by,
                     ));
                 }
-                listing.pull_requests.extend(
-                    closing
-                        .nodes
-                        .into_iter()
-                        .flatten()
-                        .filter(|pull_request| pull_request.is_open_in(issues.repo()))
-                        .map(|pull_request| OpenPullRequest {
-                            number: pull_request.number,
-                            branch: pull_request.head_ref_name,
-                            issue: n,
-                            issue_title: trusted.then(|| issue.title.clone()),
-                        }),
-                );
-                let needs = listing.graph.entry(n).or_default();
+                let pulls = closing
+                    .nodes
+                    .into_iter()
+                    .flatten()
+                    .filter(|pr| pr.is_open_in(issues.repo()))
+                    .collect();
+                let mut needs = BTreeSet::new();
                 let mut extra = self
                     .prerequisites
                     .map(|f| f(&issue.body))
                     .unwrap_or_default();
+                let mut blockers = extra.clone();
                 for blocker in links.nodes {
                     let repo = &blocker.repository.name;
                     let local = repo.eq_ignore_ascii_case(issues.repo());
                     if local {
                         extra.remove(&blocker.number);
+                        blockers.insert(blocker.number);
                     }
                     if blocker.state == "CLOSED" && blocker.reason.as_deref() == Some("COMPLETED") {
                         continue;
@@ -799,24 +820,17 @@ impl IssueQueue {
                                     .replace('_', " ")
                             )
                         };
-                        listing
-                            .holds
-                            .entry(n)
-                            .or_default()
-                            .push(format!("{repo}#{} ({reason})", blocker.number));
+                        holds.push(format!("{repo}#{} ({reason})", blocker.number));
                     }
                 }
                 for p in extra {
                     let state = match prerequisite(issues, p) {
                         Ok(state) => state,
                         Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
+                            read.incomplete = true;
                             crate::unread::some_left_unread();
                             tracing::warn!(name:"issue.unverified",issue=n,prerequisite=p,why,"issue.unverified");
-                            listing
-                                .holds
-                                .entry(n)
-                                .or_default()
-                                .push(format!("#{p} (cannot verify prerequisite)"));
+                            holds.push(format!("#{p} (cannot verify prerequisite)"));
                             continue;
                         }
                         Err(error) => return Err(error),
@@ -824,17 +838,25 @@ impl IssueQueue {
                     if state["state"] == "OPEN" {
                         needs.insert(p);
                     } else if state["state"] != "CLOSED" || state["stateReason"] != "COMPLETED" {
-                        listing
-                            .holds
-                            .entry(n)
-                            .or_default()
-                            .push(format!("#{p} (verify completion)"));
+                        holds.push(format!("#{p} (verify completion)"));
                     }
                 }
-                listing.open.push(issue);
+                read.open.insert(
+                    n,
+                    Detail {
+                        issue,
+                        trusted,
+                        text_hold: !trusted && !checks_label,
+                        other,
+                        pulls,
+                        needs,
+                        blockers,
+                        holds,
+                    },
+                );
             }
         }
-        Ok((listing, people))
+        Ok((read, people))
     }
 
     pub fn verify(&self, issues: &Issues, n: u64) -> Result<Issue, TakeFailed> {
@@ -849,8 +871,9 @@ impl IssueQueue {
         operator: Option<&str>,
     ) -> Result<(Issue, IssuePeople), TakeFailed> {
         let read_for = operator.map_or(ReadFor::Take, ReadFor::OptionalApproval);
-        let (listing, people) =
-            self.read_with_people(issues, &[n], read_for, take.approved_by_others.as_mut())?;
+        let (read, people) =
+            self.read_with_people(issues, &[n], read_for, take.approved_by_others.is_some())?;
+        let listing = read.into_listing(issues.repo(), take.approved_by_others.as_mut());
         Tracker::new(take.store).end_kept_priorities(&listing.closed_before, take.now)?;
         let issue = waits_on_nothing_else(listing, n)?;
         Ok((
@@ -883,77 +906,82 @@ impl IssueQueue {
         }
         Tracker::new(take.store).end_parks_whose_time_is_up(take.now)?;
         let mut places = places_in_line(take.store, &repo)?;
-        let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
         let mut listing = IssueListing::default();
         let mut untried = BTreeSet::new();
         let mut tried = BTreeSet::new();
         let mut under_other_labels = 0;
-        while let Some(page) = pages.next()? {
-            let mut numbers = numbers_in_order(&page.issues);
-            numbers.retain(|number| !listing.graph.contains_key(number));
-            let mut more = self.read(
-                &issues,
-                &numbers,
-                ReadFor::Listing,
-                take.approved_by_others.as_mut(),
-            )?;
-            if pages.on_the_first() && !pages.complete() {
-                let past_the_page: Vec<u64> = places
-                    .iter()
-                    .filter(|(number, place)| {
-                        is_read_past_the_listing(**place) && !numbers.contains(number)
-                    })
-                    .map(|(number, _)| *number)
-                    .collect();
-                self.read_each_it_can(
-                    &issues,
-                    &past_the_page,
-                    &mut more,
-                    take.approved_by_others.as_mut(),
-                )?;
-            }
-            let (closed_before, now) = (&more.closed_before, take.now);
-            let mut tracker = Tracker::new(take.store);
-            if !tracker.end_kept_priorities(closed_before, now)?.is_empty() {
-                places = places_in_line(take.store, &repo)?;
-            }
-            untried.extend(self.takeable(&issues, take.store, &more, take.labels, take.now)?);
-            if let Some(others) = &take.approved_by_others {
-                untried.retain(|number| !others.contains(number));
-                tried.extend(others);
-            }
-            listing.extend(more);
-            listing.open.sort_by_key(|issue| {
-                let place = places.get(&issue.number).copied().unwrap_or_default();
-                issue_order(place, issue.number)
-            });
-            loop {
-                let held = self
-                    .held_by_factory(&issues, take.store, &listing, &untried)?
-                    .unwrap_or_default();
-                let parked = parked_in(take.store, &repo, take.now)?;
-                let candidates: Vec<Issue> = listing
-                    .open
-                    .iter()
-                    .filter(|issue| {
-                        listing.waits_on_nothing(issue.number)
-                            && !held.contains_key(&issue.number)
-                            && !parked.contains(&issue.number)
-                            && !tried.contains(&issue.number)
-                    })
-                    .cloned()
-                    .collect();
-                let took = self.take_among(take, &issues, &candidates, &mut under_other_labels)?;
-                if took != Took::Nothing(Wait::Empty) {
-                    return Ok(took);
+        let mut taken = None;
+        self.each_page(
+            &issues,
+            take.approved_by_others.is_some(),
+            |mut details, first_of_many| {
+                details.open.retain(|n, _| !listing.graph.contains_key(n));
+                let mut more =
+                    details.into_listing(issues.repo(), take.approved_by_others.as_mut());
+                if first_of_many {
+                    let past_the_page: Vec<u64> = places
+                        .iter()
+                        .filter(|(number, place)| {
+                            is_read_past_the_listing(**place) && !more.graph.contains_key(number)
+                        })
+                        .map(|(number, _)| *number)
+                        .collect();
+                    self.read_each_it_can(
+                        &issues,
+                        &past_the_page,
+                        &mut more,
+                        take.approved_by_others.as_mut(),
+                    )?;
                 }
-                tried.extend(candidates.iter().map(|issue| issue.number));
-                let before = untried.len();
-                untried.retain(|number| !tried.contains(number));
-                if untried.is_empty() || untried.len() == before {
-                    break;
+                let (closed_before, now) = (&more.closed_before, take.now);
+                let mut tracker = Tracker::new(take.store);
+                if !tracker.end_kept_priorities(closed_before, now)?.is_empty() {
+                    places = places_in_line(take.store, &repo)?;
                 }
-            }
+                untried.extend(self.takeable(&issues, take.store, &more, take.labels, take.now)?);
+                if let Some(others) = &take.approved_by_others {
+                    untried.retain(|number| !others.contains(number));
+                    tried.extend(others);
+                }
+                listing.extend(more);
+                listing.open.sort_by_key(|issue| {
+                    let place = places.get(&issue.number).copied().unwrap_or_default();
+                    issue_order(place, issue.number)
+                });
+                loop {
+                    let held = self
+                        .held_by_factory(&issues, take.store, &listing, &untried)?
+                        .unwrap_or_default();
+                    let parked = parked_in(take.store, &repo, take.now)?;
+                    let candidates: Vec<Issue> = listing
+                        .open
+                        .iter()
+                        .filter(|issue| {
+                            listing.waits_on_nothing(issue.number)
+                                && !held.contains_key(&issue.number)
+                                && !parked.contains(&issue.number)
+                                && !tried.contains(&issue.number)
+                        })
+                        .cloned()
+                        .collect();
+                    let took =
+                        self.take_among(take, &issues, &candidates, &mut under_other_labels)?;
+                    if took != Took::Nothing(Wait::Empty) {
+                        taken = Some(took);
+                        return Ok(false);
+                    }
+                    tried.extend(candidates.iter().map(|issue| issue.number));
+                    let before = untried.len();
+                    untried.retain(|number| !tried.contains(number));
+                    if untried.is_empty() || untried.len() == before {
+                        break;
+                    }
+                }
+                Ok(true)
+            },
+        )?;
+        if let Some(took) = taken {
+            return Ok(took);
         }
         take.listed.other += u32::try_from(untried.len()).unwrap_or(u32::MAX);
         Ok(or_only_other_labels(
