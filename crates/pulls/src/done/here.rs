@@ -373,7 +373,22 @@ impl<'h> Here<'h> {
                 )));
             }
             Some(tree) => {
-                let args = ["merge", "-q", "--ff-only", "--no-autostash", &there];
+                let files = crate::host::in_the_way(&tree.path, &here, &there)?;
+                if !files.is_empty() {
+                    return Ok(Brought::Not(format!(
+                        "git does not move it in {}: set aside the files in the way first: {}",
+                        tree.path.display(),
+                        some_of(&files)
+                    )));
+                }
+                let args = [
+                    "merge",
+                    "-q",
+                    "--ff-only",
+                    "--no-autostash",
+                    "--no-overwrite-ignore",
+                    &there,
+                ];
                 let ran = GIT.ran(&tree.path, &args)?;
                 if ran.code != Some(0) {
                     return Ok(Brought::Not(format!(
