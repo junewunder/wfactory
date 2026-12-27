@@ -90,6 +90,39 @@ fn a_finished_unit_waits_for_the_stack_lander_and_not_the_owner_and_ends_landed_
 }
 
 #[test]
+fn approving_the_same_head_lets_the_stack_land_without_a_fix_session() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    passes_the_gate(&gh);
+    let head = gh.head_of(1);
+    let reviews = serde_json::json!([
+        {"id":"PRR_1", "author":{"login":"keeper"}, "state":"CHANGES_REQUESTED", "commit":{"oid":head}},
+        {"id":"PRR_2", "author":{"login":"keeper"}, "state":"APPROVED", "commit":{"oid":head}}
+    ]);
+    std::fs::write(gh.pr(1).join("reviews"), reviews.to_string()).unwrap();
+    gh.decides_on_reviews(1, "APPROVED");
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    waits_for_the_stack_lander(&harness, &gh, id);
+    let round = stack_lander_round(&harness, &gh);
+    assert_eq!(round.landed.len(), 1, "land the approved head: {round:?}");
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+    assert_eq!(
+        starts_of(&harness, "claude").len(),
+        1,
+        "skip the fix session"
+    );
+}
+
+#[test]
 fn a_unit_says_whose_review_the_stack_lander_waits_for_and_lands_with_the_first_stack_after_it() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);

@@ -12,7 +12,7 @@ const HEADS: &str = "query=query StackHeads($search:String!,$after:String){searc
 const SEARCH_LIMIT: usize = 1000;
 const BATCH: usize = 20;
 const DETAILS: &str = "number url title state isDraft isCrossRepository baseRefName headRefName headRefOid mergeable reviewDecision \
-    changes:reviews(first:100,after:$reviews,states:[CHANGES_REQUESTED]){pageInfo{hasNextPage endCursor} nodes{id state commit{oid}}} \
+    opinions:reviews(first:100,after:$reviews,states:[CHANGES_REQUESTED,APPROVED,DISMISSED]){pageInfo{hasNextPage endCursor} nodes{id author{login} state commit{oid}}} \
     commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$checks){pageInfo{hasNextPage endCursor} nodes{\
     ...on CheckRun{name status conclusion startedAt checkSuite{workflowRun{workflow{name}}}} \
     ...on StatusContext{context state targetUrl createdAt}}}}}}}";
@@ -88,7 +88,7 @@ struct Details {
 #[serde(rename_all = "camelCase")]
 struct Detail {
     base_ref_name: String,
-    changes: Page<Review>,
+    opinions: Page<Review>,
     commits: Commits,
     #[serde(flatten)]
     one: Finished,
@@ -294,8 +294,8 @@ impl StackLander {
         let mut first = true;
         loop {
             if first || reviews.is_some() {
-                one.viewed.reviews.extend(detail.changes.nodes);
-                reviews = detail.changes.page_info.next(reviews.as_deref())?;
+                one.viewed.reviews.extend(detail.opinions.nodes);
+                reviews = detail.opinions.page_info.next(reviews.as_deref())?;
             }
             let commit = detail.commits.nodes.pop().map(|last| last.commit);
             let Some(commit) = commit.filter(|commit| commit.oid == one.head()) else {
