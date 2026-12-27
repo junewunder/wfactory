@@ -622,7 +622,7 @@ pub(crate) fn let_go_of_the_branch(
     Ok(true)
 }
 
-fn on_branch(git: &Git, path: &Path, branch: &str) -> bool {
+pub(crate) fn on_branch(git: &Git, path: &Path, branch: &str) -> bool {
     path.is_dir()
         && git
             .run(path, &["rev-parse", "--abbrev-ref", "HEAD"])

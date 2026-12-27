@@ -270,7 +270,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     }
     let kept = match &stopped {
         Ok(()) => keep_left_work(setup, claim, &ended),
-        Err(_) => Ok(()),
+        Err(_) => Ok(false),
     };
     let cause = match (&ended, &kept) {
         (Err(stop @ Stop::FromAnotherBuild { .. }), _) => stop.cause(),
@@ -280,7 +280,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         (Ok(outcome), _) => endings.cause_of(outcome, gate_never_launched),
     };
     let settle = match &kept {
-        Ok(()) => settle_of(&ended),
+        Ok(_) => settle_of(&ended),
         Err(error) => Settle::Release {
             reason: format!("{LEFT_WORK_NOT_COMMITTED}: {error}"),
         },
@@ -363,7 +363,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     }
     if !settled.claim_lost()
         && stopped.is_ok()
-        && kept.is_ok()
+        && matches!(kept, Ok(true))
         && settled.wrote.is_ok()
         && !matches!(settled.settle, Settle::Suspended { .. })
     {
@@ -592,12 +592,12 @@ fn keep_left_work(
     setup: &Setup<'_>,
     claim: &Claim,
     ended: &Result<Outcome, Stop>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let how = match settle_of(ended) {
         Settle::Finish { note, .. } | Settle::HandedOff { note } => note,
         Settle::Release { reason } | Settle::Escalate { reason } => reason,
         Settle::SetAside { note } | Settle::Drop { note } => note,
-        Settle::Suspended { .. } | Settle::Nothing => return Ok(()),
+        Settle::Suspended { .. } | Settle::Nothing => return Ok(true),
     };
     let unit = &claim.unit;
     let git =
@@ -605,7 +605,26 @@ fn keep_left_work(
     let path = work_tree(&setup.state_dir, unit.id, claim.attempt);
     let _trees = hold_trees(&setup.state_dir)?;
     if !is_work_tree_root(&git, &path) {
-        return Ok(());
+        return Ok(true);
+    }
+    if matches!(
+        settle_of(ended),
+        Settle::Release { .. } | Settle::Escalate { .. } | Settle::SetAside { .. }
+    ) && let Err(error) =
+        crate::left_behind::can_remove_after_commit(setup.store, &git, unit.id, &path)
+    {
+        if !matches!(error, Error::WorkOffBranch { .. }) {
+            return Err(error);
+        }
+        tracing::warn!(
+            name: "run.work_tree_kept",
+            unit = unit.id.0,
+            attempt = claim.attempt,
+            path = %path.display(),
+            why = %error,
+            "run.work_tree_kept"
+        );
+        return Ok(false);
     }
     let message = left_work_message(
         &left_work_title(setup.store, &git, &path, unit, claim.attempt)?,
@@ -625,7 +644,7 @@ fn keep_left_work(
             "run.kept_left_work"
         );
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

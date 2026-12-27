@@ -77,14 +77,56 @@ impl Look {
                 .is_some_and(|unit| !matches!(unit.state, State::Done | State::Dropped))
     }
 
-    pub(crate) fn work_out_of_reach(&self, git: &Git<'_>, left: &LeftTree) -> Option<Error> {
-        let out_of_reach = self.still_needs_the_work_in(left)
-            && left.path.join(".git").exists()
-            && !is_work_tree_root(git, &left.path);
-        out_of_reach.then(|| Error::WorkOutOfReach {
-            path: left.path.clone(),
-        })
+    pub(crate) fn work_out_of_reach(
+        &self,
+        store: &Store,
+        git: &Git<'_>,
+        left: &LeftTree,
+    ) -> Option<Error> {
+        if !self.still_needs_the_work_in(left) || !left.path.join(".git").exists() {
+            return None;
+        }
+        if !is_work_tree_root(git, &left.path) {
+            return Some(Error::WorkOutOfReach {
+                path: left.path.clone(),
+            });
+        }
+        can_remove_after_commit(store, git, left.unit, &left.path).err()
     }
+}
+
+pub(crate) fn can_remove_after_commit(
+    store: &Store,
+    git: &Git<'_>,
+    unit: UnitId,
+    path: &Path,
+) -> Result<(), Error> {
+    let branch = crate::unit_branch(store, unit)?;
+    if crate::workspace::on_branch(git, path, &branch) {
+        return Ok(());
+    }
+    if git.is_clean(path)?
+        && git
+            .run(
+                path,
+                &[
+                    "rev-list",
+                    "-1",
+                    "HEAD",
+                    "--not",
+                    "--branches",
+                    "--remotes",
+                    "--tags",
+                ],
+            )?
+            .is_empty()
+    {
+        return Ok(());
+    }
+    Err(Error::WorkOffBranch {
+        path: path.to_owned(),
+        branch,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -222,7 +264,7 @@ fn remove_left_tree(
     if look.unfinished.contains(&(left.unit, left.attempt)) {
         return Err(Because::JobRuns);
     }
-    if let Some(out_of_reach) = look.work_out_of_reach(git, left) {
+    if let Some(out_of_reach) = look.work_out_of_reach(store, git, left) {
         return Err(Because::ForNow(out_of_reach));
     }
     if look.still_needs_the_work_in(left)

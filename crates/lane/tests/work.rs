@@ -1268,3 +1268,70 @@ fn a_session_server_refuses_a_step_another_build_began_that_it_would_read_withou
     );
     assert!(matches!(scope(&store, effect), Err(Error::Corrupt { .. })));
 }
+
+#[test]
+fn keep_the_work_of_a_lapsed_attempt_that_detached_head() {
+    let harness = Harness::new();
+    add(&harness, "a", "unit");
+    let mut store = harness.store();
+    let lapsed = harness.claim_next("lane");
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let tree = Cx::new(&mut setup, &lapsed).workspace().unwrap().path;
+    support::git(&tree, &["switch", "--detach"]);
+    std::fs::write(tree.join("half.txt"), "half").unwrap();
+    harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
+    let tidied = lane::tidy(&mut setup).unwrap();
+    assert!(
+        tidied.removed.is_empty(),
+        "keep the tree until the unit's branch holds its work: {tidied:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tree.join("half.txt")).unwrap(),
+        "half"
+    );
+    assert!(support::git(&tree, &["status", "--porcelain"]).contains("half.txt"));
+}
+
+#[test]
+fn remove_a_clean_detached_tree_only_if_its_tip_is_kept() {
+    for unique in [false, true] {
+        let harness = Harness::new();
+        add(&harness, "a", "unit");
+        let mut store = harness.store();
+        let lapsed = harness.claim_next("lane");
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let tree = Cx::new(&mut setup, &lapsed)
+            .workspace_at_tip()
+            .unwrap()
+            .path;
+        if unique {
+            support::git(&tree, &["commit", "--allow-empty", "-m", "kept"]);
+        }
+        harness.clock.advance(SignedDuration::from_mins(31));
+        harness.expire();
+        lane::tidy(&mut setup).unwrap();
+        assert_eq!(
+            tree.exists(),
+            unique,
+            "remove a detached tree only when its commit is safe"
+        );
+    }
+}
+
+#[test]
+fn keep_a_detached_tree_when_the_session_hands_back_its_work() {
+    let harness = Harness::new();
+    add(&harness, "a", "unit");
+    harness.plan(SessionPlan {
+        git_first: vec![vec!["switch".into(), "--detach".into()]],
+        writes: vec![("draft".into(), "half".into())],
+        ..SessionPlan::says(lane::Submitted::HandsBack, "ran out of road")
+    });
+    let settled = work(&harness, Mode::Once);
+    let tree = lane::work_tree(&harness.state_dir, settled[0].unit, 1);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("draft")).expect("keep detached edits on handback"),
+        "half"
+    );
+}

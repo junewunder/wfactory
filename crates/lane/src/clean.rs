@@ -151,7 +151,7 @@ impl Clean<'_> {
             let why = if tree.is_needed_by(&look.units) {
                 Some(why_needed(&tree, &look))
             } else {
-                look.work_out_of_reach(&git, &tree)
+                look.work_out_of_reach(self.store, &git, &tree)
                     .map(|error| error.to_string())
             };
             match why {

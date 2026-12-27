@@ -1515,6 +1515,8 @@ field lane::error::Error::UnknownScope::named: String
 field lane::error::Error::UnknownScope::names: String
 field lane::error::Error::UnknownScope::unit: UnitId
 field lane::error::Error::WhoWorksWhereUnread::why: String
+field lane::error::Error::WorkOffBranch::branch: String
+field lane::error::Error::WorkOffBranch::path: std::path::PathBuf
 field lane::error::Error::WorkOutOfReach::path: std::path::PathBuf
 field lane::error::Error::WorkUnderTheOldSpelling::checkout: std::path::PathBuf
 field lane::error::Error::WorkUnderTheOldSpelling::commands: String
@@ -7886,6 +7888,7 @@ variant lane::error::Error::Unanswered {}
 variant lane::error::Error::UnknownScope {}
 variant lane::error::Error::WaitsWithoutAJob
 variant lane::error::Error::WhoWorksWhereUnread {}
+variant lane::error::Error::WorkOffBranch {}
 variant lane::error::Error::WorkOutOfReach {}
 variant lane::error::Error::WorkUnderTheOldSpelling {}
 variant lane::error::Error::Worker()

@@ -83,6 +83,8 @@ pub enum Error {
         path.display()
     )]
     WorkOutOfReach { path: PathBuf },
+    #[error("{} is not on the unit's branch {branch}: keep the work on {branch} before removing this work tree", path.display())]
+    WorkOffBranch { path: PathBuf, branch: String },
     #[error(
         "nothing was removed, since this factory is in use: {}",
         crate::clean::listed(by)
