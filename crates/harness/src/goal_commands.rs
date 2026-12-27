@@ -61,7 +61,7 @@ enum GoalCommand {
         run: Option<i64>,
     },
     #[command(
-        about = "Record that the operator has seen these goals as they stand, which closes their open corrections"
+        about = "Mark these goals seen locally and close their corrections on GitHub for everyone"
     )]
     Seen {
         #[arg(
@@ -72,7 +72,7 @@ enum GoalCommand {
         goals: Vec<NonZeroU64>,
     },
     #[command(
-        about = "Record what the operator says was misunderstood about a goal. Until the goal is next seen, each new attempt at an issue of it reads the correction first"
+        about = "Post your correction on the goal's GitHub issue. Each factory gives it to new attempts until goals seen closes it"
     )]
     Correct(Correct),
     #[command(
@@ -169,7 +169,7 @@ struct Correct {
     goal: NonZeroU64,
     #[arg(long, value_name = "TEXT", help = "What was misunderstood")]
     misunderstood: String,
-    #[arg(long, value_name = "TEXT", help = "What the operator wanted instead")]
+    #[arg(long, value_name = "TEXT", help = "What you wanted instead")]
     wanted: Option<String>,
     #[arg(
         long,
@@ -354,7 +354,9 @@ fn kept(hand: &Hand<'_>) -> anyhow::Result<Listing> {
 
 fn seen(hand: &Hand<'_>, goals: &[NonZeroU64]) -> anyhow::Result<()> {
     let numbers = goals.iter().map(|goal| goal.get()).collect();
-    let seen = goals::see(hand.state_dir(), &kept(hand)?, &numbers, hand.now())?;
+    let seen = goals::OwnerView::local(hand.state_dir(), &kept(hand)?, hand.now())
+        .on_github(&crate::github(), hand.root()?)
+        .see(&numbers)?;
     let lines: Vec<String> = seen.iter().map(Seen::words).collect();
     hand.show(&lines.join("\n"), &serde_json::to_value(&seen)?)
 }
@@ -374,15 +376,9 @@ impl Correct {
             MistakeName::InUse
         };
         let also: BTreeSet<u64> = self.also.into_iter().map(NonZeroU64::get).collect();
-        let correction = goals::correct(
-            hand.state_dir(),
-            &kept(hand)?,
-            goal,
-            &also,
-            remark,
-            named,
-            hand.now(),
-        )?;
+        let correction = goals::OwnerView::local(hand.state_dir(), &kept(hand)?, hand.now())
+            .on_github(&crate::github(), hand.root()?)
+            .correct(goal, &also, remark, named)?;
         let mut lines = vec![
             format!("Goal #{goal} is corrected: {}", correction.words()),
             format!("The correction is open until goals seen {goal}"),

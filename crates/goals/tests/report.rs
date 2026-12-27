@@ -250,7 +250,9 @@ impl World {
     }
 
     fn is_seen(&self, goal: u64) {
-        goals::see(&self.state_dir(), &self.listing, &[goal].into(), now()).unwrap();
+        goals::OwnerView::local(&self.state_dir(), &self.listing, now())
+            .see(&[goal].into())
+            .unwrap();
     }
 
     fn is_corrected(&self, goal: u64, misunderstood: &str, wanted: Option<&str>) {
@@ -260,16 +262,9 @@ impl World {
             issue: None,
             mistake: None,
         };
-        goals::correct(
-            &self.state_dir(),
-            &self.listing,
-            goal,
-            &[].into(),
-            remark,
-            MistakeName::InUse,
-            now(),
-        )
-        .unwrap();
+        goals::OwnerView::local(&self.state_dir(), &self.listing, now())
+            .correct(goal, &[].into(), remark, MistakeName::InUse)
+            .unwrap();
     }
 
     fn files(&self, parent: UnitId, child: UnitId) {

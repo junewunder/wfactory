@@ -10,7 +10,7 @@ const ISSUES_PER_QUERY: usize = 10;
 
 fn fields() -> String {
     format!(
-        "nodes{{fullDatabaseId body viewerDidAuthor url {WRITTEN_FIELDS}}} pageInfo{{hasNextPage endCursor}}"
+        "nodes{{fullDatabaseId createdAt body viewerDidAuthor url {WRITTEN_FIELDS}}} pageInfo{{hasNextPage endCursor}}"
     )
 }
 
@@ -54,6 +54,7 @@ struct PageInfo {
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
     pub full_database_id: String,
+    pub created_at: jiff::Timestamp,
     pub body: String,
     pub viewer_did_author: bool,
     pub url: String,
@@ -76,10 +77,17 @@ impl Comment {
         {
             return Ok(Err("the reply carries the factory's mark"));
         }
+        self.checked_writer(|login| Ok(roles.of_now(login)?.may_approve()))
+    }
+
+    pub fn checked_writer(
+        &self,
+        mut may_approve: impl FnMut(&str) -> Result<bool, Error>,
+    ) -> Result<Result<tracker::GithubReply, &'static str>, Error> {
         let Some(login) = self.author.clone().map(Account::login_to_ask_about) else {
             return Ok(Err("GitHub cannot identify the writer"));
         };
-        if !roles.of_now(&login)?.may_approve() {
+        if !may_approve(&login)? {
             return Ok(Err(
                 "the writer has no confirmed permission to approve work",
             ));
@@ -88,7 +96,7 @@ impl Comment {
             let Some(editor) = self.editor.clone().map(Account::login_to_ask_about) else {
                 return Ok(Err("GitHub cannot identify the last editor"));
             };
-            if !editor.eq_ignore_ascii_case(&login) && !roles.of_now(&editor)?.may_approve() {
+            if !editor.eq_ignore_ascii_case(&login) && !may_approve(&editor)? {
                 return Ok(Err(
                     "the last editor has no confirmed permission to approve work",
                 ));

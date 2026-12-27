@@ -8,8 +8,10 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use store::{Change, Transition};
 use tracker::{FACTORY_ACTOR, OWNER_ACTOR, is_label_name};
-use wf::{Timestamp, UnitId, UnitState, anyhow, json};
+use wf::anyhow::{self, Context};
+use wf::{Gh, Timestamp, UnitId, UnitState, json};
 
+use crate::correction_comments::Comments;
 use crate::free_text::{FreeText, Places};
 use crate::grouped::{Goal, Goals};
 use crate::listing::Listing;
@@ -51,6 +53,14 @@ fn in_use(used: &[String]) -> String {
     }
 }
 
+fn goal_numbers(numbers: &[u64]) -> String {
+    numbers
+        .iter()
+        .map(|goal| format!("#{goal}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MistakeName {
     InUse,
@@ -67,6 +77,7 @@ pub struct Remark<Text = String> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Correction<Text = String> {
+    pub by: String,
     pub at: Timestamp,
     #[serde(flatten)]
     pub recorded: OnGoal<Text>,
@@ -74,6 +85,8 @@ pub struct Correction<Text = String> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnGoal<Text = String> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     #[serde(flatten)]
     pub remark: Remark<Text>,
     pub extended_from: Option<u64>,
@@ -126,7 +139,7 @@ fn one_line(text: impl Display) -> String {
 }
 
 impl Remark {
-    fn checked(self) -> Result<Remark, ViewError> {
+    pub(crate) fn checked(self) -> Result<Remark, ViewError> {
         for (flag, text) in [
             ("--misunderstood", Some(&self.misunderstood)),
             ("--wanted", self.wanted.as_ref()),
@@ -147,8 +160,10 @@ impl Correction {
         let told = |text: &String| FreeText::of(text, places);
         let remark = &self.recorded.remark;
         Correction {
+            by: self.by.clone(),
             at: self.at,
             recorded: OnGoal {
+                id: self.recorded.id.clone(),
                 remark: Remark {
                     misunderstood: told(&remark.misunderstood),
                     wanted: remark.wanted.as_ref().map(told),
@@ -166,6 +181,7 @@ impl<Text: Display> Correction<Text> {
         let OnGoal {
             remark,
             extended_from,
+            ..
         } = &self.recorded;
         let mut words = format!("misunderstood: {}", one_line(&remark.misunderstood));
         if let Some(wanted) = &remark.wanted {
@@ -180,7 +196,7 @@ impl<Text: Display> Correction<Text> {
         if let Some(goal) = extended_from {
             words.push_str(&format!("; extended from goal #{goal}"));
         }
-        format!("{words} (recorded {})", self.at)
+        format!("{words} (recorded by {} at {})", self.by, self.at)
     }
 }
 
@@ -188,10 +204,10 @@ impl Seen {
     pub fn words(&self) -> String {
         let goal = self.goal;
         match (self.already, self.closed.len()) {
-            (true, _) => format!("Goal #{goal} was already seen, and nothing landed since"),
+            (true, 0) => format!("Goal #{goal} was already seen, and nothing landed since"),
             (false, 0) => format!("Goal #{goal} is seen"),
-            (false, 1) => format!("Goal #{goal} is seen, which closed 1 correction"),
-            (false, more) => format!("Goal #{goal} is seen, which closed {more} corrections"),
+            (_, 1) => format!("Goal #{goal} is seen, which closed 1 correction"),
+            (_, more) => format!("Goal #{goal} is seen, which closed {more} corrections"),
         }
     }
 }
@@ -221,6 +237,7 @@ impl Recorded {
                 }
                 Event::Correct => {
                     let correction = Correction {
+                        by: moved.actor,
                         at: moved.at,
                         recorded: serde_json::from_value(moved.detail.clone())
                             .map_err(|_| corrupt("detail", moved.detail.to_string()))?,
@@ -413,12 +430,13 @@ fn moves(
     goal: u64,
     from: State,
     event: Event,
+    actor: &str,
     detail: wf::Value,
     now: Timestamp,
 ) -> anyhow::Result<()> {
-    let (actor, note) = match event {
-        Event::See | Event::Correct => (OWNER_ACTOR, ""),
-        Event::Change => (FACTORY_ACTOR, "a unit of the goal is done since"),
+    let note = match event {
+        Event::See | Event::Correct => "",
+        Event::Change => "a unit of the goal is done since",
     };
     change.transition(i64::try_from(goal)?, from, event, actor, note, detail, now)?;
     Ok(())
@@ -429,7 +447,15 @@ fn settle(change: &mut Change<'_>, goals: &Goals, now: Timestamp) -> anyhow::Res
     for goal in goals.goals.iter().filter(|goal| !goal.elsewhere()) {
         if views.changed_to(goal).is_some() {
             let from = views.recorded(goal.number);
-            moves(change, goal.number, from, Event::Change, json!({}), now)?;
+            moves(
+                change,
+                goal.number,
+                from,
+                Event::Change,
+                FACTORY_ACTOR,
+                json!({}),
+                now,
+            )?;
         }
     }
     Ok(OwnerViews::read(change.sql())?)
@@ -448,87 +474,161 @@ pub fn record_changes(state_dir: &Path, listing: &Listing, now: Timestamp) -> an
     Ok(())
 }
 
-pub fn see(
+pub fn open_corrections(
     state_dir: &Path,
-    listing: &Listing,
-    numbers: &BTreeSet<u64>,
-    now: Timestamp,
-) -> anyhow::Result<Vec<Seen>> {
-    let mut store = opened(state_dir)?;
-    let goals = Goals::of(
-        listing,
-        &Work::of(&mut store)?,
-        &Places::of(state_dir, None)?,
-    );
-    for number in numbers {
-        goals.kept_here(*number)?;
-    }
-    let mut change = store.change()?;
-    let views = settle(&mut change, &goals, now)?;
-    let mut seen = Vec::new();
-    for &goal in numbers {
-        let from = views.recorded(goal);
-        let already = from == State::Seen;
-        if !already {
-            moves(&mut change, goal, from, Event::See, json!({}), now)?;
-        }
-        seen.push(Seen {
-            goal,
-            already,
-            closed: views.open_corrections(goal).to_vec(),
-        });
-    }
-    change.commit()?;
-    Ok(seen)
-}
-
-pub fn open_corrections(state_dir: &Path, goal: u64) -> anyhow::Result<Vec<Correction>> {
+    gh: &Gh,
+    root: &Path,
+    repo: &str,
+    goal: u64,
+) -> anyhow::Result<Vec<Correction>> {
     let history = opened(state_dir)?.transitions(State::NAME, i64::try_from(goal)?)?;
-    Ok(Recorded::of(history)?.open)
+    Comments { gh, root, repo }.open(goal, Recorded::of(history)?.open, false)
 }
 
-pub fn correct(
-    state_dir: &Path,
-    listing: &Listing,
-    number: u64,
-    also: &BTreeSet<u64>,
-    remark: Remark,
-    named: MistakeName,
+pub struct OwnerView<'a> {
+    state_dir: &'a Path,
+    listing: &'a Listing,
     now: Timestamp,
-) -> anyhow::Result<Correction> {
-    let remark = remark.checked()?;
-    if also.contains(&number) {
-        return Err(ViewError::AlsoItself(number).into());
+    comments: Option<Comments<'a>>,
+}
+
+impl<'a> OwnerView<'a> {
+    pub fn local(state_dir: &'a Path, listing: &'a Listing, now: Timestamp) -> Self {
+        Self {
+            state_dir,
+            listing,
+            now,
+            comments: None,
+        }
     }
-    let mut store = opened(state_dir)?;
-    let goals = Goals::of(
-        listing,
-        &Work::of(&mut store)?,
-        &Places::of(state_dir, None)?,
-    );
-    for goal in std::iter::once(&number).chain(also) {
-        goals.kept_here(*goal)?;
+
+    pub fn on_github(mut self, gh: &'a Gh, root: &'a Path) -> Self {
+        self.comments = Some(Comments {
+            gh,
+            root,
+            repo: &self.listing.repo,
+        });
+        self
     }
-    let mut change = store.change()?;
-    let views = settle(&mut change, &goals, now)?;
-    if let (Some(mistake), MistakeName::InUse) = (&remark.mistake, named) {
-        views.refuse_unused(mistake)?;
+
+    fn goals(&self, work: &Work) -> anyhow::Result<Goals> {
+        Ok(Goals::of(
+            self.listing,
+            work,
+            &Places::of(self.state_dir, None)?,
+        ))
     }
-    let extended = also.iter().map(|goal| (*goal, Some(number)));
-    for (goal, extended_from) in std::iter::once((number, None)).chain(extended) {
-        let detail = serde_json::to_value(OnGoal {
-            remark: remark.clone(),
-            extended_from,
-        })?;
-        let from = views.recorded(goal);
-        moves(&mut change, goal, from, Event::Correct, detail, now)?;
+
+    pub fn see(&self, numbers: &BTreeSet<u64>) -> anyhow::Result<Vec<Seen>> {
+        let mut store = opened(self.state_dir)?;
+        let work = Work::of(&mut store)?;
+        let goals = self.goals(&work)?;
+        for number in numbers {
+            goals.kept_here(*number)?;
+        }
+        let mut seen = Vec::new();
+        for &goal in numbers {
+            let local = work.owner_views.open_corrections(goal).to_vec();
+            let closed = match &self.comments {
+                Some(comments) => comments.open(goal, local, true)?,
+                None => local,
+            };
+            seen.push(Seen {
+                goal,
+                already: work.owner_views.view(goals.kept_here(goal)?) == State::Seen,
+                closed,
+            });
+        }
+        let mut change = store.change()?;
+        let views = settle(&mut change, &goals, self.now)?;
+        for &goal in numbers {
+            let from = views.recorded(goal);
+            if from != State::Seen {
+                moves(
+                    &mut change,
+                    goal,
+                    from,
+                    Event::See,
+                    OWNER_ACTOR,
+                    json!({}),
+                    self.now,
+                )?;
+            }
+        }
+        change.commit()?;
+        Ok(seen)
     }
-    change.commit()?;
-    Ok(Correction {
-        at: now,
-        recorded: OnGoal {
+
+    pub fn correct(
+        &self,
+        number: u64,
+        also: &BTreeSet<u64>,
+        remark: Remark,
+        named: MistakeName,
+    ) -> anyhow::Result<Correction> {
+        let remark = remark.checked()?;
+        if also.contains(&number) {
+            return Err(ViewError::AlsoItself(number).into());
+        }
+        let mut store = opened(self.state_dir)?;
+        let work = Work::of(&mut store)?;
+        let goals = self.goals(&work)?;
+        let targets: Vec<_> = std::iter::once(number)
+            .chain(also.iter().copied())
+            .collect();
+        for &goal in &targets {
+            goals.kept_here(goal)?;
+        }
+        if let (Some(mistake), MistakeName::InUse) = (&remark.mistake, named) {
+            work.owner_views.refuse_unused(mistake)?;
+        }
+        let by = match &self.comments {
+            Some(comments) => comments.writer()?,
+            None => OWNER_ACTOR.to_owned(),
+        };
+        let mut recorded = OnGoal {
+            id: self
+                .comments
+                .as_ref()
+                .map(|_| uuid::Uuid::now_v7().to_string()),
             remark,
             extended_from: None,
-        },
-    })
+        };
+        for (index, &goal) in targets.iter().enumerate() {
+            recorded.extended_from = (goal != number).then_some(number);
+            let detail = serde_json::to_value(&recorded)?;
+            if let (Some(comments), Some(id)) = (&self.comments, &recorded.id) {
+                comments.post(goal, id, &recorded).with_context(|| {
+                    let already = if index == 0 {
+                        String::new()
+                    } else {
+                        format!("Already corrected {}. ", goal_numbers(&targets[..index]))
+                    };
+                    format!(
+                        "{already}Could not confirm the post on #{goal}. Check #{goal} on GitHub before you retry only {}",
+                        goal_numbers(&targets[index..])
+                    )
+                })?;
+            }
+            let mut change = store.change()?;
+            let views = settle(&mut change, &goals, self.now)?;
+            let from = views.recorded(goal);
+            moves(
+                &mut change,
+                goal,
+                from,
+                Event::Correct,
+                &by,
+                detail,
+                self.now,
+            )?;
+            change.commit()?;
+        }
+        recorded.extended_from = None;
+        Ok(Correction {
+            by,
+            at: self.now,
+            recorded,
+        })
+    }
 }
