@@ -81,6 +81,40 @@ fn with(program: wf::Program) -> Factory {
     Factory::new("notes").program(KIND, program)
 }
 
+#[test]
+fn a_rehearsal_passes_the_declared_default_or_its_own_environment_to_the_program() {
+    const SHOW_TITLE: wf::Personal<bool> = wf::Personal {
+        name: "show_title",
+        default: false,
+        help: "Show the note's title.",
+    };
+    let factory = || {
+        let config = Path::new(&std::env::var_os("HOME").unwrap()).join(".config/wf");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("personal.toml"), "[broken").unwrap();
+        with(|cx, unit| {
+            let title = if cx.personal(SHOW_TITLE)? {
+                unit.title.as_str()
+            } else {
+                "untitled"
+            };
+            Ok(Outcome::finished(format!("note is {title}")))
+        })
+        .personal(SHOW_TITLE)
+    };
+    let check = |world: &mut test_factory::World, expected: &str| {
+        let unit = world.add_unit(KIND, "visible", "");
+        world.run_lanes();
+        let settled = world.settled().join("\n");
+        assert_eq!(world.state_of(unit), UnitState::Done, "{settled}");
+        assert!(settled.contains(expected), "{settled}");
+    };
+    rehearse(factory, |world| check(world, "note is untitled"));
+    rehearse_with(&[("WF_PERSONAL_SHOW_TITLE", "true")], factory, |world| {
+        check(world, "note is visible");
+    });
+}
+
 fn takes_issues() -> Factory {
     with(asks).issue_lane(
         "issues",

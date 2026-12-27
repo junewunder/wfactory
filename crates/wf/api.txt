@@ -574,6 +574,9 @@ field PayloadMisfit::field: String
 field PayloadMisfit::title: String
 field PayloadMisfit::unit: UnitId
 field PayloadMisfit::why: String
+field Personal::default: T
+field Personal::help: &'static str
+field Personal::name: &'static str
 field Placed::Files::files: Vec<String>
 field Placed::Refused::why: String
 field PrepareTree::checkout: &'a std::path::Path
@@ -2802,6 +2805,7 @@ fn Cx::name_cause(&mut self, impl Into<String>), in impl<'a> Cx<'a>
 fn Cx::new(&'a mut lane::Setup<'_>, &tracker::types::Claim) -> Cx<'a>, in impl<'a> Cx<'a>
 fn Cx::observe<T, E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<T, E>) -> Result<T, Stop> where T: serde::Serialize + serde::de::DeserializeOwned, in impl Cx<'_>
 fn Cx::observe_unless_begun_without<T, E: std::fmt::Display>(&mut self, &Workspace, &str, T, impl FnOnce(&Workspace) -> Result<T, E>) -> Result<T, Stop> where T: serde::Serialize + serde::de::DeserializeOwned, in impl Cx<'_>
+fn Cx::personal<T: std::str::FromStr>(&self, Personal<T>) -> Result<T, Stop>, in impl<'a> Cx<'a>
 fn Cx::place(&mut self, &Workspace, &BuiltEntry) -> Result<Placed, Stop>, in impl Cx<'_>
 fn Cx::plan_pause(&mut self, &Workspace, &WorkerChoice) -> Result<Option<Pause>, Stop>, in impl Cx<'_>
 fn Cx::previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop>, in impl<'a> Cx<'a>
@@ -2917,6 +2921,7 @@ fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::past_answers_search_sessions(self, SearchesSessions) -> Factory, in impl Factory
 fn Factory::pause_below(self, u32) -> Factory, in impl Factory
+fn Factory::personal<T: Into<toml::Value> + std::str::FromStr>(self, Personal<T>) -> Factory, in impl Factory
 fn Factory::posts_questions_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::prepare(self, Prepare) -> Factory, in impl Factory
 fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuration, fn(&str) -> Result<Said, String>) -> Factory, in impl Factory
@@ -3175,6 +3180,7 @@ fn OwnerCheck::runs_whole(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
+fn Personal::variable(&self) -> String, in impl<T> Personal<T>
 fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
 fn Plan::held_by_level(self, &store::Store, &std::path::Path, u32, jiff::Timestamp) -> Result<tracker::held_by_level::HeldByLevel, tracker::error::Error>, in impl Plan
 fn Plan::how_to_sign_in(self) -> String, in impl Plan
@@ -3484,6 +3490,7 @@ fn Worker::asked_permission_mode(&self, &WorkerChoice) -> Option<PermissionMode>
 fn Worker::assigns_native_id(&self) -> bool
 fn Worker::can_continue(&self, &str, &std::path::Path) -> Result<(), String>
 fn Worker::command(&self, &str, &SessionEnv) -> Result<Vec<String>, String>, required
+fn Worker::command_with_env(&self, &str, &SessionEnv, &std::collections::BTreeMap<String, String>) -> Result<Vec<String>, String>
 fn Worker::entries_on(&self, &str) -> Result<Vec<SessionEntry>, String>
 fn Worker::follows_tool_calls(&self) -> bool
 fn Worker::hear(&self, &str, &mut std::collections::BTreeSet<String>)
@@ -4045,6 +4052,7 @@ impl Clone for Parent
 impl Clone for Pause
 impl Clone for PayloadMisfit
 impl Clone for PermissionMode
+impl Clone for Personal
 impl Clone for Placed
 impl Clone for Plan
 impl Clone for PreviousAttempt
@@ -4490,6 +4498,7 @@ impl Copy for MustRunTests
 impl Copy for NewUnit
 impl Copy for NewsKind
 impl Copy for PermissionMode
+impl Copy for Personal
 impl Copy for Plan
 impl Copy for QuestionId
 impl Copy for QueueCap
@@ -6183,6 +6192,7 @@ impl std::fmt::Debug for Parent
 impl std::fmt::Debug for Pause
 impl std::fmt::Debug for PayloadMisfit
 impl std::fmt::Debug for PermissionMode
+impl std::fmt::Debug for Personal
 impl std::fmt::Debug for Placed
 impl std::fmt::Debug for Plan
 impl std::fmt::Debug for PreviousAttempt
@@ -6912,6 +6922,7 @@ struct OwnerCheck
 struct Parent, open
 struct Pause, open
 struct PayloadMisfit, open
+struct Personal<T>, open
 struct PrepareTree<'a>, open
 struct PreviousAttempt, open
 struct PreviousRefusal, open

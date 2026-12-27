@@ -44,6 +44,11 @@ pub const STARTS_NOTHING: &str = "starts_nothing";
 pub const FAILS_SOME: &str = "fails_some";
 pub const PREPARED: &str = "prepared.txt";
 pub const NOTES_ROUNDS: usize = 3;
+const SHOW_TITLE: wf::Personal<bool> = wf::Personal {
+    name: "show_title",
+    default: false,
+    help: "Include the unit title in the notes prompt.",
+};
 
 fn main() -> ExitCode {
     let factory = Factory::new("tool-factory")
@@ -55,6 +60,7 @@ fn main() -> ExitCode {
             .main(wf::revision!());
     }
     let factory = factory
+        .personal(SHOW_TITLE)
         .program("unit", works_nothing)
         .program(NOTES, write_notes_naming_the_build)
         .program(NOTES_WITHOUT_JOBS, write_notes)
@@ -264,6 +270,11 @@ fn shell_check(name: &str, script: &str) -> RunCheck {
 }
 
 fn write_notes_naming_the_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let title = if cx.personal(SHOW_TITLE)? {
+        format!("{}\n\n", unit.title)
+    } else {
+        String::new()
+    };
     let named = std::env::var_os(BUILDS_ITSELF_ENV)
         .and_then(|_| {
             std::fs::metadata("/proc/self/exe")
@@ -273,7 +284,7 @@ fn write_notes_naming_the_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome,
         .map(|build| format!("\n\nAsked by a build of {} bytes.", build.len()))
         .unwrap_or_default();
     let unit = Unit {
-        body: format!("{}{named}", unit.body),
+        body: format!("{title}{}{named}", unit.body),
         ..unit.clone()
     };
     write_notes(cx, &unit)

@@ -496,6 +496,55 @@ fn a_tool_for_opened_sessions_gets_the_checkout_and_then_the_work_tree_of_the_un
 }
 
 #[test]
+fn a_taken_units_program_reads_personal_settings_from_the_file_and_the_environment() {
+    for from_shell in [false, true] {
+        let (factory, id) = Factory::with_notes_to_write();
+        let config = factory.world().join("config");
+        std::fs::create_dir_all(config.join("wf")).unwrap();
+        std::fs::write(
+            config.join("wf/personal.toml"),
+            format!("[all]\nshow_title = {}", !from_shell),
+        )
+        .unwrap();
+        let mut vars = vec![
+            ("CLAUDE_CODE_SESSION_ID", SESSION),
+            ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+        ];
+        if from_shell {
+            vars.push(("WF_PERSONAL_SHOW_TITLE", "true"));
+        }
+        let mut mcp = mcp_with(&factory.session_checkout("session"), &vars);
+        let asked = mcp.answered("take", json!({"unit": id.to_string(), "wait_seconds": 60}));
+        assert!(
+            asked.contains("Write the word done into notes.txt.\n\nWrite done"),
+            "{asked}"
+        );
+    }
+}
+
+#[test]
+fn a_bad_personal_file_refuses_taking_and_leaves_other_tools_available() {
+    let (factory, id) = Factory::with_notes_to_write();
+    let config = factory.world().join("config");
+    std::fs::create_dir_all(config.join("wf")).unwrap();
+    std::fs::write(config.join("wf/personal.toml"), "[all]\nshow_titel = true").unwrap();
+    let mut mcp = mcp_with(
+        &factory.root,
+        &[
+            ("CLAUDE_CODE_SESSION_ID", SESSION),
+            ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+        ],
+    );
+    let (refused, why) = mcp.call("take", json!({"unit": id.to_string()}));
+    assert!(
+        refused && why.contains("show_titel") && why.contains("show_title"),
+        "{why}"
+    );
+    let notes = mcp.answered("show_file", json!({"path": "notes.txt"}));
+    assert!(notes.contains("not yet"), "{notes}");
+}
+
+#[test]
 fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     let (factory, id) = Factory::with_notes_to_write();
     let checkout = factory.session_checkout("session");

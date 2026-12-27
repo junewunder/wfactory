@@ -72,6 +72,8 @@ pub struct LanderArgs {
         help = "The scope this lander lands, in a factory with scopes, which needs one lander per scope; a factory without scopes refuses it"
     )]
     pub scope: Option<String>,
+    #[arg(long, hide = true)]
+    pub run: Option<i64>,
 }
 
 #[derive(Debug, Args)]

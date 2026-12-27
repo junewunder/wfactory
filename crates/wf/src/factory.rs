@@ -27,6 +27,7 @@ mod mcp;
 mod merging;
 mod needed_checks;
 mod news;
+mod personal;
 mod planned_checks;
 mod question_comments;
 mod rehearsed;
@@ -134,6 +135,7 @@ pub struct Factory {
     job_targets: Vec<TakesATarget>,
     runs_ended_with_the_session: os::RunsWithInput,
     job_variables: Vec<crate::JobVariables>,
+    personal: Vec<personal::Declaration>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
     starts_without_a_draft: bool,
@@ -242,6 +244,7 @@ impl Factory {
             job_targets: Vec::new(),
             runs_ended_with_the_session: os::RunsWithInput::default(),
             job_variables: Vec::new(),
+            personal: Vec::new(),
             env: Vec::new(),
             prepare: None,
             starts_without_a_draft: false,
@@ -957,9 +960,11 @@ A declaration that cannot be used is named as the server starts, and the other t
                         "job_variables names the variable {name} twice for the job {job:?}: say once whether the job needs it or takes it if it is set"
                     ));
                 }
-                if self.env.iter().any(|(set, _)| set == name) {
+                if self.env.iter().any(|(set, _)| set == name)
+                    || self.personal.iter().any(|s| &s.variable == name)
+                {
                     return Err(format!(
-                        "the factory sets {name} with env, and job_variables takes it from the environment for the job {job:?}, so it is unclear which value the job gets: keep one of them"
+                        "the factory sets {name} with env or personal, and job_variables takes it from the environment for the job {job:?}, so it is unclear which value the job gets: keep one of them"
                     ));
                 }
             }

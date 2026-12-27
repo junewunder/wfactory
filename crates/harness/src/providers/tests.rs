@@ -206,6 +206,10 @@ impl Factory {
         };
         let mut store = harness.store();
         let mut setup = harness.setup(&mut store, &harness.worker);
+        let usage = crate::unit_usage::SHOW_PR_USAGE;
+        setup
+            .passed_env
+            .insert(usage.variable(), usage.default.to_string());
         setup.between_polls = Some(&run_probes);
         setup.settings.gh = self.gh.clone();
         setup.settings.probes = probes.iter().map(|probe| probe.name.clone()).collect();

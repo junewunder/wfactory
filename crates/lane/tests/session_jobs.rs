@@ -586,6 +586,40 @@ fn a_job_a_session_waits_on_is_stopped_when_its_program_ends_without_waiting() {
 }
 
 #[test]
+fn codex_passes_the_runs_personal_variables_to_its_tool_server_by_name() {
+    let harness = Harness::new();
+    add(&harness, "build the thing", "builder");
+    harness.plan(SessionPlan::says(Submitted::Done, "built"));
+    let worker = lane::Codex::new("test");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &worker);
+    setup.settings.tools_command = Some(vec!["wf".into(), "mcp".into()]);
+    setup.passed_env.extend([
+        ("WF_PERSONAL_SHOW_TITLE".into(), "true".into()),
+        ("WF_PERSONAL_PAPER".into(), "lined".into()),
+        ("WF_OTHER".into(), "unrelated".into()),
+    ]);
+    lane::work(&mut setup, &programs(), Mode::Once).unwrap();
+    let session = &starts_of(&harness, "codex")[0];
+    assert_eq!(session.env["WF_PERSONAL_SHOW_TITLE"], "true");
+    let entry = session
+        .command
+        .iter()
+        .find(|arg| arg.starts_with("mcp_servers="))
+        .unwrap();
+    let config: toml::Table = toml::from_str(entry).unwrap();
+    let names = config["mcp_servers"]["wf"]["env_vars"].as_array().unwrap();
+    for name in ["WF_PERSONAL_SHOW_TITLE", "WF_PERSONAL_PAPER"] {
+        assert!(
+            names.contains(&toml::Value::from(name)),
+            "pass {name} in {entry}"
+        );
+    }
+    assert!(!names.contains(&toml::Value::from("WF_OTHER")), "{entry}");
+    assert!(!entry.contains("lined"), "{entry}");
+}
+
+#[test]
 fn a_session_after_an_answer_starts_cold_and_still_hears_how_the_earlier_job_ended() {
     for kind in ["builder", "named-builder"] {
         waits_then_asks(kind);

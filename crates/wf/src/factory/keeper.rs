@@ -154,13 +154,11 @@ fn member_command(exe: &str, state: &str, arguments: Vec<String>) -> Vec<String>
 }
 
 fn member_arguments(member: lane::Member, scoped: bool, run: &tracker::Run) -> Vec<String> {
-    match member {
+    let mut arguments = match member {
         lane::Member::Lane(lane) => vec![
             String::from("lane"),
             String::from("--name"),
             tracker::lane_holder(lane),
-            String::from("--run"),
-            run.id.to_string(),
         ],
         lane::Member::Lander if scoped => vec![
             String::from("lander"),
@@ -168,18 +166,16 @@ fn member_arguments(member: lane::Member, scoped: bool, run: &tracker::Run) -> V
             String::from(lane::SHARED_SCOPE),
         ],
         lane::Member::Lander => vec![String::from("lander")],
-        lane::Member::StackLander => vec![
-            String::from("stack-lander"),
-            String::from("--run"),
-            run.id.to_string(),
-        ],
+        lane::Member::StackLander => vec![String::from("stack-lander")],
         lane::Member::ScopeLander { scope, .. } => vec![
             String::from("lander"),
             String::from("--scope"),
             scope,
             String::from("--until-empty"),
         ],
-    }
+    };
+    arguments.extend([String::from("--run"), run.id.to_string()]);
+    arguments
 }
 
 #[cfg(test)]
@@ -193,8 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn the_keeper_starts_the_one_lander_bare_the_shared_one_with_its_scope_and_a_unit_scopes_until_its_scope_is_empty()
-     {
+    fn every_member_gets_the_run_and_only_a_unit_scope_lander_stops_when_empty() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = crate::commands::open_a_store_of_a_test(
             &dir.path().join("state.db"),
@@ -215,16 +210,16 @@ mod tests {
             scope: String::from("zelda"),
         };
         for (member, scoped, arguments) in [
-            (lane::Member::Lander, false, vec!["lander"]),
+            (lane::Member::Lander, false, vec!["lander", "--run", "1"]),
             (
                 lane::Member::Lander,
                 true,
-                vec!["lander", "--scope", "shared"],
+                vec!["lander", "--scope", "shared", "--run", "1"],
             ),
             (
                 zelda,
                 true,
-                vec!["lander", "--scope", "zelda", "--until-empty"],
+                vec!["lander", "--scope", "zelda", "--until-empty", "--run", "1"],
             ),
             (
                 lane::Member::StackLander,

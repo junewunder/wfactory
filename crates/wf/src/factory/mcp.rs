@@ -554,10 +554,15 @@ impl Factory {
             None => Err(String::from(NO_SESSION_TO_HOLD)),
         };
         let program = lock.and_then(|()| {
+            let personal = self
+                .personal_settings(false)
+                .map_err(|error| format!("{error:#}"))?;
+            server.passed_env.extend(personal.variables());
             self.owners_program(
                 state_dir,
                 (holder, &owner.ids),
                 &taking.handover,
+                server.passed_env.clone(),
                 span.clone(),
             )
         });
@@ -654,6 +659,16 @@ impl Factory {
         read_before: Vec<u8>,
         handed: &mut Option<HandedOver>,
     ) -> anyhow::Result<ExitCode> {
+        let personal = self.personal_settings(true)?;
+        for variable in personal.defaulted_variables() {
+            tracing::warn!(
+                name: "mcp.personal_setting_missing",
+                variable,
+                fix = "pass the run's variable to the tool server to override the default",
+                "mcp.personal_setting_missing"
+            );
+        }
+        server.passed_env.extend(personal.variables());
         let mut input = Lines::of_stdin_after(read_before)?;
         if handed.take().is_some() {
             tracing::info!(name: "mcp.took_over", session = server.serves(), "mcp.took_over");
@@ -871,6 +886,7 @@ impl Factory {
         state_dir: &Path,
         (holder, ids): (&str, &lane::SessionIds),
         handover: &std::sync::Arc<lane::Handover>,
+        passed_env: std::collections::BTreeMap<String, String>,
         span: tracing::Span,
     ) -> Result<std::sync::mpsc::Sender<tracker::Claim>, String> {
         let root = crate::logging::main_checkout().map_err(|why| {
@@ -906,7 +922,6 @@ impl Factory {
                 .into(),
             ..self.settings(holder, vec![exe.clone(), String::from("submit")])
         };
-        let passed_env = self.passed_env();
         let prepare = self.prepare;
         let scopes = self.scoped.clone();
         let landing_limit = self.landing_limit();

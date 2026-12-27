@@ -93,7 +93,9 @@ impl FactoryCommand {
             | FactoryCommand::NeededChecks(_)
             | FactoryCommand::Verified { .. } => true,
             FactoryCommand::Schedule(command) => matches!(command, ScheduleCommand::List),
-            FactoryCommand::Settings(command) => matches!(command, SettingsCommand::List),
+            FactoryCommand::Settings(command) => {
+                matches!(command, SettingsCommand::List | SettingsCommand::Personal)
+            }
             FactoryCommand::At(args) => matches!(args.command, Some(AtCommand::List)),
             FactoryCommand::Update(args) => args.check,
             FactoryCommand::Hosts(command) => matches!(command, HostsCommand::List),

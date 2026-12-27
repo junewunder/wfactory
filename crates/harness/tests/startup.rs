@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 
 struct Checkout {
     dir: tempfile::TempDir,
+    services: test_services::StandIn,
 }
 
 impl Checkout {
@@ -42,8 +43,8 @@ impl Checkout {
             .find(|at| at.exists())
             .unwrap();
         std::os::unix::fs::symlink(git, dir.path().join("bin/git")).unwrap();
-        test_services::StandIn::install(dir.path().join("services")).unwrap();
-        let checkout = Checkout { dir };
+        let services = test_services::StandIn::install(dir.path().join("services")).unwrap();
+        let checkout = Checkout { dir, services };
         checkout.installs("claude");
         checkout.installs_answering("gh", 0);
         checkout
@@ -76,7 +77,8 @@ impl Checkout {
     }
 
     fn says(&self, words: &[&str], env: &[(&str, &str)]) -> Output {
-        let path = std::env::join_paths(["bin", "services"].map(|at| self.at().join(at))).unwrap();
+        let path =
+            std::env::join_paths([self.at().join("bin").as_path(), self.services.dir()]).unwrap();
         support::wfactory(self.at())
             .args(words)
             .current_dir(self.at())
@@ -92,6 +94,250 @@ impl Checkout {
 fn refusal(output: &Output) -> String {
     assert!(!output.status.success(), "{output:?}");
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+const SHOW_USAGE: &str = "WF_PERSONAL_SHOW_PR_USAGE";
+const PERSONAL: &[&str] = &["settings", "personal"];
+
+#[test]
+fn personal_settings_name_each_winning_source_and_pass_the_same_value_to_lanes() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    let path = config.path().join("wf/personal.toml");
+    std::fs::create_dir(config.path().join("wf")).unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    let shown = |env: &[(&str, &str)], value: bool, source: &str| {
+        let out = checkout.says(&["--json", "settings", "personal"], env);
+        assert!(out.status.success(), "{out:?}");
+        let list: wf::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let row = &list["settings"][0];
+        assert_eq!(row["name"], "show_pr_usage");
+        assert_eq!(row["variable"], SHOW_USAGE);
+        assert_eq!(row["value"], value);
+        assert_eq!(row["source"], source);
+        assert!(row["help"].as_str().unwrap().contains("tokens"));
+    };
+    shown(&[home], true, "default");
+    let all = "[all]\nshow_pr_usage = false\n";
+    std::fs::write(
+        &path,
+        format!("{all}[repo.\"another/project\"]\nshow_pr_usage = true"),
+    )
+    .unwrap();
+    shown(&[home], false, "all projects");
+    let seen = checkout.at().join("given-to-lanes");
+    os::write_program(
+        checkout.at().join("bin/gh"),
+        format!("#!/bin/sh\necho \"${SHOW_USAGE}\" > '{}'\n", seen.display()),
+    )
+    .unwrap();
+    let up = checkout.previews_up(&[home]);
+    assert!(up.status.success(), "{up:?}");
+    assert_eq!(std::fs::read_to_string(seen).unwrap(), "false\n");
+    support::git(
+        checkout.at(),
+        &["remote", "set-url", "origin", "https://github.com/o/r.git"],
+    );
+    shown(&[home], false, "all projects");
+    std::fs::write(&path, format!("{all}[repo.\"O/R\"]\nshow_pr_usage = true")).unwrap();
+    shown(&[home], true, "this repository");
+    shown(&[home, (SHOW_USAGE, "false")], false, "environment");
+    let human = checkout.says(PERSONAL, &[home]);
+    assert!(
+        String::from_utf8_lossy(&human.stdout)
+            .contains("show_pr_usage = true (from this repository"),
+        "{human:?}"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the command lists plans against the real clock"
+)]
+fn a_runs_members_and_existing_plans_survive_changes_to_personal_settings() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    std::fs::create_dir(config.path().join("wf")).unwrap();
+    let file = config.path().join("wf/personal.toml");
+    std::fs::write(&file, "[all]\nshow_pr_usage = false").unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    let state = checkout.at().join(".wf");
+    std::fs::create_dir_all(&state).unwrap();
+    let mut store =
+        store::Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::now_v7()).unwrap();
+    let now = jiff::Timestamp::now();
+    let plan = tracker::PlannedCommands::new(&mut store)
+        .plan(
+            &["up".into(), "--lanes".into(), "1".into()],
+            now + jiff::SignedDuration::from_hours(8),
+            now,
+        )
+        .unwrap();
+    let run = tracker::Runs::new(&mut store)
+        .up(
+            &tracker::Up {
+                lanes: Some(1),
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap()
+        .run;
+    drop(store);
+    std::fs::write(file, "[broken").unwrap();
+    let inherited = [home, (SHOW_USAGE, "false")];
+    for words in [
+        &["at", "8h", "--", "up", "--lanes", "1"][..],
+        &["lander", "--once"],
+    ] {
+        assert!(refusal(&checkout.says(words, &inherited)).contains("personal.toml"));
+    }
+    let lander = checkout.says(
+        &["lander", "--once", "--run", &run.id.to_string()],
+        &inherited,
+    );
+    assert!(lander.status.success(), "{lander:?}");
+    let listed = || {
+        let out = checkout.says(&["--json", "at", "list"], &[home]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<wf::Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(listed()[0]["state"], "planned");
+    let cancelled = checkout.says(&["at", "cancel", &plan.id.to_string()], &[home]);
+    assert!(cancelled.status.success(), "{cancelled:?}");
+    assert_eq!(listed()[0]["state"], "cancelled");
+    let extra = ("WF_PERSONAL_SECOND", "true");
+    let lane = checkout.says(
+        &[
+            "lane",
+            "--name",
+            "lane-1",
+            "--once",
+            "--run",
+            &run.id.to_string(),
+        ],
+        &[home, (SHOW_USAGE, "false"), extra],
+    );
+    assert!(lane.status.success(), "{lane:?}");
+}
+
+#[test]
+fn a_broken_personal_file_spares_rollback_and_planning_down_or_rollback() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    std::fs::create_dir(config.path().join("wf")).unwrap();
+    std::fs::write(config.path().join("wf/personal.toml"), "[broken").unwrap();
+    std::fs::create_dir_all(checkout.at().join(".wf")).unwrap();
+    let back = refusal(&checkout.says(&["up", "--back"], &[home]));
+    assert!(back.contains("no wf build and store are kept"), "{back}");
+    let manager = checkout.services.systemctl();
+    os::write_program(
+        checkout.at().join("bin").join(manager.file_name().unwrap()),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *.timer) exit 0;; esac\nexec {} \"$@\"\n",
+            lane::shell_join(&[manager.to_string_lossy().into_owned()])
+        ),
+    )
+    .unwrap();
+    for command in [&["up", "--back"][..], &["down"]] {
+        let planned = checkout.says(&[&["at", "8h", "--"], command].concat(), &[home]);
+        assert!(planned.status.success(), "{command:?}: {planned:?}");
+    }
+}
+
+#[test]
+fn a_persons_commands_refuse_a_personal_variable_unknown_to_this_build() {
+    let checkout = Checkout::new();
+    for command in [
+        PERSONAL,
+        &["up", "--lanes", "1", "--dry-run"],
+        &["at", "8h", "--", "up", "--lanes", "1"],
+        &["lane", "--name", "lane-1", "--once"],
+    ] {
+        let error = refusal(&checkout.says(command, &[("WF_PERSONAL_SECOND", "true")]));
+        assert!(
+            error.contains("WF_PERSONAL_SECOND") && error.contains("show_pr_usage"),
+            "{command:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_misspelling_or_bad_type_is_refused_even_under_an_override() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    std::fs::create_dir(config.path().join("wf")).unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    let bad = refusal(&checkout.says(PERSONAL, &[home, (SHOW_USAGE, "no")]));
+    assert!(
+        bad.contains(SHOW_USAGE) && bad.contains("true or false"),
+        "{bad}"
+    );
+    for (line, why) in [
+        ("show_price = true", "show_price"),
+        ("show_pr_usage = \"false\"", "boolean"),
+    ] {
+        std::fs::write(
+            config.path().join("wf/personal.toml"),
+            format!("[all]\n{line}"),
+        )
+        .unwrap();
+        let error = refusal(&checkout.says(PERSONAL, &[home, (SHOW_USAGE, "true")]));
+        assert!(
+            error.contains(why) && error.contains("show_pr_usage"),
+            "{error}"
+        );
+        assert!(refusal(&checkout.previews_up(&[home])).contains("show_pr_usage"));
+    }
+}
+
+#[test]
+fn a_committed_personal_file_cannot_supply_settings_even_through_a_symlink() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    let folder = checkout.at().join("wf");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("personal.toml"), "[all]\nshow_pr_usage = false").unwrap();
+    support::git(checkout.at(), &["add", "wf/personal.toml"]);
+    support::git(checkout.at(), &["commit", "-qm", "fixture"]);
+    let out = checkout.says(PERSONAL, &[home]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("show_pr_usage = true (from default"),
+        "{out:?}"
+    );
+    std::os::unix::fs::symlink(folder, config.path().join("wf")).unwrap();
+    assert!(refusal(&checkout.says(PERSONAL, &[home])).contains("outside the checkout"));
+    let linked = config.path().join("linked");
+    support::git(
+        checkout.at(),
+        &["worktree", "add", "--detach", linked.to_str().unwrap()],
+    );
+    let home = ("XDG_CONFIG_HOME", linked.to_str().unwrap());
+    assert!(refusal(&checkout.says(PERSONAL, &[home])).contains("outside the checkout"));
+}
+
+#[test]
+fn a_personal_file_linked_into_an_unrelated_repository_is_read() {
+    let checkout = Checkout::new();
+    let config = tempfile::tempdir().unwrap();
+    let private = tempfile::tempdir().unwrap();
+    support::git(private.path(), &["init", "-q"]);
+    let file = private.path().join("personal.toml");
+    std::fs::write(&file, "[all]\nshow_pr_usage = false").unwrap();
+    support::git(private.path(), &["add", "personal.toml"]);
+    support::git(private.path(), &["commit", "-qm", "fixture"]);
+    std::fs::create_dir(config.path().join("wf")).unwrap();
+    std::os::unix::fs::symlink(file, config.path().join("wf/personal.toml")).unwrap();
+    let home = ("XDG_CONFIG_HOME", config.path().to_str().unwrap());
+    let out = checkout.says(PERSONAL, &[home]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("show_pr_usage = false (from all projects"),
+        "{out:?}"
+    );
 }
 
 #[test]

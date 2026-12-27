@@ -166,6 +166,9 @@ impl Factory {
                 Path::new(&temporary),
             ));
         }
+        if let Err(refused) = self.pass_personal(&cli.command) {
+            return crate::exit_code(Err(refused));
+        }
         let no_state = cli.command.where_no_state_is();
         let ran = match &cli.command {
             FactoryCommand::Wf(Command::Report(ReportCommand::HeavyCommands(asked))) => {
@@ -618,6 +621,7 @@ impl Factory {
         self.scoped = self.checked_scopes()?;
         self.refused_owner_checks()?;
         self.refused_checks_by_eye()?;
+        self.check_personal().map_err(|error| error.to_string())?;
         self.refused_job_variables()?;
         self.refused_dev_servers()?;
         self.refused_reviewer()?;
