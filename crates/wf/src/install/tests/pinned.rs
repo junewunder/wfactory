@@ -528,7 +528,7 @@ fn a_server_with_an_empty_cache_fetches_nothing_and_names_the_command_that_does(
     }
     client.send(&[request(7, "tools/list", json!({}))]);
     assert_eq!(
-        client.hear(),
+        client.hear("tools/list reply"),
         json!({"jsonrpc": "2.0", "id": 7, "result": {"tools": []}})
     );
     client.closes();
