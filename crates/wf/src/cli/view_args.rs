@@ -161,7 +161,7 @@ pub struct NewsArgs {
     pub after: Option<tracker::Cursor>,
     #[arg(long, value_name = "TIME", value_parser = crate::status::parse_news_since, conflicts_with = "after", help = "Show the news since this time in place of a cursor: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago")]
     pub since: Option<crate::status::Since>,
-    #[arg(long, value_parser = crate::status::parse_wait, help = "Block up to this long, such as 30m, until something in the wake tier happens; return at once if something already has")]
+    #[arg(long, value_parser = crate::status::parse_wait, help = "Wait up to this long, such as 30m, for wake news. Return at once if there is any. Stop silently if the reader of stdout or the parent process goes away")]
     pub wait: Option<SignedDuration>,
     #[arg(long, value_name = "TIME", value_parser = crate::status::parse_upto, conflicts_with = "wait", help = "Show the news a reader would have been given at this time: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago; without --after or --since, since the start of the run open then")]
     pub upto: Option<crate::status::Since>,

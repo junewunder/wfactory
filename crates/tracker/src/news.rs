@@ -7,7 +7,7 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use machines::Machine;
 use machines::unit::{Event, State};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Serialize, Serializer};
 use store::Store;
 use strum::EnumCount;
@@ -301,6 +301,61 @@ impl Cursor {
             question: max("SELECT max(id) FROM question")?.max(after.question),
             at: settled.max(after.at),
         })
+    }
+
+    pub fn next_timed_news(
+        self,
+        conn: &Connection,
+        wakes: impl Fn(NewsKind) -> bool,
+    ) -> Result<Option<Timestamp>, Error> {
+        let next: Option<i64> = conn.prepare_cached(
+            "SELECT min(at) FROM (
+               SELECT at FROM lane_left_down
+               UNION ALL SELECT ended_at FROM run
+               UNION ALL SELECT at FROM budget_output_read JOIN branch_over_budget USING (job)
+               UNION ALL SELECT ended_at FROM effect WHERE kind IN (:gate, :sync)
+               UNION ALL SELECT started_at FROM lane_wait WHERE :pause AND waits_on = 'usage'
+               UNION ALL SELECT at FROM flaky_output_read WHERE :flaky
+               UNION ALL SELECT at + :long FROM transition
+                 WHERE :sessions AND machine = :unit AND event = :suspend
+               UNION ALL SELECT started_at + :held FROM job_folder_wait WHERE :folders
+             ) WHERE at > :after"
+        )?.query_row(named_params! {
+            ":after": self.at,
+            ":gate": crate::GATE_BASE_STEP,
+            ":sync": wakes(NewsKind::ConflictsAgain).then_some(crate::PULL_REQUEST_SYNC_STEP),
+            ":pause": wakes(NewsKind::UsagePause) || wakes(NewsKind::SignInRefused),
+            ":flaky": wakes(NewsKind::FlakyTest),
+            ":long": i64::try_from(LONG_WAIT.as_millis()).unwrap_or(i64::MAX),
+            ":sessions": wakes(NewsKind::LongWait),
+            ":unit": State::NAME,
+            ":suspend": Event::Suspend.to_string(),
+            ":held": i64::try_from(LONG_FOLDER_WAIT.as_millis()).unwrap_or(i64::MAX),
+            ":folders": wakes(NewsKind::FolderWait),
+        }, |row| row.get(0))?;
+        Ok(next
+            .and_then(|ms| Timestamp::from_millisecond(ms).ok())
+            .and_then(|at| at.checked_add(SETTLED_AFTER).ok()))
+    }
+
+    pub fn newly_waiting_on_owner(
+        self,
+        conn: &Connection,
+        after: Cursor,
+        now: Timestamp,
+    ) -> Result<Option<NewsItem>, Error> {
+        if self.transition <= after.transition && self.question <= after.question {
+            return Ok(None);
+        }
+        let moved_to = Cursor {
+            transition: last_unit_move(conn, self)?,
+            ..self
+        };
+        if moved_to.transition > after.transition || moved_to.question > after.question {
+            all_wait_on_the_owner(conn, moved_to, now)
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -1234,13 +1289,7 @@ fn read(
         item.run = Some(RunId(run));
         items.push(item);
     }
-    let moved_to = Cursor {
-        transition: last_unit_move(conn, cursor)?,
-        ..cursor
-    };
-    if (moved_to.transition > after.transition || moved_to.question > after.question)
-        && let Some(item) = all_wait_on_the_owner(conn, moved_to, now)?
-    {
+    if let Some(item) = cursor.newly_waiting_on_owner(conn, after, now)? {
         items.push(item);
     }
     items.sort_by_key(|item| item.at);

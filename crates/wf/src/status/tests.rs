@@ -1350,6 +1350,57 @@ fn an_incident_marks_the_unit_that_is_stuck_again_with_its_requeue() {
 }
 
 #[test]
+fn an_idle_wait_skips_the_history_but_not_a_change_after_a_long_silence() {
+    let db = Db::new();
+    let store = db.store();
+    let sql = store.sql().unwrap();
+    sql.set_prepared_statement_cache_capacity(256);
+    let clock = VirtualClock::new(at(0));
+    let path = db.path.clone();
+    clock.on_sleep(move |now| {
+        if now == at(120) {
+            ask(&mut open(&path), "which", "Which way?", 120);
+        }
+    });
+    let shown = wait_for_news(
+        &store,
+        Cursor::START,
+        WAIT,
+        &clock,
+        &BTreeMap::new(),
+        &|| {},
+    )
+    .unwrap();
+    assert!(shown.woke);
+    assert_eq!(clock.now(), at(120));
+    let reads = sql
+        .prepare_cached("SELECT max(id) FROM question")
+        .unwrap()
+        .get_status(rusqlite::StatementStatus::Run);
+    assert_eq!(
+        reads, 2,
+        "read the news once at the start and again when the question arrives"
+    );
+}
+
+#[test]
+fn a_long_wait_moved_to_wake_is_told_without_another_write() {
+    let db = Db::new();
+    let mut store = db.store();
+    wait_in_session(&mut store, "deploy staging", vec![On::Time(at(3600))], 0);
+    let after = Cursor::now(store.sql().unwrap(), Cursor::START, at(1700)).unwrap();
+    let clock = VirtualClock::new(at(1700));
+    let tiers = BTreeMap::from([(NewsKind::LongWait, Tier::Wake)]);
+    let shown = wait_for_news(&store, after, WAIT, &clock, &tiers, &|| {}).unwrap();
+    assert!(shown.woke);
+    let due = at(0) + tracker::LONG_WAIT + tracker::SETTLED_AFTER;
+    assert!(
+        (due..=due + NEWS_POLL).contains(&clock.now()),
+        "wake when the long wait settles"
+    );
+}
+
+#[test]
 fn each_wake_kind_ends_a_wait_at_the_next_look() {
     let wakes: &[(NewsKind, Change)] = &[
         (NewsKind::QuestionAsked, |store| {
