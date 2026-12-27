@@ -145,7 +145,7 @@ impl GitWords<'_> {
         from_top: impl Fn(&str) -> String,
     ) -> Vec<String> {
         if self.searches_files() {
-            return self.files_searched(is_there);
+            return self.files_searched(is_there, from_top);
         }
         let takes_only_files = TAKES_ONLY_FILES.contains(&self.name);
         if !takes_only_files && !TAKES_REVISIONS_AND_FILES.contains(&self.name) {
@@ -209,7 +209,11 @@ impl GitWords<'_> {
         files
     }
 
-    fn files_searched(&self, is_there: impl Fn(&str) -> bool) -> Vec<String> {
+    fn files_searched(
+        &self,
+        is_there: impl Fn(&str) -> bool,
+        from_top: impl Fn(&str) -> String,
+    ) -> Vec<String> {
         let (before, after) = GREP_PATTERN.split_where_flags_end(self.args);
         let words: Vec<&str> = before.iter().map(String::as_str).collect();
         let options = flags(
@@ -236,18 +240,13 @@ impl GitWords<'_> {
             return Vec::new();
         }
         let mut files: Vec<String> = candidates
-            .filter(|word| is_there(word))
-            .map(str::to_owned)
+            .filter(|word| word.starts_with(':') || is_there(word))
+            .chain(paths.filter(|word| *word != ENDS_THE_FLAGS))
+            .filter_map(|word| grep_path(word, &from_top))
             .collect();
-        files.extend(
-            paths
-                .filter(|word| *word != ENDS_THE_FLAGS && !excludes_paths(word))
-                .map(str::to_owned),
-        );
         if files.is_empty() {
             files.push(".".to_owned());
         }
-        files.retain(|file| !file.starts_with(':'));
         files.extend(
             given
                 .values(&["f"])
@@ -340,13 +339,28 @@ impl GitWords<'_> {
     }
 }
 
-fn excludes_paths(word: &str) -> bool {
-    word.starts_with(":!")
-        || word.starts_with(":^")
-        || word
-            .strip_prefix(":(")
-            .and_then(|rest| rest.split_once(')'))
-            .is_some_and(|(magic, _)| magic.split(',').any(|part| part == "exclude"))
+fn grep_path(word: &str, from_top: &impl Fn(&str) -> String) -> Option<String> {
+    let Some(spec) = word.strip_prefix(':') else {
+        return Some(word.to_owned());
+    };
+    let (top, path) = if let Some(long) = spec.strip_prefix('(') {
+        let (magic, path) = long.split_once(')')?;
+        let has = |name: &str| magic.split(',').any(|part| part == name);
+        if has("exclude") {
+            return None;
+        }
+        (has("top"), path)
+    } else {
+        let path = spec.trim_start_matches('/');
+        if path.starts_with(['!', '^']) {
+            return None;
+        }
+        (
+            spec.starts_with('/'),
+            path.strip_prefix(':').unwrap_or(path),
+        )
+    };
+    Some(if top { from_top(path) } else { path.to_owned() })
 }
 
 struct Kept {
