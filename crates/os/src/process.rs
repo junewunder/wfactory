@@ -132,8 +132,10 @@ fn boot_time() -> Result<u64, ProcessesUnread> {
 }
 
 pub(crate) fn list() -> Result<Vec<ListedProcess>, ProcessesUnread> {
-    let boot = boot_time()?;
-    let dir = Path::new(PROC);
+    list_in(Path::new(PROC), boot_time()?)
+}
+
+fn list_in(dir: &Path, boot: u64) -> Result<Vec<ListedProcess>, ProcessesUnread> {
     let failed = |error| unread(dir, error);
     let mut listed = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(failed)? {
@@ -142,27 +144,43 @@ pub(crate) fn list() -> Result<Vec<ListedProcess>, ProcessesUnread> {
             .file_name()
             .to_str()
             .and_then(|name| name.parse().ok())
-            && let Some(process) = read_process(&entry.path(), pid, boot)?
+            && let Some(process) = read_process(&entry.path(), pid, boot, Lookup::All)?
         {
             listed.push(process);
         }
     }
     if listed.is_empty() {
         return Err(ProcessesUnread {
-            why: format!("{PROC} listed no processes"),
+            why: format!("{} listed no processes", dir.display()),
         });
     }
     Ok(listed)
 }
 
 pub(crate) fn listed(pid: u32) -> Result<Option<ListedProcess>, ProcessesUnread> {
-    read_process(&Path::new(PROC).join(pid.to_string()), pid, boot_time()?)
+    let dir = Path::new(PROC).join(pid.to_string());
+    read_process(&dir, pid, boot_time()?, Lookup::One)
 }
 
-fn read_process(dir: &Path, pid: u32, boot: u64) -> Result<Option<ListedProcess>, ProcessesUnread> {
+enum Lookup {
+    All,
+    One,
+}
+
+fn read_process(
+    dir: &Path,
+    pid: u32,
+    boot: u64,
+    lookup: Lookup,
+) -> Result<Option<ListedProcess>, ProcessesUnread> {
     let path = dir.join("stat");
     let stat = match std::fs::read(&path) {
         Ok(stat) => stat,
+        Err(error)
+            if matches!(lookup, Lookup::All) && error.kind() == ErrorKind::PermissionDenied =>
+        {
+            return Ok(None);
+        }
         Err(error)
             if error.kind() == ErrorKind::NotFound
                 || error.raw_os_error() == Some(Errno::SRCH.raw_os_error()) =>
@@ -182,6 +200,7 @@ fn read_process(dir: &Path, pid: u32, boot: u64) -> Result<Option<ListedProcess>
 
 fn parse_listed(pid: u32, boot: u64, stat: &str, command: &[u8]) -> Option<ListedProcess> {
     let (name, fields) = name_and_fields(stat)?;
+    let group: i64 = fields.get(GROUP)?.parse().ok()?;
     let ticks: u64 = fields.get(STARTED)?.parse().ok()?;
     let seconds = boot.checked_add(ticks.checked_div(clock_ticks_per_second())?)?;
     let started_at = Timestamp::from_second(seconds.try_into().ok()?).ok()?;
@@ -194,7 +213,7 @@ fn parse_listed(pid: u32, boot: u64, stat: &str, command: &[u8]) -> Option<Liste
     Some(ListedProcess {
         process: StartedProcess { pid, started_at },
         parent: fields.get(PARENT)?.parse().ok()?,
-        group: Some(fields.get(GROUP)?.parse().ok()?),
+        group: u32::try_from(group).ok(),
         ended: ended(&fields),
         memory_bytes: pages.saturating_mul(page_size() as u64),
         command: command.replace(char::is_control, "?"),
@@ -203,18 +222,26 @@ fn parse_listed(pid: u32, boot: u64, stat: &str, command: &[u8]) -> Option<Liste
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use rustix::param::{clock_ticks_per_second, page_size};
 
-    use super::{Process, parse_name_and_parent, parse_started, read_process};
+    use super::{Lookup, Process, list_in, parse_name_and_parent, parse_started, read_process};
+
+    fn stat(state: &str, group: &str) -> String {
+        let ticks = 5 * clock_ticks_per_second();
+        format!("7 (a) b) {state} 2 {group} 7 0 -1 4 1 0 0 0 1 1 0 0 20 0 1 0 {ticks} 9 12")
+    }
 
     #[test]
     fn the_kernel_lists_ticks_pages_and_arguments_even_with_a_closing_parenthesis_in_the_name() {
         let dir = tempfile::tempdir().unwrap();
-        let ticks = 5 * clock_ticks_per_second();
-        let stat =
-            |state| format!("7 (a) b) {state} 2 4 7 0 -1 4 1 0 0 0 1 1 0 0 20 0 1 0 {ticks} 9 12");
-        let read = || read_process(dir.path(), 7, 1_000).unwrap().unwrap();
-        std::fs::write(dir.path().join("stat"), stat("S")).unwrap();
+        let read = || {
+            read_process(dir.path(), 7, 1_000, Lookup::One)
+                .unwrap()
+                .unwrap()
+        };
+        std::fs::write(dir.path().join("stat"), stat("S", "4")).unwrap();
         std::fs::write(dir.path().join("cmdline"), b"run\0two  words\0a\nb\0").unwrap();
         let listed = read();
         assert_eq!(listed.process.pid, 7);
@@ -225,21 +252,48 @@ mod tests {
         assert_eq!(listed.command, "run two  words a?b");
         assert!(!listed.ended);
 
-        std::fs::write(dir.path().join("stat"), stat("Z")).unwrap();
+        std::fs::write(dir.path().join("stat"), stat("Z", "-1")).unwrap();
         std::fs::write(dir.path().join("cmdline"), "").unwrap();
         let zombie = read();
+        assert_eq!(zombie.group, None);
         assert!(zombie.ended);
         assert_eq!(zombie.command, "[a) b]");
     }
 
     #[test]
+    fn only_a_listing_skips_a_process_whose_stat_is_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        let readable = dir.path().join("7");
+        let hidden = dir.path().join("1");
+        std::fs::create_dir(&readable).unwrap();
+        std::fs::create_dir(&hidden).unwrap();
+        std::fs::write(readable.join("stat"), stat("S", "4")).unwrap();
+        let path = hidden.join("stat");
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_err() {
+            let listed = list_in(dir.path(), 0).unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].process.pid, 7);
+            let error = read_process(&hidden, 1, 0, Lookup::One).unwrap_err();
+            assert!(error.why.contains(path.to_str().unwrap()), "{error}");
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let error = list_in(dir.path(), 0).unwrap_err();
+        assert!(error.why.contains(path.to_str().unwrap()), "{error}");
+    }
+
+    #[test]
     fn a_process_that_vanished_is_absent_but_a_broken_stat_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read_process(dir.path(), 7, 0).unwrap(), None);
+        let read = || read_process(dir.path(), 7, 0, Lookup::One);
+        assert_eq!(read().unwrap(), None);
         let path = dir.path().join("stat");
         std::fs::write(&path, "7 (cut) S 1").unwrap();
-        let error = read_process(dir.path(), 7, 0).unwrap_err();
+        let error = read().unwrap_err();
         assert!(error.why.contains(path.to_str().unwrap()), "{error}");
+        std::fs::write(&path, stat("S", "broken")).unwrap();
+        assert!(read().is_err());
     }
 
     #[test]
