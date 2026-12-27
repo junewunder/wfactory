@@ -784,7 +784,7 @@ impl ConflictSettler {
         settle: &mut dyn FnMut(&ToSettle<'_>) -> Result<Settling, E>,
     ) -> Result<Result<BothSides, Settling>, E> {
         let merge = Merge {
-            git: self.plans.git,
+            git: self.plans.git.with_commits(&self.plans.repo.commits),
             path: tree,
             head: one.head(),
             base: onto,

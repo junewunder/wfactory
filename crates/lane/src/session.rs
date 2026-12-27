@@ -519,6 +519,7 @@ pub(crate) struct WorkerAsk<'a> {
 }
 
 pub(crate) struct Worked {
+    commits: crate::Commits,
     pub transcript: Transcript,
     pub waited: Waited,
     pub submitted: Option<Submission>,
@@ -1262,13 +1263,13 @@ impl<'a> Cx<'a> {
                 how: format!("submitted waits naming no job: {report}"),
             },
             Some((Submitted::Done, report, _)) => {
-                let git = self.git();
+                let git = self.git().with_commits(&worked.commits);
                 let title = self.commit_title(workspace, in_flight.seq, &report)?;
                 let message = format!("{title}\n\n{report}");
                 let trees = self.hold_tree_while_claimed()?;
                 git.commit_all(&workspace.path, &message)
                     .map_err(Error::from)?;
-                self.number_what_a_session_left(&trees, &workspace.path, in_flight.seq)?;
+                self.number_what_a_session_left(&git, &trees, &workspace.path, in_flight.seq)?;
                 let commit = git.head(&workspace.path).map_err(Error::from)?;
                 drop(trees);
                 SaidRecord::Done { commit, report }
@@ -1307,7 +1308,7 @@ impl<'a> Cx<'a> {
         let kept = match &said {
             SaidRecord::Done { .. } => None,
             _ if lost_tools => None,
-            left => self.keep_left_work(workspace, in_flight.seq, left)?,
+            left => self.keep_left_work(workspace, in_flight.seq, left, &worked.commits)?,
         };
         let record = SessionRecord {
             said,
@@ -1432,7 +1433,18 @@ impl<'a> Cx<'a> {
             .map(Unserved::ProgramMissing)
             .or_else(|| transcript.unserved())
             .filter(|_| submitted.is_none());
+        let mut commits = self.repo.commits.clone();
+        if let crate::Commits::Operator { model, .. } = &mut commits {
+            *model = transcript
+                .reported_model
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| worker.asked_model(&choice))
+                .unwrap_or_else(|| worker.provider())
+                .to_owned();
+        }
         let mut worked = Worked {
+            commits,
             transcript,
             waited,
             submitted,
@@ -1842,8 +1854,9 @@ impl<'a> Cx<'a> {
         workspace: &Workspace,
         seq: u32,
         left: &SaidRecord,
+        commits: &crate::Commits,
     ) -> Result<Option<String>, Stop> {
-        let git = self.git();
+        let git = self.git().with_commits(commits);
         let title = self.commit_title(workspace, seq, left.reported())?;
         let message = left_work_message(
             &title,

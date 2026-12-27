@@ -436,7 +436,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             setup.os,
             &setup.state_dir,
             &setup.repo.root,
-            &git,
+            &git.with_commits(&setup.repo.commits),
             &trees,
         )?;
         tidied.removed.extend(swept.removed);

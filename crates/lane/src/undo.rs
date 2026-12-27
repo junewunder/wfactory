@@ -18,6 +18,7 @@ pub fn undo_ref(undone: UnitId) -> String {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Undoing<'a> {
+    pub commits: &'a crate::Commits,
     pub root: &'a Path,
     pub remote: Option<&'a str>,
     pub branch: &'a str,
@@ -126,7 +127,7 @@ pub fn undo(
     {
         return Err(not_landed());
     }
-    let git = Git::limited_to(asked.git_limit);
+    let git = Git::limited_to(asked.git_limit).with_commits(asked.commits);
     let root = asked.root;
     if let Some(remote) = asked.remote {
         git.run(root, &["fetch", "-q", remote])?;

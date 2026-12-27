@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/signing.rs"]
+mod signing;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -126,6 +129,20 @@ impl World {
         assert_eq!(git(&here, &["rev-parse", "HEAD^2"]), base);
         assert_eq!(git(&here, &["status", "--porcelain"]), "");
     }
+}
+
+#[test]
+fn the_operator_signs_the_merge_that_brings_the_base_into_a_branch() {
+    let world = World::of(&[(LIST, "first")]);
+    world.branch_has(&[("branch", "new")]);
+    world.base_has(&[("base", "new")], "base");
+    let root = world.here();
+    let commits = signing::configured(&root);
+    BaseMerge::in_checkout(&root, &[])
+        .with_commits(&commits)
+        .brings_in("origin", "main")
+        .unwrap();
+    signing::verified(&root, "HEAD", "configured");
 }
 
 fn left(brought: &BaseBroughtIn) -> &[LeftFile] {

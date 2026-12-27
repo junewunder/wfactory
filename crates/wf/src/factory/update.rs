@@ -46,6 +46,7 @@ impl Factory {
             ..jobs::Policy::default()
         });
         let ended = Moving {
+            commits: &self.commits(),
             install: &install,
             branch: &self.branch,
             root: &root,

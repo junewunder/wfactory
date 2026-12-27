@@ -297,6 +297,16 @@ impl PlainGit<'_> {
             text.trim()
         );
         let message = message.trim_end();
+        let commits = &self.checkout.default_branch.commits;
+        if matches!(commits, lane::Commits::Operator { .. }) {
+            return Ok(GIT.with_commits(commits).commit_tree(
+                self.root(),
+                &tree,
+                &[&at.base_tip, &at.head],
+                message,
+                None,
+            )?);
+        }
         if let Some(made) = scratch.holds(&at.base_tip, &at.head)?
             && GIT
                 .run(self.root(), &["log", "-1", "--format=%B", &made])?

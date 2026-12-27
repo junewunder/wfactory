@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::git::{AUTHOR, Git, ToolError};
+use crate::git::{Git, ToolError};
 use crate::resolver::{Settled, Staged, put};
 use crate::workspace::TreesHeld;
 use crate::{Cx, Error};
@@ -209,11 +209,11 @@ impl Cx<'_> {
 
     pub(crate) fn number_what_a_session_left(
         &self,
+        git: &Git,
         _trees: &TreesHeld,
         path: &Path,
         seq: u32,
     ) -> Result<(), Error> {
-        let git = self.git();
         for by in &self.settings.resolvers {
             let Some(files) = by.numbered() else {
                 continue;
@@ -227,16 +227,14 @@ impl Cx<'_> {
                 continue;
             }
             let name = by.name();
-            put(&git, path, &given.files)?;
+            put(git, path, &given.files)?;
             let renamed = given.renamed.join(", ");
             let title = self.later_commit_title(seq, "")?;
             let message = format!(
                 "{title}\n\nGive {name} the numbers after those on {}: {renamed}",
                 self.repo.branch
             );
-            let mut commit: Vec<&str> = AUTHOR.to_vec();
-            commit.extend(["commit", "-q", "-m", &message]);
-            git.run(path, &commit)?;
+            git.commit_staged(path, &message)?;
             tracing::info!(
                 name: "session.numbered_again",
                 unit = self.unit.id.0,

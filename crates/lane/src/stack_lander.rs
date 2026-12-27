@@ -16,7 +16,7 @@ use crate::being_checked::{
 use crate::brings_back::{Lost, lost_in};
 use crate::check_again::{DEFAULT_CHECKS_RUN_AGAIN, no_verdict_in};
 use crate::company::{CompanyWait, LoneChange, WaitsForCompany, WaitsForSettling};
-use crate::git::{AUTHOR, Git, ToolError};
+use crate::git::{Git, ToolError};
 use crate::hand_over::is_handed_over;
 use crate::ignored_files::IgnoredFiles;
 use crate::latest_checks::holding_a_landing;
@@ -1649,16 +1649,15 @@ impl StackLander {
     fn merged_onto(&self, tree: &Path, one: &Finished, alone: bool) -> Result<Merged, Error> {
         let before = self.git.head(tree)?;
         let message = one.merge_message();
-        let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["merge", "-q", "--no-ff", "-m", &message, one.head()]);
-        let ran = self.git.ran(tree, &args)?;
+        let git = self.git.with_commits(&self.repo.commits);
+        let ran = git.merge(tree, one.head(), Some(&message))?;
         if ran.code == Some(0) {
             let merge = CleanMerge {
                 before: &before,
                 merged_in: one.head(),
                 base: Some(&before),
             };
-            let not_written = mend_a_clean_merge(&self.git, tree, &merge, &self.resolvers)?;
+            let not_written = mend_a_clean_merge(&git, tree, &merge, &self.resolvers)?;
             let Some(not_written) = not_written else {
                 return Ok(Merged::Onto);
             };
@@ -1677,7 +1676,7 @@ impl StackLander {
         }
         let conflicted = unmerged(&self.git, tree)?;
         if conflicted.is_empty() {
-            return Err(crate::git::failed(tree, &args, &ran).into());
+            return Err(crate::git::failed(tree, &["merge", one.head()], &ran).into());
         }
         let settled = self.settled(tree, one, &before, &conflicted);
         self.git.restore(tree, &before)?;
@@ -1719,10 +1718,13 @@ impl StackLander {
         [onto, merged_in]: [&str; 2],
         message: &str,
     ) -> Result<String, ToolError> {
-        let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["commit-tree", files, "-p", onto, "-p", merged_in]);
-        args.extend(["-m", message]);
-        self.git.run(tree, &args)
+        self.git.with_commits(&self.repo.commits).commit_tree(
+            tree,
+            files,
+            &[onto, merged_in],
+            message,
+            None,
+        )
     }
 
     fn conflicts_with_the_branch(
@@ -1757,7 +1759,7 @@ impl StackLander {
             return Ok(Err(None));
         }
         let merged_as_a_lane_does = Merge {
-            git: self.git,
+            git: self.git.with_commits(&self.repo.commits),
             path: tree,
             head: one.head(),
             base: stacked,

@@ -1,3 +1,7 @@
+mod commits;
+
+pub use commits::Commits;
+
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -176,6 +180,7 @@ pub struct Ran {
 #[derive(Clone, Copy)]
 pub struct Git<'s> {
     pub limit: Duration,
+    pub(crate) commits: &'s Commits,
     pub(crate) trees_of: Option<TreesOf<'s>>,
 }
 
@@ -196,21 +201,31 @@ impl Git<'static> {
         Git {
             limit,
             trees_of: None,
+            commits: &Commits::Wf,
         }
     }
 }
 
 impl Git<'_> {
     pub fn ran(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
+        self.ran_retrying(dir, args, &[])
+    }
+
+    fn ran_retrying(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<Ran, ToolError> {
         let mut tries = 1;
         loop {
-            let ran = self.ran_once(dir, args)?;
+            let ran = self.ran_with(dir, args, env)?;
             if ran.code == Some(0) || !held_by_another_git(&ran.stderr) {
                 return Ok(ran);
             }
             if tries == LOCK_TRIES {
                 if self.removed_a_stale_lock(dir, args, &ran.stderr) {
-                    return self.ran_once(dir, args);
+                    return self.ran_with(dir, args, env);
                 }
                 return Ok(ran);
             }
@@ -218,10 +233,6 @@ impl Git<'_> {
             std::thread::sleep(LOCK_PAUSE * tries);
             tries += 1;
         }
-    }
-
-    fn ran_once(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
-        self.ran_with(dir, args, &[])
     }
 
     pub fn ran_with(
@@ -284,9 +295,10 @@ impl Git<'_> {
     }
 
     pub fn rebase(&self, dir: &Path, onto: &str) -> Result<Option<String>, ToolError> {
-        let mut args = AUTHOR.to_vec();
+        let by = self.committer(dir)?;
+        let mut args = by.args();
         args.extend(["rebase", "-q", "--no-update-refs", onto]);
-        let ran = self.ran(dir, &args);
+        let ran = self.ran_retrying(dir, &args, &by.env());
         if matches!(&ran, Ok(ran) if ran.code == Some(0)) {
             return self.head(dir).map(Some);
         }
@@ -495,9 +507,7 @@ impl Git<'_> {
             }
             return Ok(false);
         }
-        let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["commit", "-q", "-m", message]);
-        self.run(dir, &args)?;
+        self.commit_staged(dir, message)?;
         Ok(true)
     }
 }
@@ -695,6 +705,66 @@ mod tests {
     }
 
     #[test]
+    fn without_a_choice_even_a_checkout_set_to_sign_gets_the_same_commit_object() {
+        let made = a_file_changed_from_first_to_second();
+        let dir = made.path();
+        for (key, value) in [
+            ("user.name", "Operator"),
+            ("user.email", "operator@example.test"),
+            ("commit.gpgsign", "true"),
+            ("gpg.format", "ssh"),
+            ("user.signingkey", "missing-key"),
+        ] {
+            GIT.run(dir, &["config", key, value]).unwrap();
+        }
+        let tree = git(dir, &["rev-parse", "HEAD^{tree}"]);
+        let parent = GIT.head(dir).unwrap();
+        let when = "@1700000000 +0000";
+        let commit = GIT
+            .commit_tree(dir, &tree, &[&parent], "work", Some(when))
+            .unwrap();
+        let ident = "wf <wf@localhost> 1700000000 +0000";
+        let expected =
+            format!("tree {tree}\nparent {parent}\nauthor {ident}\ncommitter {ident}\n\nwork\n");
+        assert_eq!(
+            GIT.bytes(dir, &["cat-file", "commit", &commit], None)
+                .unwrap(),
+            expected.as_bytes()
+        );
+    }
+
+    #[test]
+    fn an_unsigned_operator_commit_names_the_model_even_when_the_report_quotes_another() {
+        let made = a_file_changed_from_first_to_second();
+        let dir = made.path();
+        GIT.run(dir, &["config", "user.name", "Operator"]).unwrap();
+        GIT.run(dir, &["config", "user.email", "operator@example.test"])
+            .unwrap();
+        GIT.run(dir, &["config", "commit.gpgsign", "false"])
+            .unwrap();
+        let commits = super::Commits::Operator {
+            model: "selected".into(),
+            sign_off: false,
+        };
+        std::fs::write(dir.join("greeting.txt"), "third").unwrap();
+        GIT.with_commits(&commits)
+            .commit_all(dir, "work\n\nWf-Model: quoted")
+            .unwrap();
+        let log = git(
+            dir,
+            &[
+                "log",
+                "-1",
+                "--format=%an <%ae>%n%cn <%ce>%n%G?%n%(trailers:only)",
+            ],
+        );
+        assert_eq!(
+            log,
+            "Operator <operator@example.test>\nOperator <operator@example.test>\nN\nWf-Model: selected"
+        );
+    }
+
+    #[test]
     fn a_commit_message_is_left_out_of_the_log_and_of_an_error() {
         let commit = ["commit", "-q", "-m", "a report, -m and all"];
         assert_eq!(shown(&commit), "commit -q -m (left out, 20 bytes)");
@@ -842,7 +912,9 @@ mod tests {
         let opened_and_not_written_yet = clone.join(".git/worktrees/added/commondir");
         std::fs::write(opened_and_not_written_yet, "").unwrap();
         lands("second");
-        let fetched = GIT.ran_once(&clone, &["fetch", "-q", "origin"]).unwrap();
+        let fetched = GIT
+            .ran_with(&clone, &["fetch", "-q", "origin"], &[])
+            .unwrap();
         assert_ne!(fetched.code, Some(0));
         assert!(held_by_another_git(&fetched.stderr), "{}", fetched.stderr);
     }

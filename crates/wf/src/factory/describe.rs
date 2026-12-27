@@ -638,6 +638,7 @@ impl Factory {
             remote: unprinted.setting(&self.remote),
             branch: unprinted.setting(&self.branch),
             branch_chosen_by: self.branch.by(),
+            operator_sign_off: self.operator_sign_off,
             pushes_to_fork: self.fork.as_deref().map(|fork| unprinted.setting(fork)),
             lander_chosen_by: self.lander.by(),
             names_each_units_scope: self.scope_of.is_some(),

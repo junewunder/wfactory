@@ -200,6 +200,9 @@ impl Factory {
         if let Some(refused) = crate::up::no_manager(os) {
             anyhow::bail!(refused);
         }
+        self.commits()
+            .check(root)
+            .context("check git user.name, user.email and the signing key for operator commits")?;
         let services_env = || os.environment().unwrap_or_default();
         let sign_in_lost_at_reboot =
             self.github_sign_in_for_up(root, services_env, || self.passed_env())?;
@@ -671,6 +674,52 @@ pub(super) mod tests {
         let mut store =
             crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH).unwrap();
         tracker::Runs::new(&mut store).open_run().unwrap()
+    }
+
+    #[test]
+    fn operator_commits_need_git_identity_and_a_working_signer_before_up_opens_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = lane::Git::limited_to(lane::DEFAULT_GIT_LIMIT);
+        let run = |args: &[&str]| git.run(root, args).unwrap();
+        run(&["init", "-q", "-b", "main"]);
+        run(&[
+            &lane::AUTHOR[..],
+            &["commit", "--allow-empty", "-m", "base"],
+        ]
+        .concat());
+        let os = Scripted::new();
+        let factory = asks_no_worker()
+            .commits_as_operator(true)
+            .worker(lane::ClaudeCode::new("configured"));
+        let up = || up_of(&factory, &os, root, &["--lanes", "1"]);
+        let refused = |reason: &str| {
+            let error = up().unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            assert!(
+                !root.join("state").exists(),
+                "check operator commits before creating the run"
+            );
+        };
+        run(&["config", "user.name", ""]);
+        run(&["config", "user.email", ""]);
+        refused("set user.name");
+        run(&["config", "user.name", "Operator"]);
+        refused("set user.email");
+        run(&["config", "user.email", "operator@example.test"]);
+        run(&["config", "commit.gpgsign", "true"]);
+        run(&["config", "gpg.format", "ssh"]);
+        run(&["config", "user.signingkey", "missing-key"]);
+        refused("commit-tree -S");
+        run(&["config", "commit.gpgsign", "false"]);
+        up().unwrap();
+        assert_eq!(
+            factory.repo(root.to_owned()).commits,
+            lane::Commits::Operator {
+                model: String::from("configured"),
+                sign_off: true
+            }
+        );
     }
 
     #[test]

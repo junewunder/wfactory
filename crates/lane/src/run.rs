@@ -600,8 +600,9 @@ fn keep_left_work(
         Settle::Suspended { .. } | Settle::Nothing => return Ok(()),
     };
     let unit = &claim.unit;
-    let git =
-        Git::limited_to(setup.settings.git_limit).in_trees_of(setup.store, unit.id, claim.attempt);
+    let git = Git::limited_to(setup.settings.git_limit)
+        .with_commits(&setup.repo.commits)
+        .in_trees_of(setup.store, unit.id, claim.attempt);
     let path = work_tree(&setup.state_dir, unit.id, claim.attempt);
     let _trees = hold_trees(&setup.state_dir)?;
     if !is_work_tree_root(&git, &path) {
