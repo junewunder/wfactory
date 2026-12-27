@@ -1005,6 +1005,10 @@ fn why_names_the_run_filter_for_an_issue_approved_by_someone_else() {
     let listed = &mut seen.listed[0];
     listed.approved_by_others = Some([listed.listing.issues[0].number].into());
     assert_eq!(holds_it(&world, &issue, &seen), [ApprovedByOthers]);
+    seen.listed[0].listing.issues.clear();
+    seen.listed[0].listing.complete = false;
+    seen.listed[0].approved_by_others = Some(Default::default());
+    assert_eq!(holds_it(&world, &issue, &seen), [ListingNotRead]);
 }
 
 #[test]

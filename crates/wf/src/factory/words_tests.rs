@@ -371,11 +371,8 @@ fn status_with_mine_reads_approvals_and_assignments_and_keeps_the_count_on_a_fai
         queue.new.iter().map(|line| &*line.key).collect::<Vec<_>>(),
         ["github:o/r#2", "github:o/r#3"]
     );
-    std::fs::remove_file(&graph).unwrap();
-    let earlier = look();
-    assert!(earlier.from_earlier);
-    assert_eq!(earlier.listed, seen.listed);
     let unfiltered = seen_by(&factory, &state_dir, now).0;
+    assert!(unfiltered.unknown.is_empty(), "{unfiltered:?}");
     assert_eq!(
         crate::status::queue(&mut store, now, &unfiltered)
             .unwrap()
@@ -383,6 +380,21 @@ fn status_with_mine_reads_approvals_and_assignments_and_keeps_the_count_on_a_fai
             .len(),
         3
     );
+    factory.gh.clock.sleep(SignedDuration::from_mins(5));
+    std::fs::remove_file(&graph).unwrap();
+    let earlier = look();
+    assert!(earlier.from_earlier);
+    assert_eq!(earlier.listed, seen.listed);
+    let queue = crate::status::queue(&mut store, now, &earlier).unwrap();
+    assert_eq!(
+        serde_json::to_value(&queue).unwrap()["approved_by_others"],
+        1
+    );
+    std::fs::remove_file(dir.path().join("issue list")).unwrap();
+    factory.gh.clock.sleep(SignedDuration::from_mins(5));
+    let earlier = seen_by(&factory, &state_dir, now).0;
+    assert!(earlier.from_earlier);
+    assert_eq!(earlier.listed, unfiltered.listed);
 }
 
 #[test]

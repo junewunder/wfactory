@@ -145,7 +145,7 @@ impl Look {
                 read[at] = Some(listing);
             }
         }
-        let mut kept = Kept::read(state_dir, self.mine);
+        let mut kept = Kept::read(state_dir);
         let mut not_read = Vec::new();
         for ((queue, repo), read) in self.queues.iter().zip(repositories).zip(read) {
             let repo = match repo {
@@ -174,7 +174,7 @@ impl Look {
                 ),
                 None => Outside::Github.gave_no_answer(self.limit),
             };
-            let last = kept.listings.iter().find(|listed| again(listed));
+            let last = kept.for_mode(self.mine).find(|listed| again(listed));
             not_read.push(instead(Outside::Github, why, last, now, seen));
         }
         kept.write(state_dir);
@@ -189,12 +189,12 @@ impl Look {
         seen: &mut QueueSeen,
     ) -> Vec<NotRead> {
         let why = part.gave_no_answer(self.limit);
-        let kept = Kept::read(state_dir, self.mine);
+        let kept = Kept::read(state_dir);
         let not_read: Vec<NotRead> = self
             .queues
             .iter()
             .map(|queue| {
-                let last = kept.listings.iter().find(|listed| listed.is_of(queue));
+                let last = kept.for_mode(self.mine).find(|listed| listed.is_of(queue));
                 instead(part, why.clone(), last, now, seen)
             })
             .collect();
@@ -230,9 +230,9 @@ struct Kept {
 }
 
 impl Kept {
-    fn read(state_dir: &Path, mine: bool) -> Kept {
+    fn read(state_dir: &Path) -> Kept {
         let path = state_dir.join(LISTINGS_FILE);
-        let mut listings: Vec<Listed> = match std::fs::read(&path) {
+        let listings: Vec<Listed> = match std::fs::read(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(error) => Err(error.to_string()),
             Ok(text) => serde_json::from_slice(&text).map_err(|error| error.to_string()),
@@ -241,19 +241,26 @@ impl Kept {
             tracing::warn!(name: "status.listings_unread", path = %path.display(), why, "status.listings_unread");
             Vec::new()
         });
-        listings.retain(|listed| listed.approved_by_others.is_some() == mine);
         Kept {
             listings,
             changed: false,
         }
     }
 
+    fn for_mode(&self, mine: bool) -> impl Iterator<Item = &Listed> {
+        self.listings
+            .iter()
+            .filter(move |listed| listed.approved_by_others.is_some() == mine)
+    }
+
     fn keep(&mut self, new: &Listed) {
         if self.listings.contains(new) {
             return;
         }
-        self.listings
-            .retain(|old| (&old.repo, &old.label, &old.kind) != (&new.repo, &new.label, &new.kind));
+        self.listings.retain(|old| {
+            old.approved_by_others.is_some() != new.approved_by_others.is_some()
+                || (&old.repo, &old.label, &old.kind) != (&new.repo, &new.label, &new.kind)
+        });
         self.listings.push(new.clone());
         self.changed = true;
     }

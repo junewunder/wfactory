@@ -29,6 +29,8 @@ pub struct UpLine {
     pub unit_scopes: Vec<String>,
     pub no_stack_lander: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside_mine: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub session_settings: Vec<SettingShown>,
     pub settings: Vec<SettingChange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -78,6 +80,9 @@ impl Render for UpLine {
             self.keeper,
             self.build
         );
+        if let Some(line) = outside_mine_line(&self.outside_mine) {
+            text.push_str(&format!("\n{line}"));
+        }
         text.extend(session_settings_line(&self.session_settings));
         if self.moves {
             text.push_str(&format!(
@@ -149,7 +154,12 @@ pub(super) fn lanes_in_words(run: &RunSettings) -> String {
     }
 }
 
-pub(super) const MINE: &str = "only issues you approved or that are assigned to you";
+pub(crate) const MINE: &str =
+    "issue lanes take only issues you approved or that are assigned to you";
+
+pub(crate) fn outside_mine_line(kinds: &[String]) -> Option<String> {
+    (!kinds.is_empty()).then(|| format!("--mine does not limit lanes of kind {}", kinds.join(", ")))
+}
 
 pub(super) fn describe_settings(
     run: &RunSettings,

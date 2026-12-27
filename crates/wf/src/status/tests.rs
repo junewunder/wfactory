@@ -2304,6 +2304,12 @@ fn a_listing_cut_short_calls_nothing_stale_and_names_the_limit() {
         "{:?}",
         queue.unknown
     );
+    let mut seen = seen;
+    seen.listed[0].approved_by_others = Some([2].into());
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    assert!(queue.not_all_read);
+    assert!(queue.unknown[0].contains("count approved by others may be incomplete"));
+    assert_eq!(queue.approved_by_others.len(), 1);
 }
 
 #[test]

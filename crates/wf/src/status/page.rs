@@ -337,9 +337,10 @@ impl<'a> Page<'a> {
             None => html.quiet("No run is open"),
         };
         if status.run.as_ref().is_some_and(|run| run.mine) {
-            html.quiet(
-                "With --mine, lanes take only issues you approved or that are assigned to you",
-            );
+            html.quiet(&format!("With --mine, {}", crate::up::MINE));
+            if let Some(line) = crate::up::outside_mine_line(&status.outside_mine) {
+                html.quiet(&line);
+            }
         }
         for command in &status.planned_commands {
             html.quiet(&match self.shows {

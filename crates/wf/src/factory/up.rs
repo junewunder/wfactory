@@ -320,6 +320,9 @@ impl Factory {
         };
         let foreseen = |mut in_flight: crate::up::InFlight, now| -> anyhow::Result<_> {
             let settings = allowed(&in_flight, now)?.settings;
+            let outside_mine = self
+                .lanes_for_up()
+                .outside_mine(&settings, in_flight.run.as_ref());
             let sign_ins = sign_ins_until(settings.until, now);
             let was_set = std::mem::take(&mut in_flight.session_settings);
             let asked = match &in_flight.run {
@@ -335,7 +338,7 @@ impl Factory {
                     settings,
                 }),
             };
-            let line = in_flight
+            let mut line = in_flight
                 .line(
                     asked,
                     build.clone(),
@@ -345,6 +348,7 @@ impl Factory {
                     now,
                 )
                 .telling_session_settings(&up.session_settings, &was_set);
+            line.outside_mine = outside_mine;
             Ok(line)
         };
         if args.dry_run {
@@ -485,6 +489,9 @@ impl Factory {
             moves: !opened.new && !opened.run.on_build(&build),
             restarts: opened.run.on_build(&build) && !opened.run.passes_on(&environment),
             no_stack_lander: self.lacks_a_stack_lander(opened.run.stack_lander),
+            outside_mine: self
+                .lanes_for_up()
+                .outside_mine(&opened.run.settings(), Some(&opened.run)),
             run: opened.run,
             new: opened.new,
             taken_over,
@@ -511,6 +518,22 @@ impl Factory {
             anyhow::bail!(crate::stack_lander::NOT_SET_UP);
         }
         Ok(())
+    }
+
+    pub(super) fn lanes_for_up(&self) -> tracker::LaneKinds {
+        tracker::LaneKinds {
+            first: self
+                .kinds
+                .first()
+                .map_or(lane::QUEUE_KIND, lane::LaneKind::name)
+                .to_owned(),
+            with_issue_queue: self
+                .kinds
+                .iter()
+                .filter(|kind| kind.issue_queue().is_some())
+                .map(|kind| kind.name().to_owned())
+                .collect(),
+        }
     }
 
     pub(super) fn up_asked(
@@ -543,6 +566,7 @@ impl Factory {
             queue_cap: args.queue_cap.unwrap_or_default(),
             only,
             mine: args.mine,
+            lane_kinds: Some(self.lanes_for_up()),
             grace: args.grace,
             stack_lander: args.stack_lander,
             session_settings: self.new_settings(
@@ -736,11 +760,66 @@ pub(super) mod tests {
         assert_eq!(open_run(dir.path()).unwrap().queue_cap, None);
     }
 
+    fn with_issues(factory: Factory) -> Factory {
+        let mut factory = factory.issue_lane(
+            "issues",
+            lane::IssueQueue {
+                repository: |_| Ok(String::from("o/r")),
+                label: "ready",
+                kind: "issue",
+                prerequisites: None,
+                holds: None,
+            },
+        );
+        factory.needs_github_sign_in = false;
+        factory
+    }
+
+    #[test]
+    fn mine_requires_an_issue_queue_among_the_selected_lanes_even_when_inherited() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let custom =
+            asks_no_worker().lane("custom", |_| Ok(lane::Took::Nothing(tracker::Wait::Empty)));
+        let refuses = |factory: &Factory, words: &[&str]| {
+            let refused = up_of(factory, &os, dir.path(), words).unwrap_err();
+            assert!(
+                refused.contains("--mine") && refused.contains("Factory::issue_lane"),
+                "{words:?}: {refused}"
+            );
+        };
+        refuses(&custom, &["--mine", "--lanes", "1"]);
+        let factory = with_issues(custom);
+        refuses(&factory, &["--mine", "--lanes", "1", "--dry-run"]);
+        assert_eq!(open_run(dir.path()), None);
+        let up = |words: &[&str]| up_of(&factory, &os, dir.path(), words).unwrap();
+        let mixed = up(&["--mine", "--kind", "custom=2", "--kind", "issues=1"]);
+        for line in [mixed, up(&["--dry-run"])] {
+            assert!(
+                line.contains("--mine does not limit lanes of kind custom"),
+                "{line}"
+            );
+        }
+        let run = open_run(dir.path()).unwrap();
+        refuses(&factory, &["--kind", "custom=1"]);
+        refuses(&factory, &["--lanes", "2"]);
+        assert_eq!(open_run(dir.path()).unwrap(), run);
+        let now = jiff::Timestamp::UNIX_EPOCH;
+        let mut store = crate::commands::open_store(&dir.path().join("state"), now).unwrap();
+        assert!(tracker::Runs::new(&mut store).close(&run, || now).unwrap());
+        drop(store);
+        refuses(&factory, &["--like-last", "--kind", "custom=1"]);
+        assert_eq!(open_run(dir.path()), None);
+        up(&["--like-last", "--kind", "custom=1", "--mine=false"]);
+        assert!(!open_run(dir.path()).unwrap().mine);
+    }
+
     #[test]
     fn up_keeps_mine_and_the_label_filter_independently() {
         let dir = tempfile::tempdir().unwrap();
         let os = Scripted::new();
-        let up = |words: &[&str]| up_said(&os, dir.path(), words).unwrap();
+        let factory = with_issues(asks_no_worker());
+        let up = |words: &[&str]| up_of(&factory, &os, dir.path(), words).unwrap();
         let run = || open_run(dir.path()).unwrap();
         let first = up(&["--lanes", "1", "--only", "docs"]);
         assert!(!run().mine && !first.contains("--mine"), "{first}");

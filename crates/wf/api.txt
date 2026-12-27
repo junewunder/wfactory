@@ -8069,6 +8069,7 @@ variant tracker::error::Error::KeyWithoutOptions {}
 variant tracker::error::Error::LandingWithoutCandidate {}
 variant tracker::error::Error::LikeLastBesideAnOpenRun()
 variant tracker::error::Error::MessageTooLong {}
+variant tracker::error::Error::MineNeedsIssueLane
 variant tracker::error::Error::NeedCycle {}
 variant tracker::error::Error::NeedOnJob {}
 variant tracker::error::Error::NeedsItself {}

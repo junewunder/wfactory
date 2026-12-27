@@ -308,7 +308,7 @@ fn not_in_its_listing(
                 Held::new(
                     Reason::ApprovedByOthers,
                     Lasts::UntilSomeoneActs,
-                    "this run takes only issues you approved or that are assigned to you",
+                    "this run's issue lanes take only issues you approved or that are assigned to you",
                     "the issue is assigned to you, you approve it or you run `up --mine=false`",
                 )
             });
@@ -333,6 +333,17 @@ fn not_in_its_listing(
         return None;
     }
     if !listing.complete {
+        if listed.approved_by_others.is_some() {
+            return Some(Held::new(
+                Reason::ListingNotRead,
+                Lasts::WhileOthersWork,
+                format!(
+                    "wf could not check whether this issue is among the open issues labelled {label} in {} that --mine allows",
+                    at.repo
+                ),
+                "GitHub answers with the issue's approval and assignees",
+            ));
+        }
         if lane::is_read_past_the_listing(thing.place) {
             return None;
         }
@@ -1068,7 +1079,9 @@ fn read_past_the_listing(thing: &Thing, taking: &Taking) -> Vec<String> {
     };
     let past = taking.listed.iter().filter(|listed| {
         let mut issues = listed.listing.issues.iter();
-        !listed.listing.complete && !issues.any(|issue| issue.number == at.number)
+        listed.approved_by_others.is_none()
+            && !listed.listing.complete
+            && !issues.any(|issue| issue.number == at.number)
     });
     past.map(|listed| {
         format!(

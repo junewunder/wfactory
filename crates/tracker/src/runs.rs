@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use jiff::{SignedDuration, Timestamp};
@@ -293,11 +293,47 @@ pub struct Up {
     pub queue_cap: NewQueueCap,
     pub only: Only,
     pub mine: Option<bool>,
+    pub lane_kinds: Option<LaneKinds>,
     pub kinds: Option<Vec<String>>,
     pub grace: Option<SignedDuration>,
     pub stack_lander: Option<bool>,
     pub session_settings: Vec<NewSetting>,
     pub like_last: Option<RunId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneKinds {
+    pub first: String,
+    pub with_issue_queue: BTreeSet<String>,
+}
+
+impl LaneKinds {
+    fn selected<'a>(
+        &'a self,
+        settings: &'a RunSettings,
+        open: Option<&'a Run>,
+    ) -> BTreeSet<&'a str> {
+        let lanes = usize::try_from(settings.lanes).unwrap_or(usize::MAX);
+        let named = settings.kinds.iter().take(lanes).map(String::as_str);
+        let first = (lanes > settings.kinds.len()).then_some(self.first.as_str());
+        let goals = open
+            .into_iter()
+            .flat_map(|run| &run.goal_lanes)
+            .filter(|goal| goal.state == machines::goal_lane::State::Working)
+            .map(|goal| goal.kind.as_deref().unwrap_or(&self.first));
+        named.chain(first).chain(goals).collect()
+    }
+
+    pub fn outside_mine(&self, settings: &RunSettings, open: Option<&Run>) -> Vec<String> {
+        if !settings.mine {
+            return Vec::new();
+        }
+        self.selected(settings, open)
+            .into_iter()
+            .filter(|name| !self.with_issue_queue.contains(*name))
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -423,7 +459,7 @@ impl Up {
         let stack_lander = self
             .stack_lander
             .unwrap_or_else(|| open.is_some_and(|run| run.stack_lander));
-        Ok(RunSettings {
+        let settings = RunSettings {
             lanes,
             only,
             mine,
@@ -434,7 +470,17 @@ impl Up {
             grace,
             kinds,
             stack_lander,
-        })
+        };
+        if mine
+            && let Some(kinds) = &self.lane_kinds
+            && !kinds
+                .selected(&settings, open)
+                .iter()
+                .any(|name| kinds.with_issue_queue.contains(*name))
+        {
+            return Err(Error::MineNeedsIssueLane);
+        }
+        Ok(settings)
     }
 }
 

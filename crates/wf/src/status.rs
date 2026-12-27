@@ -764,6 +764,8 @@ pub struct Status {
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside_mine: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub planned_commands: Vec<PlannedCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claims_held: Option<lane::ClaimsHeld>,
@@ -1438,6 +1440,9 @@ impl Render for Status {
                 crate::up::describe(run, &self.unit_scopes)
             )),
             None => text.push_str("no run is open\n"),
+        }
+        if let Some(line) = crate::up::outside_mine_line(&self.outside_mine) {
+            text.push_str(&format!("{line}\n"));
         }
         planned::to_come(&mut text, &self.planned_commands, self.evidence.now);
         if let Some(held) = &self.held_by_hand {
@@ -2264,6 +2269,7 @@ pub fn status(
         scope_landers: running.scope_landers,
         stack_lander: running.stack_lander,
         no_stack_lander: false,
+        outside_mine: Vec::new(),
         sessions: Vec::new(),
         may_sleep: Vec::new(),
         job_runner: None,

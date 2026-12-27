@@ -5,7 +5,7 @@ use std::path::Path;
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use rusqlite::Connection;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use store::Store;
 use tracker::{
     ClosedIssue, IssuePeople, LabelFilter, Outside, QueuePlace, Tracker, UnderKey, Unit, Wait,
@@ -137,7 +137,6 @@ pub struct IssueQueue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadFor<'a> {
     Listing,
-    Status,
     Verify,
     Take,
     OptionalApproval(&'a str),
@@ -145,7 +144,7 @@ enum ReadFor<'a> {
 
 impl ReadFor<'_> {
     fn is_fresh(self) -> bool {
-        !matches!(self, ReadFor::Listing | ReadFor::Status)
+        !matches!(self, ReadFor::Listing)
     }
 }
 
@@ -256,7 +255,7 @@ pub(crate) struct Record {
     #[serde(default)]
     labelings: Option<Labelings>,
     #[serde(rename = "blockedBy")]
-    links: Links,
+    links: Option<Links>,
     #[serde(skip)]
     pub(crate) trusted: bool,
     #[serde(skip)]
@@ -267,19 +266,23 @@ fn parse(
     raw: &str,
     numbers: &[u64],
     issues: &Issues,
-    mine: bool,
+    approval: ApprovalFields,
 ) -> Result<Vec<Record>, TakeFailed> {
     let mut data: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("GitHub dependencies: {e}"))?;
     if !data["errors"].is_null() {
         return Err(format!("GitHub dependencies: {}", data["errors"]).into());
     }
-    let operator = mine
+    let operator = approval
+        .mine()
         .then(|| Account::signed_in(&data["data"]["viewer"]))
         .transpose()?;
     let mut judge = issues
         .gh
         .judge(&issues.dir, Some(issues.repo()), &data["data"]["viewer"])?;
+    if approval == ApprovalFields::Status {
+        judge.use_recent_roles();
+    }
     numbers
         .iter()
         .map(|&n| {
@@ -294,8 +297,8 @@ fn parse(
             let trusted = judge.trusts(&value)?;
             let mut record: Record =
                 serde_json::from_value(value).map_err(|e| format!("cannot read #{n}: {e}"))?;
-            if record.issue.number != n || record.links.nodes.len() != record.links.count {
-                return Err(format!("incomplete blocker list for #{n}").into());
+            if record.issue.number != n {
+                return Err(format!("GitHub gave the wrong issue for #{n}").into());
             }
             record.trusted = trusted;
             record.operator = operator.clone();
@@ -309,6 +312,28 @@ pub(crate) enum ApprovalFields {
     None,
     Approver,
     ApproverAndAssignees,
+    Status,
+}
+
+impl ApprovalFields {
+    fn mine(self) -> bool {
+        matches!(self, Self::ApproverAndAssignees | Self::Status)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ForOperator {
+    issue: Issue,
+    operator: String,
+    approved_by: Option<String>,
+}
+
+fn approved_by_others(issue: &Issue, operator: &str, approved_by: Option<&str>) -> bool {
+    approved_by.is_some_and(|login| !login.eq_ignore_ascii_case(operator))
+        && !issue
+            .assignees
+            .iter()
+            .any(|who| who.login.eq_ignore_ascii_case(operator))
 }
 
 pub(crate) fn records(
@@ -322,8 +347,7 @@ pub(crate) fn records(
         .repo()
         .split_once('/')
         .ok_or_else(|| "expected owner/repo".to_owned())?;
-    let mine = approval == ApprovalFields::ApproverAndAssignees;
-    let assignees = if mine {
+    let assignees = if approval.mine() {
         "assignees(first:100){nodes{login}} "
     } else {
         ""
@@ -332,11 +356,15 @@ pub(crate) fn records(
         .then(crate::labels_from::labelings_query)
         .unwrap_or_default();
     let written = issues.gh.words_from.written_fields();
+    let work = if approval == ApprovalFields::Status {
+        ""
+    } else {
+        "body blockedBy(first:100){totalCount nodes{number state stateReason repository{nameWithOwner}}} \
+        timelineItems(itemTypes:[CLOSED_EVENT],last:1){nodes{... on ClosedEvent{createdAt}}} \
+        closedByPullRequestsReferences(first:20){nodes{number state headRefName isCrossRepository repository{nameWithOwner}}}"
+    };
     let fields: String = batch.iter().map(|n| format!(
-        "i{n}:issue(number:{n}){{number title body state {assignees}labels(first:100){{nodes{{name}}}} {written} \
-        blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}} \
-        timelineItems(itemTypes:[CLOSED_EVENT],last:1){{nodes{{... on ClosedEvent{{createdAt}}}}}} {labelings}\
-        closedByPullRequestsReferences(first:20){{nodes{{number state headRefName isCrossRepository repository{{nameWithOwner}}}}}}}} "
+        "i{n}:issue(number:{n}){{number title state {assignees}labels(first:100){{nodes{{name}}}} {written} {labelings}{work}}} "
     )).collect();
     let query = format!(
         "query=query IssueRecords($owner:String!,$name:String!){{{VIEWER_FIELD} repository(owner:$owner,name:$name){{{fields}}}}}"
@@ -356,7 +384,7 @@ pub(crate) fn records(
         .asking_about("issue", batch.iter().copied())
         .run(&issues.dir, &args)
         .map_err(crate::Error::from)?;
-    let read = parse(&raw, batch, issues, mine)?;
+    let read = parse(&raw, batch, issues, approval)?;
     Titles::of(issues).share(asked_at, &read);
     Ok(read)
 }
@@ -456,15 +484,63 @@ impl IssueQueue {
         kept: SignedDuration,
     ) -> Result<(Listing, BTreeSet<u64>), TakeFailed> {
         let mut listing = issues.oldest_first(&self.search(), kept).into_listing()?;
+        let numbers = numbers_in_order(&listing.issues);
+        let read =
+            Titles::for_label(issues, self.label)
+                .with_approvals(&numbers, kept, |batch| self.status_batch(issues, batch))?;
+        listing.complete &= read.len() == numbers.len();
+        listing.issues.clear();
         let mut others = BTreeSet::new();
-        let read = self.read(
-            issues,
-            &numbers_in_order(&listing.issues),
-            ReadFor::Status,
-            Some(&mut others),
-        )?;
-        listing.issues = read.open;
+        for ForOperator {
+            issue,
+            operator,
+            approved_by,
+        } in read.into_values()
+        {
+            if self.admits(&issue) {
+                if approved_by_others(&issue, &operator, approved_by.as_deref()) {
+                    others.insert(issue.number);
+                }
+                listing.issues.push(issue);
+            }
+        }
         Ok((listing, others))
+    }
+
+    fn status_batch(
+        &self,
+        issues: &Issues,
+        batch: &[u64],
+    ) -> Result<BTreeMap<u64, ForOperator>, TakeFailed> {
+        let mut approvers = Approvers::of(issues, self.label, false);
+        let mut read = BTreeMap::new();
+        for record in records(issues, batch, false, ApprovalFields::Status)? {
+            let mut issue = record.issue;
+            let operator = record
+                .operator
+                .ok_or_else(|| String::from("GitHub did not name the signed-in account"))?;
+            issue.body.clear();
+            if !record.trusted {
+                issue.title = TITLE_LEFT_OUT.to_owned();
+            }
+            let approved_by = if self.admits(&issue) {
+                match approvers.approval(issue.number, record.labelings)? {
+                    Approval::By(login) => Some(login),
+                    Approval::Held(_) => None,
+                }
+            } else {
+                None
+            };
+            read.insert(
+                issue.number,
+                ForOperator {
+                    issue,
+                    operator,
+                    approved_by,
+                },
+            );
+        }
+        Ok(read)
     }
 
     fn read_each_it_can(
@@ -583,6 +659,9 @@ impl IssueQueue {
                     operator,
                 } = record;
                 let n = issue.number;
+                let links = links
+                    .filter(|links| links.nodes.len() == links.count)
+                    .ok_or_else(|| format!("incomplete blocker list for #{n}"))?;
                 listing
                     .closed_before
                     .extend(
@@ -607,7 +686,7 @@ impl IssueQueue {
                             format!("open #{n} and apply {} before taking it", self.label).into(),
                         );
                     }
-                    ReadFor::Listing | ReadFor::Status if !self.admits(&issue) => continue,
+                    ReadFor::Listing if !self.admits(&issue) => continue,
                     _ => {}
                 }
                 if !trusted {
@@ -636,24 +715,10 @@ impl IssueQueue {
                     },
                     (None, _) => None,
                 };
-                if let (Some(others), Some(operator), Some(login)) =
-                    (&mut others, operator, &approved_by)
-                    && !login.eq_ignore_ascii_case(&operator)
-                    && !issue
-                        .assignees
-                        .iter()
-                        .any(|who| who.login.eq_ignore_ascii_case(&operator))
+                if let (Some(others), Some(operator)) = (&mut others, operator)
+                    && approved_by_others(&issue, &operator, approved_by.as_deref())
                 {
                     others.insert(n);
-                }
-                if read_for == ReadFor::Status {
-                    let mut issue = issue;
-                    issue.body.clear();
-                    if !trusted {
-                        issue.title = TITLE_LEFT_OUT.to_owned();
-                    }
-                    listing.open.push(issue);
-                    continue;
                 }
                 if matches!(read_for, ReadFor::Take | ReadFor::OptionalApproval(_)) {
                     people = Some(crate::issues::issue_people(

@@ -115,6 +115,35 @@ fn page(store: &mut Store, shows: Shows) -> String {
     shown_since(store, shows, at(NOW) - LANDED_ON_THE_PAGE)
 }
 
+#[test]
+fn status_and_its_page_name_the_kinds_mine_does_not_limit() {
+    let db = Db::new();
+    let mut store = db.store();
+    Runs::new(&mut store)
+        .up(
+            &Up {
+                lanes: Some(2),
+                kinds: Some(vec!["issues".into(), "custom".into()]),
+                mine: Some(true),
+                ..Up::default()
+            },
+            at(0),
+        )
+        .unwrap();
+    let os = test_services::Scripted::new();
+    let mut shown = status(&mut store, &os, at(NOW), None, &NO_SCOPES, None).unwrap();
+    shown.outside_mine = vec!["custom".into()];
+    let page = Page::of("toy", &shown, &mut store, Shows::Everything, TimeZone::UTC)
+        .unwrap()
+        .html();
+    for text in [crate::output::Render::human(&shown), page] {
+        assert!(
+            text.contains("--mine does not limit lanes of kind custom"),
+            "{text}"
+        );
+    }
+}
+
 fn section<'a>(html: &'a str, id: &str) -> &'a str {
     let start = html.find(&format!("<section id=\"{id}\">")).unwrap();
     let length = html[start..].find("</section>").unwrap();

@@ -2,23 +2,25 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::{SignedDuration, Timestamp};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::Issues;
 use crate::github::{hold_github, write_github};
 use crate::issue_queue::{ASKED_AT_ONCE, ApprovalFields, Record, records};
 use crate::issues::HELD_ELSEWHERE_RELOOK;
+use crate::{Issues, TakeFailed};
 
 const BATCHES_TOGETHER: usize = 8;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Vetted {
+#[derive(Serialize, Deserialize)]
+struct Kept<T> {
     at: Timestamp,
-    title: Option<String>,
+    #[serde(alias = "title")]
+    value: T,
 }
 
-type Known = BTreeMap<u64, Vetted>;
+type Known<T> = BTreeMap<u64, Kept<T>>;
 
 pub(crate) struct Titles<'a> {
     issues: &'a Issues,
@@ -30,6 +32,17 @@ impl<'a> Titles<'a> {
         if issues.gh.words_from == crate::WordsFrom::WhoCanPush {
             return Titles { issues, file: None };
         }
+        Self::shared(issues, None)
+    }
+
+    pub(crate) fn for_label(issues: &'a Issues, label: &str) -> Titles<'a> {
+        if std::env::var_os(crate::FRESH_ISSUES_ENV).is_some() {
+            return Titles { issues, file: None };
+        }
+        Self::shared(issues, Some(label))
+    }
+
+    fn shared(issues: &'a Issues, label: Option<&str>) -> Titles<'a> {
         let file = issues.gh.backoff.file().map(|file| {
             let mut key = Sha256::new();
             key.update(issues.gh.program.as_os_str().as_encoded_bytes());
@@ -37,31 +50,62 @@ impl<'a> Titles<'a> {
                 key.update([0]);
                 key.update(part);
             }
+            if let Some(label) = label {
+                key.update(format!("\0{label}\0{:?}", issues.gh.labels_from));
+                for name in crate::SIGN_IN_ENV.into_iter().chain(["GH_HOST"]) {
+                    key.update([0]);
+                    key.update(
+                        std::env::var_os(name)
+                            .unwrap_or_default()
+                            .as_encoded_bytes(),
+                    );
+                }
+                if let Some(path) = crate::forge::hosts_file()
+                    && let Ok(contents) = std::fs::read(path)
+                {
+                    key.update([0]);
+                    key.update(contents);
+                }
+            }
             file.with_added_extension(format!("titles-{:x}.json", key.finalize()))
         });
         Titles { issues, file }
     }
 
-    fn known(&self, kept: SignedDuration) -> Known {
+    fn known<T: DeserializeOwned>(&self, kept: SignedDuration) -> Known<T> {
         let read = |file: &PathBuf| serde_json::from_slice(&std::fs::read(file).ok()?).ok();
-        let mut known: Known = self.file.as_ref().and_then(read).unwrap_or_default();
+        let mut known: Known<T> = self.file.as_ref().and_then(read).unwrap_or_default();
         let now = self.issues.gh.clock.now();
-        known.retain(|_, vetted| {
-            (SignedDuration::ZERO..kept).contains(&now.duration_since(vetted.at))
+        known.retain(|_, answer| {
+            (SignedDuration::ZERO..kept).contains(&now.duration_since(answer.at))
         });
         known
     }
 
-    pub(crate) fn share(&self, asked_at: Timestamp, read: &[Record]) {
+    pub(crate) fn share(&self, at: Timestamp, read: &[Record]) {
         if self.issues.gh.words_from == crate::WordsFrom::Everyone {
             return;
         }
+        self.write(
+            at,
+            read.iter().map(|record| {
+                let title = record.trusted.then(|| record.issue.title.clone());
+                (record.issue.number, title)
+            }),
+        );
+    }
+
+    fn write<T: Serialize + DeserializeOwned>(
+        &self,
+        at: Timestamp,
+        read: impl Iterator<Item = (u64, T)>,
+    ) {
         let Some(file) = &self.file else {
             return;
         };
         let written = hold_github(file).and_then(|_held| {
-            let mut known = self.known(HELD_ELSEWHERE_RELOOK);
-            known.extend(vetted(asked_at, read));
+            let mut known = self.known::<T>(HELD_ELSEWHERE_RELOOK);
+            known.extend(read.map(|(number, value)| (number, Kept { at, value })));
             write_github(file, &known)
         });
         if let Err(error) = written {
@@ -74,63 +118,91 @@ impl<'a> Titles<'a> {
         numbers: &[u64],
         kept: SignedDuration,
     ) -> BTreeMap<u64, Option<String>> {
-        let missing = |known: &Known| -> Vec<u64> {
-            let mut missing: Vec<u64> = numbers.to_vec();
-            missing.retain(|number| !known.contains_key(number));
-            missing.sort_unstable();
-            missing
-        };
-        let mut known = self.known(kept);
-        if !missing(&known).is_empty() {
-            let turn = self
-                .file
-                .as_ref()
-                .map(|file| hold_github(&file.with_extension("asked.json")));
-            known.extend(self.known(kept));
-            known.extend(self.asked(&missing(&known)));
-            drop(turn);
-        }
-        known
-            .into_iter()
-            .map(|(number, vetted)| (number, vetted.title))
-            .collect()
+        self.answers(numbers, kept, |batch| {
+            let read = records(self.issues, batch, false, ApprovalFields::None)?;
+            Ok(read
+                .into_iter()
+                .map(|record| {
+                    (
+                        record.issue.number,
+                        record.trusted.then_some(record.issue.title),
+                    )
+                })
+                .collect())
+        })
+        .unwrap_or_default()
     }
 
-    fn asked(&self, missing: &[u64]) -> Known {
-        let mut known = Known::new();
+    pub(crate) fn with_approvals<T: DeserializeOwned + Serialize + Clone + Send>(
+        &self,
+        numbers: &[u64],
+        kept: SignedDuration,
+        ask: impl Fn(&[u64]) -> Result<BTreeMap<u64, T>, TakeFailed> + Sync,
+    ) -> Result<BTreeMap<u64, T>, TakeFailed> {
+        self.answers(numbers, kept, |batch| {
+            let at = self.issues.gh.clock.now();
+            let read = ask(batch)?;
+            self.write(at, read.iter().map(|(n, answer)| (*n, answer.clone())));
+            Ok(read)
+        })
+    }
+
+    fn answers<T: DeserializeOwned + Send>(
+        &self,
+        numbers: &[u64],
+        kept: SignedDuration,
+        ask: impl Fn(&[u64]) -> Result<BTreeMap<u64, T>, TakeFailed> + Sync,
+    ) -> Result<BTreeMap<u64, T>, TakeFailed> {
+        let known = || {
+            let mut read = self.known::<T>(kept);
+            numbers
+                .iter()
+                .filter_map(|n| read.remove(n).map(|answer| (*n, answer.value)))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut answers = known();
+        if numbers.iter().all(|n| answers.contains_key(n)) {
+            return Ok(answers);
+        }
+        let _turn = self
+            .file
+            .as_ref()
+            .map(|file| hold_github(&file.with_extension("asked.json")));
+        answers.extend(known());
+        let missing: Vec<_> = numbers
+            .iter()
+            .copied()
+            .filter(|n| !answers.contains_key(n))
+            .collect();
         let batches: Vec<&[u64]> = missing.chunks(ASKED_AT_ONCE).collect();
         let span = tracing::Span::current();
+        let mut failed = None;
         for together in batches.chunks(BATCHES_TOGETHER) {
             std::thread::scope(|scope| {
                 let asking: Vec<_> = together
                     .iter()
-                    .map(|batch| scope.spawn(|| span.in_scope(|| self.ask(batch))))
+                    .map(|batch| scope.spawn(|| span.in_scope(|| ask(batch))))
                     .collect();
                 for answer in asking {
-                    known.extend(answer.join().unwrap_or_default());
+                    match answer.join().unwrap_or_else(|_| {
+                        Err(String::from("could not read issues from GitHub").into())
+                    }) {
+                        Ok(read) => answers.extend(read),
+                        Err(error) => {
+                            tracing::warn!(name: "issues.writers_unknown", repo = self.issues.repo(), why = %error, "issues.writers_unknown");
+                            failed = Some(error);
+                        }
+                    }
                 }
             });
         }
-        known
-    }
-
-    fn ask(&self, batch: &[u64]) -> Known {
-        let asked_at = self.issues.gh.clock.now();
-        match records(self.issues, batch, false, ApprovalFields::None) {
-            Ok(read) => vetted(asked_at, &read).collect(),
-            Err(error) => {
-                tracing::warn!(name: "issues.writers_unknown", repo = self.issues.repo(), why = %error, "issues.writers_unknown");
-                Known::new()
-            }
+        if answers.is_empty()
+            && let Some(error) = failed
+        {
+            return Err(error);
         }
+        Ok(answers)
     }
-}
-
-fn vetted(at: Timestamp, read: &[Record]) -> impl Iterator<Item = (u64, Vetted)> {
-    read.iter().map(move |record| {
-        let title = record.trusted.then(|| record.issue.title.clone());
-        (record.issue.number, Vetted { at, title })
-    })
 }
 
 #[cfg(test)]
@@ -157,12 +229,29 @@ mod tests {
                 };
                 let record = json!({
                     "number": number, "title": format!("issue {number}"), "state": "OPEN",
-                    "labels": {"nodes": []}, "blockedBy": {"totalCount": 0, "nodes": []},
+                    "labels": {"nodes": [{"name":"ready"}]}, "blockedBy": {"totalCount": 0, "nodes": []},
+                    "labelings": {
+                        "pageInfo": {"startCursor":null,"hasPreviousPage":false},
+                        "nodes":[{"createdAt":"2026-01-01T00:00:00Z",
+                            "actor": {"login": if number == 205 {"keeper"} else {"other"}, "__typename":"User"},
+                            "label":{"name":"ready"}}]
+                    },
+                    "assignees": {"nodes": if number == 101 {vec![written.clone()]} else {vec![]}},
                     "author": author, "editor": null, "lastEditedAt": null
                 });
                 (format!("i{number}"), record)
             })
             .collect();
+        for limit in [100, 200, 300] {
+            let page: Vec<_> = (1..=OPEN.min(limit)).map(|number| json!({
+                "number":number,"title":"unchecked", "state":"OPEN","createdAt":"2026-01-01T00:00:00Z"
+            })).collect();
+            std::fs::write(
+                dir.join(format!("list-{limit}")),
+                serde_json::to_vec(&page).unwrap(),
+            )
+            .unwrap();
+        }
         let answer = json!({"data": {"viewer": written, "repository": records}});
         std::fs::write(dir.join("graph"), answer.to_string()).unwrap();
         std::fs::create_dir(dir.join("asked")).unwrap();
@@ -170,7 +259,7 @@ mod tests {
         os::write_program(
             &program,
             format!(
-                "#!/bin/sh\ncd '{}'\n: > asked/$$\nlooks=0\nwhile [ $(ls asked | wc -l) -lt {batches} ]; do\n  looks=$((looks + 1))\n  [ $looks -lt 600 ] || {{ echo 'asked in a row' >&2; exit 1; }}\n  sleep .05\ndone\ncat graph\n",
+                "#!/bin/sh\ncd '{}'\ncase \"$*\" in\n'issue list '*) while [ \"$1\" != --limit ]; do shift; done; exec cat list-\"$2\";;\n'api repos/'*) echo \"$2\" >> roles; echo '{{\"permission\":\"write\",\"role_name\":\"write\"}}'; exit 0;;\nesac\n: > asked/$$\nlooks=0\nwhile [ $(ls asked | wc -l) -lt {batches} ]; do\n  looks=$((looks + 1))\n  [ $looks -lt 600 ] || {{ echo 'asked in a row' >&2; exit 1; }}\n  sleep .05\ndone\ncase \"$*\" in *'i101:issue('*) test ! -f fail-middle || exit 1;; esac\ncat graph\n",
                 dir.display()
             ),
         )
@@ -218,6 +307,87 @@ mod tests {
         );
     }
 
+    const QUEUE: crate::IssueQueue = crate::IssueQueue {
+        repository: |_| Ok(String::from("o/r")),
+        label: "ready",
+        kind: "issue",
+        prerequisites: None,
+        holds: None,
+    };
+
+    #[test]
+    fn status_with_mine_asks_batches_together_and_shares_approvals_and_assignments_for_five_minutes()
+     {
+        for words_from in [
+            WordsFrom::Everyone,
+            WordsFrom::SignedInAccount,
+            WordsFrom::WhoCanPush,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let gh = Gh {
+                words_from,
+                ..answers_only_once_every_batch_is_asked(dir.path(), 3)
+            };
+            let status = || {
+                QUEUE
+                    .listed_for_operator(&Issues::new(&gh, dir.path(), "o/r"), KEPT)
+                    .unwrap()
+            };
+            let asked = || std::fs::read_dir(dir.path().join("asked")).unwrap().count();
+            let (listing, others) = status();
+            assert!(listing.complete);
+            assert_eq!(listing.issues.len(), OPEN as usize);
+            assert_eq!(
+                others,
+                (1..=OPEN).filter(|n| ![101, 205].contains(n)).collect()
+            );
+            if words_from == WordsFrom::SignedInAccount {
+                assert_eq!(listing.issues[6].title, crate::TITLE_LEFT_OUT);
+            }
+            assert_eq!(asked(), 3);
+            gh.clock.sleep(KEPT - SignedDuration::from_secs(1));
+            assert_eq!(status(), (listing, others));
+            assert_eq!(
+                asked(),
+                3,
+                "reuse all three batches across status reads for {words_from:?}"
+            );
+            if words_from == WordsFrom::WhoCanPush {
+                assert_eq!(
+                    std::fs::read_to_string(dir.path().join("roles"))
+                        .unwrap()
+                        .lines()
+                        .count(),
+                    2
+                );
+            }
+            gh.clock.sleep(SignedDuration::from_secs(1));
+            assert!(status().0.complete);
+            assert_eq!(asked(), 6);
+        }
+    }
+
+    #[test]
+    fn status_with_mine_retries_only_the_batch_it_could_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let gh = answers_only_once_every_batch_is_asked(dir.path(), 3);
+        let issues = Issues::new(&gh, dir.path(), "o/r");
+        let fail = dir.path().join("fail-middle");
+        std::fs::write(&fail, "").unwrap();
+        let (listing, others) = QUEUE.listed_for_operator(&issues, KEPT).unwrap();
+        assert!(!listing.complete);
+        assert_eq!(listing.issues.len(), 150);
+        assert_eq!(others.len(), 149);
+        std::fs::remove_file(fail).unwrap();
+        let (listing, others) = QUEUE.listed_for_operator(&issues, KEPT).unwrap();
+        assert!(listing.complete);
+        assert_eq!(others.len(), 248);
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("asked")).unwrap().count(),
+            4
+        );
+    }
+
     #[test]
     fn what_a_lane_reads_of_an_issue_answers_the_next_status() {
         let dir = tempfile::tempdir().unwrap();
@@ -231,7 +401,9 @@ mod tests {
             1
         );
         assert!(
-            Titles::of(&issues).known(SignedDuration::ZERO).is_empty(),
+            Titles::of(&issues)
+                .known::<Option<String>>(SignedDuration::ZERO)
+                .is_empty(),
             "an answer older than asked for is asked again"
         );
     }

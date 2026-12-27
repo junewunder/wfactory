@@ -297,6 +297,10 @@ pub enum Error {
     #[error("no run is open, so up needs --lanes N to start one")]
     FirstUpNeedsLanes,
     #[error(
+        "--mine cannot limit any lane in this run. Declare a lane with Factory::issue_lane and select it with --kind, or use --mine=false"
+    )]
+    MineNeedsIssueLane,
+    #[error(
         "run {0} stopped while up waited: its stop time passed or someone ran down, so up moved nothing and the run stays stopped. To start it again, run up again"
     )]
     RunStoppedInTheWait(crate::RunId),

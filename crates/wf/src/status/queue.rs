@@ -991,7 +991,13 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             open: listed.listing.issues.len(),
             complete: listed.listing.complete,
         });
-        if !listed.listing.complete {
+        if !listed.listing.complete && listed.approved_by_others.is_some() {
+            shown.not_all_read = true;
+            shown.unknown.push(format!(
+                "wf could check approvals and assignments for only part of the open issues labelled {} in {}, so the queue and the count approved by others may be incomplete",
+                listed.label, listed.repo
+            ));
+        } else if !listed.listing.complete {
             shown.unknown.push(format!(
                 "wf read the oldest {} open issues labelled {} in {} and stopped at its limit of {} pages, so lanes do not see newer ones and an issue missing from the list may still be open",
                 listed.listing.issues.len(),
@@ -1108,7 +1114,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     shown.stale.sort_by_key(|stale| stale.unit);
     shown.unknown.extend(seen.unknown.iter().cloned());
     shown.from_earlier = seen.from_earlier;
-    shown.not_all_read = !seen.unknown.is_empty();
+    shown.not_all_read |= !seen.unknown.is_empty();
     shown.lists_all_work = seen.lists_all_work && shown.unknown.is_empty();
     Ok(shown)
 }

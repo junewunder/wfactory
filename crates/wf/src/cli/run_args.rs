@@ -57,7 +57,7 @@ pub struct UpArgs {
         num_args = 0..=1,
         require_equals = true,
         default_missing_value = "true",
-        help = "Limit issue lanes to issues you approved or that are assigned to you, using the signed-in GitHub account. Assigned issues still need approval. Taking an issue by key skips this filter. New runs take any approved issue. An open run keeps its choice until you change it with --mine or --mine=false"
+        help = "Limit lanes declared with Factory::issue_lane to issues you approved or that are assigned to you, using the signed-in GitHub account. The run must include at least one such lane. Other kinds of lane are unaffected. Assigned issues still need approval. Taking an issue by key skips this filter. New runs take any approved issue. An open run keeps its choice until you change it with --mine or --mine=false"
     )]
     pub mine: Option<bool>,
     #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running at the stop time get to finish before they are stopped, such as 20m or 0s; 20m for a new run, and an open run keeps its own unless its stop time has passed")]
