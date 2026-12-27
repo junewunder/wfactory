@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/signing.rs"]
+mod signing;
 mod support;
 
 use jiff::SignedDuration;
@@ -538,6 +540,43 @@ fn titles_of_the_unit(harness: &Harness) -> Vec<String> {
         .lines()
         .map(String::from)
         .collect()
+}
+
+#[test]
+fn tidy_signs_left_work_with_the_last_sessions_model() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.repo.commits = signing::configured(&harness.root);
+    setup.settings.tools_command = Some(vec!["toy".into(), "mcp".into()]);
+    setup.named_workers.insert(
+        "editor".into(),
+        std::sync::Arc::new(lane::Codex::new("chosen")),
+    );
+    let hook = harness.root.join(".git/hooks/pre-commit");
+    {
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        harness.plan(SessionPlan::writes("first", "done"));
+        cx.session(&workspace, &ask("begin")).unwrap();
+        os::write_program(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        harness.plan(SessionPlan::writes("second", "left"));
+        let mut asked = ask("finish");
+        asked.worker = Some(lane::WorkerChoice::named("editor"));
+        let stopped = cx.session(&workspace, &asked).unwrap_err();
+        assert!(stopped.to_string().contains("commit -q"), "{stopped}");
+    }
+    std::fs::remove_file(hook).unwrap();
+    harness.clock.advance(SignedDuration::from_mins(31));
+    harness.expire();
+    lane::tidy(&mut setup).unwrap();
+    let branch = harness.branch(1);
+    assert_eq!(
+        support::git(&harness.root, &["show", &format!("{branch}:second")]),
+        "left"
+    );
+    signing::verified(&harness.root, &branch, "chosen");
 }
 
 #[test]

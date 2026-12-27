@@ -1,0 +1,2 @@
+What changed: Factory::commits_as_operator uses the checkout's Git identity and commit.gpgsign setting. The factory records the model and can add a Signed-off-by line. Up checks the identity and tries the signer before starting work.
+What to do: Leave the call out to keep wf commits unchanged. For operator commits, configure user.name and user.email in Git and pass true for sign-off or false to omit it. When constructing DefaultBranch, lane::Repo or lane::Undoing field by field, supply commits using its default for the previous behavior.

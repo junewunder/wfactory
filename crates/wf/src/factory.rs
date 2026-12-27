@@ -99,6 +99,7 @@ pub struct Factory {
     remote: Chosen<String>,
     branch: Chosen<String>,
     fork: Option<String>,
+    operator_sign_off: Option<bool>,
     max_attempts: Chosen<u32>,
     max_sessions: Chosen<Option<u32>>,
     max_tokens: Chosen<Option<lane::MaxTokens>>,
@@ -206,6 +207,7 @@ impl Factory {
             remote: Chosen::by_wf(String::from("origin")),
             branch: Chosen::by_wf(String::from("main")),
             fork: None,
+            operator_sign_off: None,
             max_attempts: Chosen::by_wf(tracker::DEFAULT_MAX_ATTEMPTS),
             max_sessions: Chosen::by_wf(None),
             max_tokens: Chosen::by_wf(None),
@@ -1255,6 +1257,23 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    pub fn commits_as_operator(mut self, sign_off: bool) -> Factory {
+        self.operator_sign_off = Some(sign_off);
+        self
+    }
+
+    fn commits(&self) -> lane::Commits {
+        let Some(sign_off) = self.operator_sign_off else {
+            return lane::Commits::Wf;
+        };
+        let model = self
+            .worker
+            .asked_model(&lane::WorkerChoice::default())
+            .unwrap_or_else(|| self.worker.provider())
+            .to_owned();
+        lane::Commits::Operator { model, sign_off }
+    }
+
     pub fn remote(mut self, remote: &str, branch: &str) -> Factory {
         self.remote = Chosen::by_factory(remote.to_owned());
         self.branch = Chosen::by_factory(branch.to_owned());
@@ -1371,6 +1390,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             remote: self.remote.clone(),
             name: self.branch.clone(),
             fork: self.fork.clone(),
+            commits: self.commits(),
             resolvers: self.stack_lander_resolvers.clone(),
         }
     }
@@ -1388,6 +1408,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             remote: self.remote.clone(),
             branch: self.branch.clone(),
             fork: self.fork.clone(),
+            commits: self.commits(),
         }
     }
 

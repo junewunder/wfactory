@@ -281,6 +281,7 @@ pub struct Landing {
     pub branch: Printable,
     pub branch_chosen_by: ChosenBy,
     pub pushes_to_fork: Option<Printable>,
+    pub operator_sign_off: Option<bool>,
     pub lander_chosen_by: ChosenBy,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merge_method: Option<lane::MergeMethod>,
@@ -843,6 +844,15 @@ impl Landing {
             ),
             fact("lander", lander),
         ];
+        if let Some(sign_off) = self.operator_sign_off {
+            let trailer = if sign_off { " and Signed-off-by" } else { "" };
+            rows.push(fact(
+                "commits",
+                format!(
+                    "as the operator with Wf-Model{trailer}, signed when git sets commit.gpgsign"
+                ),
+            ));
+        }
         if let Some(method) = self.merge_method {
             rows.push(fact(
                 "pull request merge method",

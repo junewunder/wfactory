@@ -180,12 +180,20 @@ impl Clean<'_> {
     }
 
     pub fn clear(&mut self, now: Timestamp) -> Result<Cleared, Error> {
+        self.clear_with(now, &crate::Commits::Wf)
+    }
+
+    pub fn clear_with(
+        &mut self,
+        now: Timestamp,
+        commits: &crate::Commits,
+    ) -> Result<Cleared, Error> {
         self.refuse_while_in_use(now)?;
         expire_claims_of_gone_holders(self.store, self.state_dir, self.max_attempts, now)?;
         Jobs::new(self.store, self.os).observe_all(now)?;
         let mut cleared = Cleared::default();
         self.clear_places(&mut cleared)?;
-        self.clear_trees(&mut cleared)?;
+        self.clear_trees(&mut cleared, commits)?;
         self.clear_what_holders_kept(&mut cleared)?;
         self.clear_cache(&mut cleared, now)?;
         tracing::info!(
@@ -324,8 +332,12 @@ impl Clean<'_> {
         Ok(())
     }
 
-    fn clear_trees(&mut self, cleared: &mut Cleared) -> Result<(), Error> {
-        let git = Git::limited_to(self.git_limit);
+    fn clear_trees(
+        &mut self,
+        cleared: &mut Cleared,
+        commits: &crate::Commits,
+    ) -> Result<(), Error> {
+        let git = Git::limited_to(self.git_limit).with_commits(commits);
         let trees = hold_trees(self.state_dir)?;
         let swept =
             remove_left_trees(self.store, self.os, self.state_dir, self.root, &git, &trees)?;

@@ -17,7 +17,7 @@ use crate::asked_review::{ReviewReader, settle_reviews_left};
 use crate::command::{Ran, Run};
 use crate::early_failure::AnswersAt;
 use crate::files_here::{files_here, git_tree_of};
-use crate::git::{AUTHOR, Git};
+use crate::git::Git;
 use crate::owner::{OwnerScope, fresh_server_id};
 use crate::session_build::prepare_tree;
 use crate::session_jobs::{JobNow, follow_job};
@@ -731,16 +731,13 @@ impl CopiedFor {
             CopyOf::Files(files) => files,
             CopyOf::Commit(commit) => return Ok(commit.to_owned()),
         };
-        let mut commit = AUTHOR.to_vec();
-        commit.extend([
-            "commit-tree",
+        Ok(GIT.commit_tree(
+            self.files_in(),
             &files.tree,
-            "-p",
-            "HEAD",
-            "-m",
+            &["HEAD"],
             "The checkout's files as they stood",
-        ]);
-        Ok(GIT.run(self.files_in(), &commit)?)
+            None,
+        )?)
     }
 
     pub(crate) fn write_copy_of(&self, held: &HeldCopy, commit: &str) -> Result<(), Error> {

@@ -353,21 +353,15 @@ impl Cx<'_> {
             || format!("in {}", tree.display()),
             |(_, attempt)| format!("by attempt {attempt}"),
         );
-        let title = left_work_title(
-            self.store,
-            git,
-            tree,
-            &self.unit,
-            made_for.map_or(self.attempt, |(_, attempt)| attempt),
-        )?;
+        let (unit, attempt) = made_for.unwrap_or((self.unit.id, self.attempt));
+        let title = left_work_title(self.store, git, tree, &self.unit, attempt)?;
         let message = format!(
             "{title}\n\nWork left {left_by}, {KEPT_WHEN_TAKEN} {} took the branch.",
             self.attempt
         );
-        let git = made_for.map_or(*git, |(unit, attempt)| {
-            git.in_trees_of(self.store, unit, attempt)
-        });
-        git.commit_all(tree, &message)?;
+        let git = git.in_trees_of(self.store, unit, attempt);
+        let commits = git.commits.for_left_work(self.store, unit, attempt)?;
+        git.with_commits(&commits).commit_all(tree, &message)?;
         Ok(())
     }
 

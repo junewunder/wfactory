@@ -142,6 +142,7 @@ impl Factory {
                     ]
                     .contains(&hooked.name.as_str())
             }),
+            "commits_as_operator" => self.operator_sign_off.is_some(),
             "pushes_to_fork" => self.fork.is_some(),
             "posts_questions_every" => self.posts_questions(),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
@@ -334,6 +335,7 @@ mod tests {
         ("keeps_the_choice_of_worker", |f| {
             f.keeps_the_choice_of_worker("ask")
         }),
+        ("commits_as_operator", |f| f.commits_as_operator(false)),
         ("pushes_to_fork", |f| f.pushes_to_fork("mine")),
         ("max_session_time", |f| {
             f.max_session_time(SignedDuration::from_hours(1))

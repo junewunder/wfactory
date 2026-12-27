@@ -175,13 +175,15 @@ impl Site<'_> {
     }
 }
 
-pub(super) fn without_kept_tip(message: &str) -> &str {
-    match message.rsplit_once('\n') {
-        Some((before, last)) if last.split_once(": ").is_some_and(|(key, _)| key == TRAILER) => {
-            before
-        }
-        _ => message,
-    }
+pub(super) fn without_kept_tip(message: &str) -> String {
+    let Some((before, trailers)) = message.rsplit_once("\n\n") else {
+        return message.to_owned();
+    };
+    let others: Vec<&str> = trailers
+        .lines()
+        .filter(|line| line.split_once(": ").is_none_or(|(key, _)| key != TRAILER))
+        .collect();
+    format!("{before}\n\n{}", others.join("\n"))
 }
 
 pub(crate) fn tidy(setup: &mut Setup<'_>, now: Timestamp) -> Result<(), Error> {
@@ -208,4 +210,19 @@ pub(crate) fn tidy(setup: &mut Setup<'_>, now: Timestamp) -> Result<(), Error> {
     }
     setup.watched.check_kept_tips_at = Some(next);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_kept_tip;
+
+    #[test]
+    fn the_saved_tip_is_left_out_wherever_the_operators_trailers_put_it() {
+        let claim = "Take it\n\nWf-Claim: a\nWf-Claimed-By: b";
+        let signed = "\nWf-Model: m\nSigned-off-by: Operator <operator@example.test>";
+        for after in ["", signed] {
+            let kept = format!("{claim}\nWf-Kept-Tip: abc 1{after}");
+            assert_eq!(without_kept_tip(&kept), format!("{claim}{after}"));
+        }
+    }
 }

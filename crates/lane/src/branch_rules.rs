@@ -79,6 +79,7 @@ struct Branch<'a> {
     project: String,
     host: String,
     env: Vec<(&'a str, &'a str)>,
+    signs_commits: bool,
 }
 
 impl Branch<'_> {
@@ -141,7 +142,7 @@ impl Branch<'_> {
                             continue;
                         }
                     }
-                    way.compare(rule, &mut refused, &mut notes);
+                    way.compare(rule, self.signs_commits, &mut refused, &mut notes);
                 }
             }
             Err(why) => notes.push(format!(
@@ -213,6 +214,7 @@ impl LandsBy<'_> {
         gh: &Gh,
         repo: &Repo,
         lanes_env: &BTreeMap<String, String>,
+        signs_commits: bool,
     ) -> Result<Vec<String>, String> {
         let mut gh = gh.impatient();
         gh.project = Some(repo.remote.clone());
@@ -246,11 +248,18 @@ impl LandsBy<'_> {
             project,
             host,
             env,
+            signs_commits,
         }
         .check(self)
     }
 
-    fn compare(self, rule: Rule, refused: &mut Vec<String>, notes: &mut Vec<String>) {
+    fn compare(
+        self,
+        rule: Rule,
+        signs_commits: bool,
+        refused: &mut Vec<String>,
+        notes: &mut Vec<String>,
+    ) {
         let parameters = rule.parameters.unwrap_or_default();
         match rule.kind.as_str() {
             "pull_request" => {
@@ -281,6 +290,12 @@ impl LandsBy<'_> {
                 _ => {}
             },
             "required_signatures" => match self {
+                Self::PullRequest(MergeMethod::Rebase) if signs_commits => refused.push(format!(
+                    "required_signatures forbids the unsigned commits GitHub makes when it rebases. {} for a signed landing.", self.leave_to_owner()
+                )),
+                _ if signs_commits => notes.push(String::from(
+                    "required_signatures needs a verified signature on every commit that lands. wf signs the ones it makes."
+                )),
                 Self::Undeclared => notes.push(format!(
                     "required_signatures would refuse the unsigned push by cx.land(...). {} for a signed landing.", self.leave_to_owner()
                 )),
