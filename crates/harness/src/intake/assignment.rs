@@ -6,7 +6,7 @@ use crate::red_base::RedBase;
 use issue_reading::voice::Voice;
 use issue_reading::{Comment, LinkedIssue, LinkedIssues, NOT_COMPLETE, Part, Reason, Seen, parse};
 use serde::{Deserialize, Serialize};
-use wf::{IssueRef, NOT_THE_FACTORYS_WORDS};
+use wf::IssueRef;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +120,9 @@ impl Assignment {
                 answer.number
             ));
         }
+        if let Some(why) = trusted.text_refusal(&answer.id) {
+            return Err(why.to_owned());
+        }
         if answer.title.trim().is_empty() {
             return Err(
                 "its title is empty. Give the issue a title, then requeue the unit".to_owned(),
@@ -129,9 +132,6 @@ impl Assignment {
         let sub_issues = whole_list("subIssues", answer.sub_issues)?;
         let blocked_by = whole_list("blockedBy", answer.blocked_by)?;
         let blocking = whole_list("blocking", answer.blocking)?;
-        if body_voice.is_none() {
-            return Err(NOT_THE_FACTORYS_WORDS.to_owned());
-        }
         let mut linked_issues_left_out = 0;
         let mut heard = |list: LinkedIssues| {
             let all = list.nodes.len();

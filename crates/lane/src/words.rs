@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::check_reports::{A_RUN_LEFT_NOTHING, left_by_job};
 use crate::job_log::{in_the_log, whole_log_of};
-use crate::labels_from::{Approval, Approvers, Edits, Labelings, LabelsFrom, labelings_query};
+use crate::labels_from::{Approval, Approvers, Edits, Labelings};
 use crate::pull_request::may_be_read_later;
 use crate::{Error, Gh, May, Roles, ToolAnswer, ToolError};
 
@@ -261,15 +261,17 @@ impl Trusted {
     }
 
     pub fn text(&self, id: &str) -> bool {
-        self.from == WordsFrom::Everyone
-            || self.ids.contains(id)
-            || matches!(&self.issue, Some((approved, Approval::By(_))) if id == approved)
+        self.text_refusal(id).is_none()
     }
 
-    pub(crate) fn left_out(&self, id: &str) -> &str {
+    pub fn text_refusal(&self, id: &str) -> Option<&str> {
+        if self.from == WordsFrom::Everyone || self.ids.contains(id) {
+            return None;
+        }
         match &self.issue {
-            Some((held, Approval::Held(why))) if id == held => why,
-            _ => NOT_THE_FACTORYS_WORDS,
+            Some((approved, Approval::By(_))) if id == approved => None,
+            Some((held, Approval::Held(why))) if id == held => Some(why),
+            _ => Some(NOT_THE_FACTORYS_WORDS),
         }
     }
 
@@ -329,8 +331,14 @@ impl Gh {
         let scope = self
             .approval_for
             .as_ref()
-            .filter(|_| self.labels_from != LabelsFrom::Anyone);
-        let issue = scope.map(|_| format!("... on Issue{{number repository{{nameWithOwner}} labels(first:100){{nodes{{name}}}} {}}}", labelings_query())).unwrap_or_default();
+            .filter(|_| self.checks_approval_for_text());
+        let issue = match scope {
+            Some(_) => format!(
+                "... on Issue{{number repository{{nameWithOwner}} labels(first:100){{nodes{{name}}}} {}}}",
+                self.labelings_query()
+            ),
+            None => String::new(),
+        };
         let query = format!(
             "query=query Writers($ids:[ID!]!){{{VIEWER_FIELD} nodes(ids:$ids){{id ... on Comment{{{fields}}} {issue}}}}}"
         );
@@ -345,6 +353,11 @@ impl Gh {
             args.extend(ids.iter().flat_map(|id| ["-f", id.as_str()]));
             let answer: Value =
                 serde_json::from_str(&asking.as_ref().unwrap_or(self).run(dir, &args)?)?;
+            if !answer["errors"].is_null() {
+                return Err(Error::WriterUnknown {
+                    why: String::from("GitHub answered the query for writers with errors"),
+                });
+            }
             let judge = match &mut writers {
                 Some(judge) => judge,
                 none => none.insert(self.judge(dir, None, &answer["data"]["viewer"])?),
@@ -509,14 +522,11 @@ pub fn github_read(
     let trusted = gh.trusted(dir, &ids.iter().map(String::as_str).collect::<Vec<_>>())?;
     let mut left_out = serde_json::Map::new();
     let mut kept = shown.as_object().cloned().unwrap_or_default();
-    if !trusted.text(&id(&shown)) {
+    if let Some(why) = trusted.text_refusal(&id(&shown)) {
         kept.retain(|field, _| {
             SAFE_IN_ANYONES.contains(&field.as_str()) || DISCUSSION.contains(&field.as_str())
         });
-        left_out.insert(
-            String::from("titleAndBody"),
-            Value::from(trusted.left_out(&id(&shown))),
-        );
+        left_out.insert(String::from("titleAndBody"), Value::from(why));
     }
     if let Some(assignees) = kept.get_mut(ASSIGNEES).and_then(Value::as_array_mut) {
         for assignee in assignees {

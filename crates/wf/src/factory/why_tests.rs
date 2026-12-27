@@ -1171,6 +1171,18 @@ fn an_issue_in_another_accounts_words_says_that_and_one_of_no_lane_says_which_ki
     assert_eq!(told(&why), [LabelNotCounted]);
     assert!(why.held_by[0].why.contains("tri has the role triage"));
 
+    let line = format!("{issue} waits on {}", lane::EDITED_AFTER_APPROVAL);
+    let waits = world.state().join(crate::issue_needs::ISSUE_WAITS);
+    std::fs::write(waits, json!([line]).to_string()).unwrap();
+    let why = world.why(&issue);
+    assert_eq!(told(&why), [LabelNotCounted]);
+    assert!(why.held_by[0].why.contains(lane::EDITED_AFTER_APPROVAL));
+    assert!(
+        why.held_by[0]
+            .ends_when
+            .contains("after reading the changes")
+    );
+
     let by_hand = world.unit("Pack", &[]);
     let why = world.why(&by_hand.to_string());
     assert_eq!(told(&why), [NoLane], "{why:#?}");

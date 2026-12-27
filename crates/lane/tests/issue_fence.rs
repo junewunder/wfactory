@@ -4501,6 +4501,10 @@ fn queue_that_asks_who_applied(
 }
 
 fn take_by_key(held: &HeldQueue, number: u64) -> Claim {
+    try_take_by_key(held, number).map(claimed).unwrap().unwrap()
+}
+
+fn try_take_by_key(held: &HeldQueue, number: u64) -> Result<Took, TakeFailed> {
     let harness = &held.harness;
     lane::take_by_key(
         &mut harness.store(),
@@ -4517,9 +4521,6 @@ fn take_by_key(held: &HeldQueue, number: u64) -> Claim {
             held_by_level: &tracker::HeldByLevel::default(),
         },
     )
-    .map(claimed)
-    .unwrap()
-    .unwrap()
 }
 
 #[test]
@@ -4691,6 +4692,8 @@ fn a_checked_label_covers_the_body_and_title_only_as_they_stood_at_approval() {
     for number in [62, 63] {
         let why = verified(&held, number).unwrap_err();
         assert!(why.contains(EDITED), "{why}");
+        let why = try_take_by_key(&held, number).unwrap_err().to_string();
+        assert!(why.contains(EDITED), "{why}");
     }
     let issues = Issues::new(&held.gh(), &held.harness.root, REPO);
     let titles = held
@@ -4707,7 +4710,8 @@ fn a_checked_label_covers_the_body_and_title_only_as_they_stood_at_approval() {
             .collect::<Vec<_>>(),
         ["issue 61", lane::TITLE_LEFT_OUT, lane::TITLE_LEFT_OUT]
     );
-    assert_eq!(works_all_it_can(&held), [61]);
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.state_of(61), Some(State::Done));
     assert!(
         held.fake
             .calls()
@@ -4728,7 +4732,11 @@ fn a_checked_label_covers_the_body_and_title_only_as_they_stood_at_approval() {
         std::fs::write(path, answer.to_string()).unwrap();
     }
     assert_eq!(why_held(&held), [None, None, None]);
-    assert_eq!(works_all_it_can(&held), [61, 62, 63]);
+    for number in [62, 63] {
+        let released = verified(&held, number).unwrap();
+        assert_eq!(released.title, issue(number).title);
+        assert_eq!(released.body, issue(number).body);
+    }
 }
 
 fn writer(fake: &FakeGh, id: &str, node: &serde_json::Value) {
@@ -4739,14 +4747,9 @@ fn writer(fake: &FakeGh, id: &str, node: &serde_json::Value) {
 #[test]
 fn a_fresh_view_needs_the_label_its_approver_and_the_edit_history() {
     let held = reports_by_strangers();
-    let harness = &held.harness;
-    let claim = take_by_key(&held, 61);
-    let mut store = harness.store();
-    let mut setup = harness.setup(&mut store, &harness.worker);
-    setup.kind = Some(held.kind.clone());
-    setup.settings.gh = held.gh();
-    let cx = Cx::new(&mut setup, &claim);
-    let issues = Issues::new(cx.gh(), &harness.root, REPO);
+    let mut gh = held.gh();
+    gh.approval_for = Some((lane::issue_of_key(&key(61)).unwrap(), READY));
+    let issues = Issues::new(&gh, &held.harness.root, REPO);
     let answer: serde_json::Value =
         serde_json::from_slice(&std::fs::read(held.fake.state.join("fresh")).unwrap()).unwrap();
     let report = &answer["data"]["repository"]["i61"];

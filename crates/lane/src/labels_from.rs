@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::words::Account;
-use crate::{AccountRole, Error, FRESH_ISSUES_ENV, Issues, Roles, TakeFailed};
+use crate::{AccountRole, Error, FRESH_ISSUES_ENV, Gh, Issues, Roles, TakeFailed, WordsFrom};
 
 pub const WAITS_FOR_AN_APPROVER: &str = "an account that may approve work to apply ";
 pub const EDITED_AFTER_APPROVAL: &str =
@@ -107,10 +107,21 @@ pub(crate) struct Approvers<'a> {
     known: BTreeMap<String, AccountRole>,
 }
 
-pub(crate) fn labelings_query() -> String {
-    format!(
-        "labelings:timelineItems(itemTypes:[LABELED_EVENT],last:20){{{LABELING_FIELDS}}} renames:timelineItems(itemTypes:[RENAMED_TITLE_EVENT],last:1){{nodes{{... on RenamedTitleEvent{{createdAt}}}}}} "
-    )
+impl Gh {
+    pub(crate) fn checks_approval_for_text(&self) -> bool {
+        self.labels_from != LabelsFrom::Anyone && self.words_from != WordsFrom::Everyone
+    }
+
+    pub(crate) fn labelings_query(&self) -> String {
+        let renames = if self.checks_approval_for_text() {
+            "renames:timelineItems(itemTypes:[RENAMED_TITLE_EVENT],last:1){nodes{... on RenamedTitleEvent{createdAt}}}"
+        } else {
+            ""
+        };
+        format!(
+            "labelings:timelineItems(itemTypes:[LABELED_EVENT],last:20){{{LABELING_FIELDS}}} {renames} "
+        )
+    }
 }
 
 impl<'a> Approvers<'a> {

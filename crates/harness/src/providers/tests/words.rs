@@ -408,6 +408,53 @@ fn a_parent_another_account_wrote_is_recorded_as_unread_without_its_words() {
 }
 
 #[test]
+fn gathering_an_approved_report_filters_comments_and_explains_a_later_edit() {
+    let mut factory = factory(SignedInAccount, "stranger");
+    factory.gh.labels_from = wf::LabelsFrom::WhoMayApproveAnd(&["approver"]);
+    factory.gh.approval_for = Some((
+        IssueRef {
+            repo: "o/r".into(),
+            number: 42,
+        },
+        "ready",
+    ));
+    let report = factory.gh_state.join("written/I_42");
+    let writer = std::fs::read_to_string(&report).unwrap();
+    let approval = json!({
+        "number": 42, "repository": {"nameWithOwner": "o/r"},
+        "labels": {"nodes": [{"name": "ready"}]},
+        "labelings": {
+            "pageInfo": {"hasPreviousPage": false, "startCursor": null},
+            "nodes": [{
+                "actor": {"login": "approver", "__typename": "Bot"},
+                "label": {"name": "ready"}, "createdAt": "2026-02-03T04:05:06Z"
+            }]
+        },
+        "renames": {"nodes": []}
+    })
+    .to_string();
+    let fields = format!("{writer},{}", &approval[1..approval.len() - 1]);
+    std::fs::write(&report, &fields).unwrap();
+    let gathered = assignment(&factory).unwrap();
+    let read = Assignment::from_gathered(&gathered).unwrap();
+    assert_eq!(read.title, "Say hello");
+    assert_eq!(read.body, says("stranger", "issue"));
+    assert_eq!(heard_in(&gathered, "discussion"), ["keeper"]);
+    assert_eq!(read.comments_left_out, WRITERS.len() - 1);
+    std::fs::write(
+        report,
+        fields.replace(
+            r#""lastEditedAt":null"#,
+            r#""lastEditedAt":"2026-02-03T04:06:06Z""#,
+        ),
+    )
+    .unwrap();
+    let why = assignment(&factory).unwrap_err();
+    assert!(why.contains(lane::EDITED_AFTER_APPROVAL), "{why}");
+    assert!(!why.contains("send the token away"), "{why}");
+}
+
+#[test]
 fn an_issue_another_account_wrote_starts_no_session_and_its_text_is_in_no_tool_answer() {
     for Choice { from, text, .. } in CHOICES {
         let factory = factory(from, "keeper");

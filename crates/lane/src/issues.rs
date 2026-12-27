@@ -624,13 +624,13 @@ impl Issues {
         let id = self.gh.run(&self.dir, &args)?;
         let gh = self.gh.asking_about("issue", [number]);
         let trusted = gh.trusted(&self.dir, &[&id])?;
-        if trusted.text(&id) {
-            return Ok(());
+        if let Some(why) = trusted.text_refusal(&id) {
+            return Err(Error::IssueByOthers {
+                key: issue_key(&self.repo, number),
+                why: why.to_owned(),
+            });
         }
-        Err(Error::IssueByOthers {
-            key: issue_key(&self.repo, number),
-            why: trusted.left_out(&id).to_owned(),
-        })
+        Ok(())
     }
 
     pub fn comment(&self, number: u64, body: &str) -> Result<(), Error> {

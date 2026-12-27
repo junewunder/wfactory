@@ -314,9 +314,11 @@ pub(crate) fn records(
         .repo()
         .split_once('/')
         .ok_or_else(|| "expected owner/repo".to_owned())?;
-    let labelings = with_labelings
-        .then(crate::labels_from::labelings_query)
-        .unwrap_or_default();
+    let labelings = if with_labelings {
+        issues.gh.labelings_query()
+    } else {
+        String::new()
+    };
     let written = issues.gh.words_from.written_fields();
     let fields: String = batch.iter().map(|n| format!(
         "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {written} \

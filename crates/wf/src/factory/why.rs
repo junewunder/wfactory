@@ -389,6 +389,12 @@ fn held_by_the_factorys_look(state_dir: &Path, key: &str) -> anyhow::Result<Vec<
                 lane::NOT_THE_FACTORYS_WORDS,
                 "an issue of your own has its text and the label",
             ),
+            KeptHold::LabelNotCounted(why) if why == lane::EDITED_AFTER_APPROVAL => Held::new(
+                Reason::LabelNotCounted,
+                Lasts::UntilSomeoneActs,
+                format!("it was {why}"),
+                "an account that may approve work applies the label again after reading the changes",
+            ),
             KeptHold::LabelNotCounted(why) => Held::new(
                 Reason::LabelNotCounted,
                 Lasts::UntilSomeoneActs,

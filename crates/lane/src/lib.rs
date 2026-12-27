@@ -1045,8 +1045,7 @@ pub struct Cx<'a> {
 impl<'a> Cx<'a> {
     pub fn new(setup: &'a mut Setup<'_>, claim: &Claim) -> Cx<'a> {
         let mut gh = setup.settings.gh.clone();
-        if gh.labels_from != LabelsFrom::Anyone
-            && gh.words_from != WordsFrom::Everyone
+        if gh.checks_approval_for_text()
             && let Some(queue) = setup.kind.as_ref().and_then(LaneKind::issue_queue)
             && claim.unit.kind == queue.kind
             && let Some(at) = claim.unit.key.as_deref().and_then(issue_of_key)
