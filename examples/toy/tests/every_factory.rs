@@ -152,6 +152,36 @@ fn each_factory_has_a_line_and_the_one_that_needs_its_operator_comes_first() {
 }
 
 #[test]
+fn a_question_for_someone_else_does_not_put_a_factory_among_those_that_need_you() {
+    let world = World::new();
+    let other = world.factory("a-other");
+    let mine = world.factory("b-mine");
+    for (factory, recipient) in [(&other, "reviewer"), (&mine, "Operator")] {
+        let mut store = factory.store();
+        let question = Tracker::new(&mut store)
+            .add_question(
+                &tracker::NewQuestion {
+                    title: "Which format?",
+                    ..Default::default()
+                },
+                now(),
+            )
+            .unwrap();
+        tracker::record_question_recipient(&mut store, question.id, recipient, "operator", now())
+            .unwrap();
+    }
+    let (lines, json) = world.every_factory();
+    let factories = &json["factories"];
+    assert!(lines[0].contains("/b-mine:"), "{lines:#?}");
+    assert_eq!(factories[0]["needs_the_operator"], true);
+    assert_eq!(factories[0]["open_questions"], 1);
+    assert!(lines[1].contains("/a-other:"), "{lines:#?}");
+    assert!(!lines[1].starts_with("needs you:"), "{lines:#?}");
+    assert_eq!(factories[1]["needs_the_operator"], false);
+    assert_eq!(factories[1]["open_questions"], 0);
+}
+
+#[test]
 fn a_store_newer_than_this_build_is_listed_with_the_reason_beside_the_others() {
     let world = World::new();
     let newer = world.factory("a-newer");

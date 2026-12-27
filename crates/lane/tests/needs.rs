@@ -90,6 +90,36 @@ fn a_lane_run_once_or_until_empty_stops_when_only_the_owner_can_unblock_the_queu
 }
 
 #[test]
+fn a_lane_blocked_on_a_colleagues_answer_names_them_and_stops_without_calling_the_owner() {
+    for mode in [Mode::Once, Mode::UntilEmpty] {
+        let harness = Harness::new();
+        let question = ask(&harness, "api-review");
+        let blocked = add(&harness, "publish the API", &[question]);
+        let mut store = harness.store();
+        let id = Tracker::new(&mut store).questions().unwrap()[0].id;
+        let now = harness.clock.now();
+        tracker::record_question_recipient(&mut store, id, "reviewer", "operator", now).unwrap();
+        drop(store);
+        let (settled, capture) = captured(|| work(&harness, mode));
+        assert!(settled.is_empty());
+        assert_eq!(harness.clock.now(), now, "{mode:?} slept");
+        assert!(capture.named("lane.blocked_on_owner").is_empty());
+        let blocked_logs = capture.named("lane.blocked");
+        assert_eq!(blocked_logs.len(), 1, "{mode:?}");
+        let waits = &blocked_logs[0]["waits"];
+        assert!(
+            waits.contains("waits on others: reviewer") && waits.contains("q:api-review"),
+            "{waits}"
+        );
+        assert!(
+            !waits.contains("only the owner") && !waits.contains("answer or withdraw"),
+            "{waits}"
+        );
+        assert_eq!(state(&harness, blocked), State::Queued);
+    }
+}
+
+#[test]
 fn a_lane_run_once_or_until_empty_waits_while_another_lane_works_what_the_queue_needs() {
     for mode in [Mode::Once, Mode::UntilEmpty] {
         let harness = Harness::new();

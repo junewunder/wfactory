@@ -2061,10 +2061,11 @@ CREATE TABLE brought (
 ALTER TABLE probe ADD COLUMN answered_at INTEGER;
 ALTER TABLE probe ADD COLUMN people TEXT CHECK (people IS NULL OR (json_valid(people) AND json_type(people) = 'array'));
 ALTER TABLE probe ADD COLUMN you INTEGER CHECK (you IN (0, 1));
-ALTER TABLE probe ADD COLUMN people_since INTEGER;
+ALTER TABLE probe ADD COLUMN requested_since TEXT CHECK (requested_since IS NULL OR json_valid(requested_since));
 ALTER TABLE question ADD COLUMN recipient TEXT;
 ALTER TABLE question ADD COLUMN asked_you INTEGER CHECK (asked_you IN (0, 1));
 ALTER TABLE question ADD COLUMN posted_at INTEGER;
+ALTER TABLE question ADD COLUMN kept_local_at INTEGER;
 ",
         then: None,
     },

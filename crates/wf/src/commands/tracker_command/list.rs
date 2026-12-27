@@ -256,7 +256,17 @@ impl ListedWait {
         if self.ready {
             String::from("    wait over: a lane resumes it next")
         } else if let Some(since) = self.people_since {
-            format!("    since {since}: {}", left(Standing::for_the_owner))
+            let on = left(|thing| {
+                if thing.stands.stalled()
+                    || (thing.waits_on_the_owner()
+                        && !matches!(thing.stands, tracker::Stands::WaitsFor { .. }))
+                {
+                    format!("waits on you: {}", thing.for_the_owner())
+                } else {
+                    thing.for_the_owner()
+                }
+            });
+            format!("    since {since}: {on}")
         } else if self.only_the_owner_moves {
             format!(
                 "    only the owner can move it: {}",

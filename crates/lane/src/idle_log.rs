@@ -119,15 +119,7 @@ impl Idles<'_> {
                 }
                 _ => None,
             },
-            only_the_owner_ends_it: !wait.is_some_and(Wait::waits_on_others)
-                && matches!(
-                    wait,
-                    Some(
-                        Wait::QueueFullOnTheOwner { .. }
-                            | Wait::Blocked { in_flight: 0, .. }
-                            | Wait::Waiting { moving: 0, .. }
-                    )
-                ),
+            only_the_owner_ends_it: wait.is_some_and(Wait::only_the_owner_ends_it),
             told: match self {
                 Idles::StopsClaiming { why, .. } => Some(why.to_owned()),
                 Idles::RunMoves(wait) => Some(wait.to_string()),

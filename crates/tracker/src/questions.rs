@@ -27,6 +27,40 @@ const QUESTION_COLUMNS: &str = "question.id, question.name, question.title, ques
 const COMMENTS_CURSOR: &str = "question_comments_cursor";
 const COMMENTS_RETRY: &str = "question_comments_retry";
 
+pub fn question_approver(conn: &Connection, by: Option<AskedBy>) -> Result<Option<String>, Error> {
+    let Some(by) = by else {
+        return Ok(None);
+    };
+    Ok(crate::issue_people_at(conn, by.unit, Some(by.attempt))?
+        .map(|people| people.approved_by)
+        .filter(|login| {
+            !login.is_empty()
+                && login != "unknown"
+                && login
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        }))
+}
+
+pub(crate) fn question_waits_on_you(
+    conn: &Connection,
+    id: QuestionId,
+    posts_questions: bool,
+) -> Result<bool, Error> {
+    let (you, checked): (bool, bool) = conn.query_row(
+        "SELECT resolved_at IS NULL AND asked_you IS NOT 0,
+                posted_at IS NOT NULL OR kept_local_at IS NOT NULL
+         FROM question WHERE id = ?1",
+        [id.0],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !you || checked || !posts_questions {
+        return Ok(you);
+    }
+    let question = load_question(conn, &QuestionRef::Id(id))?;
+    Ok(question_approver(conn, question.asked_by)?.is_none())
+}
+
 pub fn record_question_recipient(
     store: &mut Store,
     id: QuestionId,
@@ -98,7 +132,7 @@ pub fn question_changes(
                 question: 0,
                 ..through
             };
-            record_question_comments(store, first, &[])?;
+            record_question_comments(store, first, &[], now)?;
             first
         }
     };
@@ -140,8 +174,15 @@ pub fn record_question_comments(
     store: &mut Store,
     through: Cursor,
     retry: &[QuestionId],
+    now: Timestamp,
 ) -> Result<(), Error> {
     let change = store.change()?;
+    let kept_local = change.sql().execute(
+        "UPDATE question SET kept_local_at = ?2
+         WHERE id <= ?1 AND asked_by_unit IS NOT NULL AND resolved_at IS NULL
+           AND posted_at IS NULL AND kept_local_at IS NULL",
+        params![through.question, now.as_millisecond()],
+    )?;
     change.sql().execute(
         "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2), (?3, ?4)",
         params![
@@ -152,7 +193,7 @@ pub fn record_question_comments(
         ],
     )?;
     change.commit()?;
-    tracing::info!(name: "question.comments_recorded", %through, ?retry, "question.comments_recorded");
+    tracing::info!(name: "question.comments_recorded", %through, ?retry, kept_local, "question.comments_recorded");
     Ok(())
 }
 
@@ -706,9 +747,10 @@ pub(crate) fn open_questions_waited_on(
     only: &str,
     not: &str,
 ) -> Result<Vec<Asking>, Error> {
-    let rows: Vec<(i64, Option<String>, String)> = conn
+    Ok(conn
         .prepare_cached(&format!(
-            "SELECT DISTINCT question.id, question.name, question.title
+            "SELECT DISTINCT question.id, question.name, question.title,
+                    CASE WHEN question.asked_you = 0 THEN question.recipient END
              FROM need JOIN question ON question.id = need.on_question
              JOIN unit ON unit.id = need.unit
              WHERE question.resolved_at IS NULL AND unit.state = 'queued'
@@ -716,16 +758,14 @@ pub(crate) fn open_questions_waited_on(
              ORDER BY question.id"
         ))?
         .query_map(named_params! {":only": only, ":not": not}, |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            let name: Option<String> = row.get(1)?;
+            Ok(Asking {
+                question: question_ref(QuestionId(row.get(0)?), name.as_deref()),
+                title: row.get(2)?,
+                asked_of_other: row.get(3)?,
+            })
         })?
-        .collect::<Result<_, _>>()?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, name, title)| Asking {
-            question: question_ref(QuestionId(id), name.as_deref()),
-            title,
-        })
-        .collect())
+        .collect::<Result<_, _>>()?)
 }
 
 pub(crate) fn question_id(

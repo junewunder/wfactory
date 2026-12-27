@@ -1546,12 +1546,148 @@ fn only_a_review_you_can_give_wakes_you_before_three_days() {
 }
 
 #[test]
-fn a_question_asked_of_a_colleague_wakes_only_once_after_three_days() {
+fn changing_reviewers_and_rerunning_checks_do_not_restart_the_same_heads_wakes() {
     let db = Db::new();
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     add(&mut tracker, "review the fix", &[], 0);
     let claimed = claim(&mut tracker, 1);
+    wait_in_session(
+        &mut store,
+        &claimed,
+        vec![On::Probe {
+            name: String::from("owner-pr"),
+            arg: String::from("7@abc"),
+        }],
+        2,
+    );
+    let check = |store: &mut Store, second, names: &[&str]| {
+        let answer = if names.is_empty() {
+            tracker::Probing::GoesOn {
+                why: String::from("checks running"),
+            }
+        } else {
+            tracker::Probing::WaitsFor {
+                why: String::from("review required"),
+                people: names.iter().map(|name| (*name).to_owned()).collect(),
+                you: names.contains(&"operator"),
+            }
+        };
+        let probe =
+            tracker::Probe::new(
+                "owner-pr",
+                SignedDuration::ZERO,
+                move |_| Ok(answer.clone()),
+            );
+        tracker::Probes::new(store)
+            .run_due(&[probe], &|| at(second))
+            .unwrap();
+    };
+    check(&mut store, 10, &["ada"]);
+    check(&mut store, 10 + THREE_DAYS * 2 / 3, &["ada", "bo"]);
+    let before = wake_items(&store, Cursor::START, 9 + THREE_DAYS);
+    assert!(before.items.is_empty());
+    let reminder = wake_items(&store, before.cursor, 10 + THREE_DAYS);
+    assert_eq!(
+        reminder.items.len(),
+        1,
+        "adding bo must not postpone ada's reminder"
+    );
+    assert_eq!(reminder.items[0].kind, NewsKind::WaitingOnPeople);
+    check(&mut store, 20 + THREE_DAYS, &["ada", "bo", "cy"]);
+    check(&mut store, 30 + THREE_DAYS, &["bo", "cy"]);
+    check(&mut store, 40 + THREE_DAYS, &[]);
+    check(&mut store, 50 + THREE_DAYS, &["bo", "cy"]);
+    let later = wake_items(&store, reminder.cursor, 60 + 2 * THREE_DAYS);
+    assert!(later.items.is_empty(), "{:?}", later.items);
+    check(&mut store, 70 + 2 * THREE_DAYS, &["operator", "cy"]);
+    let mine = wake_items(&store, later.cursor, 70 + 2 * THREE_DAYS);
+    assert_eq!(
+        mine.items.len(),
+        1,
+        "tell the operator when first requested"
+    );
+    check(&mut store, 80 + 2 * THREE_DAYS, &[]);
+    check(&mut store, 90 + 2 * THREE_DAYS, &["operator"]);
+    assert!(
+        wake_items(&store, mine.cursor, 100 + 2 * THREE_DAYS)
+            .items
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_owner_probe_still_wakes_you_alongside_a_colleagues_review() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let review = add(&mut tracker, "review the fix", &[], 0);
+    let claimed = claim(&mut tracker, 1);
+    wait_in_session(
+        &mut store,
+        &claimed,
+        vec![On::Probe {
+            name: String::from("owner-pr"),
+            arg: String::from("3@abc"),
+        }],
+        2,
+    );
+    let probe = tracker::Probe::new("owner-pr", TTL, |_| {
+        Ok(tracker::Probing::WaitsFor {
+            why: String::from("review required"),
+            people: vec![String::from("reviewer")],
+            you: false,
+        })
+    });
+    tracker::Probes::new(&mut store)
+        .run_due(&[probe], &|| at(3))
+        .unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    let approve = add(&mut tracker, "approve deployment", &[], 4);
+    let claimed = claim(&mut tracker, 5);
+    wait_in_session(
+        &mut store,
+        &claimed,
+        vec![On::Probe {
+            name: String::from("owner-deploy"),
+            arg: String::from("stage"),
+        }],
+        6,
+    );
+    let told = wake_items(&store, Cursor::START, 10);
+    assert_eq!(told.items.len(), 1, "{:?}", told.items);
+    let item = &told.items[0];
+    assert_eq!(item.kind, NewsKind::AllWaitOnTheOwner);
+    assert!(
+        item.says.contains(&format!("unit {approve}"))
+            && !item.says.contains(&format!("unit {review}")),
+        "{}",
+        item.says
+    );
+    assert!(wake_items(&store, told.cursor, 15).items.is_empty());
+}
+
+#[test]
+fn a_question_asked_of_a_colleague_wakes_only_once_after_three_days() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store).with_issue_people(Some(tracker::IssuePeople {
+        asked_by: "author".into(),
+        approved_by: "reviewer".into(),
+    }));
+    let claimed = tracker
+        .claim_outside(
+            "lane-1",
+            TTL,
+            at(1),
+            &[tracker::Outside::new(
+                "github:o/r#4",
+                "review the fix",
+                "unit",
+            )],
+        )
+        .unwrap()
+        .unwrap();
     let question = tracker
         .add_question(
             &NewQuestion {
@@ -1575,22 +1711,51 @@ fn a_question_asked_of_a_colleague_wakes_only_once_after_three_days() {
         vec![On::Question(question.reference())],
         3,
     );
-    tracker::record_question_recipient(&mut store, question.id, "reviewer", "operator", at(4))
+    let wakes = |store: &Store, after, second| {
+        let reader = tracker::NewsReader {
+            usage_limit_ended: USAGE,
+            posts_questions: true,
+        };
+        let mut news = reader
+            .read(
+                store.sql().unwrap(),
+                after,
+                at(second) + tracker::SETTLED_AFTER,
+            )
+            .unwrap();
+        news.items.retain(|item| item.kind.tier() == Tier::Wake);
+        news
+    };
+    let pending = wakes(&store, Cursor::START, 15);
+    assert!(
+        pending.items.is_empty(),
+        "wait for posting: {:?}",
+        pending.items
+    );
+    assert_eq!(pending.cursor.question, question.id.0);
+    assert!(
+        wake_items(&store, Cursor::START, 15)
+            .items
+            .iter()
+            .any(|item| item.kind == NewsKind::QuestionAsked),
+        "tell local questions immediately in a factory that does not post"
+    );
+    tracker::record_question_recipient(&mut store, question.id, "reviewer", "operator", at(300))
         .unwrap();
-    let before = wake_items(&store, Cursor::START, 4 + THREE_DAYS - 1);
+    let before = wakes(&store, pending.cursor, 300 + THREE_DAYS - 1);
     assert!(before.items.is_empty(), "{:?}", before.items);
-    let reminder = wake_items(&store, before.cursor, 4 + THREE_DAYS);
+    let reminder = wakes(&store, before.cursor, 300 + THREE_DAYS);
     assert_eq!(reminder.items.len(), 1, "{:?}", reminder.items);
     let item = &reminder.items[0];
     assert_eq!(item.kind, NewsKind::WaitingOnPeople);
     assert!(item.says.contains("reviewer"), "{}", item.says);
     assert!(
-        wake_items(&store, reminder.cursor, 5 + THREE_DAYS)
+        wakes(&store, reminder.cursor, 301 + THREE_DAYS)
             .items
             .is_empty()
     );
     let mut messages = tracker::Messages::new(&mut store);
-    let now = at(10 + THREE_DAYS);
+    let now = at(310 + THREE_DAYS);
     messages
         .record(&reminder.items, reminder.cursor, now)
         .unwrap();

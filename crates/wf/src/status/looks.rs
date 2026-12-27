@@ -33,6 +33,8 @@ pub struct LandingQueueFull {
     pub on_the_owner: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub on_others: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed: Vec<String>,
     #[serde(skip)]
     says: String,
 }
@@ -110,14 +112,15 @@ impl GithubSignIn {
 impl LandingQueueFull {
     fn of(wait: Wait) -> Option<LandingQueueFull> {
         let says = wait.to_string();
-        let (cap, held_by, on_the_owner, on_others) = match wait {
-            Wait::QueueFull { cap, held_by } => (cap, held_by, Vec::new(), Vec::new()),
+        let (cap, held_by, on_the_owner, on_others, unconfirmed) = match wait {
+            Wait::QueueFull { cap, held_by } => (cap, held_by, Vec::new(), Vec::new(), Vec::new()),
             Wait::QueueFullOnTheOwner {
                 cap,
                 held_by,
                 on_the_owner,
                 on_others,
-            } => (cap, held_by, on_the_owner, on_others),
+                unconfirmed,
+            } => (cap, held_by, on_the_owner, on_others, unconfirmed),
             _ => return None,
         };
         Some(LandingQueueFull {
@@ -126,6 +129,7 @@ impl LandingQueueFull {
             held_by,
             on_the_owner,
             on_others,
+            unconfirmed,
             says,
         })
     }

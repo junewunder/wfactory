@@ -1441,6 +1441,64 @@ fn a_person_merging_does_not_mean_the_signed_in_account_can_move_the_pull_reques
 }
 
 #[test]
+fn a_review_requested_from_a_team_waits_on_its_members_who_can_approve() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = green_and_waiting(&harness, &gh);
+    gh.decides_on_reviews(1, "REVIEW_REQUIRED");
+    let requests = gh.pr(1).join("review_requests");
+    std::fs::write(&requests, r#"[{"slug":"o/keepers"}]"#).unwrap();
+    let waiting = || {
+        still_waits_unmerged(&harness, &gh, &lane, id);
+        tracker::wait_of(&harness.sql(), id, harness.clock.now())
+            .unwrap()
+            .unwrap()
+    };
+    let teams = gh.state.join("viewer-teams");
+    let elsewhere = r#"[{"organization":{"login":"another"},"slug":"keepers"}]"#;
+    std::fs::write(&teams, elsewhere).unwrap();
+    assert!(
+        waiting().waits_on_others(),
+        "the organization must match too"
+    );
+
+    let here = r#"[{"organization":{"login":"O"},"slug":"Keepers"}]"#;
+    std::fs::write(&teams, format!("{elsewhere}\n{here}")).unwrap();
+    let you = waiting();
+    assert_eq!(you.people(), ["o/keepers"]);
+    assert!(
+        you.only_the_owner_moves().is_some(),
+        "check every page of the viewer's memberships"
+    );
+    std::fs::write(&requests, r#"[{"slug":"keepers"}]"#).unwrap();
+    assert!(
+        waiting().only_the_owner_moves().is_some(),
+        "a bare slug belongs to the repository's organization"
+    );
+
+    std::fs::write(
+        gh.state.join("refuse-viewer-teams"),
+        "gh: permission denied",
+    )
+    .unwrap();
+    let stale = waiting();
+    let said = stale.things[0].to_string();
+    assert!(
+        said.contains("Could not read team membership") && said.contains("last successful check"),
+        "{said}"
+    );
+    assert!(
+        stale.only_the_owner_moves().is_some(),
+        "keep the last known membership on error"
+    );
+    gh.viewer_has("READ");
+    assert!(
+        waiting().waits_on_others(),
+        "team membership cannot grant approval with read access"
+    );
+}
+
+#[test]
 fn when_github_cannot_say_who_may_review_keep_the_last_answer() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);

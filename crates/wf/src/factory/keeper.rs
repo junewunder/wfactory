@@ -112,7 +112,7 @@ impl Factory {
                     open_store(state_dir, clock.now())?,
                     (&reads_briefly, &clock),
                     &self.name,
-                    &self.news_tiers,
+                    self.news_settings(),
                     sender.clone(),
                 )
                 .quiet_in(self.quiet_hours.clone())

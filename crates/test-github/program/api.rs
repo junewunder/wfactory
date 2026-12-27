@@ -31,6 +31,10 @@ pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
     match path {
         "graphql" => return graphql(github, words),
         "rate_limit" => return says("{}"),
+        "user/teams?per_page=100" if words.get(0) == "--paginate" => {
+            github.refuses_as_told_in("refuse-viewer-teams")?;
+            return says(github.text_or("viewer-teams", "[]")?);
+        }
         "repos/{owner}/{repo}" if words.get(0) == "--jq" && words.get(1) == ".full_name" => {
             return says("o/r");
         }

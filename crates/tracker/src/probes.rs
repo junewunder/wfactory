@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use store::Store;
 
 use crate::ahead::ahead_of;
@@ -210,7 +210,57 @@ pub(crate) enum MovedBy {
         people: Vec<String>,
         you: bool,
         since: Timestamp,
+        requested_since: BTreeMap<String, Timestamp>,
     },
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct RequestedSince {
+    by_person: BTreeMap<String, Timestamp>,
+    you: Option<Timestamp>,
+    others: Option<Timestamp>,
+}
+
+impl RequestedSince {
+    fn update(
+        conn: &Connection,
+        name: &str,
+        arg: &str,
+        people: &[String],
+        you: bool,
+        now: Timestamp,
+    ) -> Result<String, Error> {
+        let previous: Option<String> = conn
+            .query_row(
+                "SELECT requested_since FROM probe WHERE name = ?1 AND arg = ?2",
+                params![name, arg],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let mut asked: Self = previous
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default();
+        asked.by_person = people
+            .iter()
+            .map(|name| {
+                let since = asked
+                    .by_person
+                    .iter()
+                    .find(|(old, _)| old.eq_ignore_ascii_case(name))
+                    .map_or(now, |(_, since)| *since);
+                (name.clone(), since)
+            })
+            .collect();
+        if you {
+            asked.you.get_or_insert(now);
+        } else {
+            asked.others.get_or_insert(now);
+        }
+        Ok(serde_json::to_string(&asked)?)
+    }
 }
 
 pub(crate) fn moved_by(
@@ -220,11 +270,11 @@ pub(crate) fn moved_by(
 ) -> Result<(MovedBy, Option<Timestamp>), Error> {
     let said = conn
         .query_row(
-            "SELECT goes_on, needs_a_person, people, you, people_since, answered_at FROM probe WHERE name = ?1 AND arg = ?2",
+            "SELECT goes_on, needs_a_person, people, you, requested_since, answered_at FROM probe WHERE name = ?1 AND arg = ?2",
             params![name, arg],
             |row| Ok((row.get::<_, Option<bool>>(0)?, row.get::<_, Option<bool>>(1)?,
                 row.get::<_, Option<String>>(2)?, row.get::<_, Option<bool>>(3)?,
-                row.get::<_, Option<i64>>(4)?, row.get::<_, Option<i64>>(5)?)),
+                row.get::<_, Option<String>>(4)?, row.get::<_, Option<i64>>(5)?)),
         )
         .optional()?;
     let Some((goes_on, needs_a_person, people, you, since, answered)) = said else {
@@ -238,11 +288,21 @@ pub(crate) fn moved_by(
         })
     };
     let by = match (people, you, since) {
-        (Some(names), Some(you), Some(at)) => MovedBy::People {
-            people: serde_json::from_str(&names)?,
-            you,
-            since: time("people_since", at)?,
-        },
+        (Some(names), Some(you), Some(json)) => {
+            let asked: RequestedSince = serde_json::from_str(&json)?;
+            let since =
+                if you { asked.you } else { asked.others }.ok_or_else(|| Error::CorruptProbe {
+                    probe: format!("{name}:{arg}"),
+                    column: "requested_since",
+                    value: json,
+                })?;
+            MovedBy::People {
+                people: serde_json::from_str(&names)?,
+                you,
+                since,
+                requested_since: asked.by_person,
+            }
+        }
         _ if needs_a_person == Some(true) => MovedBy::APerson,
         _ if goes_on == Some(true) => MovedBy::Itself,
         _ => MovedBy::NotSaid,
@@ -360,11 +420,13 @@ fn record(
 ) -> Result<Probed, Error> {
     let at = now.as_millisecond();
     let goes_on = matches!(said, Ok(Probing::GoesOn { .. }));
-    let (people, you) = match &said {
-        Ok(Probing::WaitsFor { people, you, .. }) => {
-            (Some(serde_json::to_string(people)?), Some(*you))
-        }
-        _ => (None, None),
+    let (people, you, requested_since) = match &said {
+        Ok(Probing::WaitsFor { people, you, .. }) => (
+            Some(serde_json::to_string(people)?),
+            Some(*you),
+            Some(RequestedSince::update(conn, name, arg, people, *you, now)?),
+        ),
+        _ => (None, None, None),
     };
     let needs_a_person = people.is_some() || matches!(said, Ok(Probing::NeedsAPerson { .. }));
     let nothing_reported = matches!(said, Ok(Probing::NothingReported { .. }));
@@ -387,17 +449,17 @@ fn record(
         }
     };
     let recorded = conn.execute(
-        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why, goes_on, needs_a_person, people, you, people_since, answered_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, CASE WHEN ?10 IS NOT NULL THEN ?3 END, CASE WHEN ?4 IS NULL THEN ?3 END)
+        "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why, goes_on, needs_a_person, people, you, requested_since, answered_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CASE WHEN ?4 IS NULL THEN ?3 END)
          ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, met_at = excluded.met_at, detail = excluded.detail, why = excluded.why,
            answered_at = coalesce(excluded.answered_at, probe.answered_at),
-           people_since = CASE WHEN excluded.error IS NULL AND (probe.people IS NOT excluded.people OR probe.you IS NOT excluded.you) THEN excluded.people_since ELSE probe.people_since END,
+           requested_since = coalesce(excluded.requested_since, probe.requested_since),
            people = CASE WHEN excluded.error IS NULL THEN excluded.people ELSE probe.people END,
            you = CASE WHEN excluded.error IS NULL THEN excluded.you ELSE probe.you END,
            goes_on = CASE WHEN excluded.error IS NULL THEN excluded.goes_on ELSE probe.goes_on END,
            needs_a_person = CASE WHEN excluded.error IS NULL THEN excluded.needs_a_person ELSE probe.needs_a_person END
          WHERE probe.met_at IS NULL",
-        params![name, arg, at, error, met_at, detail, why, goes_on, needs_a_person, people, you],
+        params![name, arg, at, error, met_at, detail, why, goes_on, needs_a_person, people, you, requested_since],
     )?;
     if recorded > 0 && error.is_none() {
         conn.execute(

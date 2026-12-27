@@ -176,21 +176,36 @@ fn wait_lines(
                 )
             },
         ));
-    } else if waiting.waits_on_others() {
-        lines.push(format!("waits on others: {}", waiting.people().join(", ")));
-    } else if let Some(owner) = waiting.only_the_owner_moves() {
-        if !waiting.people().is_empty() {
-            lines.push(format!("waits on you: {}", waiting.people().join(", ")));
-            return lines;
+    } else {
+        if let Some(owner) = waiting.only_the_owner_moves() {
+            let who = if waiting.people().is_empty() {
+                "only the owner can move it"
+            } else {
+                "waits on you"
+            };
+            lines.push(format!(
+                "{who}: {}",
+                owner
+                    .iter()
+                    .map(|thing| standing_locally(thing, times).for_the_owner())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
         }
-        lines.push(format!(
-            "only the owner can move it: {}",
-            owner
-                .iter()
-                .map(|thing| standing_locally(thing, times).for_the_owner())
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
+        if waiting.waits_on_others() {
+            for thing in &waiting.things {
+                if let Stands::WaitsFor {
+                    you: false, people, ..
+                } = &thing.stands
+                {
+                    lines.push(format!(
+                        "waits on others: {} ({})",
+                        people.join(", "),
+                        thing.on
+                    ));
+                }
+            }
+        }
     }
     lines
 }

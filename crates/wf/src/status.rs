@@ -328,14 +328,22 @@ pub struct WaitingLine {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub people: Vec<String>,
     #[serde(skip)]
-    waits_on_others: bool,
+    others: BTreeMap<String, WaitDetails>,
     #[serde(skip)]
-    people_since: Timestamp,
+    yours: WaitDetails,
+    #[serde(skip)]
+    unconfirmed: bool,
     #[serde(skip)]
     labels: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept_for_session: Option<String>,
     pub on: Vec<String>,
+}
+
+#[derive(Debug)]
+struct WaitDetails {
+    since: Timestamp,
+    on: Vec<String>,
 }
 
 impl WaitingLine {
@@ -351,7 +359,7 @@ impl WaitingLine {
     }
 
     fn named_wait(&self) -> bool {
-        self.waits_on_others || (self.only_the_owner_moves && !self.people.is_empty())
+        !self.others.is_empty() || (self.only_the_owner_moves && !self.people.is_empty())
     }
 
     fn shown_with(&self, question: &AskedLine) -> bool {
@@ -359,26 +367,35 @@ impl WaitingLine {
     }
 
     fn idle(&self) -> String {
-        let who = if self.waits_on_others {
-            "others"
-        } else {
-            "you"
-        };
-        format!(
-            "; unit {} waits on {who} ({})",
-            self.unit,
-            self.people.join(", ")
-        )
+        let mut text = String::new();
+        if self.only_the_owner_moves {
+            text.push_str(&format!(
+                "; unit {} waits on you: {}",
+                self.unit,
+                self.yours.on.join("; ")
+            ));
+        }
+        if !self.others.is_empty() {
+            let names = self.others.keys().cloned().collect::<Vec<_>>().join(", ");
+            text.push_str(&format!("; unit {} waits on others ({names})", self.unit));
+        }
+        if self.unconfirmed {
+            text.push_str(&format!(
+                "; unit {}: who can move it is not yet known",
+                self.unit
+            ));
+        }
+        text
     }
 
-    fn human(&self, text: &mut String, now: Timestamp, depth: usize) {
+    fn human(&self, text: &mut String, now: Timestamp, depth: usize, details: &WaitDetails) {
         let indent = "  ".repeat(depth);
         text.push_str(&format!(
             "{indent}unit {} {:?} ({}): {}\n",
             self.unit,
             self.title,
-            page::lasted(now.duration_since(self.people_since)),
-            self.on.join("; ")
+            page::lasted(now.duration_since(details.since)),
+            details.on.join("; ")
         ));
     }
 }
@@ -727,7 +744,7 @@ pub struct Waits {
 #[derive(Default)]
 struct ForPerson<'a> {
     questions: Vec<&'a AskedLine>,
-    units: Vec<&'a WaitingLine>,
+    units: Vec<(&'a WaitingLine, &'a WaitDetails)>,
 }
 
 impl Waits {
@@ -738,11 +755,11 @@ impl Waits {
                 groups.entry(login).or_default().questions.push(question);
             }
         }
-        for line in self.waiting.iter().filter(|line| line.waits_on_others) {
-            for name in &line.people {
+        for line in &self.waiting {
+            for (name, details) in &line.others {
                 let group = groups.entry(name).or_default();
                 if !group.questions.iter().any(|asked| line.shown_with(asked)) {
-                    group.units.push(line);
+                    group.units.push((line, details));
                 }
             }
         }
@@ -1145,6 +1162,29 @@ impl Status {
         (!every.is_empty()).then(|| every.join(", and "))
     }
 
+    fn queued_on_questions(&self, labels: &tracker::LabelFilter) -> String {
+        let mut why = String::new();
+        for (questions, who) in [
+            (&self.needs_the_owner.questions, "you"),
+            (&self.waits.questions_for_others, "others"),
+        ] {
+            for question in questions {
+                if question.above.iter().any(|above| {
+                    self.queue
+                        .waiting_labels
+                        .get(&above.unit)
+                        .is_some_and(|unit| labels.takes(unit))
+                }) {
+                    why.push_str(&format!("; {} waits on {who}", question.question));
+                    if let Some(login) = &question.asked_of {
+                        why.push_str(&format!(" ({login})"));
+                    }
+                }
+            }
+        }
+        why
+    }
+
     fn say_why_lanes_idle(&mut self) {
         let labels = self.labels_of_the_run();
         let why = |line: &LaneLine, labels: &tracker::LabelFilter| {
@@ -1155,11 +1195,15 @@ impl Status {
                     .unwrap_or_else(|| {
                         let mut why = self.queue.idle_because(labels);
                         if self.queue.under(labels).total() == 0 {
+                            why.push_str(&self.queued_on_questions(labels));
                             why.extend(
                                 self.waits
                                     .waiting
                                     .iter()
-                                    .filter(|line| line.named_wait() && labels.takes(&line.labels))
+                                    .filter(|line| {
+                                        (line.named_wait() || line.unconfirmed)
+                                            && labels.takes(&line.labels)
+                                    })
                                     .map(WaitingLine::idle),
                             );
                         }
@@ -1485,7 +1529,7 @@ impl Render for Status {
         }
         for line in yours {
             if !owner.questions.iter().any(|asked| line.shown_with(asked)) {
-                line.human(&mut text, self.evidence.now, 1);
+                line.human(&mut text, self.evidence.now, 1, &line.yours);
             }
         }
         stuck_lines(&mut text, &owner.stuck);
@@ -1499,8 +1543,8 @@ impl Render for Status {
                 for asked in waits.questions {
                     asked.human(&mut text, self.evidence.now, 2);
                 }
-                for line in waits.units {
-                    line.human(&mut text, self.evidence.now, 2);
+                for (line, details) in waits.units {
+                    line.human(&mut text, self.evidence.now, 2, details);
                 }
             }
         }
@@ -1990,15 +2034,52 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
         .into_iter()
         .map(|waiting| {
             let owner = waiting.only_the_owner_moves();
-            let on = match &owner {
-                Some(left) => left.iter().map(|thing| thing.for_the_owner()).collect(),
-                None => waiting
-                    .things
-                    .iter()
-                    .filter(|thing| !thing.stands.ended())
-                    .map(ToString::to_string)
-                    .collect(),
+            let mut others = BTreeMap::new();
+            let mut on = Vec::new();
+            let mut yours = WaitDetails {
+                since: waiting.since,
+                on: Vec::new(),
             };
+            let named = waiting.waits_on_others();
+            for thing in waiting.things.iter().filter(|thing| !thing.stands.ended()) {
+                let description = if owner.is_some() || named {
+                    thing.for_the_owner()
+                } else {
+                    thing.to_string()
+                };
+                on.push(description.clone());
+                if named
+                    && let tracker::Stands::WaitsFor {
+                        you: false,
+                        people,
+                        requested_since,
+                        since,
+                        ..
+                    } = &thing.stands
+                {
+                    for name in people {
+                        let start = requested_since
+                            .get(name)
+                            .copied()
+                            .unwrap_or(*since)
+                            .max(waiting.since);
+                        let details = others.entry(name.clone()).or_insert_with(|| WaitDetails {
+                            since: start,
+                            on: Vec::new(),
+                        });
+                        details.since = details.since.min(start);
+                        details.on.push(description.clone());
+                    }
+                } else {
+                    if let tracker::Stands::WaitsFor {
+                        since, you: true, ..
+                    } = thing.stands
+                    {
+                        yours.since = yours.since.max(since);
+                    }
+                    yours.on.push(description);
+                }
+            }
             Ok(WaitingLine {
                 unit: waiting.unit,
                 issue_people: tracker::issue_people_at(
@@ -2011,8 +2092,13 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
                 ready: waiting.over,
                 only_the_owner_moves: owner.is_some(),
                 people: waiting.people(),
-                waits_on_others: waiting.waits_on_others(),
-                people_since: waiting.people_since(),
+                others,
+                yours,
+                unconfirmed: !waiting.over
+                    && waiting
+                        .things
+                        .iter()
+                        .any(tracker::Standing::unconfirmed_pull_request),
                 labels: all
                     .iter()
                     .find(|unit| unit.id == waiting.unit)
@@ -2760,14 +2846,39 @@ pub fn tier_of(tiers: &BTreeMap<NewsKind, Tier>, kind: NewsKind) -> Tier {
     tiers.get(&kind).copied().unwrap_or_else(|| kind.tier())
 }
 
-pub fn read_news(
+#[derive(Clone, Copy)]
+pub struct NewsSettings<'a> {
+    pub tiers: &'a BTreeMap<NewsKind, Tier>,
+    pub posts_questions: bool,
+}
+
+impl NewsSettings<'_> {
+    fn reader(self) -> tracker::NewsReader<'static> {
+        tracker::NewsReader {
+            usage_limit_ended: lane::USAGE_LIMIT_ENDED,
+            posts_questions: self.posts_questions,
+        }
+    }
+}
+
+impl<'a> From<&'a BTreeMap<NewsKind, Tier>> for NewsSettings<'a> {
+    fn from(tiers: &'a BTreeMap<NewsKind, Tier>) -> Self {
+        Self {
+            tiers,
+            posts_questions: false,
+        }
+    }
+}
+
+pub fn read_news<'a>(
     store: &Store,
     after: Cursor,
     now: Timestamp,
-    tiers: &BTreeMap<NewsKind, Tier>,
+    settings: impl Into<NewsSettings<'a>>,
 ) -> anyhow::Result<NewsShown> {
-    let news = tracker::news(store.sql()?, after, now, lane::USAGE_LIMIT_ENDED)?;
-    Ok(in_tiers(news, tiers))
+    let settings = settings.into();
+    let news = settings.reader().read(store.sql()?, after, now)?;
+    Ok(in_tiers(news, settings.tiers))
 }
 
 pub fn cursor_since(store: &Store, since: Since, now: Timestamp) -> anyhow::Result<Cursor> {
@@ -2781,20 +2892,21 @@ pub fn cursor_since(store: &Store, since: Since, now: Timestamp) -> anyhow::Resu
     Ok(Cursor::before(store.sql()?, from)?)
 }
 
-pub fn read_news_up_to(
+pub fn read_news_up_to<'a>(
     store: &Store,
     after: Option<Cursor>,
     upto: Timestamp,
     now: Timestamp,
-    tiers: &BTreeMap<NewsKind, Tier>,
+    settings: impl Into<NewsSettings<'a>>,
 ) -> anyhow::Result<NewsShown> {
+    let settings = settings.into();
     let after = match (after, tracker::run_start_as_of(store.sql()?, upto)?) {
         (Some(after), _) => after,
         (None, Some(started_at)) => Cursor::before(store.sql()?, started_at)?,
         (None, None) => Cursor::START,
     };
-    let news = tracker::news_up_to(store, after, upto, now, lane::USAGE_LIMIT_ENDED)?;
-    Ok(in_tiers(news, tiers))
+    let news = settings.reader().up_to(store, after, upto, now)?;
+    Ok(in_tiers(news, settings.tiers))
 }
 
 fn in_tiers(news: tracker::News, tiers: &BTreeMap<NewsKind, Tier>) -> NewsShown {
@@ -2816,24 +2928,32 @@ fn in_tiers(news: tracker::News, tiers: &BTreeMap<NewsKind, Tier>) -> NewsShown 
     }
 }
 
-pub fn wait_for_news(
+pub fn wait_for_news<'a>(
     store: &Store,
     after: Cursor,
     wait: SignedDuration,
     clock: &dyn Clock,
-    tiers: &BTreeMap<NewsKind, Tier>,
+    settings: impl Into<NewsSettings<'a>>,
     between_looks: &dyn Fn(),
 ) -> anyhow::Result<NewsShown> {
-    wait_until_news_or_superseded(store, None, after, wait, clock, tiers, between_looks)
+    wait_until_news_or_superseded(
+        store,
+        None,
+        after,
+        wait,
+        clock,
+        settings.into(),
+        between_looks,
+    )
 }
 
-pub fn wait_for_news_as(
+pub fn wait_for_news_as<'a>(
     store: &mut Store,
     name: &str,
     after: Cursor,
     wait: SignedDuration,
     clock: &dyn Clock,
-    tiers: &BTreeMap<NewsKind, Tier>,
+    settings: impl Into<NewsSettings<'a>>,
     between_looks: &dyn Fn(),
 ) -> anyhow::Result<NewsShown> {
     let now = clock.now();
@@ -2846,7 +2966,7 @@ pub fn wait_for_news_as(
             after,
             wait,
             clock,
-            tiers,
+            settings.into(),
             between_looks,
         ),
     }
@@ -2858,7 +2978,7 @@ fn wait_until_news_or_superseded(
     after: Cursor,
     wait: SignedDuration,
     clock: &dyn Clock,
-    tiers: &BTreeMap<NewsKind, Tier>,
+    settings: NewsSettings<'_>,
     between_looks: &dyn Fn(),
 ) -> anyhow::Result<NewsShown> {
     let started = clock.now();
@@ -2869,7 +2989,7 @@ fn wait_until_news_or_superseded(
             return Ok(NewsShown::superseded(after, by));
         }
         let now = clock.now();
-        let shown = read_news(store, after, now, tiers)?;
+        let shown = read_news(store, after, now, settings)?;
         let left = wait.saturating_sub(now.duration_since(started));
         if shown.woke || left <= SignedDuration::ZERO {
             return Ok(shown);

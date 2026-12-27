@@ -98,7 +98,7 @@ impl About {
                 .any(|hold| self.units.contains(&hold.unit.0)),
             NewsKind::AllWaitOnTheOwner => {
                 let as_of_now = Cursor::now(conn, Cursor::START, now)?;
-                crate::news::all_wait_on_the_owner(conn, as_of_now, now)?.is_none()
+                crate::news::all_wait_on_the_owner(conn, as_of_now, now, false)?.is_none()
             }
             NewsKind::WaitingOnPeople => match (self.question, self.units.first()) {
                 (Some(id), _) => crate::load_question(conn, &QuestionRef::Id(QuestionId(id)))?

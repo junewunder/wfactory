@@ -112,6 +112,7 @@ fn a_unit_waiting_on_a_question_is_claimable_the_moment_it_is_answered_and_the_w
             open_questions: vec![Asking {
                 question: QuestionRef::Name(String::from("api-review")),
                 title: String::from("The owner reviewed the API"),
+                asked_of_other: None,
             }],
         }
     );
@@ -144,6 +145,44 @@ fn a_unit_waiting_on_a_question_is_claimable_the_moment_it_is_answered_and_the_w
         vec![blocked_unit]
     );
     assert_eq!(claim(&mut tracker), Ok(blocked_unit));
+}
+
+#[test]
+fn a_blocked_queue_keeps_questions_for_you_apart_from_those_for_others() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    ask(&mut tracker, "release", "Publish now?");
+    ask(&mut tracker, "review", "Review done?");
+    add(
+        &mut tracker,
+        "publish",
+        &[question("review"), question("release")],
+    );
+    for question in tracker.questions().unwrap() {
+        let recipient = if question.name.as_deref() == Some("review") {
+            "reviewer"
+        } else {
+            "operator"
+        };
+        tracker::record_question_recipient(&mut store, question.id, recipient, "operator", at(1))
+            .unwrap();
+    }
+    let wait = claim(&mut Tracker::new(&mut store)).unwrap_err();
+    assert!(
+        wait.waits_on_others() && !wait.only_the_owner_ends_it(),
+        "{wait}"
+    );
+    let said = wait.to_string();
+    let (mine, theirs) = said.split_once("waits on others: reviewer").unwrap();
+    assert!(
+        mine.contains("waits on you") && mine.contains("q:release") && !mine.contains("q:review"),
+        "{said}"
+    );
+    assert!(
+        theirs.contains("q:review") && !theirs.contains("q:release"),
+        "{said}"
+    );
 }
 
 #[test]

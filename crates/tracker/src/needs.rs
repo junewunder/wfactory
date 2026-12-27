@@ -8,7 +8,7 @@ use crate::questions::question_id;
 use crate::waits::{moving_without_the_owner, path_between};
 use crate::{Error, Need, Needed, On, QuestionId, Resolved, Tracker, UnitId, load, parse};
 
-const NEED_COLUMNS: &str = "need.unit, need.on_unit, needed.title, needed.state, need.on_question, question.name, question.title, question.resolution, need.on_probe, probe.name, probe.arg, probe.checked_at, probe.error, probe.met_at, probe.detail, probe.why, need.after";
+const NEED_COLUMNS: &str = "need.unit, need.on_unit, needed.title, needed.state, need.on_question, question.name, question.title, question.resolution, need.on_probe, probe.name, probe.arg, probe.checked_at, probe.error, probe.met_at, probe.detail, probe.why, need.after, CASE WHEN question.asked_you = 0 AND question.resolved_at IS NULL THEN question.recipient END";
 
 const NEED_JOINS: &str = "need LEFT JOIN unit AS needed ON needed.id = need.on_unit LEFT JOIN question ON question.id = need.on_question LEFT JOIN probe ON probe.id = need.on_probe";
 
@@ -251,6 +251,7 @@ struct NeedRow {
     on_question: Option<i64>,
     question_name: Option<String>,
     question_title: Option<String>,
+    asked_of_other: Option<String>,
     resolution: Option<String>,
     on_probe: Option<i64>,
     probe: ProbeColumns,
@@ -271,6 +272,7 @@ impl NeedRow {
             on_probe: row.get(8)?,
             probe: ProbeColumns::read(row, 9)?,
             after: row.get(16)?,
+            asked_of_other: row.get(17)?,
         })
     }
 
@@ -308,6 +310,7 @@ impl NeedRow {
                         .map(|resolution| resolved(id, resolution))
                         .transpose()?,
                     name: self.question_name,
+                    asked_of_other: self.asked_of_other,
                     title: self.question_title.unwrap_or_default(),
                 }
             }

@@ -106,6 +106,8 @@ pub enum Stands {
         people: Vec<String>,
         you: bool,
         since: Timestamp,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        requested_since: BTreeMap<String, Timestamp>,
     },
     TakesDefaultLater {
         when: String,
@@ -213,7 +215,7 @@ pub struct Standing {
 }
 
 impl Standing {
-    fn unconfirmed_pull_request(&self) -> bool {
+    pub fn unconfirmed_pull_request(&self) -> bool {
         matches!(&self.on, On::Probe { name, .. } if name == crate::OWNER_PR_PROBE)
             && matches!(self.stands, Stands::Going { .. })
     }
@@ -268,7 +270,11 @@ impl Standing {
 
 impl Display for Standing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {:?}: {}", self.on, self.title, self.stands)
+        write!(f, "{} {:?}: {}", self.on, self.title, self.stands)?;
+        if self.unconfirmed_pull_request() {
+            write!(f, ", who can move it is not yet known")?;
+        }
+        Ok(())
     }
 }
 
@@ -311,10 +317,6 @@ pub struct Waiting {
 }
 
 impl Waiting {
-    pub(crate) fn unconfirmed_pull_request(&self) -> bool {
-        self.things.iter().any(Standing::unconfirmed_pull_request)
-    }
-
     pub fn woke(&self) -> Woke {
         Woke {
             things: self.things.clone(),
@@ -337,18 +339,15 @@ impl Waiting {
     }
 
     pub fn only_the_owner_moves(&self) -> Option<Vec<&Standing>> {
-        self.waits_on_people().filter(|left| {
-            left.iter()
-                .any(|thing| thing.stands.stalled() || thing.waits_on_the_owner())
-        })
+        let mut left = self.waits_on_people()?;
+        left.retain(|thing| thing.stands.stalled() || thing.waits_on_the_owner());
+        (!left.is_empty()).then_some(left)
     }
 
     pub fn waits_on_others(&self) -> bool {
         self.waits_on_people().is_some_and(|left| {
-            !left.is_empty()
-                && left
-                    .iter()
-                    .all(|thing| matches!(thing.stands, Stands::WaitsFor { you: false, .. }))
+            left.iter()
+                .any(|thing| matches!(thing.stands, Stands::WaitsFor { you: false, .. }))
         })
     }
 
@@ -369,10 +368,17 @@ impl Waiting {
     pub fn people_since(&self) -> Timestamp {
         self.things
             .iter()
-            .fold(self.since, |start, thing| match thing.stands {
-                Stands::WaitsFor { since, .. } => start.max(since),
-                _ => start,
+            .filter_map(|thing| match &thing.stands {
+                Stands::WaitsFor {
+                    since,
+                    requested_since,
+                    ..
+                } => Some(requested_since.values().copied().min().unwrap_or(*since)),
+                _ => None,
             })
+            .min()
+            .unwrap_or(self.since)
+            .max(self.since)
     }
 }
 
@@ -573,6 +579,7 @@ pub(crate) fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Sta
                     {
                         Stands::WaitsFor {
                             now: format!("{:?} needs an answer from {login}", question.title),
+                            requested_since: BTreeMap::from([(login.clone(), since)]),
                             people: vec![login],
                             you,
                             since,
@@ -628,7 +635,13 @@ pub(crate) fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Sta
                         _ => going.to_string(),
                     };
                     match by {
-                        MovedBy::People { people, you, since } => Stands::WaitsFor {
+                        MovedBy::People {
+                            people,
+                            you,
+                            since,
+                            requested_since,
+                        } => Stands::WaitsFor {
+                            requested_since,
                             now,
                             people,
                             you,

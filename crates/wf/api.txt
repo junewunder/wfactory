@@ -747,6 +747,7 @@ field Stands::Stalled::state: tracker::waits::StalledIn
 field Stands::TakesDefaultLater::when: String
 field Stands::WaitsFor::now: String
 field Stands::WaitsFor::people: Vec<String>
+field Stands::WaitsFor::requested_since: std::collections::BTreeMap<String, jiff::Timestamp>
 field Stands::WaitsFor::since: jiff::Timestamp
 field Stands::WaitsFor::you: bool
 field Stands::Withdrawn::note: String
@@ -817,12 +818,14 @@ field TakeWait::QueueFullOnTheOwner::cap: QueueCap
 field TakeWait::QueueFullOnTheOwner::held_by: QueueHeld
 field TakeWait::QueueFullOnTheOwner::on_others: Vec<String>
 field TakeWait::QueueFullOnTheOwner::on_the_owner: Vec<String>
+field TakeWait::QueueFullOnTheOwner::unconfirmed: Vec<String>
 field TakeWait::RunMoves::to: os::build::Build
 field TakeWait::UnderTheirLevel::queued: u32
 field TakeWait::UnderTheirLevel::why: String
 field TakeWait::Waiting::moving: u32
 field TakeWait::Waiting::on_others: Vec<String>
 field TakeWait::Waiting::on_the_owner: Vec<String>
+field TakeWait::Waiting::unconfirmed: Vec<String>
 field TellsReady::Command::0: Vec<String>
 field TellsReady::InstalledAsLocked::installed: String
 field TellsReady::InstalledAsLocked::lock: String
@@ -2539,6 +2542,7 @@ field tracker::told_messages::ToldMessage::unit: UnitId
 field tracker::told_messages::ToldMessage::why: String
 field tracker::types::AskedBy::attempt: u32
 field tracker::types::AskedBy::unit: UnitId
+field tracker::types::Asking::asked_of_other: Option<String>
 field tracker::types::Asking::question: QuestionRef
 field tracker::types::Asking::title: String
 field tracker::types::Candidate::attempt: u32
@@ -2570,6 +2574,7 @@ field tracker::types::Need::unit: UnitId
 field tracker::types::Needed::Probe::arg: String
 field tracker::types::Needed::Probe::name: String
 field tracker::types::Needed::Probe::probed: tracker::types::Probed
+field tracker::types::Needed::Question::asked_of_other: Option<String>
 field tracker::types::Needed::Question::id: QuestionId
 field tracker::types::Needed::Question::name: Option<String>
 field tracker::types::Needed::Question::resolved: Option<tracker::types::Resolved>
@@ -3230,6 +3235,7 @@ fn SessionTool::reads(self, impl IntoIterator<Item = impl Into<String>>) -> Sess
 fn Sought::count_in(&self, &str) -> usize, in impl Sought
 fn Sought::new(&str) -> Sought, in impl Sought
 fn Standing::for_the_owner(&self) -> String, in impl Standing
+fn Standing::unconfirmed_pull_request(&self) -> bool, in impl Standing
 fn Standing::waits_on_a_person(&self) -> bool, in impl Standing
 fn Standing::waits_on_the_owner(&self) -> bool, in impl Standing
 fn Stands::ended(&self) -> bool, in impl Stands
@@ -3251,6 +3257,7 @@ fn Take::is_of_a_wish(&mut self) -> Result<bool, tracker::error::Error>, in impl
 fn Take::now(&self) -> jiff::Timestamp, in impl<'a> Take<'a>
 fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
+fn TakeWait::only_the_owner_ends_it(&self) -> bool, in impl TakeWait
 fn TakeWait::waits_on_others(&self) -> bool, in impl TakeWait
 fn TestFiles::new(impl IntoIterator<Item = impl Into<String>>) -> anyhow::Result<TestFiles>, in impl TestFiles
 fn TestFiles::patterns(&self) -> &[String], in impl TestFiles

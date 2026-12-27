@@ -195,8 +195,8 @@ pub use crate::messages::{
 pub use crate::named_in_sessions::AlsoNamed;
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_FOLDER_WAIT, LONG_WAIT, LandedUnit, News, NewsItem,
-    NewsKind, NotAsOf, SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks,
-    landed_since, last_run_start, news, news_up_to, run_start_as_of,
+    NewsKind, NewsReader, NotAsOf, SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch,
+    failing_checks, landed_since, last_run_start, news, news_up_to, run_start_as_of,
 };
 pub use crate::opened_sessions::{
     Identity, OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy,
@@ -227,8 +227,8 @@ pub use crate::question_defaults::log_time_changed_by_asker;
 pub use crate::questions::{
     Asked, QuestionChange, Recipient, Sought, answers, ask_in_session, asked_in, asked_of,
     check_resolution, insert_question, load_question, log_question_added, past_answers,
-    plain_question, question_changes, record_question_comments, record_question_recipient,
-    same_question,
+    plain_question, question_approver, question_changes, record_question_comments,
+    record_question_recipient, same_question,
 };
 pub use crate::queue_cap::{NewQueueCap, QueueCap};
 pub use crate::queued_drops::QueuedDrop;
@@ -1548,6 +1548,28 @@ fn waiting_to_land(conn: &Connection) -> Result<WaitingToLand, Error> {
     })
 }
 
+#[derive(Default)]
+struct WaitLines {
+    on_the_owner: Vec<String>,
+    on_others: Vec<String>,
+    unconfirmed: Vec<String>,
+}
+
+impl WaitLines {
+    fn add(&mut self, waiting: &Waiting, prefix: &str) {
+        for thing in waiting.things.iter().filter(|thing| !thing.stands.ended()) {
+            let lines = if thing.unconfirmed_pull_request() {
+                &mut self.unconfirmed
+            } else if matches!(thing.stands, Stands::WaitsFor { you: false, .. }) {
+                &mut self.on_others
+            } else {
+                &mut self.on_the_owner
+            };
+            lines.push(format!("{prefix}{}", thing.for_the_owner()));
+        }
+    }
+}
+
 fn queue_full(
     conn: &Connection,
     waiting: &WaitingToLand,
@@ -1559,35 +1581,24 @@ fn queue_full(
     if waiting.units.iter().any(|unit| moving.contains(unit)) {
         return Ok(Wait::QueueFull { cap, held_by });
     }
-    let mut on_the_owner = Vec::new();
-    let mut on_others = Vec::new();
+    let mut lines = WaitLines::default();
     for unit in &waiting.units {
         if let Some(waits) = waits::wait_of(conn, *unit, now)? {
             if let Some(session) = wishes::kept_for(conn, *unit)?.filter(|_| waits.over) {
-                on_the_owner.push(format!(
+                lines.on_the_owner.push(format!(
                     "unit {unit}: its wait is over, and it goes on once the session {session}, which asked for it, takes it again"
                 ));
                 continue;
             }
-            let on = if waits.waits_on_others() || waits.unconfirmed_pull_request() {
-                &mut on_others
-            } else {
-                &mut on_the_owner
-            };
-            on.extend(
-                waits
-                    .things
-                    .iter()
-                    .filter(|thing| !thing.stands.ended())
-                    .map(|thing| format!("unit {unit}: {}", thing.for_the_owner())),
-            );
+            lines.add(&waits, &format!("unit {unit}: "));
         }
     }
     Ok(Wait::QueueFullOnTheOwner {
         cap,
         held_by,
-        on_the_owner,
-        on_others,
+        on_the_owner: lines.on_the_owner,
+        on_others: lines.on_others,
+        unconfirmed: lines.unconfirmed,
     })
 }
 
@@ -1636,26 +1647,15 @@ fn blocked_or_empty(
             let (moves, blocked): (Vec<_>, Vec<_>) = waiting
                 .into_iter()
                 .partition(|waiting| moving.contains(&waiting.unit));
-            let mut on_the_owner = Vec::new();
-            let mut on_others = Vec::new();
+            let mut lines = WaitLines::default();
             for waiting in blocked {
-                let on = if waiting.waits_on_others() || waiting.unconfirmed_pull_request() {
-                    &mut on_others
-                } else {
-                    &mut on_the_owner
-                };
-                on.extend(
-                    waiting
-                        .things
-                        .iter()
-                        .filter(|thing| !thing.stands.ended())
-                        .map(Standing::for_the_owner),
-                );
+                lines.add(&waiting, "");
             }
             return Ok(Wait::Waiting {
                 moving: u32::try_from(moves.len()).unwrap_or(u32::MAX),
-                on_the_owner,
-                on_others,
+                on_the_owner: lines.on_the_owner,
+                on_others: lines.on_others,
+                unconfirmed: lines.unconfirmed,
             });
         }
         if queued == 0 {

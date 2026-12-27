@@ -197,6 +197,60 @@ fn a_pull_request_waits_on_the_requested_reviewer_even_when_a_person_merges_it()
 }
 
 #[test]
+fn show_keeps_a_stuck_child_apart_from_a_question_asked_of_a_colleague() {
+    let mut units = Units::new();
+    let now = units.now;
+    let child = units.stuck();
+    let question = units
+        .tracker()
+        .add_question(
+            &tracker::NewQuestion {
+                title: "Which grammar?",
+                ..tracker::NewQuestion::default()
+            },
+            now,
+        )
+        .unwrap();
+    tracker::record_question_recipient(&mut units.store, question.id, "ada", "operator", now)
+        .unwrap();
+    units.add("Change parser", 1, &[]);
+    let unit = units.claim("lane");
+    let input = serde_json::to_string(&tracker::WaitInput {
+        on: vec![On::Unit(child), On::Question(question.reference())],
+        wake_on_stalled: false,
+        give_up_after: None,
+    })
+    .unwrap();
+    units.store.sql().unwrap().execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 0, 'wait', ?2, ?3)",
+        rusqlite::params![unit.0, input, now.as_millisecond()],
+    ).unwrap();
+    units.tracker().suspend(unit, 1, "waits", now).unwrap();
+    let shown = tracker(units.state.path(), "show", &[&unit.to_string()]);
+    let yours = shown
+        .lines()
+        .find(|line| line.starts_with("waits on you:"))
+        .unwrap();
+    assert!(
+        yours.contains("is stuck") && !yours.contains("ada"),
+        "{shown}"
+    );
+    assert!(shown.contains("waits on others: ada"), "{shown}");
+    let listed = units.says(&[]);
+    assert!(
+        listed.contains("waits on you:") && listed.contains("waits on others (ada)"),
+        "{listed}"
+    );
+
+    units.add("Publish", 1, &[On::Question(question.reference())]);
+    let listed = units.says(&["--state", "queued"]);
+    assert!(
+        listed.contains("waits on others (ada) to answer") && listed.contains("Which grammar?"),
+        "{listed}"
+    );
+}
+
+#[test]
 fn queued_units_are_listed_in_the_order_two_lanes_then_claim_them() {
     let mut units = Units::new();
     let first = units.add("first added", 0, &[]);

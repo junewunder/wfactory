@@ -61,6 +61,7 @@ pub(crate) fn as_of(store: &Store, at: Timestamp) -> Result<(Connection, Cursor)
                 ("recipient", unless_later("recipient", "posted_at")),
                 ("asked_you", unless_later("asked_you", "posted_at")),
                 ("posted_at", unless_later("posted_at", "posted_at")),
+                ("kept_local_at", unless_later("kept_local_at", "kept_local_at")),
             ],
             kept: format!("held.id <= {}", last.question),
         },
@@ -129,7 +130,7 @@ pub(crate) fn as_of(store: &Store, at: Timestamp) -> Result<(Connection, Cursor)
                 ("answered_at", unless_later("answered_at", "answered_at")),
                 ("people", unless_later("people", "answered_at")),
                 ("you", unless_later("you", "answered_at")),
-                ("people_since", unless_later("people_since", "answered_at")),
+                ("requested_since", unless_later("requested_since", "answered_at")),
                 ("goes_on", unless_later("goes_on", "checked_at")),
                 (
                     "needs_a_person",

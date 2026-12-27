@@ -6521,6 +6521,134 @@ fn the_reviewers_and_the_person_asked_for_an_answer_are_grouped_apart_from_your_
 }
 
 #[test]
+fn each_reviewer_has_the_age_of_their_own_request() {
+    use crate::output::Render;
+
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let probe = lane::OWNER_PR_PROBE;
+    passes_and_waits(&mut store, "Change parser", probe, 1);
+    let review = |names: &[&str]| tracker::Probing::WaitsFor {
+        why: String::from("review required"),
+        people: names.iter().map(|name| (*name).to_owned()).collect(),
+        you: false,
+    };
+    github_answers(&mut store, probe, review(&["ada"]), 2);
+    github_answers(&mut store, probe, review(&["ada", "bo"]), 7202);
+    let shown = running_lanes(&mut store, 7203);
+    let text = shown.human();
+    let (_, others) = text.split_once("  ada:\n").unwrap();
+    let (first, second) = others.split_once("  bo:\n").unwrap();
+    assert!(
+        first.contains("2 h 0 min") && second.contains("under a minute"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_stuck_unit_and_a_colleagues_question_have_different_movers() {
+    use crate::output::Render;
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let child = stick(&mut store, "Check grammar", 1);
+    let question = ask(&mut store, "grammar", "Which grammar?", 2);
+    let id = Tracker::new(&mut store).questions().unwrap()[0].id;
+    tracker::record_question_recipient(&mut store, id, "ada", "operator", at(3)).unwrap();
+    wait_in_session(
+        &mut store,
+        "Change parser",
+        vec![On::Unit(child), question],
+        4,
+    );
+    let shown = running_lanes(&mut store, 5);
+    let idle = shown.lanes[0].idle.as_ref().unwrap();
+    let (mine, others) = idle.split_once("waits on others").unwrap();
+    assert!(
+        mine.contains("waits on you")
+            && mine.contains("is stuck")
+            && !mine.contains("ada")
+            && others.contains("ada"),
+        "{idle}"
+    );
+    let text = shown.human();
+    let (mine, others) = text.split_once("waits on others:\n").unwrap();
+    assert!(
+        !mine.contains("ada")
+            && mine.contains("is stuck")
+            && others.contains("  ada:")
+            && others.contains("Which grammar?"),
+        "{text}"
+    );
+}
+
+#[test]
+fn idle_status_names_the_colleague_whose_answer_the_queue_needs() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let question = ask(&mut store, "release", "Publish now?", 1);
+    let id = Tracker::new(&mut store).questions().unwrap()[0].id;
+    tracker::record_question_recipient(&mut store, id, "reviewer", "operator", at(2)).unwrap();
+    add(&mut store, "Publish", &[question], 3);
+    let shown = running_lanes(&mut store, 4);
+    let idle = shown.lanes[0].idle.as_ref().unwrap();
+    assert!(
+        idle.contains("q:release waits on others (reviewer)") && !idle.contains("waits on you"),
+        "{idle}"
+    );
+}
+
+#[test]
+fn a_pull_request_without_a_permission_answer_is_neither_yours_nor_someone_elses() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let (unit, _) = passes_and_waits(&mut store, "open a pull request", lane::OWNER_PR_PROBE, 1);
+    let wait = Tracker::new(&mut store)
+        .claim("lane", TTL, at(2))
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        !wait.waits_on_others() && !wait.only_the_owner_ends_it(),
+        "{wait}"
+    );
+    let unknown = "who can move it is not yet known";
+    assert!(wait.to_string().contains(unknown), "{wait}");
+    add(&mut store, "Repair parser", &[], 3);
+    let probe = tracker::Probe::new(lane::OWNER_PR_PROBE, SignedDuration::ZERO, |_| {
+        Err::<tracker::Probing, _>(String::from("cannot read permission"))
+    });
+    tracker::Probes::new(&mut store)
+        .run_due(&[probe], &|| at(4))
+        .unwrap();
+    let full = with_looks(&mut store, 5, 1);
+    let idle = full.lanes[0].idle.as_ref().unwrap();
+    assert!(
+        idle.contains(unknown) && idle.contains(&format!("unit {unit}")),
+        "{idle}"
+    );
+    assert!(
+        !idle.contains("waits on others") && !idle.contains("waits on you"),
+        "{idle}"
+    );
+    let text = crate::output::Render::human(&full);
+    assert!(
+        text.contains(unknown) && !text.contains("waits on others"),
+        "{text}"
+    );
+    let json = serde_json::to_value(&full).unwrap();
+    let queue = &json["landing_queue_full"];
+    assert_eq!(queue["on_the_owner"], json!([]));
+    assert!(queue.get("on_others").is_none(), "{queue}");
+    assert!(
+        queue["unconfirmed"][0].as_str().unwrap().contains(unknown),
+        "{queue}"
+    );
+}
+
+#[test]
 fn status_says_when_the_full_landing_queue_waits_on_you() {
     let db = Db::new();
     let mut store = db.store();

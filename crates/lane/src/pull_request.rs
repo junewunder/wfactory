@@ -172,6 +172,30 @@ impl Gh {
         let shown = self.run(dir, &args).map_err(|error| error.to_string())?;
         serde_json::from_str(&shown).map_err(|error| error.to_string())
     }
+
+    fn viewer_teams(&self, dir: &Path) -> Result<Vec<String>, Error> {
+        #[derive(Deserialize)]
+        struct Team {
+            organization: Author,
+            slug: String,
+        }
+
+        let shown = self.run(dir, &["api", "user/teams?per_page=100", "--paginate"])?;
+        let mut teams = Vec::new();
+        for page in serde_json::Deserializer::from_str(&shown).into_iter::<Vec<Team>>() {
+            for team in page? {
+                teams.push(format!("{}/{}", team.organization.login, team.slug));
+            }
+        }
+        if shown.trim().is_empty() {
+            return Err(Error::GhAnswer {
+                asked: String::from("api user/teams"),
+                answer: shown,
+                why: String::from("expected a list of teams"),
+            });
+        }
+        Ok(teams)
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -181,7 +205,7 @@ struct AskedReviewers {
 }
 
 impl AskedReviewers {
-    fn asks(&self, login: &str) -> bool {
+    fn asks_directly(&self, login: &str) -> bool {
         self.review_requests.iter().any(|reviewer| {
             reviewer
                 .login
@@ -190,9 +214,38 @@ impl AskedReviewers {
         })
     }
 
+    fn asks_viewer(&self, gh: &Gh, dir: &Path, login: &str) -> Result<bool, Error> {
+        if self.asks_directly(login) {
+            return Ok(true);
+        }
+        let teams: Vec<_> = self
+            .review_requests
+            .iter()
+            .filter_map(|request| request.slug.as_deref())
+            .collect();
+        if teams.is_empty() {
+            return Ok(false);
+        }
+        let memberships = gh.viewer_teams(dir)?;
+        let member = |name: &str| {
+            memberships
+                .iter()
+                .any(|slug| slug.eq_ignore_ascii_case(name))
+        };
+        if teams.iter().any(|team| member(team)) {
+            return Ok(true);
+        }
+        if memberships.is_empty() || teams.iter().all(|team| team.contains('/')) {
+            return Ok(false);
+        }
+        let repository = crate::github_ask::repository_asked(gh, dir)?;
+        let owner = repository.split('/').next().unwrap_or_default();
+        Ok(teams.iter().any(|team| member(&format!("{owner}/{team}"))))
+    }
+
     fn including_changes(mut self, viewed: &Viewed) -> Self {
         for login in viewed.still_ask_for_changes() {
-            if !self.asks(login) {
+            if !self.asks_directly(login) {
                 self.review_requests.push(AskedReviewer {
                     login: Some(login.to_owned()),
                     slug: None,
@@ -886,8 +939,8 @@ fn waiting_at_github(
             tracker::Probing::NotYet { why }
         });
     }
-    let role = gh
-        .asking_about("pr", [number])
+    let asking = gh.asking_about("pr", [number]);
+    let role = asking
         .signed_in_here(dir)
         .map_err(|error| format!("{why}. {error}"))?;
     if role.may == crate::May::Unknown {
@@ -898,7 +951,16 @@ fn waiting_at_github(
             if names.is_empty() {
                 names.push(String::from("a reviewer"));
             }
-            (why, names, role.may_approve() && asked.asks(&role.login))
+            let you = role.may_approve()
+                && asked
+                    .asks_viewer(&asking, dir, &role.login)
+                    .map_err(|error| {
+                        format!(
+                            "{why}. Could not read team membership for {}: {error}",
+                            role.login
+                        )
+                    })?;
+            (why, names, you)
         }
         None if held_check => (
             why,

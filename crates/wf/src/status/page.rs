@@ -170,7 +170,7 @@ impl<'a> Page<'a> {
         if !moved_by_the_owner.is_empty() {
             html.markup("<ul class=\"items\">\n");
             for line in moved_by_the_owner {
-                self.waiting(html, line);
+                self.waiting(html, line, &line.yours);
             }
             html.markup("</ul>");
         }
@@ -195,8 +195,8 @@ impl<'a> Page<'a> {
                 }
                 if !waits.units.is_empty() {
                     html.markup("<ul class=\"items\">\n");
-                    for line in waits.units {
-                        self.waiting(html, line);
+                    for (line, details) in waits.units {
+                        self.waiting(html, line, details);
                     }
                     html.markup("</ul>");
                 }
@@ -333,7 +333,7 @@ impl<'a> Page<'a> {
             .markup("</span>");
     }
 
-    fn waiting(&self, html: &mut Html, line: &WaitingLine) {
+    fn waiting(&self, html: &mut Html, line: &WaitingLine, details: &super::WaitDetails) {
         html.markup("<li>");
         self.unit(html, line.unit, &line.title);
         if let Some(kept) = line.kept_after_its_wait() {
@@ -342,8 +342,8 @@ impl<'a> Page<'a> {
         } else if line.ready {
             html.quiet("Done waiting: a lane resumes it next");
         } else {
-            html.quiet(&format!("Waits {}", self.since(line.people_since)));
-            self.said(html, &line.on.join("\n"));
+            html.quiet(&format!("Waits {}", self.since(details.since)));
+            self.said(html, &details.on.join("\n"));
         }
         html.markup("</li>\n");
     }
@@ -487,10 +487,10 @@ impl<'a> Page<'a> {
             .waits
             .waiting
             .iter()
-            .filter(|line| !line.waits_on_you() && !line.waits_on_others)
+            .filter(|line| !line.waits_on_you() && line.others.is_empty())
             .collect();
         group(html, "Begun, and waiting", &elsewhere, |html, line| {
-            self.waiting(html, line);
+            self.waiting(html, line, &line.yours);
         });
         html.markup("</section>\n");
     }

@@ -188,7 +188,9 @@ impl NewsKind {
 
     pub fn told_when(self) -> &'static str {
         match self {
-            NewsKind::QuestionAsked => "a question is asked of you, with how many units wait on it",
+            NewsKind::QuestionAsked => {
+                "a question is asked of you, with how many units wait on it. Where the factory posts questions to an approver, it waits for the posting attempt and tells you if the question stays local"
+            }
             NewsKind::UnitStuck => {
                 "a unit gets stuck; units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read"
             }
@@ -206,7 +208,9 @@ impl NewsKind {
             NewsKind::StackCheckFailed => {
                 "a check of the stack lander fails on a group of pull requests or on one: told by the run that keeps the stack lander, with the pull requests in it, the tests that failed or the first error, and where its output is; the same failure is told once while the group is split, and again only when another test or error shows or once those pull requests passed, went back or changed"
             }
-            NewsKind::AllWaitOnTheOwner => "every unit left waits on the owner",
+            NewsKind::AllWaitOnTheOwner => {
+                "nothing moves without a person and some of it waits on you"
+            }
             NewsKind::WaitingOnPeople => {
                 "a pull request waits on you, or a pull request or question has waited three days on someone else, once per wait"
             }
@@ -838,13 +842,11 @@ pub fn news(
     now: Timestamp,
     usage_limit_ended: &str,
 ) -> Result<News, Error> {
-    read(
-        conn,
-        after,
-        Cursor::now(conn, after, now)?,
-        now,
+    NewsReader {
         usage_limit_ended,
-    )
+        posts_questions: false,
+    }
+    .read(conn, after, now)
 }
 
 pub fn news_up_to(
@@ -854,24 +856,63 @@ pub fn news_up_to(
     now: Timestamp,
     usage_limit_ended: &str,
 ) -> Result<News, Error> {
-    if now.duration_since(upto) < SETTLED_AFTER {
-        return Err(Error::NewsNotSettled { at: upto, now });
+    NewsReader {
+        usage_limit_ended,
+        posts_questions: false,
     }
-    let (conn, last) = as_of(store, upto)?;
-    let cursor = Cursor {
-        transition: last.transition.max(after.transition),
-        question: last.question.max(after.question),
-        at: last.at.max(after.at),
-    };
-    let mut news = read(&conn, after, cursor, upto, usage_limit_ended)?;
-    news.not_as_of
-        .splice(0..0, lanes_brought_back(&conn, after, cursor)?);
-    news.not_as_of.push(NotAsOf::UnitsWaiting);
-    let units = queued_after_a_fence(&conn, upto)?;
-    if !units.is_empty() {
-        news.not_as_of.push(NotAsOf::DraftClose { units });
+    .up_to(store, after, upto, now)
+}
+
+pub struct NewsReader<'a> {
+    pub usage_limit_ended: &'a str,
+    pub posts_questions: bool,
+}
+
+impl NewsReader<'_> {
+    pub fn read(&self, conn: &Connection, after: Cursor, now: Timestamp) -> Result<News, Error> {
+        read(
+            conn,
+            after,
+            Cursor::now(conn, after, now)?,
+            now,
+            self.usage_limit_ended,
+            self.posts_questions,
+        )
     }
-    Ok(news)
+
+    pub fn up_to(
+        &self,
+        store: &Store,
+        after: Cursor,
+        upto: Timestamp,
+        now: Timestamp,
+    ) -> Result<News, Error> {
+        if now.duration_since(upto) < SETTLED_AFTER {
+            return Err(Error::NewsNotSettled { at: upto, now });
+        }
+        let (conn, last) = as_of(store, upto)?;
+        let cursor = Cursor {
+            transition: last.transition.max(after.transition),
+            question: last.question.max(after.question),
+            at: last.at.max(after.at),
+        };
+        let mut news = read(
+            &conn,
+            after,
+            cursor,
+            upto,
+            self.usage_limit_ended,
+            self.posts_questions,
+        )?;
+        news.not_as_of
+            .splice(0..0, lanes_brought_back(&conn, after, cursor)?);
+        news.not_as_of.push(NotAsOf::UnitsWaiting);
+        let units = queued_after_a_fence(&conn, upto)?;
+        if !units.is_empty() {
+            news.not_as_of.push(NotAsOf::DraftClose { units });
+        }
+        Ok(news)
+    }
 }
 
 fn queued_after_a_fence(conn: &Connection, upto: Timestamp) -> Result<Vec<UnitId>, Error> {
@@ -948,6 +989,7 @@ fn read(
     cursor: Cursor,
     now: Timestamp,
     usage_limit_ended: &str,
+    posts_questions: bool,
 ) -> Result<News, Error> {
     let window = |id: i64| id > after.transition && id <= cursor.transition;
     let mut items = Vec::new();
@@ -955,10 +997,12 @@ fn read(
     let graph = WaitGraph::read(conn)?;
     let questions: Vec<(i64, Option<String>, Option<i64>)> = conn
         .prepare_cached(
-            "SELECT id, CASE WHEN asked_you = 0 THEN recipient END, posted_at + ?3
+            "SELECT id, CASE WHEN asked_you = 0 THEN recipient END,
+                 CASE WHEN asked_you = 0 THEN posted_at + ?3
+                      ELSE coalesce(kept_local_at, posted_at) END AS tell_at
              FROM question WHERE id <= ?2 AND resolved_at IS NULL
                AND ((asked_you IS NOT 0 AND id > ?1)
-                 OR (asked_you = 0 AND posted_at + ?3 > ?4 AND posted_at + ?3 <= ?5))
+                 OR (tell_at > ?4 AND tell_at <= ?5))
              ORDER BY id",
         )?
         .query_map(
@@ -972,19 +1016,29 @@ fn read(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?
         .collect::<Result<_, _>>()?;
-    for (id, other, reminder) in questions {
+    for (id, other, tell_at) in questions {
         let question = load_question(conn, &QuestionRef::Id(QuestionId(id)))?;
-        let (kind, at, action) = match (other, reminder) {
-            (Some(login), Some(at)) => (
+        let (kind, at, action) = if let Some(login) = other {
+            let Some(at) = tell_at else { continue };
+            (
                 NewsKind::WaitingOnPeople,
                 time("question", "posted_at", at)?,
                 format!("has waited three days for an answer from {login}"),
-            ),
-            _ => (
-                NewsKind::QuestionAsked,
-                question.created_at,
-                String::from("is asked"),
-            ),
+            )
+        } else {
+            let at = if posts_questions
+                && crate::question_approver(conn, question.asked_by)?.is_some()
+            {
+                let Some(at) = tell_at.filter(|at| *at > after.at && *at <= cursor.at) else {
+                    continue;
+                };
+                time("question", "posted_at", at)?
+            } else if id > after.question {
+                question.created_at
+            } else {
+                continue;
+            };
+            (NewsKind::QuestionAsked, at, String::from("is asked"))
         };
         let waiting = graph.count_above(Blocker::Question(question.id));
         let count = if waiting == 1 {
@@ -1268,7 +1322,7 @@ fn read(
         ..cursor
     };
     if (moved_to.transition > after.transition || moved_to.question > after.question)
-        && let Some(item) = all_wait_on_the_owner(conn, moved_to, now)?
+        && let Some(item) = all_wait_on_the_owner(conn, moved_to, now, posts_questions)?
     {
         items.push(item);
     }
@@ -1668,18 +1722,30 @@ fn long_waits(
         .collect()
 }
 
-pub(crate) fn wake_at(waiting: &Waiting) -> Option<Timestamp> {
-    if !waiting.things.iter().any(|thing| {
-        matches!(thing.on, On::Probe { .. }) && matches!(thing.stands, Stands::WaitsFor { .. })
-    }) {
+fn probe_wake(waiting: &Waiting) -> Option<(Timestamp, bool)> {
+    if waiting.only_the_owner_moves().is_none() && !waiting.waits_on_others() {
         return None;
     }
-    let since = waiting.people_since();
-    if waiting.waits_on_others() {
-        since.checked_add(REMIND_AFTER).ok()
-    } else {
-        waiting.only_the_owner_moves().map(|_| since)
-    }
+    waiting
+        .things
+        .iter()
+        .filter_map(|thing| match (&thing.on, &thing.stands) {
+            (On::Probe { .. }, Stands::WaitsFor { since, you, .. }) => {
+                let start = (*since).max(waiting.since);
+                let at = if *you {
+                    start
+                } else {
+                    start.checked_add(REMIND_AFTER).ok()?
+                };
+                Some((at, *you))
+            }
+            _ => None,
+        })
+        .min_by_key(|(at, you)| (!you, *at))
+}
+
+pub(crate) fn wake_at(waiting: &Waiting) -> Option<Timestamp> {
+    probe_wake(waiting).map(|(at, _)| at)
 }
 
 fn waiting_on_people(
@@ -1694,21 +1760,25 @@ fn waiting_on_people(
         let Some(waiting) = wait_of(conn, unit, now)? else {
             continue;
         };
-        let Some(at) = wake_at(&waiting) else {
+        let Some((at, you)) = probe_wake(&waiting) else {
             continue;
         };
         if at.as_millisecond() <= after.at || at.as_millisecond() > cursor.at {
             continue;
         }
-        let who = if waiting.waits_on_others() {
-            format!("has waited three days on {}", waiting.people().join(", "))
+        let who = if you {
+            "waits on you"
         } else {
-            String::from("waits on you")
+            "has waited three days on others"
         };
         let on = waiting
             .things
             .iter()
-            .map(ToString::to_string)
+            .filter(|thing| {
+                matches!(thing.on, On::Probe { .. })
+                    && matches!(thing.stands, Stands::WaitsFor { you: asked, .. } if asked == you)
+            })
+            .map(|thing| thing.for_the_owner())
             .collect::<Vec<_>>()
             .join("; ");
         let item = NewsItem::new(NewsKind::WaitingOnPeople, at, format!("{who}: {on}"));
@@ -1736,38 +1806,116 @@ fn last_unit_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
         .unwrap_or(0))
 }
 
+fn waits_told_apart(
+    conn: &Connection,
+    now: Timestamp,
+    posts_questions: bool,
+) -> Result<BTreeSet<UnitId>, Error> {
+    let mut apart = BTreeSet::new();
+    let mut dependencies = Vec::new();
+    let mut yours = BTreeSet::new();
+    for suspended in waiting_since(conn)? {
+        let unit = suspended.unit;
+        let Some(waiting) = wait_of(conn, unit, now)? else {
+            continue;
+        };
+        if waiting.over {
+            continue;
+        }
+        for thing in &waiting.things {
+            match &thing.on {
+                On::Question(QuestionRef::Id(id)) => {
+                    if crate::questions::question_waits_on_you(conn, *id, posts_questions)? {
+                        yours.insert(unit);
+                    } else {
+                        apart.insert(unit);
+                    }
+                }
+                On::Unit(id) if !thing.stands.stalled() => dependencies.push((unit, *id)),
+                On::Probe { .. }
+                    if thing.unconfirmed_pull_request()
+                        || matches!(thing.stands, Stands::WaitsFor { .. }) =>
+                {
+                    apart.insert(unit);
+                }
+                _ if thing.stands.stalled() || thing.waits_on_the_owner() => {
+                    yours.insert(unit);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut statement = conn.prepare_cached(
+        "SELECT need.unit, need.on_question, need.on_unit, probe.you IS 0 OR
+            (probe.name = ?1 AND probe.you IS NULL AND probe.needs_a_person IS NOT 1)
+         FROM unmet_need AS need JOIN unit ON unit.id = need.unit
+         LEFT JOIN probe ON probe.id = need.on_probe WHERE unit.state = 'queued'",
+    )?;
+    let mut rows = statement.query([crate::OWNER_PR_PROBE])?;
+    while let Some(row) = rows.next()? {
+        let unit = UnitId(row.get(0)?);
+        if let Some(id) = row.get::<_, Option<i64>>(2)? {
+            dependencies.push((unit, UnitId(id)));
+            continue;
+        }
+        let waits_on_you = match row.get::<_, Option<i64>>(1)? {
+            Some(id) => {
+                crate::questions::question_waits_on_you(conn, QuestionId(id), posts_questions)?
+            }
+            None => !row.get::<_, bool>(3)?,
+        };
+        if waits_on_you {
+            yours.insert(unit);
+        } else {
+            apart.insert(unit);
+        }
+    }
+    apart.retain(|unit| !yours.contains(unit));
+    loop {
+        let previous = apart.len();
+        for (unit, on) in &dependencies {
+            if apart.contains(on) && !yours.contains(unit) {
+                apart.insert(*unit);
+            }
+        }
+        if apart.len() == previous {
+            return Ok(apart);
+        }
+    }
+}
+
 pub(crate) fn all_wait_on_the_owner(
     conn: &Connection,
     cursor: Cursor,
     now: Timestamp,
+    posts_questions: bool,
 ) -> Result<Option<NewsItem>, Error> {
-    let open: u32 = conn
-        .prepare_cached("SELECT count(*) FROM unit WHERE state NOT IN ('done', 'dropped')")?
-        .query_row([], |row| row.get(0))?;
-    if open == 0 || !moving_without_the_owner(conn, now)?.is_empty() {
+    let mut open: BTreeSet<UnitId> = conn
+        .prepare_cached("SELECT id FROM unit WHERE state NOT IN ('done', 'dropped')")?
+        .query_map([], |row| row.get(0).map(UnitId))?
+        .collect::<Result<_, _>>()?;
+    if open.is_empty() || !moving_without_the_owner(conn, now)?.is_empty() {
         return Ok(None);
     }
-    for suspended in waiting_since(conn)? {
-        if let Some(waiting) = wait_of(conn, suspended.unit, now)?
-            && (waiting.unconfirmed_pull_request()
-                || waiting.waits_on_others()
-                || wake_at(&waiting).is_some())
-        {
-            return Ok(None);
-        }
-    }
-    let needs_others: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM need JOIN unit ON unit.id = need.unit
-         LEFT JOIN question ON question.id = need.on_question
-         LEFT JOIN probe ON probe.id = need.on_probe
-         WHERE unit.state = 'queued' AND ((question.asked_you = 0 AND question.resolved_at IS NULL)
-             OR (probe.you = 0 AND probe.met_at IS NULL)))",
-        [],
-        |row| row.get(0),
-    )?;
-    if needs_others {
+    let apart = waits_told_apart(conn, now, posts_questions)?;
+    open.retain(|unit| !apart.contains(unit));
+    if open.is_empty() {
         return Ok(None);
     }
+    let says = if apart.is_empty() {
+        let count = open.len();
+        format!(
+            "every unit left waits on the owner: {count} unit{} move only once the owner acts",
+            if count == 1 { "" } else { "s" }
+        )
+    } else {
+        let units = open
+            .iter()
+            .map(|id| format!("unit {id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("nothing moves without a person. Waiting on you: {units}")
+    };
     let at: Option<i64> = conn
         .prepare_cached("SELECT max(at) FROM (SELECT at FROM transition WHERE id = ?1 UNION ALL SELECT created_at FROM question WHERE id = ?2)")?.query_row(
             params![cursor.transition, cursor.question],
@@ -1778,10 +1926,7 @@ pub(crate) fn all_wait_on_the_owner(
     Ok(Some(NewsItem::new(
         NewsKind::AllWaitOnTheOwner,
         at.map_or(Ok(now), |at| time("transition", "at", at))?,
-        format!(
-            "every unit left waits on the owner: {open} unit{} move only once the owner acts",
-            if open == 1 { "" } else { "s" }
-        ),
+        says,
     )))
 }
 

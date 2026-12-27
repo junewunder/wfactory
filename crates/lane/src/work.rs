@@ -797,6 +797,10 @@ fn work_in(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec
                 asked_before_stopping = true;
                 ask_every_due(setup);
             }
+            (Err(wait), Mode::Once | Mode::UntilEmpty) if wait.only_the_owner_ends_it() => {
+                idles(setup, Idles::BlockedOnOwner(&wait));
+                return Ok(settled);
+            }
             (
                 Err(wait @ (Wait::QueueFull { .. } | Wait::QueueFullOnTheOwner { .. })),
                 Mode::Forever { idle },
@@ -805,14 +809,7 @@ fn work_in(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec
                 poll_after(setup, idle);
             }
             (Err(wait @ Wait::QueueFullOnTheOwner { .. }), Mode::Once | Mode::UntilEmpty) => {
-                idles(
-                    setup,
-                    if wait.waits_on_others() {
-                        Idles::QueueFull(&wait)
-                    } else {
-                        Idles::BlockedOnOwner(&wait)
-                    },
-                );
+                idles(setup, Idles::QueueFull(&wait));
                 return Ok(settled);
             }
             (Err(wait @ Wait::QueueFull { .. }), Mode::Once | Mode::UntilEmpty) => {
@@ -824,7 +821,7 @@ fn work_in(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec
                 poll_after(setup, idle);
             }
             (Err(wait @ Wait::Blocked { in_flight: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
-                idles(setup, Idles::BlockedOnOwner(&wait));
+                idles(setup, Idles::Blocked(&wait));
                 return Ok(settled);
             }
             (Err(wait @ Wait::Blocked { .. }), Mode::Once | Mode::UntilEmpty) => {
@@ -844,14 +841,7 @@ fn work_in(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Vec
                 poll_after(setup, idle);
             }
             (Err(wait @ Wait::Waiting { moving: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
-                idles(
-                    setup,
-                    if wait.waits_on_others() {
-                        Idles::Waiting(&wait)
-                    } else {
-                        Idles::BlockedOnOwner(&wait)
-                    },
-                );
+                idles(setup, Idles::Waiting(&wait));
                 return Ok(settled);
             }
             (Err(wait @ Wait::Waiting { .. }), Mode::Once | Mode::UntilEmpty) => {
