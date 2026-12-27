@@ -153,10 +153,7 @@ impl Checkout<'_> {
     fn row(&self, file: &str, row: &Row, found: &mut Found) {
         let mut folders = Vec::new();
         let mut missing = Vec::new();
-        let area = row.area(|target| {
-            instructions::file_linked(target)
-                .is_some_and(|path| self.folders.exact(file, &path).is_some())
-        });
+        let area = row.area();
         if let Some(area) = area {
             for path in &area.paths {
                 if let Some(folder) = self
@@ -165,7 +162,7 @@ impl Checkout<'_> {
                     .or_else(|| self.folders.named(path))
                 {
                     folders.push(folder);
-                } else if area.needs_path {
+                } else {
                     missing.push(path);
                 }
             }
@@ -175,6 +172,7 @@ impl Checkout<'_> {
                     .filter_map(|name| self.folders.named(name)),
             );
         }
+        let folder_link = area.is_some_and(areas::Cell::has_folder_link);
         let mut links = Vec::new();
         for link in row.links() {
             let target = &link.target;
@@ -184,7 +182,7 @@ impl Checkout<'_> {
                 } else if path.ends_with('/') {
                     if row.table {
                         found.leave_out(file, target, String::from("no such tracked folder"));
-                    } else if area.is_some_and(|area| area.needs_path) {
+                    } else if folder_link {
                         missing.push(target);
                     }
                 } else if row.table || areas::markdown(&path) {
@@ -194,15 +192,23 @@ impl Checkout<'_> {
                 links.push(link);
             }
         }
-        let use_label = folders.is_empty() && missing.is_empty();
-        if use_label && let Some(area) = area.filter(|area| area.needs_path) {
-            missing.extend(&area.names);
+        let use_fallback = folders.is_empty() && missing.is_empty() && !folder_link;
+        if use_fallback {
+            folders.extend(
+                row.paths()
+                    .filter_map(|path| self.folders.exact(file, path)),
+            );
+            if folders.is_empty()
+                && let Some(area) = area
+            {
+                missing.extend(&area.names);
+            }
         }
         for link in links {
             let target = &link.target;
             let label = link
                 .path_label()
-                .filter(|_| use_label)
+                .filter(|_| use_fallback)
                 .and_then(|path| self.folders.exact(file, path));
             let (folders, missing) = if label.is_some() {
                 (label.as_slice(), &[][..])

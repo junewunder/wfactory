@@ -16,8 +16,7 @@ impl Link {
 pub struct Cell {
     pub names: Vec<String>,
     pub paths: Vec<String>,
-    pub needs_path: bool,
-    pub links: Vec<Link>,
+    links: Vec<Link>,
 }
 
 #[derive(Default)]
@@ -48,6 +47,12 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Cell {
+    pub fn has_folder_link(&self) -> bool {
+        self.links.iter().any(|link| {
+            instructions::file_linked(&link.target).is_some_and(|path| path.ends_with('/'))
+        })
+    }
+
     fn word(&mut self, word: &str, code: bool) {
         let path = word.split(['#', '?']).next().unwrap_or_default();
         if markdown(path) {
@@ -82,7 +87,6 @@ impl Row {
         self.cells.push(Cell {
             names: vec![String::new()],
             paths: Vec::new(),
-            needs_path: self.table,
             links: Vec::new(),
         });
     }
@@ -94,7 +98,7 @@ impl Row {
             && let Some((before, after)) = separator(text)
         {
             area.text(before);
-            area.needs_path = true;
+            self.column = Some(0);
             self.start_cell();
             rest = after;
         }
@@ -125,19 +129,29 @@ impl Row {
         self.cells.iter().flat_map(|cell| &cell.links)
     }
 
-    pub fn area(&self, folder_link: impl Fn(&str) -> bool) -> Option<&Cell> {
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.cells
+            .iter()
+            .flat_map(|cell| &cell.paths)
+            .map(String::as_str)
+    }
+
+    pub fn area(&self) -> Option<&Cell> {
         if let Some(column) = self.column {
             return self.cells.get(column);
         }
-        self.cells.iter().find(|cell| {
-            !cell.paths.is_empty()
-                || !cell.names.is_empty()
-                || cell.links.iter().any(|link| {
-                    link.path_label().is_some()
-                        || link.target.ends_with('/')
-                        || folder_link(&link.target)
-                })
-        })
+        if !self.table {
+            return None;
+        }
+        for cell in &self.cells {
+            if !cell.paths.is_empty() || !cell.names.is_empty() || cell.has_folder_link() {
+                return Some(cell);
+            }
+            if !cell.links.is_empty() {
+                break;
+            }
+        }
+        None
     }
 
     fn finish(mut self) -> Option<Row> {

@@ -418,6 +418,107 @@ fn contents_changelog_and_ordinary_lists_offer_no_guides_or_missing_areas() {
 }
 
 #[test]
+fn a_tracked_path_can_stand_beside_an_area_given_in_words() {
+    let repo = Repo::new();
+    repo.track(&[
+        (
+            "AGENTS.md",
+            "| Area | Path | Read |
+|---|---|---|
+| Mobile layout | `apps/mobile` | [Layout](docs/mobile.md) |
+| | apps/mobile | [Forms](docs/forms.md) |
+
+| Component | Code | Read |
+|---|---|---|
+| Mobile layout | `apps/mobile` | [Icons](docs/icons.md) |
+
+- Mobile layout: `apps/mobile`, see [Size](docs/size.md)
+- Mobile layout: apps/mobile, `npm test`, `mobile`, scripts, see [Build](docs/build.md)
+",
+        ),
+        ("docs/mobile.md", "Layout."),
+        ("docs/forms.md", "Forms."),
+        ("docs/icons.md", "Icons."),
+        ("docs/size.md", "Size."),
+        ("docs/build.md", "Build."),
+        ("apps/mobile/main", ""),
+        ("scripts/build", ""),
+    ]);
+    let shown = repo.json(&["--all"]);
+    assert_eq!(shown["guides_left_out"], serde_json::json!([]), "{shown}");
+    let guides = shown["proposals"].as_array().unwrap();
+    assert_eq!(guides.len(), 5, "{shown}");
+    for guide in guides {
+        assert_eq!(guide["paths"][0], "apps/mobile/**", "{shown}");
+    }
+}
+
+#[test]
+fn a_document_named_by_its_path_leaves_the_code_path_visible() {
+    let repo = Repo::new();
+    repo.track(&[
+        (
+            "AGENTS.md",
+            "- [docs/web.md](docs/web.md): `apps/web`
+- [`layout.md`](docs/layout.md) — `apps/web`
+- See [`docs/build.md`](docs/build.md) for apps/web.
+
+| Document | When |
+|---|---|
+| [`docs/forms.md`](docs/forms.md) | `apps/web` |
+| [docs/icons.md](docs/icons.md) | apps/web |
+
+| Code | Path |
+|---|---|
+| `apps/web` | `docs/size.md` |
+",
+        ),
+        ("docs/web.md", "Web."),
+        ("docs/layout.md", "Layout."),
+        ("docs/build.md", "Build."),
+        ("docs/forms.md", "Forms."),
+        ("docs/icons.md", "Icons."),
+        ("docs/size.md", "Size."),
+        ("apps/web/main", ""),
+    ]);
+    let shown = repo.json(&["--all"]);
+    assert_eq!(shown["guides_left_out"], serde_json::json!([]), "{shown}");
+    let guides = shown["proposals"].as_array().unwrap();
+    assert_eq!(guides.len(), 6, "{shown}");
+    for guide in guides {
+        assert_eq!(guide["paths"][0], "apps/web/**", "{shown}");
+    }
+}
+
+#[test]
+fn descriptions_in_a_document_index_supply_no_area_names() {
+    let repo = Repo::new();
+    repo.track(&[
+        (
+            "README.md",
+            "- [Testing](docs/testing.md) — unit, scripts, tests
+- Updated the forms, tests, see [notes](notes.md)
+
+| Document | Notes |
+|---|---|
+| [Layout](docs/layout.md) | Forms, tests, scripts |
+| [Build](docs/build.md) | run `npm test` and/or `mobile` |
+",
+        ),
+        ("docs/testing.md", "Testing."),
+        ("notes.md", "Notes."),
+        ("docs/layout.md", "Layout."),
+        ("docs/build.md", "Build."),
+        ("tests/main", ""),
+        ("scripts/build", ""),
+        ("apps/mobile/main", ""),
+    ]);
+    let shown = repo.json(&["--all"]);
+    assert_eq!(shown["proposals"], serde_json::json!([]), "{shown}");
+    assert_eq!(shown["guides_left_out"], serde_json::json!([]), "{shown}");
+}
+
+#[test]
 fn area_cells_and_list_separators_keep_descriptions_out_of_guides() {
     let repo = Repo::new();
     repo.track(&[
@@ -428,6 +529,8 @@ fn area_cells_and_list_separators_keep_descriptions_out_of_guides() {
 | `apps/web` | run `npm test` | [Layout](docs/layout.md) |
 | `apps/web` | Forms, tests, scripts | [Layout](docs/layout.md) |
 | `apps/web`, Scripts | run `tests` | [Build](docs/build.md) |
+| `apps/gone` | run `tests` | [Build](docs/build.md) |
+| [Gone](apps/gone/) | run `tests` | [Build](docs/build.md) |
 
 | Description | Read | Path |
 |---|---|---|
@@ -470,15 +573,18 @@ fn area_cells_and_list_separators_keep_descriptions_out_of_guides() {
         );
     }
     let missing = shown["guides_left_out"].as_array().unwrap();
-    assert_eq!(missing.len(), 1, "{shown}");
+    assert_eq!(missing.len(), 3, "{shown}");
     assert_eq!(missing[0]["why"], "apps/gone needs a path from a person");
+    assert_eq!(missing[1]["document"], "apps/gone/");
+    assert_eq!(missing[1]["why"], "no such tracked folder");
+    assert_eq!(missing[2]["why"], "apps/gone needs a path from a person");
 }
 
 #[test]
 fn a_document_link_can_name_a_tracked_folder_in_its_label() {
     let repo = Repo::new();
     repo.track(&[
-        ("AGENTS.md", "- [`apps/web`](docs/code.md)\n- [apps/web](docs/path.md)\n- [`tests`](docs/testing.md)\n\n| Area | Description |\n|---|---|\n| [`apps/web`](docs/layout.md) | Layout rules |\n"),
+        ("AGENTS.md", "- [`apps/web`](docs/code.md)\n- [apps/web](docs/path.md)\n- [`tests`](docs/testing.md)\n\n| Area | Description |\n|---|---|\n| [`apps/web`](docs/layout.md) | Layout rules for `tests` |\n"),
         ("docs/code.md", "Code."),
         ("docs/path.md", "Paths."),
         ("docs/testing.md", "Testing."),
