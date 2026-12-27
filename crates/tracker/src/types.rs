@@ -502,11 +502,11 @@ impl Display for Wait {
                 }
                 f.write_str("every queued unit waits on a need")?;
                 if *in_flight == 0 && others.is_empty() {
-                    f.write_str(" that only the owner can meet now: ")?;
+                    f.write_str(" that only a person can meet now: ")?;
                     if !yours.is_empty() {
                         write!(f, "answer or withdraw {}, or ", yours.join(", "))?;
                     }
-                    return f.write_str("requeue, unpark or add the unit it needs (tracker list shows what each waits on)");
+                    return f.write_str("requeue, unpark or add the unit it needs, or ask someone who may merge to land that unit's pull request (tracker list shows what each waits on)");
                 }
                 if *in_flight > 0 {
                     write!(
@@ -532,15 +532,27 @@ impl Display for Wait {
                 on_others,
                 unconfirmed,
             } => {
+                let lines = on_the_owner
+                    .iter()
+                    .chain(on_others)
+                    .chain(unconfirmed)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ");
                 f.write_str("nothing this lane takes is queued")?;
                 if *moving > 0 {
                     write!(
                         f,
-                        ": {moving} waiting units wait on work that can still end without the operator"
+                        ": {moving} waiting units wait on work that can still finish without a person having to act"
                     )?;
-                }
-                for line in on_the_owner.iter().chain(on_others).chain(unconfirmed) {
-                    write!(f, "; {line}")?;
+                    if !lines.is_empty() {
+                        write!(f, "; {lines}")?;
+                    }
+                } else if !lines.is_empty() {
+                    write!(
+                        f,
+                        ", and everything left waits for a person to act: {lines} (tracker list marks each waiting unit only a person can move)"
+                    )?;
                 }
                 Ok(())
             }

@@ -247,14 +247,33 @@ def unreachable_reason(name, error):
 
 
 def machine_view(name, command, local=None):
+    def owner_digest():
+        with subprocess.Popen([*command, 'goals', 'digest'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, start_new_session=True) as p:
+            try:
+                out, err = p.communicate(timeout=TREND_LIMIT)
+            except subprocess.TimeoutExpired:
+                kill(p, signal.SIGKILL)
+                return dict(owner_digest=None, owner_digest_error=f'no answer within {TREND_LIMIT} seconds')
+        if p.returncode or not out.strip():
+            reason = brief(last_error(err) or out) or f'it printed nothing (exit {p.returncode})'
+            return dict(owner_digest=None, owner_digest_error=reason)
+        return dict(owner_digest=out.rstrip())
+
     try:
-        s = local if name == 'local' and local is not None else status_of(command)
+        with ThreadPoolExecutor(1) as beside:
+            digest = beside.submit(owner_digest)
+            s = local if name == 'local' and local is not None else status_of(command)
     except StatusTooSlow as e:
         return dict(machine=host(name, command), error=str(e), slow=True)
     except OSError as e:
         return dict(machine=host(name, command), error=unreachable_reason(name, e), unreachable=True)
     except Exception as e:
         return {'machine': host(name, command), 'error': str(e)[-400:]}
+    try:
+        summary = digest.result()
+    except Exception as e:
+        summary = dict(owner_digest=None, owner_digest_error=brief(e))
     fields = ('lane', 'unit', 'step', 'since', 'running', 'left_down')
     lanes = [{k: l.get(k) for k in fields} for l in s.get('lanes') or []]
     goal_lanes = [{k: l.get(k) for k in ('name', 'label', 'state', 'goal', 'first_reading', 'latest_reading', 'started_by') + fields} for l in s.get('goal_lanes') or []]
@@ -262,7 +281,7 @@ def machine_view(name, command, local=None):
                 needs_the_owner=s.get('needs_the_owner'), waits=s.get('waits'),
                 broken_branch=s.get('broken_branch'), github=s.get('github'), faults=s.get('faults'),
                 not_read=s.get('not_read') or [], faults_not_judged=s.get('faults_not_judged') or [],
-                faults_not_over=s.get('faults_not_over') or [])
+                faults_not_over=s.get('faults_not_over') or [], **summary)
 
 
 def status_or_error(name, command):

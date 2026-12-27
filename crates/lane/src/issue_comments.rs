@@ -74,14 +74,21 @@ impl Comment {
             .name()
     }
 
+    pub fn author_login(&self) -> Option<String> {
+        self.author.as_ref().and_then(Account::name)
+    }
+
+    pub fn carries_factory_mark(&self) -> bool {
+        crate::remarks_heard::is_written_by_wf(&self.body)
+            || self.body.contains(crate::WFS_COMMENT_OPENS)
+            || self.body.contains("<!-- written by wfactory unit ")
+    }
+
     pub fn approver(
         &self,
         roles: &Roles<'_>,
     ) -> Result<Result<tracker::GithubReply, &'static str>, Error> {
-        if crate::remarks_heard::is_written_by_wf(&self.body)
-            || self.body.contains(crate::WFS_COMMENT_OPENS)
-            || self.body.contains("<!-- written by wfactory unit ")
-        {
+        if self.carries_factory_mark() {
             return Ok(Err("the reply carries the factory's mark"));
         }
         self.checked_writer(|login| Ok(roles.of_now(login)?.may_approve()))
@@ -174,12 +181,6 @@ pub fn short_threads(
         }
     }
     threads
-}
-
-pub fn own_comments(gh: &Gh, root: &Path, repo: &str, issue: u64) -> Result<Vec<Comment>, Error> {
-    let mut comments = all_comments(gh, root, repo, issue)?;
-    comments.retain(|comment| comment.viewer_did_author);
-    Ok(comments)
 }
 
 pub fn all_comments(gh: &Gh, root: &Path, repo: &str, issue: u64) -> Result<Vec<Comment>, Error> {

@@ -179,7 +179,7 @@ fn wait_lines(
     } else {
         if let Some(owner) = waiting.only_the_operator_moves() {
             let who = if waiting.people().is_empty() {
-                "only the owner can move it"
+                "only a person can move it"
             } else {
                 "waits on you"
             };

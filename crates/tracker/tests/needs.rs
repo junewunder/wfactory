@@ -138,6 +138,8 @@ fn work_that_can_finish_on_its_own_needs_no_person_to_act() {
     let wait = Wait::Waiting {
         moving: 2,
         on_the_owner: Vec::new(),
+        on_others: Vec::new(),
+        unconfirmed: Vec::new(),
     };
     assert!(wait.to_string().contains("without a person"), "{wait}");
 }

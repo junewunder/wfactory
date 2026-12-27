@@ -267,6 +267,10 @@ impl Standing {
                 let who = if *you { "you" } else { "others" };
                 format!("{} waits on {who} ({}): {now}", self.on, people.join(", "))
             }
+            Stands::NeedsAPerson { now } if matches!(&self.on, On::Probe { name, .. } if name == crate::OWNER_PR_PROBE) =>
+            {
+                format!("{} waits on someone who may merge ({now})", self.on)
+            }
             Stands::Going { now } if self.waits_on_the_operator() => {
                 format!("{} waits on the operator ({now})", self.on)
             }

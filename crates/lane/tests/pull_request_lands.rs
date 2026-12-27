@@ -57,7 +57,9 @@ fn landed_by_the_owner(method: &str) {
         .unwrap();
     let owner = waiting.only_the_operator_moves().unwrap();
     assert!(
-        owner[0].for_the_operator().contains("waits on you"),
+        owner[0]
+            .for_the_operator()
+            .contains("waits on you (anyone who may merge)"),
         "{owner:?}"
     );
     let stopped = logs.named("lane.blocked_on_owner");
@@ -65,22 +67,25 @@ fn landed_by_the_owner(method: &str) {
     let idle = &stopped[0]["waits"];
     assert!(
         idle.contains("everything left waits for a person to act")
-            && idle.contains("waits on someone who may merge"),
+            && idle.contains("waits on you (anyone who may merge)"),
         "{idle}"
     );
     let news = tracker::news(
         &harness.sql(),
         tracker::Cursor::START,
-        harness.clock.now(),
+        harness.clock.now() + tracker::SETTLED_AFTER,
         tracker::USAGE_LIMIT_ENDED,
     )
     .unwrap();
     let item = news
         .items
         .iter()
-        .find(|item| item.kind == tracker::NewsKind::AllWaitOnTheOperator)
+        .find(|item| item.kind == tracker::NewsKind::WaitingOnPeople)
         .unwrap();
-    assert_eq!(item.says, "1 unit left waits for a person to act");
+    assert!(
+        item.says.contains("waits on you (anyone who may merge)"),
+        "{item:?}"
+    );
     gh.owner_merges(1, method);
     harness.clock.advance(EVERY);
     let settled = lane.work(Mode::UntilEmpty);

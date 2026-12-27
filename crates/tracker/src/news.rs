@@ -218,7 +218,7 @@ impl NewsKind {
                 "a check of the stack lander fails on a group of pull requests or on one: told by the run that keeps the stack lander, with the pull requests in it, the tests that failed or the first error, and where its output is; the same failure is told once while the group is split, and again only when another test or error shows or once those pull requests passed, went back or changed"
             }
             NewsKind::AllWaitOnTheOperator => {
-                "nothing moves without a person and some of it waits on you"
+                "every unit left waits for a person to act, and some of them wait on you"
             }
             NewsKind::WaitingOnPeople => {
                 "a pull request waits on you, or a pull request or question has waited three days on someone else, once per wait"
@@ -1956,11 +1956,10 @@ pub(crate) fn all_wait_on_the_owner(
         return Ok(None);
     }
     let says = if apart.is_empty() {
-        let count = open.len();
-        format!(
-            "every unit left waits on the owner: {count} unit{} move only once the owner acts",
-            if count == 1 { "" } else { "s" }
-        )
+        match open.len() {
+            1 => String::from("1 unit left waits for a person to act"),
+            count => format!("all {count} units left wait for a person to act"),
+        }
     } else {
         let units = open
             .iter()

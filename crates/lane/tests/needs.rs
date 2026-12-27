@@ -112,7 +112,7 @@ fn a_lane_blocked_on_a_colleagues_answer_names_them_and_stops_without_calling_th
             "{waits}"
         );
         assert!(
-            !waits.contains("only the owner") && !waits.contains("answer or withdraw"),
+            !waits.contains("only a person") && !waits.contains("answer or withdraw"),
             "{waits}"
         );
         assert_eq!(state(&harness, blocked), State::Queued);

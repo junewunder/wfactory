@@ -611,7 +611,7 @@ pub fn report(
     let conn = store.sql()?;
     let waiting = Waiting::read(conn, &questions, &names)?;
     let usage = UsageOfGoals::read(state_dir, conn, &goals)?;
-    let needs_the_owner = Asking {
+    let mut needs_the_owner = Asking {
         conn,
         factory,
         chosen_from: "goals report",
@@ -619,6 +619,7 @@ pub fn report(
         names: &names,
     }
     .read(&questions)?;
+    needs_the_owner.unrecorded_replies = crate::Reply::waiting(state_dir, conn)?.len();
     let reading = Reading {
         conn,
         listing,

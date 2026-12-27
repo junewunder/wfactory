@@ -6438,7 +6438,7 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
     assert_eq!(json["landing_queue_full"]["open_pull_requests"], 1);
     assert_eq!(json["landing_queue_full"]["lander_candidates"], 1);
     assert_eq!(json["landing_queue_full"]["on_the_owner"], json!([]));
-    assert!(!text.contains("it needs a person to move it"), "{text}");
+    assert!(!text.contains("waits on you"), "{text}");
     assert_eq!(json["landing_queue_full"]["cap"], 2);
     assert_eq!(json["landing_queue_full"]["cap_is_the_runs"], false);
 
@@ -6731,7 +6731,7 @@ fn status_says_when_the_full_landing_queue_waits_on_you() {
     assert_eq!(on_the_owner.len(), 1, "{json}");
     assert!(on_the_owner[0].as_str().unwrap().starts_with(&waits));
     assert!(
-        text.contains("waits on someone who may merge"),
+        text.contains("waits on you (anyone who may merge)"),
         "Point the operator to someone who may merge for the project: {text}"
     );
 }
