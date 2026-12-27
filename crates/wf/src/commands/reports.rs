@@ -124,7 +124,7 @@ pub(super) fn tools_in_log(
         .with_context(|| format!("cannot read the log at {}", log.display()))?;
     let since_micros = since_micros(now, asked.since)?;
     let mut sources = crate::report::load(&reader, state_attached, state_dir, since_micros)?;
-    crate::report::add_owner_sessions(&mut sources, &reader, since_micros)?;
+    crate::report::add_operator_sessions(&mut sources, &reader, since_micros)?;
     Ok(crate::report::tools_report(
         &sources,
         asked.kind.as_deref(),

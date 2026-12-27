@@ -11,6 +11,7 @@ const ANSWER_LIMIT_BYTES: usize
 const CONFLICT_ROUNDS: u32
 const COPIED_KEY_FILE: &str
 const COULD_NOT_RUN: [i32; _]
+const Cause::NeedsOperator: Self, in impl Cause
 const DATABASE_FILE: &str
 const DEEPEST_END_VALUE_LEVELS: usize
 const DEFAULT_MODEL: &str
@@ -25,6 +26,7 @@ const MOVED_BASE_ROUNDS: u32
 const Merges::Project: Self, in impl Merges
 const NOT_THE_FACTORYS_WORDS: &str
 const NewsKind::ALL: [NewsKind; _], in impl NewsKind
+const NewsKind::AllWaitOnTheOperator: Self, in impl NewsKind
 const ONLY_MAY_RUN_DIFFERS: &str
 const PLAIN_WF_RUNS_NO_PROBES: &str
 const PROBES_FUNCTION: &str
@@ -41,6 +43,9 @@ const last_look::HANDLER: hook::Handler
 const report::BASH_TOOL: &str
 const report::EDIT_TOOLS: [&str; _]
 const report::GREP_TOOL: &str
+const report::OPERATOR_ENDED_EVENT: &str
+const report::OPERATOR_KIND: &str
+const report::OPERATOR_TOOL_EVENT: &str
 const report::OWNER_ENDED_EVENT: &str
 const report::OWNER_KIND: &str
 const report::OWNER_TOOL_EVENT: &str
@@ -322,7 +327,7 @@ field Checkout::state_dir: &'a std::path::Path
 field ChecksAt::asked: String
 field ChecksAt::checks: Vec<LatestCheck>
 field ChecksAt::commit: String
-field ChecksAt::owner_checks: Vec<LatestOwnerCheck>
+field ChecksAt::owner_checks: Vec<LatestOperatorCheck>
 field ChecksAt::stack_gates: Vec<LatestStackGate>
 field Child::key: String
 field Child::unit: Unit
@@ -405,6 +410,7 @@ field Gh::labels_from: LabelsFrom
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::project: Option<String>
+field Gh::respect_assignees: bool
 field Gh::token_command: Option<Vec<String>>
 field Gh::words_from: WordsFrom
 field GithubReply::login: String
@@ -480,13 +486,13 @@ field LatestCheck::no_verdict_since: Option<NoVerdictRun>
 field LatestCheck::tree: Option<String>
 field LatestCheck::unit: UnitId
 field LatestCheck::verdict: Option<CheckVerdict>
-field LatestOwnerCheck::at: jiff::Timestamp
-field LatestOwnerCheck::check: String
-field LatestOwnerCheck::command: Vec<String>
-field LatestOwnerCheck::commits_back: u32
-field LatestOwnerCheck::holds_at: String
-field LatestOwnerCheck::job: JobId
-field LatestOwnerCheck::verdict: CheckVerdict
+field LatestOperatorCheck::at: jiff::Timestamp
+field LatestOperatorCheck::check: String
+field LatestOperatorCheck::command: Vec<String>
+field LatestOperatorCheck::commits_back: u32
+field LatestOperatorCheck::holds_at: String
+field LatestOperatorCheck::job: JobId
+field LatestOperatorCheck::verdict: CheckVerdict
 field LatestStackGate::at: jiff::Timestamp
 field LatestStackGate::command: Vec<String>
 field LatestStackGate::commit: String
@@ -1504,6 +1510,7 @@ field lane::github::Backoff::first_wait: std::time::Duration
 field lane::github::Backoff::longest_wait: std::time::Duration
 field lane::github::Backoff::patience: std::time::Duration
 field lane::github::Backoff::spread: std::time::Duration
+field lane::issue_queue::IssueListing::assigned_elsewhere: std::collections::BTreeMap<u64, String>
 field lane::issue_queue::IssueListing::closed_before: Vec<tracker::priorities::ClosedIssue>
 field lane::issue_queue::IssueListing::complete: bool
 field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, IssueHold>
@@ -3035,6 +3042,7 @@ fn Install::shim(&self) -> String, in impl Install
 fn Install::shim_in(&self, &std::path::Path) -> Option<std::path::PathBuf>, in impl Install
 fn Install::write_entries(&self, &std::path::Path, &[wf::install::App]) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
 fn Install::write_mcp_json(&self, &std::path::Path) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
+fn Issue::assigned_elsewhere(&self, Option<&str>) -> Option<String>, in impl Issue
 fn Issue::has_label(&self, &str) -> bool, in impl Issue
 fn Issue::is_open(&self) -> bool, in impl Issue
 fn IssueQueue::admits(&self, &Issue) -> bool, in impl IssueQueue
@@ -3126,6 +3134,7 @@ fn NewsKind::name(self) -> &'static str, in impl NewsKind
 fn NewsKind::named(&str) -> Option<NewsKind>, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
 fn NewsKind::told_when(self) -> &'static str, in impl NewsKind
+fn On::waits_on_the_operator(&self) -> bool, in impl On
 fn On::waits_on_the_owner(&self) -> bool, in impl On
 fn OnACopy::check(&self, &mut Hand<'_>, &CheckOnACopy<'_>) -> anyhow::Result<EndedOnACopy>, in impl OnACopy
 fn OnACopy::session(&self, &mut Hand<'_>, &SessionOnACopy<'_>) -> anyhow::Result<EndedOnACopy>, in impl OnACopy
@@ -3234,7 +3243,9 @@ fn SessionStart::id(&self) -> &str, in impl SessionStart
 fn SessionTool::reads(self, impl IntoIterator<Item = impl Into<String>>) -> SessionTool, in impl SessionTool
 fn Sought::count_in(&self, &str) -> usize, in impl Sought
 fn Sought::new(&str) -> Sought, in impl Sought
+fn Standing::for_the_operator(&self) -> String, in impl Standing
 fn Standing::for_the_owner(&self) -> String, in impl Standing
+fn Standing::waits_on_the_operator(&self) -> bool, in impl Standing
 fn Standing::waits_on_the_owner(&self) -> bool, in impl Standing
 fn Stands::ended(&self) -> bool, in impl Stands
 fn Stands::stalled(&self) -> bool, in impl Stands
@@ -3556,6 +3567,7 @@ fn hook::StateDir::find(&self) -> anyhow::Result<std::path::PathBuf>, in impl ho
 fn hook::sent_by_a_program(&str) -> bool
 fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
+fn jobs::disk::DiskSpace::needs_operator(&self) -> bool, in impl jobs::disk::DiskSpace
 fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSpace
 fn jobs::disk::DiskSpace::refuses(&self) -> bool, in impl jobs::disk::DiskSpace
 fn jobs::hold::SlotHold::in_words(&self) -> String, in impl jobs::hold::SlotHold
@@ -3725,6 +3737,7 @@ fn report::SessionKey::unit(self) -> Option<i64>, in impl report::SessionKey
 fn report::SessionKey::without_job(self) -> report::SessionKey, in impl report::SessionKey
 fn report::Step::ended_event(self) -> &'static str, in impl report::Step
 fn report::Step::tool_event(self) -> &'static str, in impl report::Step
+fn report::add_operator_sessions(&mut report::Sources, &logdb::read::Reader, Option<i64>) -> Result<(), logdb::error::Error>
 fn report::add_owner_sessions(&mut report::Sources, &logdb::read::Reader, Option<i64>) -> Result<(), logdb::error::Error>
 fn report::checkout::CheckoutFolders::human(&self) -> String, in impl report::checkout::CheckoutFolders
 fn report::checkout::CheckoutFolders::refuse_none_read(&self, &std::path::Path, &std::path::Path) -> anyhow::Result<()>, in impl report::checkout::CheckoutFolders
@@ -3850,6 +3863,7 @@ fn store::Store::undo_an_unfinished_change(&self) -> Result<bool, store::error::
 fn store::Unlogged::field(self) -> &'static str, in impl store::Unlogged, const
 fn store::error::Error::is_damage(&self) -> bool, in impl store::error::Error
 fn table::table<R: AsRef<[String]>>(&[R]) -> String
+fn tracker::acting::Acting::is_operator(&self) -> bool, in impl tracker::acting::Acting
 fn tracker::acting::Acting::is_owner(&self) -> bool, in impl tracker::acting::Acting
 fn tracker::acting::Acting::name(&self) -> &str, in impl tracker::acting::Acting
 fn tracker::acting::Acting::reason(&self) -> &str, in impl tracker::acting::Acting
@@ -3900,6 +3914,7 @@ fn tracker::types::Question::reference(&self) -> QuestionRef, in impl tracker::t
 fn tracker::types::Question::resolution_text(&self) -> Option<String>, in impl tracker::types::Question
 fn tracker::types::Resolution::resolved(&self) -> tracker::types::Resolved, in impl tracker::types::Resolution
 fn tracker::types::TakesDefault::left(&self) -> jiff::SignedDuration, in impl tracker::types::TakesDefault
+fn tracker::waits::Waiting::only_the_operator_moves(&self) -> Option<Vec<&Standing>>, in impl tracker::waits::Waiting
 fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>>, in impl tracker::waits::Waiting
 fn tracker::waits::Waiting::woke(&self) -> Woke, in impl tracker::waits::Waiting
 fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
@@ -3992,7 +4007,7 @@ impl Clone for LanderOf
 impl Clone for LaneKind
 impl Clone for LatestCall
 impl Clone for LatestCheck
-impl Clone for LatestOwnerCheck
+impl Clone for LatestOperatorCheck
 impl Clone for LatestStackGate
 impl Clone for LeftToCi
 impl Clone for LinesNamed
@@ -4691,7 +4706,7 @@ impl Eq for Landed
 impl Eq for LanderOf
 impl Eq for LatestCall
 impl Eq for LatestCheck
-impl Eq for LatestOwnerCheck
+impl Eq for LatestOperatorCheck
 impl Eq for LatestStackGate
 impl Eq for LeftToCi
 impl Eq for LinesNamed
@@ -5235,7 +5250,7 @@ impl PartialEq for Landed
 impl PartialEq for LanderOf
 impl PartialEq for LatestCall
 impl PartialEq for LatestCheck
-impl PartialEq for LatestOwnerCheck
+impl PartialEq for LatestOperatorCheck
 impl PartialEq for LatestStackGate
 impl PartialEq for LeftToCi
 impl PartialEq for LinesNamed
@@ -5821,7 +5836,7 @@ impl serde::Serialize for Judged
 impl serde::Serialize for Keeps
 impl serde::Serialize for Keyed
 impl serde::Serialize for LatestCheck
-impl serde::Serialize for LatestOwnerCheck
+impl serde::Serialize for LatestOperatorCheck
 impl serde::Serialize for LatestStackGate
 impl serde::Serialize for MayChange
 impl serde::Serialize for Measured
@@ -6117,7 +6132,7 @@ impl std::fmt::Debug for LanderOf
 impl std::fmt::Debug for LaneKind
 impl std::fmt::Debug for LatestCall
 impl std::fmt::Debug for LatestCheck
-impl std::fmt::Debug for LatestOwnerCheck
+impl std::fmt::Debug for LatestOperatorCheck
 impl std::fmt::Debug for LatestStackGate
 impl std::fmt::Debug for LeftToCi
 impl std::fmt::Debug for LinesNamed
@@ -6851,7 +6866,7 @@ struct Landed
 struct LaneKind
 struct LatestCall, open
 struct LatestCheck, open
-struct LatestOwnerCheck, open
+struct LatestOperatorCheck, open
 struct LatestStackGate, open
 struct LeftToCi
 struct LinesNamed, open
@@ -7218,6 +7233,7 @@ type GateOrWhyNone = Result<FixGate, String>
 type GivesGuides = fn(Factory) -> Factory
 type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, IssueHold>, String>
 type Lander = fn(&mut lane::lander::Desk<'_, '_>, &[lane::lander::Entry]) -> Vec<lane::lander::Landing>
+type LatestOwnerCheck = LatestOperatorCheck
 type OwnerCheck = OperatorCheck
 type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>
 type ProbeFn = fn(&str) -> Result<Option<String>, String>

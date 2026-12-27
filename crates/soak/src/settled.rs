@@ -233,7 +233,7 @@ impl Snapshot {
                 .filter(|need| !need.met && !found.contains(&need.unit))
                 .filter(|need| match need.on.on() {
                     On::Unit(on) => found.contains(&on),
-                    on => on.waits_on_the_owner(),
+                    on => on.waits_on_the_operator(),
                 })
                 .map(|need| need.unit)
                 .collect();
@@ -341,8 +341,8 @@ impl Judge<'_> {
         if waiting.over {
             return self.takeable(unit);
         }
-        let on: Vec<String> = match waiting.only_the_owner_moves() {
-            Some(left) => left.iter().map(|thing| thing.for_the_owner()).collect(),
+        let on: Vec<String> = match waiting.only_the_operator_moves() {
+            Some(left) => left.iter().map(|thing| thing.for_the_operator()).collect(),
             None => waiting
                 .things
                 .iter()

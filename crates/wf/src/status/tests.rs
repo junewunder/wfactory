@@ -1459,7 +1459,7 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
                     .unwrap()
             );
         }),
-        (NewsKind::AllWaitOnTheOwner, |store| {
+        (NewsKind::AllWaitOnTheOperator, |store| {
             let key = ask(store, "which", "Which way?", 20);
             add(store, "deploy staging", &[key], 20);
             let held = Tracker::new(store)
@@ -2046,6 +2046,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
                 at: at(7),
             },
         ],
+        assigned_elsewhere: Default::default(),
         issue_kinds: Vec::new(),
         from_earlier: false,
         held_by_level: tracker::HeldByLevel::default(),
@@ -5364,7 +5365,7 @@ fn attending_and_waiting_do_not_tell_again_that_all_waits_on_the_owner() {
     assert!(
         told.items
             .iter()
-            .any(|told| told.item.kind == NewsKind::AllWaitOnTheOwner)
+            .any(|told| told.item.kind == NewsKind::AllWaitOnTheOperator)
     );
     attend(&mut store, "a", 11);
     let shown = super::wait_for_news_as(

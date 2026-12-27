@@ -96,7 +96,7 @@ impl About {
             NewsKind::HeldLong => !crate::held_watch::holds_told(conn, 0, up_to)?
                 .iter()
                 .any(|hold| self.units.contains(&hold.unit.0)),
-            NewsKind::AllWaitOnTheOwner => {
+            NewsKind::AllWaitOnTheOperator => {
                 let as_of_now = Cursor::now(conn, Cursor::START, now)?;
                 crate::news::all_wait_on_the_owner(conn, as_of_now, now)?.is_none()
             }

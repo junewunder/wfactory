@@ -735,10 +735,10 @@ fn a_parent_that_asks_to_hear_of_a_stuck_child_is_told_which_and_why_then_carrie
         .unwrap();
     assert!(!wait.wake_on_stalled);
     let owner: Vec<String> = wait
-        .only_the_owner_moves()
+        .only_the_operator_moves()
         .unwrap()
         .iter()
-        .map(|thing| thing.for_the_owner())
+        .map(|thing| thing.for_the_operator())
         .collect();
     assert_eq!(owner, ["unit 2 \"part b\" is stuck: can't: no api"]);
     Tracker::new(&mut harness.store())

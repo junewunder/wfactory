@@ -390,10 +390,21 @@ fn the_old_calls_warn_and_declare_the_same_factory() {
     let old = old.owner_check(old_check);
     #[expect(deprecated, reason = "the old lease call must point to operator_lease")]
     let old = old.owner_lease(ttl);
+    #[expect(
+        deprecated,
+        reason = "old factories can import the news variant directly"
+    )]
+    use crate::NewsKind::AllWaitOnTheOwner;
+    #[expect(
+        deprecated,
+        reason = "the old news kind must point to AllWaitOnTheOperator"
+    )]
+    let old = old.news_tier(AllWaitOnTheOwner, crate::Tier::Summary);
     let new = Factory::new("paper")
         .operator_job(job())
         .operator_check(crate::OperatorCheck::from(check("fold")))
-        .operator_lease(ttl);
+        .operator_lease(ttl)
+        .news_tier(crate::NewsKind::AllWaitOnTheOperator, crate::Tier::Summary);
     assert_eq!(json_of(&old), json_of(&new));
     let help = |factory: &Factory| {
         let help = factory
@@ -415,6 +426,74 @@ fn the_old_calls_warn_and_declare_the_same_factory() {
     let checks = hand.owner_checks();
     assert_eq!(jobs, hand.operator_jobs());
     assert_eq!(checks, hand.operator_checks());
+}
+
+#[test]
+fn operator_news_keeps_its_name_in_settings_messages_and_json() {
+    use crate::{NewsKind, QuietHours};
+
+    let kind = NewsKind::AllWaitOnTheOperator;
+    let stored = "all_wait_on_the_owner";
+    assert_eq!(kind.name(), stored);
+    assert_eq!(kind.to_string(), stored);
+    assert_eq!(json!(kind), stored);
+    assert_eq!(NewsKind::named(stored), Some(kind));
+    let mut quiet = QuietHours::new("22:00-07:00".parse().unwrap());
+    quiet.ring_anyway.insert(kind);
+    assert!(
+        quiet
+            .ring_anyway
+            .contains(&NewsKind::named(stored).unwrap())
+    );
+}
+
+#[test]
+fn the_old_wait_methods_and_cause_warn_and_mean_the_same_thing() {
+    use crate::{Cause, On, QuestionRef, Standing, Stands};
+
+    let thing = Standing {
+        on: On::Question(QuestionRef::Name("paper".into())),
+        title: "Which size?".into(),
+        stands: Stands::Going { now: "open".into() },
+    };
+    #[expect(deprecated, reason = "On must point to waits_on_the_operator")]
+    let on = thing.on.waits_on_the_owner();
+    #[expect(deprecated, reason = "Standing must point to waits_on_the_operator")]
+    let waits = thing.waits_on_the_owner();
+    #[expect(deprecated, reason = "Standing must point to for_the_operator")]
+    let message = thing.for_the_owner();
+    assert!(on && waits);
+    assert_eq!(on, thing.on.waits_on_the_operator());
+    assert_eq!(waits, thing.waits_on_the_operator());
+    assert_eq!(message, thing.for_the_operator());
+    #[expect(deprecated, reason = "old factories can import the cause directly")]
+    use crate::Cause::NeedsOwner;
+    #[expect(deprecated, reason = "the old cause must point to NeedsOperator")]
+    let old = NeedsOwner;
+    assert_eq!(old, Cause::NeedsOperator);
+    assert_eq!(json!(Cause::NeedsOperator), "needs_owner");
+    assert_eq!(
+        serde_json::from_value::<Cause>(json!("needs_owner")).unwrap(),
+        Cause::NeedsOperator
+    );
+}
+
+#[test]
+fn operator_checks_keep_the_same_result_and_json_field() {
+    #[expect(
+        deprecated,
+        reason = "the old result must point to LatestOperatorCheck"
+    )]
+    let old: Vec<crate::LatestOwnerCheck> = Vec::new();
+    let latest: Vec<crate::LatestOperatorCheck> = old;
+    let at = crate::ChecksAt {
+        asked: "HEAD".into(),
+        commit: "abc".into(),
+        checks: Vec::new(),
+        stack_gates: Vec::new(),
+        owner_checks: latest,
+    };
+    assert_eq!(json!(at)["owner_checks"], json!([]));
 }
 
 #[test]

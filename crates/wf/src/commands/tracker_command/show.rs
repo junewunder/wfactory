@@ -175,12 +175,12 @@ fn wait_lines(
                 )
             },
         ));
-    } else if let Some(owner) = waiting.only_the_owner_moves() {
+    } else if let Some(owner) = waiting.only_the_operator_moves() {
         lines.push(format!(
             "only a person can move it: {}",
             owner
                 .iter()
-                .map(|thing| standing_locally(thing, times).for_the_owner())
+                .map(|thing| standing_locally(thing, times).for_the_operator())
                 .collect::<Vec<_>>()
                 .join("; ")
         ));

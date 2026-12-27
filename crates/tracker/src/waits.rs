@@ -205,15 +205,25 @@ pub struct Standing {
 }
 
 impl Standing {
+    #[deprecated(note = "use waits_on_the_operator")]
     pub fn waits_on_the_owner(&self) -> bool {
+        self.waits_on_the_operator()
+    }
+
+    pub fn waits_on_the_operator(&self) -> bool {
         match self.stands {
             Stands::NeedsAPerson { .. } => true,
-            Stands::Going { .. } => self.on.waits_on_the_owner(),
+            Stands::Going { .. } => self.on.waits_on_the_operator(),
             _ => false,
         }
     }
 
+    #[deprecated(note = "use for_the_operator")]
     pub fn for_the_owner(&self) -> String {
+        self.for_the_operator()
+    }
+
+    pub fn for_the_operator(&self) -> String {
         match &self.stands {
             Stands::Stalled { state, note } if note.is_empty() => {
                 format!("{} {:?} is {state}", self.on, self.title)
@@ -233,7 +243,7 @@ impl Standing {
             {
                 format!("{} waits on someone who may merge ({now})", self.on)
             }
-            Stands::Going { now } if self.on.waits_on_the_owner() => {
+            Stands::Going { now } if self.on.waits_on_the_operator() => {
                 format!("{} waits on the operator ({now})", self.on)
             }
             Stands::NeedsAPerson { now } => {
@@ -296,7 +306,12 @@ impl Waiting {
         }
     }
 
+    #[deprecated(note = "use only_the_operator_moves")]
     pub fn only_the_owner_moves(&self) -> Option<Vec<&Standing>> {
+        self.only_the_operator_moves()
+    }
+
+    pub fn only_the_operator_moves(&self) -> Option<Vec<&Standing>> {
         if self.over || self.give_up_at.is_some() {
             return None;
         }
@@ -306,7 +321,7 @@ impl Waiting {
             .filter(|thing| !thing.stands.ended())
             .collect();
         left.iter()
-            .all(|thing| thing.stands.stalled() || thing.waits_on_the_owner())
+            .all(|thing| thing.stands.stalled() || thing.waits_on_the_operator())
             .then_some(left)
     }
 }
@@ -547,7 +562,7 @@ pub(crate) fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Sta
                     let now = going.to_string();
                     match moved_by(conn, name, arg)? {
                         MovedBy::APerson => Stands::NeedsAPerson { now },
-                        MovedBy::Itself if on.waits_on_the_owner() => {
+                        MovedBy::Itself if on.waits_on_the_operator() => {
                             Stands::GoesOnWithoutTheOwner { now }
                         }
                         MovedBy::Itself | MovedBy::NotSaid => Stands::Going { now },
@@ -782,7 +797,7 @@ pub(crate) fn moving_leaving_out(
                     .things
                     .iter()
                     .any(|thing| match (&thing.on, &thing.stands) {
-                        _ if thing.waits_on_the_owner() => false,
+                        _ if thing.waits_on_the_operator() => false,
                         (On::Job(_) | On::Probe { .. } | On::Time(_), Stands::Going { .. }) => true,
                         (On::Unit(id), Stands::Going { .. }) => moving.contains(id),
                         (

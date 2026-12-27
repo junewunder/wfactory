@@ -111,7 +111,7 @@ use crate::output::Output;
 pub use crate::asked_review::FreshReviewer;
 pub use crate::backup::KEPT_REFS;
 pub use crate::checked_tree::{TreeChecked, TreeToCheck, TreeVerdict};
-pub use crate::checks::{ChecksAt, LatestOwnerCheck, LatestStackGate};
+pub use crate::checks::{ChecksAt, LatestOperatorCheck, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};
 pub use crate::declared_names::DeclaredNames;
@@ -186,6 +186,9 @@ pub use tracker::{
     Hours, Message, MessageKind, MessageOption, NewsKind, QuietHours, Replies, Tier,
 };
 pub use tracker::{ProbeFn, Probing};
+
+#[deprecated(note = "use LatestOperatorCheck")]
+pub type LatestOwnerCheck = LatestOperatorCheck;
 
 #[deprecated(note = "use OperatorCheck")]
 pub type OwnerCheck = OperatorCheck;

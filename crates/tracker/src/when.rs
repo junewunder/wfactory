@@ -309,10 +309,10 @@ impl Foresight<'_> {
         for thing in &waiting.things {
             match &thing.on {
                 _ if matches!(thing.stands, Stands::Stalled { .. })
-                    || thing.waits_on_the_owner()
+                    || thing.waits_on_the_operator()
                     || matches!(thing.stands, Stands::TakesDefaultLater { .. }) =>
                 {
-                    on.push(thing.for_the_owner());
+                    on.push(thing.for_the_operator());
                 }
                 On::Unit(id) => match self.what_holds(*id)? {
                     None => done.push(*id),

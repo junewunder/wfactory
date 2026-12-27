@@ -95,7 +95,7 @@ pub fn grants_used(
     needed: &[Grantable],
     held: &[Grant],
 ) -> Result<Vec<Grantable>, NotGranted> {
-    if acting.is_owner() {
+    if acting.is_operator() {
         return Ok(Vec::new());
     }
     let missing: Vec<Grantable> = needed
@@ -122,7 +122,7 @@ pub(crate) fn drop_grants_used(
     conn: &Connection,
     acting: &Acting,
 ) -> Result<Vec<Grantable>, Error> {
-    if acting.is_owner() {
+    if acting.is_operator() {
         return Ok(Vec::new());
     }
     let run = crate::runs::open_run(conn)?
@@ -188,7 +188,7 @@ impl Runs<'_> {
         note: &str,
         now: Timestamp,
     ) -> Result<Grant, Error> {
-        if !self.acting.is_owner() {
+        if !self.acting.is_operator() {
             return Err(Error::OnlyTheOwnerGrants(self.acting.name().to_owned()));
         }
         if note.trim().is_empty() {

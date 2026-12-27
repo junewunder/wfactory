@@ -188,7 +188,7 @@ pub fn settle_carried(
                 holder: TRACKER_ACTOR.to_owned(),
                 until: now,
             }),
-            Event::Escalate => Keeps::Cause(Cause::NeedsOwner),
+            Event::Escalate => Keeps::Cause(Cause::NeedsOperator),
             _ => Keeps::Nothing,
         };
         unit = apply(change, id, *event, TRACKER_ACTOR, note, now, keeps)?;

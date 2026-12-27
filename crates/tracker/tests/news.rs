@@ -267,7 +267,7 @@ fn the_same_cursor_twice_returns_the_same_news() {
         [
             NewsKind::UnitStuck,
             NewsKind::QuestionAsked,
-            NewsKind::AllWaitOnTheOwner
+            NewsKind::AllWaitOnTheOperator
         ]
     );
     let parsed: Cursor = first.cursor.to_string().parse().unwrap();
@@ -482,13 +482,13 @@ fn every_unit_left_waiting_on_the_owner_is_told_once_something_moved() {
     let claimed = claim(&mut tracker, 3);
     assert_eq!(claimed.unit.id, free);
     let before = Cursor::now(store.sql().unwrap(), Cursor::START, at(3)).unwrap();
-    assert!(!kinds(&store, Cursor::START, 4).contains(&NewsKind::AllWaitOnTheOwner));
+    assert!(!kinds(&store, Cursor::START, 4).contains(&NewsKind::AllWaitOnTheOperator));
     Tracker::new(&mut store)
         .finish(free, claimed.attempt, "", at(5))
         .unwrap();
     assert_eq!(
         kinds(&store, before, 6),
-        [NewsKind::Finished, NewsKind::AllWaitOnTheOwner]
+        [NewsKind::Finished, NewsKind::AllWaitOnTheOperator]
     );
     let after = Cursor::now(store.sql().unwrap(), before, at(6)).unwrap();
     assert!(
@@ -527,10 +527,10 @@ fn a_job_that_starts_and_ends_does_not_tell_again_that_every_unit_left_waits_on_
     let parked = add(&mut tracker, "deploy staging", &[], 0);
     tracker.park(parked, "not this week", at(1)).unwrap();
     let stuck = add(&mut tracker, "rename the module", &[], 2);
-    stick(&mut tracker, Cause::NeedsOwner, "two modules match", 3);
+    stick(&mut tracker, Cause::NeedsOperator, "two modules match", 3);
     assert_eq!(
         kinds(&store, Cursor::START, 4),
-        [NewsKind::UnitStuck, NewsKind::AllWaitOnTheOwner]
+        [NewsKind::UnitStuck, NewsKind::AllWaitOnTheOperator]
     );
     let told = Cursor::now(store.sql().unwrap(), Cursor::START, at(4)).unwrap();
 
@@ -545,13 +545,13 @@ fn a_job_that_starts_and_ends_does_not_tell_again_that_every_unit_left_waits_on_
 
     let mut tracker = Tracker::new(&mut store);
     tracker.requeue(stuck, "take the first", at(30)).unwrap();
-    stick(&mut tracker, Cause::NeedsOwner, "the first is gone", 31);
+    stick(&mut tracker, Cause::NeedsOperator, "the first is gone", 31);
     job_moves(&mut store, JobState::Launching, JobEvent::Started, 32);
     let again = news(store.sql().unwrap(), ended, at(33), USAGE).unwrap();
     let all_wait: Vec<_> = again
         .items
         .iter()
-        .filter(|item| item.kind == NewsKind::AllWaitOnTheOwner)
+        .filter(|item| item.kind == NewsKind::AllWaitOnTheOperator)
         .map(|item| item.at)
         .collect();
     assert_eq!(
@@ -564,7 +564,7 @@ fn a_job_that_starts_and_ends_does_not_tell_again_that_every_unit_left_waits_on_
     ask(&mut Tracker::new(&mut store), "which", "Which module?", 40);
     assert_eq!(
         kinds(&store, again.cursor, 41),
-        [NewsKind::QuestionAsked, NewsKind::AllWaitOnTheOwner]
+        [NewsKind::QuestionAsked, NewsKind::AllWaitOnTheOperator]
     );
 }
 
@@ -1039,7 +1039,7 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
     let told = |items: Vec<tracker::NewsItem>| {
         items
             .into_iter()
-            .filter(|item| item.kind != NewsKind::AllWaitOnTheOwner)
+            .filter(|item| item.kind != NewsKind::AllWaitOnTheOperator)
             .collect::<Vec<_>>()
     };
     let mut joined = told(split.items.clone());
@@ -1213,7 +1213,7 @@ fn six_units_stuck_on_a_failed_gate_are_six_items() {
         tracker::Cause::ConflictRounds,
         tracker::Cause::MovedBaseRounds,
         tracker::Cause::BaseKeptMoving,
-        tracker::Cause::NeedsOwner,
+        tracker::Cause::NeedsOperator,
         tracker::Cause::Named(String::from("network")),
     ] {
         let db = Db::new();
@@ -1326,7 +1326,7 @@ fn a_cursor_before_a_time_starts_news_at_that_time() {
     assert_eq!(
         told.items
             .iter()
-            .filter(|item| item.kind != NewsKind::AllWaitOnTheOwner)
+            .filter(|item| item.kind != NewsKind::AllWaitOnTheOperator)
             .map(|item| (item.kind, item.says.as_str()))
             .collect::<Vec<_>>(),
         [
@@ -1521,7 +1521,7 @@ fn moves_told(store: &Store, after: Cursor, second: i64) -> Vec<tracker::NewsIte
         .unwrap()
         .items
         .into_iter()
-        .filter(|item| item.kind != NewsKind::AllWaitOnTheOwner)
+        .filter(|item| item.kind != NewsKind::AllWaitOnTheOperator)
         .collect()
 }
 
@@ -1980,7 +1980,7 @@ fn news_up_to_each_moment_of_a_finished_run_is_what_a_reader_was_given_then() {
         NewsKind::BranchBroken,
         NewsKind::LaneLeftDown,
         NewsKind::RunEnded,
-        NewsKind::AllWaitOnTheOwner,
+        NewsKind::AllWaitOnTheOperator,
         NewsKind::Landed,
         NewsKind::BranchMended,
         NewsKind::RequeueWorked,
@@ -2007,7 +2007,7 @@ fn reading_up_to_one_time_and_on_to_a_later_one_gives_the_items_of_one_reading()
     let later = *moments.last().unwrap();
     let whole = up_to(&store, Cursor::START, later);
     let had_ended_by_the_later = |item: &tracker::NewsItem| {
-        item.kind == NewsKind::AllWaitOnTheOwner
+        item.kind == NewsKind::AllWaitOnTheOperator
             || item.kind == NewsKind::QuestionAsked
             || item.commit.as_deref() == Some("b1")
     };
@@ -2207,7 +2207,7 @@ fn news_up_to_a_time_not_yet_settled_is_refused_and_leaves_the_plain_news_alone(
 fn all_wait(news: &tracker::News) -> bool {
     news.items
         .iter()
-        .any(|item| item.kind == NewsKind::AllWaitOnTheOwner)
+        .any(|item| item.kind == NewsKind::AllWaitOnTheOperator)
 }
 
 #[test]
@@ -2250,7 +2250,7 @@ fn an_ordinary_put_back_before_a_broken_base_leaves_the_unit_moving_as_of_then()
             at(10),
         )
         .unwrap();
-    assert!(!kinds(&store, Cursor::START, 20).contains(&NewsKind::AllWaitOnTheOwner));
+    assert!(!kinds(&store, Cursor::START, 20).contains(&NewsKind::AllWaitOnTheOperator));
     let mut tracker = Tracker::new(&mut store);
     let taken = tracker
         .take(at(30), Some("t0"), &LanderTakes::Every)
@@ -2270,7 +2270,7 @@ fn a_draft_that_failed_to_close_later_leaves_its_unit_claimable_as_of_then() {
     let db = Db::new();
     let mut store = db.store();
     let id = add(&mut Tracker::new(&mut store), "take the issue", &[], 1);
-    assert!(!kinds(&store, Cursor::START, 20).contains(&NewsKind::AllWaitOnTheOwner));
+    assert!(!kinds(&store, Cursor::START, 20).contains(&NewsKind::AllWaitOnTheOperator));
     let mut tracker = Tracker::new(&mut store);
     let claimed = claim(&mut tracker, 30);
     tracker
@@ -2351,7 +2351,7 @@ fn a_refused_sign_in_is_told_once_however_many_lanes_units_and_tries_it_holds() 
         let said: Vec<(NewsKind, String)> = news
             .items
             .into_iter()
-            .filter(|item| item.kind != NewsKind::AllWaitOnTheOwner)
+            .filter(|item| item.kind != NewsKind::AllWaitOnTheOperator)
             .map(|item| (item.kind, item.says))
             .collect();
         (said, news.cursor)

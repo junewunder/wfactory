@@ -1386,8 +1386,8 @@ impl StackLander {
     }
 
     fn remove_ignored_files(&self, may_be_past_the_bound: bool) -> Result<(), Error> {
-        let low_on_disk =
-            (self.read_disk)(&self.state_dir).is_ok_and(|disk| DiskSpace::from(disk).needs_owner());
+        let low_on_disk = (self.read_disk)(&self.state_dir)
+            .is_ok_and(|disk| DiskSpace::from(disk).needs_operator());
         let tree = self.tree();
         if !(low_on_disk || may_be_past_the_bound) || !is_a_work_tree(&self.git, &tree)? {
             return Ok(());

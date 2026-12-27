@@ -277,7 +277,9 @@ pub use crate::types::{
     is_question_name, is_spelled_as_no_unit,
 };
 pub use crate::undoes::newest_undo_of_each;
-pub use crate::units_of_issue::{IssuePeople, UnitOfIssue, issue_people_at, units_of_issue};
+pub use crate::units_of_issue::{
+    IssuePeople, UnitOfIssue, has_issue_claim, issue_people_at, units_of_issue,
+};
 pub use crate::waits::{
     LastLanding, Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting,
     WaitingSince, Woke, jobs_waited_for, landed_commit, last_landing, refuse_wait_cycle,
@@ -1580,7 +1582,7 @@ fn queue_full(
                     .things
                     .iter()
                     .filter(|thing| !thing.stands.ended())
-                    .map(|thing| format!("unit {unit}: {}", thing.for_the_owner())),
+                    .map(|thing| format!("unit {unit}: {}", thing.for_the_operator())),
             );
         }
     }
@@ -1645,7 +1647,7 @@ fn blocked_or_empty(
                             .things
                             .iter()
                             .filter(|thing| !thing.stands.ended())
-                            .map(Standing::for_the_owner)
+                            .map(Standing::for_the_operator)
                     })
                     .collect(),
             });

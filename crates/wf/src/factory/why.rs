@@ -40,6 +40,7 @@ struct Thing {
     issue: Option<IssueRef>,
     place: QueuePlace,
     asked: String,
+    work_continues: Option<String>,
 }
 
 struct Taking {
@@ -149,8 +150,8 @@ fn waits_of(tracker: &Tracker<'_>, unit: &Unit, now: Timestamp) -> anyhow::Resul
                 (_, Some(gives_up)) => Lasts::Until(gives_up),
                 (on, None)
                     if thing.stands.stalled()
-                        || on.waits_on_the_owner()
-                        || thing.waits_on_the_owner() =>
+                        || on.waits_on_the_operator()
+                        || thing.waits_on_the_operator() =>
                 {
                     Lasts::UntilSomeoneActs
                 }
@@ -166,7 +167,7 @@ fn waits_of(tracker: &Tracker<'_>, unit: &Unit, now: Timestamp) -> anyhow::Resul
                 format!(
                     "attempt {} waits: {}",
                     waiting.attempt,
-                    thing.for_the_owner()
+                    thing.for_the_operator()
                 ),
                 ends_when,
             )
@@ -196,7 +197,7 @@ fn unmet(needed: &Needed) -> Held {
             format!("{} is answered or withdrawn", needed.on()),
         ),
         Needed::Probe { .. } => (
-            if needed.on().waits_on_the_owner() {
+            if needed.on().waits_on_the_operator() {
                 Lasts::UntilSomeoneActs
             } else {
                 Lasts::WhileOthersWork
@@ -434,7 +435,15 @@ fn held_by_the_factorys_look(state_dir: &Path, key: &str) -> anyhow::Result<Vec<
         .collect())
 }
 
-fn held_elsewhere(seen: &QueueSeen, key: &str) -> Option<Held> {
+fn held_elsewhere(seen: &QueueSeen, key: &str, continuing: bool) -> Option<Held> {
+    if !continuing && let Some(assignment) = seen.assigned_elsewhere.get(key) {
+        return Some(Held::new(
+            Reason::HeldElsewhere,
+            Lasts::WhileOthersWork,
+            assignment.why.clone()?,
+            "you assign yourself or remove the other assignees on GitHub",
+        ));
+    }
     let held = seen.held.iter().find(|held| held.key == key)?;
     let (why, ends_when) = match (held.pull_request, &held.permission_unknown) {
         (Some(number), Some(why)) => (
@@ -748,7 +757,7 @@ impl Factory {
                     complete: of.listing.complete,
                 })
                 .collect(),
-            notes: Vec::new(),
+            notes: thing.work_continues.iter().cloned().collect(),
         };
         if let Some(unit) = &thing.unit
             && let Some(held) = over_or_in_hand(&Tracker::new(store), unit)?
@@ -756,7 +765,9 @@ impl Factory {
             shown.held_by.push(held);
             return Ok(shown);
         }
-        shown.notes = notes(&thing, &taking, run.as_ref(), asking);
+        shown
+            .notes
+            .extend(notes(&thing, &taking, run.as_ref(), asking));
         let waiting = thing
             .unit
             .as_ref()
@@ -811,7 +822,12 @@ impl Factory {
                 .unwrap_or_default(),
             (None, None) => QueuePlace::default(),
         };
+        let work_continues = match &unit {
+            Some(unit) => asking.seen.work_continues(store, unit)?,
+            None => None,
+        };
         Ok(Thing {
+            work_continues,
             unit,
             issue,
             place,
@@ -960,7 +976,11 @@ impl Factory {
             if unit.is_none() {
                 held.extend(parked_here(&Tracker::new(store), &key, now)?);
             }
-            held.extend(held_elsewhere(asking.seen, &key));
+            held.extend(held_elsewhere(
+                asking.seen,
+                &key,
+                thing.work_continues.is_some(),
+            ));
         }
         held.extend(run.is_none().then(no_run));
         held.extend(no_seat_takes(taking, run, now));

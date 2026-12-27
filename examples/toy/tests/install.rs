@@ -173,6 +173,28 @@ fn status_names_mcp_install_until_it_has_written_the_wf_entry() {
 }
 
 #[test]
+fn the_installed_launchers_use_the_test_build_even_when_the_test_runs_in_a_lane() {
+    let world = tempfile::tempdir().unwrap();
+    let ran = command_in_world(os::executable().unwrap(), world.path())
+        .args([
+            "--exact",
+            "mcp_install_writes_launchers_that_start_with_the_cp_of_a_mac",
+        ])
+        .env("WF_SUBMIT", "/bin/false submit")
+        .output()
+        .unwrap();
+    let text = said(&ran);
+    assert!(
+        ran.status.success(),
+        "Start the installed launchers with command_in_world so hook.sh ignores the lane's WF_SUBMIT: {text}"
+    );
+    assert!(
+        text.contains("1 passed"),
+        "Update the --exact filter to match the launcher test: {text}"
+    );
+}
+
+#[test]
 fn mcp_install_writes_launchers_that_start_with_the_cp_of_a_mac() {
     let home = tempfile::tempdir().unwrap();
     let repo = home.path().join("repo");

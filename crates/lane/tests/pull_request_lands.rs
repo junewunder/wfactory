@@ -55,10 +55,10 @@ fn landed_by_the_owner(method: &str) {
     let waiting = tracker::wait_of(&harness.sql(), id, harness.clock.now())
         .unwrap()
         .unwrap();
-    let owner = waiting.only_the_owner_moves().unwrap();
+    let owner = waiting.only_the_operator_moves().unwrap();
     assert!(
         owner[0]
-            .for_the_owner()
+            .for_the_operator()
             .contains("waits on someone who may merge"),
         "{owner:?}"
     );
@@ -80,7 +80,7 @@ fn landed_by_the_owner(method: &str) {
     let item = news
         .items
         .iter()
-        .find(|item| item.kind == tracker::NewsKind::AllWaitOnTheOwner)
+        .find(|item| item.kind == tracker::NewsKind::AllWaitOnTheOperator)
         .unwrap();
     assert_eq!(item.says, "1 unit left waits for a person to act");
     gh.owner_merges(1, method);

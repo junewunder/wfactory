@@ -156,7 +156,7 @@ fn a_unit_whose_question_nobody_answers_goes_on_with_the_default_and_says_the_fa
             .unwrap()
     };
     assert!(
-        waits().only_the_owner_moves().is_some(),
+        waits().only_the_operator_moves().is_some(),
         "with no open run nothing counts the time"
     );
     up(&harness);
@@ -166,7 +166,7 @@ fn a_unit_whose_question_nobody_answers_goes_on_with_the_default_and_says_the_fa
         look();
         assert_eq!(resolution(&harness), None);
         let waiting = waits();
-        assert_eq!(waiting.only_the_owner_moves(), None);
+        assert_eq!(waiting.only_the_operator_moves(), None);
         assert_eq!(
             waiting.things[0].stands.to_string(),
             "open, takes its default green if nobody answers for another 1h of an open run"

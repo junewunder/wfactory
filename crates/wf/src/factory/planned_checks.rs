@@ -772,7 +772,7 @@ impl Factory {
             }
             TrackerCommand::Drop(DropArgs { id, .. }) => {
                 self.move_then(id, UnitEvent::Drop, look)?;
-                if look.plan.acting.is_owner() {
+                if look.plan.acting.is_operator() {
                     return Ok(());
                 }
                 look.needs_an_open_run();

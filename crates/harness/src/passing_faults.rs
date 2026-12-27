@@ -80,7 +80,7 @@ fn passing(cause: &Cause) -> Option<&'static str> {
         | Cause::ConflictRounds
         | Cause::MovedBaseRounds
         | Cause::BaseKeptMoving
-        | Cause::NeedsOwner
+        | &Cause::NeedsOperator
         | Cause::MissingCheckProgram { .. }
         | Cause::Named(_)
         | Cause::Unclassified => None,

@@ -634,6 +634,9 @@ impl<'a> Page<'a> {
     fn queue(&self, html: &mut Html) {
         let queue = &self.status.queue;
         html.markup("<section id=\"queue\"><h2>Queue</h2>\n");
+        for notice in &queue.work_continues {
+            self.said(html, notice);
+        }
         if let Some(line) = queue.others_line() {
             html.quiet(&line);
         }

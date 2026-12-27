@@ -237,7 +237,7 @@ fn seen_unlanded(
         return Ok(Some(seen));
     };
     for thing in &waiting.things {
-        if thing.on.waits_on_the_owner() && !thing.stands.ended() {
+        if thing.on.waits_on_the_operator() && !thing.stands.ended() {
             return Ok(None);
         }
         let On::Probe { name, arg } = &thing.on else {

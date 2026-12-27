@@ -476,7 +476,7 @@ fn what_a_unit_was_stuck_for_is_found_since_its_attempt_through_later_stops() {
     let mut store = db.store();
     let mut tracker = Tracker::new(&mut store);
     let id = tracker.add("a", "", "unit", at(0)).unwrap();
-    for (second, cause) in [(1, Cause::brings_back()), (3, Cause::NeedsOwner)] {
+    for (second, cause) in [(1, Cause::brings_back()), (3, Cause::NeedsOperator)] {
         let claim = claim(&mut tracker, second);
         tracker
             .escalate_with_cause(id, claim.attempt, "", cause, at(second))
@@ -488,7 +488,7 @@ fn what_a_unit_was_stuck_for_is_found_since_its_attempt_through_later_stops() {
     };
     assert!(stuck_since(1, &Cause::brings_back()));
     assert!(!stuck_since(2, &Cause::brings_back()));
-    assert!(stuck_since(2, &Cause::NeedsOwner));
+    assert!(stuck_since(2, &Cause::NeedsOperator));
     assert!(!stuck_since(1, &Cause::StopTime));
 }
 

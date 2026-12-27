@@ -50,6 +50,8 @@ pub enum NewsKind {
     RunEnded,
     LandingStalled,
     StackCheckFailed,
+    #[deprecated(note = "use NewsKind::AllWaitOnTheOperator")]
+    #[serde(rename = "all_wait_on_the_owner")]
     AllWaitOnTheOwner,
     HeldLong,
     PlannedCommandFailed,
@@ -80,6 +82,13 @@ pub enum Tier {
 }
 
 impl NewsKind {
+    #[expect(
+        deprecated,
+        non_upper_case_globals,
+        reason = "keep the old variant importable by factories that import NewsKind::AllWaitOnTheOwner directly"
+    )]
+    pub const AllWaitOnTheOperator: Self = Self::AllWaitOnTheOwner;
+
     pub const ALL: [NewsKind; NewsKind::COUNT] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
@@ -89,7 +98,7 @@ impl NewsKind {
         NewsKind::RunEnded,
         NewsKind::LandingStalled,
         NewsKind::StackCheckFailed,
-        NewsKind::AllWaitOnTheOwner,
+        NewsKind::AllWaitOnTheOperator,
         NewsKind::HeldLong,
         NewsKind::PlannedCommandFailed,
         NewsKind::PlannedCommandMissed,
@@ -121,7 +130,7 @@ impl NewsKind {
             | NewsKind::RunEnded
             | NewsKind::LandingStalled
             | NewsKind::StackCheckFailed
-            | NewsKind::AllWaitOnTheOwner
+            | NewsKind::AllWaitOnTheOperator
             | NewsKind::HeldLong
             | NewsKind::PlannedCommandFailed
             | NewsKind::PlannedCommandMissed
@@ -158,7 +167,7 @@ impl NewsKind {
             NewsKind::RunEnded => "run_ended",
             NewsKind::LandingStalled => "landing_stalled",
             NewsKind::StackCheckFailed => "stack_check_failed",
-            NewsKind::AllWaitOnTheOwner => "all_wait_on_the_owner",
+            NewsKind::AllWaitOnTheOperator => "all_wait_on_the_owner",
             NewsKind::HeldLong => "held_long",
             NewsKind::PlannedCommandFailed => "planned_command_failed",
             NewsKind::PlannedCommandMissed => "planned_command_missed",
@@ -203,7 +212,7 @@ impl NewsKind {
             NewsKind::StackCheckFailed => {
                 "a check of the stack lander fails on a group of pull requests or on one: told by the run that keeps the stack lander, with the pull requests in it, the tests that failed or the first error, and where its output is; the same failure is told once while the group is split, and again only when another test or error shows or once those pull requests passed, went back or changed"
             }
-            NewsKind::AllWaitOnTheOwner => "every unit left waits for a person to act",
+            NewsKind::AllWaitOnTheOperator => "every unit left waits for a person to act",
             NewsKind::HeldLong => {
                 "the factory has held back the unit first in line for more than an hour: told by a factory that watches for it, once for as long as the unit stays held, with what it waits on and the command that exempts it"
             }
@@ -1677,7 +1686,7 @@ pub(crate) fn all_wait_on_the_owner(
         .optional()?
         .flatten();
     Ok(Some(NewsItem::new(
-        NewsKind::AllWaitOnTheOwner,
+        NewsKind::AllWaitOnTheOperator,
         at.map_or(Ok(now), |at| time("transition", "at", at))?,
         match open {
             1 => String::from("1 unit left waits for a person to act"),

@@ -749,6 +749,7 @@ impl Factory {
                 &self.gh.labels_from,
                 &lane::LabelsFrom::default(),
             ),
+            respect_assignees: self.gh.respect_assignees,
             env: env
                 .into_iter()
                 .map(|name| Printable::name_of_a_variable(name))

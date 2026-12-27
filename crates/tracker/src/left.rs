@@ -98,7 +98,7 @@ fn waits_on(conn: &Connection, unit: UnitId, now: Timestamp) -> Vec<String> {
         Ok(waiting) => waiting
             .iter()
             .flat_map(|waiting| &waiting.things)
-            .map(crate::Standing::for_the_owner)
+            .map(crate::Standing::for_the_operator)
             .collect(),
         Err(error) => {
             tracing::warn!(name: "run.left_wait_unread", unit = unit.0, why = %error, "run.left_wait_unread");

@@ -1225,7 +1225,7 @@ fn shared_causes(stuck: &[StuckLine]) -> Vec<(&tracker::Cause, Vec<&StuckLine>)>
     for line in stuck.iter().filter(|line| line.incident.is_none()) {
         if matches!(
             line.cause,
-            tracker::Cause::Unclassified | tracker::Cause::NeedsOwner
+            tracker::Cause::Unclassified | tracker::Cause::NeedsOperator
         ) {
             continue;
         }
@@ -1855,9 +1855,9 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
         .waits(now)?
         .into_iter()
         .map(|waiting| {
-            let owner = waiting.only_the_owner_moves();
+            let owner = waiting.only_the_operator_moves();
             let on = match &owner {
-                Some(left) => left.iter().map(|thing| thing.for_the_owner()).collect(),
+                Some(left) => left.iter().map(|thing| thing.for_the_operator()).collect(),
                 None => waiting
                     .things
                     .iter()
@@ -2097,7 +2097,7 @@ pub fn status(
     let needs_the_owner = part("needs_the_owner", || {
         let no_lander = no_lander::no_landers(store, landers, run.as_ref())?;
         let went_wrong = planned::went_wrong(store)?;
-        let needs = needs_the_owner(store, stranded_run, disk.needs_owner(), no_lander)?;
+        let needs = needs_the_owner(store, stranded_run, disk.needs_operator(), no_lander)?;
         anyhow::Ok(NeedsTheOwner {
             planned_commands: went_wrong,
             ..needs

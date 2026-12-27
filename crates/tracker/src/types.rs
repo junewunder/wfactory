@@ -251,6 +251,8 @@ pub enum Cause {
     ConflictRounds,
     MovedBaseRounds,
     BaseKeptMoving,
+    #[deprecated(note = "use Cause::NeedsOperator")]
+    #[serde(rename = "needs_owner")]
     NeedsOwner,
     MissingCheckProgram {
         check: String,
@@ -262,6 +264,13 @@ pub enum Cause {
 }
 
 impl Cause {
+    #[expect(
+        deprecated,
+        non_upper_case_globals,
+        reason = "keep the old variant importable by factories that import Cause::NeedsOwner directly"
+    )]
+    pub const NeedsOperator: Self = Self::NeedsOwner;
+
     pub fn brings_back() -> Cause {
         Cause::Named(String::from("would bring back a dropped commit"))
     }
@@ -287,7 +296,7 @@ impl Cause {
             | Cause::ConflictRounds
             | Cause::MovedBaseRounds
             | Cause::BaseKeptMoving
-            | Cause::NeedsOwner
+            | &Cause::NeedsOperator
             | Cause::Named(_)
             | Cause::Unclassified => false,
         }
@@ -311,7 +320,7 @@ impl Display for Cause {
             Cause::ConflictRounds => "conflict rounds",
             Cause::MovedBaseRounds => "moved base rounds",
             Cause::BaseKeptMoving => "base kept moving",
-            Cause::NeedsOwner => "needs the operator",
+            &Cause::NeedsOperator => "needs the operator",
             Cause::MissingCheckProgram { check, program } => {
                 return write!(f, "missing program {program} of the check {check}");
             }
@@ -585,7 +594,12 @@ pub enum On {
 }
 
 impl On {
+    #[deprecated(note = "use waits_on_the_operator")]
     pub fn waits_on_the_owner(&self) -> bool {
+        self.waits_on_the_operator()
+    }
+
+    pub fn waits_on_the_operator(&self) -> bool {
         match self {
             On::Question(_) => true,
             On::Probe { name, .. } => crate::probes::waits_on_the_owner(name),

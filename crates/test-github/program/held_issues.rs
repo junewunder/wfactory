@@ -172,6 +172,7 @@ fn record(github: &GitHub, repo: &str, asked: &str, mut issue: Json, author: Jso
     }
     let blocked_by = object([("totalCount", number(0)), ("nodes", Json::List(Vec::new()))]);
     issue.set("labels", nodes(issue.list_of("labels")));
+    issue.set("assignees", nodes(issue.list_of("assignees")));
     issue.set("closedByPullRequestsReferences", nodes(closed_by));
     issue.set("blockedBy", blocked_by);
     if issue.get("author").is_none() {

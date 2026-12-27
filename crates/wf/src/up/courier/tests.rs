@@ -330,7 +330,7 @@ fn a_keeper_gives_up_on_the_last_messages_after_a_minute_and_the_next_one_sends_
         .carry_the_last_ones();
     assert_eq!(factory.sent(), [], "what came before the sender is not new");
 
-    factory.stick("Fold the maps", Cause::NeedsOwner);
+    factory.stick("Fold the maps", Cause::NeedsOperator);
     let gave_up_from = factory.clock.now();
     factory
         .courier(&tiers, factory.sender(|_| Err(String::from("no route"))))
@@ -366,8 +366,8 @@ fn a_message_whose_keeper_was_killed_before_it_recorded_the_answer_comes_once_mo
         Ok(())
     });
     factory.courier(&tiers, factory.sender(|_| Ok(()))).carry();
-    factory.stick("Name the maps", Cause::NeedsOwner);
-    factory.stick("Colour the maps", Cause::NeedsOwner);
+    factory.stick("Name the maps", Cause::NeedsOperator);
+    factory.stick("Colour the maps", Cause::NeedsOperator);
     let mut killed = factory.courier(&tiers, never_answers);
     killed.carry();
     drop(killed);
@@ -406,7 +406,7 @@ fn a_sender_that_fails_is_tried_again_with_growing_pauses_and_status_says_so_unt
     });
     let mut courier = factory.courier(&tiers, sender);
     courier.carry();
-    factory.stick("Name the maps", Cause::NeedsOwner);
+    factory.stick("Name the maps", Cause::NeedsOperator);
     factory.clock.advance(SignedDuration::from_secs(10));
     let failed_since = factory.clock.now();
     while factory.sent().len() < 4 {
@@ -453,8 +453,8 @@ fn a_sender_that_hangs_holds_up_neither_the_keeper_nor_another_message() {
     });
     let mut courier = factory.courier(&tiers, sender);
     courier.carry();
-    factory.stick("Name the maps", Cause::NeedsOwner);
-    factory.stick("Colour the maps", Cause::NeedsOwner);
+    factory.stick("Name the maps", Cause::NeedsOperator);
+    factory.stick("Colour the maps", Cause::NeedsOperator);
     factory.clock.advance(SignedDuration::from_secs(10));
     courier.carry();
     assert_eq!(
@@ -576,7 +576,7 @@ fn what_the_sender_and_the_keeper_log_of_a_message_carries_its_id_its_kind_and_t
         let tiers = BTreeMap::new();
         let mut courier = factory.courier(&tiers, sender);
         courier.carry();
-        factory.stick("Name the maps", Cause::NeedsOwner);
+        factory.stick("Name the maps", Cause::NeedsOperator);
         factory.carry_all(&mut courier);
         factory.clock.advance(LONGEST_MESSAGE_PAUSE);
         factory.carry_all(&mut courier);

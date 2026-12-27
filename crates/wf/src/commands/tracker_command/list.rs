@@ -228,7 +228,7 @@ struct ListedWait {
 
 impl ListedWait {
     fn of(waiting: &UnitWait) -> ListedWait {
-        let owner = waiting.only_the_owner_moves();
+        let owner = waiting.only_the_operator_moves();
         ListedWait {
             since: waiting.since,
             ready: waiting.over,
@@ -250,7 +250,7 @@ impl ListedWait {
         } else if self.only_the_owner_moves {
             format!(
                 "    only a person can move it: {}",
-                left(Standing::for_the_owner)
+                left(Standing::for_the_operator)
             )
         } else {
             let left = left(ToString::to_string);
