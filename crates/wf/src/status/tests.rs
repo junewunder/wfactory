@@ -1384,6 +1384,149 @@ fn an_idle_wait_skips_the_history_but_not_a_change_after_a_long_silence() {
 }
 
 #[test]
+fn a_busy_lane_does_not_make_news_reread_the_history_between_looks() {
+    let db = Db::new();
+    let mut store = db.store();
+    let unit = add(&mut store, "a long build", &[], 0);
+    let attempt = claim(&mut store, 0).attempt;
+    let sql = store.sql().unwrap();
+    sql.execute(
+        "INSERT INTO job (name, state, spec, launched_at) VALUES ('build', 'running', '{}', 0)",
+        [],
+    )
+    .unwrap();
+    let job = sql.last_insert_rowid();
+    let after = Cursor::now(sql, Cursor::START, at(10)).unwrap();
+    sql.flush_prepared_statement_cache();
+    sql.set_prepared_statement_cache_capacity(256);
+    let clock = VirtualClock::new(at(10));
+    let writer = std::cell::RefCell::new(db.store());
+    let tiers = BTreeMap::from([(NewsKind::UsagePause, Tier::Wake)]);
+    let shown = wait_for_news(&store, after, WAIT, &clock, &tiers, &|| {
+        let mut writer = writer.borrow_mut();
+        let now = clock.now();
+        let seconds = now.duration_since(at(0)).as_secs();
+        writer
+            .sql()
+            .unwrap()
+            .execute(
+                "INSERT INTO job_memory (job, minute, most) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (job, minute) DO UPDATE SET most = excluded.most",
+                rusqlite::params![job, seconds / 60, seconds],
+            )
+            .unwrap();
+        if now == at(40) {
+            Tracker::new(&mut writer)
+                .renew(unit, attempt, TTL, now)
+                .unwrap();
+        }
+        if now == at(80) {
+            LaneWaits::new(&mut writer)
+                .waits_for_room(
+                    "lane-1",
+                    &RoomWait {
+                        unit,
+                        attempt,
+                        memory: Some(1024),
+                        slots: Vec::new(),
+                        why: String::from("busy"),
+                    },
+                    || now,
+                )
+                .unwrap();
+        }
+        if now == at(120) {
+            ask(&mut writer, "which", "Which way?", 120);
+        }
+    })
+    .unwrap();
+    assert!(shown.woke);
+    assert_eq!(clock.now(), at(120));
+    assert_eq!(shown.items[0].item.kind, NewsKind::QuestionAsked);
+    let reads = sql
+        .prepare_cached("SELECT max(id) FROM question")
+        .unwrap()
+        .get_status(rusqlite::StatementStatus::Run);
+    assert_eq!(
+        reads, 2,
+        "skip the history for job observations, lease renewals and room waits"
+    );
+}
+
+#[test]
+fn a_usage_pause_moved_to_wake_ends_the_wait_without_repeating_a_resolved_question() {
+    let db = Db::new();
+    let mut store = db.store();
+    ask(&mut store, "which", "Which way?", 0);
+    let clock = VirtualClock::new(at(10));
+    let path = db.path.clone();
+    clock.on_sleep(move |now| {
+        if now == at(12) {
+            Tracker::new(&mut open(&path))
+                .withdraw(
+                    &QuestionRef::Name(String::from("which")),
+                    "no longer needed",
+                    now,
+                )
+                .unwrap();
+        }
+        if now == at(20) {
+            LaneWaits::new(&mut open(&path))
+                .paused_for_usage("lane-1", at(300), "usage limit", || now)
+                .unwrap();
+        }
+    });
+    let tiers = BTreeMap::from([
+        (NewsKind::QuestionAsked, Tier::Summary),
+        (NewsKind::UsagePause, Tier::Wake),
+    ]);
+    let shown = wait_for_news(&store, Cursor::START, WAIT, &clock, &tiers, &|| {}).unwrap();
+    assert!(shown.woke);
+    assert_eq!(shown.items.len(), 1);
+    assert_eq!(shown.items[0].item.kind, NewsKind::UsagePause);
+    let due = at(20) + tracker::SETTLED_AFTER;
+    assert!((due..=due + NEWS_POLL).contains(&clock.now()));
+}
+
+#[test]
+fn an_effect_already_in_flight_can_wake_news_on_its_own() {
+    let db = Db::new();
+    let mut store = db.store();
+    let unit = add(&mut store, "check the base", &[], 0);
+    let attempt = claim(&mut store, 0).attempt;
+    let sql = store.sql().unwrap();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         VALUES (?1, ?2, 1, ?3, '{\"check\":\"tests\"}', ?4)",
+        rusqlite::params![
+            unit.0,
+            attempt,
+            tracker::GATE_BASE_STEP,
+            at(1).as_millisecond()
+        ],
+    )
+    .unwrap();
+    let effect = sql.last_insert_rowid();
+    let after = Cursor::now(sql, Cursor::START, at(10)).unwrap();
+    let clock = VirtualClock::new(at(10));
+    let writer = db.store();
+    let shown = wait_for_news(&store, after, WAIT, &clock, &BTreeMap::new(), &|| {
+        if clock.now() == at(20) {
+            writer.sql().unwrap().execute(
+                "UPDATE effect SET result = '{\"base\":\"b\",\"known\":{\"verdict\":\"fail\"}}',
+                 ended_at = ?1 WHERE id = ?2",
+                rusqlite::params![at(20).as_millisecond(), effect],
+            ).unwrap();
+        }
+    })
+    .unwrap();
+    assert!(shown.woke);
+    assert_eq!(shown.items[0].item.kind, NewsKind::BranchBroken);
+    let due = at(20) + tracker::SETTLED_AFTER;
+    assert!((due..=due + NEWS_POLL).contains(&clock.now()));
+}
+
+#[test]
 fn a_long_wait_moved_to_wake_is_told_without_another_write() {
     let db = Db::new();
     let mut store = db.store();

@@ -2714,7 +2714,7 @@ fn wait_until_news_or_superseded(
 ) -> anyhow::Result<NewsShown> {
     let started = clock.now();
     let wakes = |kind| tier_of(tiers, kind) == Tier::Wake;
-    let mut last_version = None;
+    let mut previous = None;
     let mut next_timed = None;
     let mut cursor = after;
     loop {
@@ -2726,10 +2726,9 @@ fn wait_until_news_or_superseded(
         let now = clock.now();
         let left = wait.saturating_sub(now.duration_since(started));
         let conn = store.sql()?;
-        let version: i64 = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
-        let version = (version, conn.total_changes());
+        let (sources, changed) = tracker::NewsSources::poll(conn, previous.as_ref(), wakes)?;
         if left <= SignedDuration::ZERO
-            || last_version != Some(version)
+            || changed
             || next_timed.is_some_and(|due| now >= due)
             || (wakes(NewsKind::AllWaitOnTheOwner)
                 && cursor.newly_waiting_on_owner(conn, after, now)?.is_some())
@@ -2740,8 +2739,8 @@ fn wait_until_news_or_superseded(
             }
             cursor = shown.cursor;
             next_timed = cursor.next_timed_news(conn, wakes)?;
-            last_version = Some(version);
         }
+        previous = Some(sources);
         clock.sleep(NEWS_POLL.min(left));
         if clock.is_called_off() {
             return Ok(NewsShown::unread(after, None));

@@ -391,6 +391,145 @@ impl Serialize for Cursor {
     }
 }
 
+pub struct NewsSources {
+    transition: i64,
+    lane_wait: i64,
+    effect: i64,
+    unfinished: Vec<i64>,
+    question: i64,
+    ended_run: Option<i64>,
+    over_budget: i64,
+    flaky: i64,
+    folder_wait: i64,
+}
+
+impl NewsSources {
+    pub fn poll(
+        conn: &Connection,
+        previous: Option<&Self>,
+        wakes: impl Fn(NewsKind) -> bool,
+    ) -> Result<(Self, bool), Error> {
+        let mut sources = conn
+            .prepare_cached(
+                "SELECT (SELECT coalesce(max(id), 0) FROM transition),
+                    (SELECT coalesce(max(id), 0) FROM lane_wait),
+                    (SELECT coalesce(max(id), 0) FROM effect),
+                    (SELECT coalesce(max(id), 0) FROM question),
+                    (SELECT id FROM run WHERE ended_at IS NOT NULL ORDER BY id DESC LIMIT 1),
+                    (SELECT coalesce(max(rowid), 0) FROM branch_over_budget),
+                    (SELECT coalesce(max(rowid), 0) FROM flaky_test),
+                    (SELECT coalesce(max(id), 0) FROM job_folder_wait)",
+            )?
+            .query_row([], |row| {
+                Ok(Self {
+                    transition: row.get(0)?,
+                    lane_wait: row.get(1)?,
+                    effect: row.get(2)?,
+                    unfinished: Vec::new(),
+                    question: row.get(3)?,
+                    ended_run: row.get(4)?,
+                    over_budget: row.get(5)?,
+                    flaky: row.get(6)?,
+                    folder_wait: row.get(7)?,
+                })
+            })?;
+        let ended = sources.check_effects(conn, previous)?;
+        let changed = match previous {
+            None => true,
+            Some(old) => ended || sources.changed_since(conn, old, wakes)?,
+        };
+        Ok((sources, changed))
+    }
+
+    fn check_effects(&mut self, conn: &Connection, previous: Option<&Self>) -> Result<bool, Error> {
+        let mut changed = false;
+        if let Some(old) = previous {
+            let mut ended =
+                conn.prepare_cached("SELECT ended_at IS NOT NULL FROM effect WHERE id = ?1")?;
+            for &id in &old.unfinished {
+                if ended.query_row([id], |row| row.get::<_, bool>(0))? {
+                    changed = true;
+                } else {
+                    self.unfinished.push(id);
+                }
+            }
+        }
+        let from = previous.map_or(0, |old| old.effect);
+        if self.effect > from {
+            let mut effects = conn.prepare_cached(
+                "SELECT id, ended_at IS NOT NULL FROM effect
+                 WHERE id > ?1 AND id <= ?2 AND (ended_at IS NULL OR ?3)
+                   AND kind IN ('check', 'rebase', 'push', ?4, ?5, ?6, ?7)",
+            )?;
+            let mut rows = effects.query(params![
+                from,
+                self.effect,
+                previous.is_some(),
+                crate::AT_BASE_STEP,
+                crate::GATE_BASE_STEP,
+                crate::PULL_REQUEST_LANDED_STEP,
+                crate::PULL_REQUEST_SYNC_STEP
+            ])?;
+            while let Some(row) = rows.next()? {
+                if row.get::<_, bool>(1)? {
+                    changed = true;
+                } else {
+                    self.unfinished.push(row.get(0)?);
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    fn changed_since(
+        &self,
+        conn: &Connection,
+        old: &Self,
+        wakes: impl Fn(NewsKind) -> bool,
+    ) -> Result<bool, Error> {
+        if self.question != old.question
+            || self.ended_run != old.ended_run
+            || self.over_budget != old.over_budget
+            || (self.flaky != old.flaky && wakes(NewsKind::FlakyTest))
+            || (self.folder_wait != old.folder_wait && wakes(NewsKind::FolderWait))
+        {
+            return Ok(true);
+        }
+        if self.lane_wait != old.lane_wait
+            && (wakes(NewsKind::UsagePause) || wakes(NewsKind::SignInRefused))
+            && conn
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM lane_wait WHERE id > ?1 AND waits_on = 'usage')",
+                )?
+                .query_row([old.lane_wait], |row| row.get::<_, bool>(0))?
+        {
+            return Ok(true);
+        }
+        Ok(self.transition != old.transition
+            && conn
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM transition NOT INDEXED WHERE id > ?1 AND
+                       ((machine = ?2 AND event != ?3) OR machine IN (?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)))",
+                )?
+                .query_row(
+                    params![
+                        old.transition,
+                        State::NAME,
+                        Event::Renew.to_string(),
+                        machines::question::State::NAME,
+                        machines::seat::State::NAME,
+                        machines::landing_watch::State::NAME,
+                        machines::failed_stack::State::NAME,
+                        machines::held_watch::State::NAME,
+                        machines::planned_command::State::NAME,
+                        machines::keeper_watch::State::NAME,
+                        machines::manager_watch::State::NAME
+                    ],
+                    |row| row.get::<_, bool>(0),
+                )?)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NewsItem {
     pub kind: NewsKind,
