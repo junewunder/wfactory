@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::process::Command;
 
+use facts::Kind;
+use facts::harness::Parts;
 use mining::{ADDED_LINES_FORMAT, AddedLine, added_lines};
 use proof::{TestAt, TestChanges, test_changes};
 use serde::{Deserialize, Serialize};
@@ -32,6 +34,7 @@ pub struct JudgeChanges {
     since: String,
     commit: String,
     paths: Vec<String>,
+    session_files: Option<Vec<String>>,
     lints_let_pass: Vec<AddedLine>,
     tests: Option<TestChanges>,
 }
@@ -44,6 +47,15 @@ pub fn deciding_files() -> Result<DecidingFiles, String> {
 impl JudgeChanges {
     pub fn between(tree: &Path, since: &str, commit: &str) -> Result<JudgeChanges, String> {
         let listed = diff(tree, &["--name-only"], since, commit, &JUDGE_PATHS)?;
+        let changed = diff(tree, &["--name-only", "-z"], since, commit, &[])?;
+        let parts = Parts::with(crate::harness_parts::PARTS).map_err(|error| error.to_string())?;
+        let session_files = changed
+            .split_terminator('\0')
+            .filter_map(|path| {
+                let why = session_role(path, &parts)?;
+                Some(format!("{} — {why}", path.escape_debug()))
+            })
+            .collect();
         let patch = diff(
             tree,
             &[&["--text"], &ADDED_LINES_FORMAT[..]].concat(),
@@ -55,6 +67,7 @@ impl JudgeChanges {
             since: since.to_owned(),
             commit: commit.to_owned(),
             paths: listed.lines().map(String::from).collect(),
+            session_files: Some(session_files),
             lints_let_pass: added_lines(&patch)?
                 .into_iter()
                 .filter(|added| {
@@ -68,19 +81,53 @@ impl JudgeChanges {
     }
 
     pub fn to_text(&self) -> String {
+        let sessions = self
+            .session_files
+            .as_ref()
+            .map_or_else(String::new, |files| {
+                format!(
+                    "\n\nFiles that steer or start sessions:\n{}",
+                    listed_or_none(files)
+                )
+            });
         let lints = self
             .lints_let_pass
             .iter()
             .map(|added| format!("{}:{}: {}", added.path, added.line, added.text.trim()))
             .collect::<Vec<_>>();
         format!(
-            "What commit {} changed in what judges it since {}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{}\n\nAdded lines that allow or expect a lint:\n{}\n{}",
+            "Changes in commit {} since {}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{}{sessions}\n\nAdded lines that allow or expect a lint:\n{}\n{}",
             self.commit,
             self.since,
             listed_or_none(&self.paths),
             listed_or_none(&lints),
             self.tests.as_ref().map(tests_to_text).unwrap_or_default()
         )
+    }
+}
+
+fn session_role(path: &str, parts: &Parts) -> Option<&'static str> {
+    match path {
+        "crates/harness/mcp.sh" => Some("starts the MCP server for agent apps"),
+        ".mcp.json" | ".codex/config.toml" => Some("tells the app which MCP server to start"),
+        "crates/harness/hook.sh" => Some("runs the harness for a session hook"),
+        "crates/harness/src/main.rs" => Some("registers the worker, hooks and ground rules"),
+        "crates/harness/src/worker.rs" => Some("sets the worker's allowed and denied commands"),
+        "crates/harness/src/providers.rs" => Some("chooses the worker and enables Codex hooks"),
+        "crates/lane/src/claude.rs" | "crates/lane/src/codex.rs" => {
+            Some("sets permissions when starting the worker")
+        }
+        "crates/lane/src/codex_hooks.rs" => Some("selects the hooks a Codex session runs"),
+        "crates/wf/src/factory/hook.rs" => Some("applies guards to session calls"),
+        _ if path.starts_with(".github/workflows/") => Some("defines a GitHub Actions workflow"),
+        _ if path.starts_with(".claude/") => Some("can set Claude Code hooks and instructions"),
+        _ if path.starts_with(".codex/") => Some("can set Codex hooks and instructions"),
+        _ if proof::is_test_file(Path::new(path)) && path.ends_with(".rs") => None,
+        _ => match parts.of(path)?.kind {
+            Kind::Guard => Some("decides which calls a session may make"),
+            Kind::Instructions => Some("gives instructions to the agent"),
+            _ => None,
+        },
     }
 }
 
@@ -245,6 +292,82 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_denial_a_new_hook_and_a_changed_launcher_each_say_why_they_matter() -> Result<()> {
+        let mut fixture = Fixture::new()?;
+        let worker = "crates/harness/src/worker.rs";
+        let launcher = "crates/harness/mcp.sh";
+        fixture.base = fixture.commits(&[
+            (worker, "const DENIED: &[&str] = &[\"push\", \"merge\"];\n"),
+            (launcher, "exec server\n"),
+        ])?;
+        let commit = fixture.commits(&[
+            (worker, "const DENIED: &[&str] = &[\"push\"];\n"),
+            (launcher, "exec other-server\n"),
+            (".claude/hooks/before call.sh", "echo checking\n"),
+            ("crates/harness/src/landings.rs", "fn report() {}\n"),
+        ])?;
+        let text = fixture.changes(&commit)?.to_text();
+        assert!(
+            text.contains(
+                "Files that judge it:\nnone\n\nFiles that steer or start sessions:\n\
+                - .claude/hooks/before call.sh — can set Claude Code hooks and instructions\n\
+                - crates/harness/mcp.sh — starts the MCP server for agent apps\n\
+                - crates/harness/src/worker.rs — sets the worker's allowed and denied commands\n\nAdded lines"
+            ),
+            "List only the session files with their roles, apart from the judge files: {text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_old_names_of_deleted_and_renamed_session_files_are_still_listed() -> Result<()> {
+        let mut fixture = Fixture::new()?;
+        fixture.base =
+            fixture.commits(&[("AGENTS.md", "Check the result\n"), (".mcp.json", "{}\n")])?;
+        fixture.git(&["mv", "AGENTS.md", "notes.md"])?;
+        fixture.git(&["rm", "-q", ".mcp.json"])?;
+        let commit = fixture.commits(&[])?;
+        let text = fixture.changes(&commit)?.to_text();
+        assert!(
+            text.contains(
+                "Files that steer or start sessions:\n\
+                - .mcp.json — tells the app which MCP server to start\n\
+                - AGENTS.md — gives instructions to the agent\n\n"
+            ),
+            "Check both sides of a rename and keep deleted paths: {text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn session_files_include_guard_sources_app_settings_workflows_and_nested_instructions()
+    -> Result<()> {
+        let fixture = Fixture::new()?;
+        let files = [
+            ".codex/config.toml",
+            ".codex/hooks.json",
+            ".github/workflows/check.yml",
+            "CLAUDE.md",
+            "crates/a/AGENTS.md",
+            "crates/harness/hook.sh",
+            "crates/harness/src/guarded.rs",
+            "crates/harness/src/guarded/merging.rs",
+            "crates/harness/src/left_to_wf.rs",
+            "crates/harness/src/offered.rs",
+            "crates/harness/src/rules.rs",
+        ];
+        let commit = fixture.commits(&files.map(|file| (file, "\n")))?;
+        let text = fixture.changes(&commit)?.to_text();
+        for file in files {
+            assert!(
+                text.contains(&format!("- {file} — ")),
+                "Explain {file}: {text}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_session_with_no_unit_hears_of_the_same_files_and_of_ci() -> Result<()> {
         let files = deciding_files().map_err(Error::msg)?;
         let named = files.patterns();
@@ -332,11 +455,15 @@ mod tests {
     #[test]
     fn a_candidate_that_changed_nothing_that_judges_it_reads_none_for_each_list() -> Result<()> {
         let fixture = Fixture::new()?;
-        let commit = fixture.commits(&[("crates/lane/src/lib.rs", "fn lane() { }\n")])?;
+        let commit = fixture.commits(&[
+            ("crates/lane/src/lib.rs", "fn lane() { }\n"),
+            ("crates/harness/src/landings.rs", "fn report() {}\n"),
+            ("crates/harness/src/rules/tests.rs", "fn helper() {}\n"),
+        ])?;
         let text = fixture.changes(&commit)?.to_text();
         assert!(
             text.ends_with(&format!(
-                "Files that judge it:\nnone\n\nAdded lines that allow or expect a lint:\nnone\n{NO_TEST_LOST}"
+                "Files that judge it:\nnone\n\nFiles that steer or start sessions:\nnone\n\nAdded lines that allow or expect a lint:\nnone\n{NO_TEST_LOST}"
             )),
             "{text}"
         );
@@ -479,6 +606,10 @@ mod tests {
             "since": "a", "commit": "b", "paths": [], "lints_let_pass": []
         }))?;
         let text = journaled.to_text();
+        assert!(
+            !text.contains("Files that steer or start sessions"),
+            "{text}"
+        );
         assert!(text.ends_with("expect a lint:\nnone\n"), "{text}");
         Ok(())
     }

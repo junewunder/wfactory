@@ -524,8 +524,8 @@ fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_re
     let gate = format!("**The gate, `{GATE}`,** on");
     let judge = |commit: &str| {
         format!(
-            "**What the candidate changed in its judge** on `{commit}`: listed to inform, and nothing is refused over it\n\n```text\n{}\n```",
-            judge_changes_reading(&factory, commit, "none", "none")
+            "**Changes to checks and session behavior** on `{commit}`: listed to inform, and nothing is refused over it\n\n```text\n{}\n```",
+            judge_changes_reading(&factory, commit, "none", "none", "none")
         )
     };
     let (judged_second, judged_third) = (judge(second), judge(third));
@@ -545,16 +545,22 @@ fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_re
     );
 }
 
-fn judge_changes_reading(factory: &Factory, commit: &str, files: &str, lints: &str) -> String {
+fn judge_changes_reading(
+    factory: &Factory,
+    commit: &str,
+    files: &str,
+    sessions: &str,
+    lints: &str,
+) -> String {
     let first = support::git(&factory.harness.root, &["rev-list", "--reverse", commit]);
     let base = first.lines().next().unwrap();
     format!(
-        "What commit {commit} changed in what judges it since {base}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{files}\n\nAdded lines that allow or expect a lint:\n{lints}\n\nTest files removed:\nnone\n\nTests removed:\nnone\n\nTests newly marked #[ignore]:\nnone\n\nTests moved or renamed:\nnone"
+        "Changes in commit {commit} since {base}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{files}\n\nFiles that steer or start sessions:\n{sessions}\n\nAdded lines that allow or expect a lint:\n{lints}\n\nTest files removed:\nnone\n\nTests removed:\nnone\n\nTests newly marked #[ignore]:\nnone\n\nTests moved or renamed:\nnone"
     )
 }
 
 #[test]
-fn the_reviewer_and_the_pull_request_hear_of_a_judge_changed_before_the_last_commit() {
+fn the_reviewer_and_the_pull_request_see_checks_and_hooks_changed_before_the_last_commit() {
     let factory = Factory::new(&[], None);
     let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = heads.clone();
@@ -565,6 +571,7 @@ fn the_reviewer_and_the_pull_request_hear_of_a_judge_changed_before_the_last_com
     });
     let readings = Readings::default();
     let written = [
+        (".claude/hooks/start.sh", "echo hello\n"),
         ("xtask/src/main.rs", "fn main() {}\n"),
         (
             "crates/lane/src/lib.rs",
@@ -589,6 +596,7 @@ fn the_reviewer_and_the_pull_request_hear_of_a_judge_changed_before_the_last_com
         &factory,
         &heads[1],
         "- xtask/src/main.rs",
+        "- .claude/hooks/start.sh — can set Claude Code hooks and instructions",
         "- crates/lane/src/lib.rs:1: #[allow(dead_code)]",
     );
     let read = readings.lock().unwrap();
