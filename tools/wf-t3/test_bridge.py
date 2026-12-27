@@ -648,11 +648,11 @@ def overseen(case):
             def waiting(unit, title, *on, owner=True):
                 return dict(unit=unit, title=title, since=long_ago, ready=False, only_the_owner_moves=owner, on=on)
 
-            merge = 'probe:owner-pr:12@abc waits on the owner (open)'
+            merge = 'probe:owner-pr:12@abc waits on someone who may merge (open)'
             (root/'other'/'waiting').write_text(json.dumps([waiting(40, 'Sign the build', merge), waiting(41, 'Split the lexer', 'job:4 "tests": still going (running)', owner=False)]))
             told = report()
-            assert told.startswith(f'Not well:\n  - other (fakehost): only the owner can move Sign the build (unit 40), waiting since {shown(long_ago)}, '), \
-                'a pull request left for the owner to merge is not well: ' + told
+            assert told.startswith(f'Not well:\n  - other (fakehost): only a person can move Sign the build (unit 40), waiting since {shown(long_ago)}, '), \
+                'a pull request left for someone who may merge is not well: ' + told
             assert merge in told and 'Split the lexer' not in told, told
             (root/'other'/'waiting').write_text(json.dumps([
                 waiting(42, 'Ship the key', 'q:4 "Which key signs it?" is open: answer or withdraw it'),
@@ -669,7 +669,7 @@ def overseen(case):
             asks, faulty, stuck = (told.index(text) for text in ('Which key signs it? (q:key)', 'fault low_disk', 'Share a callback (unit 32): cannot: still red\n'))
             assert 'Ship the key' not in told and 'Call it back' not in told, 'a listed question or stuck unit is told once: ' + told
             assert asks < told.index('Use the cache (unit 44)') < faulty and told.count('Share a callback') == 1 and '"Rename the cache" is parked: later' in told, told
-            assert asks < faulty < stuck and 'long log' not in told, 'what needs the owner comes first: ' + told
+            assert asks < faulty < stuck and 'long log' not in told, 'what needs the operator comes first: ' + told
             (root/'other'/'disconnected').touch()
             told = report()
             assert 'other (fakehost): cannot be reached: ssh: connection lost' in told and 'low_disk' not in told, told
@@ -1160,7 +1160,7 @@ def overseen(case):
             assert 'stopped' in lines(both)['local'] and 'ending at' in lines(both)['other'], both['answer']
 
             again = call('stop', machine='all')
-            assert take_actions(root/'other') == ['down', '--by', attends(), '--note', 'the owner asked to stop the factory', '--json', '--dry-run'], \
+            assert take_actions(root/'other') == ['down', '--by', attends(), '--note', 'the operator asked to stop the factory', '--json', '--dry-run'], \
                 'a run that already ends is only asked what is in flight'
             assert not take_actions() and lines(again) == lines(both), again['answer']
             (root/'other'/'at-down').write_text('{"in_flight":[],"in_flight_unread":"the state is busy"}')

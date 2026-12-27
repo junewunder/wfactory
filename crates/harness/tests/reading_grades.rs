@@ -275,7 +275,7 @@ fn grading_is_queued_once_for_finished_readings_and_never_from_inside_a_session(
     succeeds(rehearsal.github.runs(&ASKS));
     rehearsal.refuses(&GRADE, None, "is queued: its readings are all kept once");
     succeeds(rehearsal.github.runs(&LANE));
-    rehearsal.refuses(&GRADE, Some("7"), "ask the owner to run it");
+    rehearsal.refuses(&GRADE, Some("7"), "ask the operator to run it");
     succeeds(rehearsal.github.runs(&GRADE));
     rehearsal.refuses(&GRADE, None, "already grades them and is queued");
     rehearsal.refuses(&["reading", "grade", "2"], None, "keeps no readings");

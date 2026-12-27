@@ -357,7 +357,10 @@ impl<'a> Page<'a> {
             let ends = held
                 .until
                 .map_or_else(|| String::from("go-on"), |until| self.at(until));
-            html.quiet(&format!("{} holds new claims until {ends}", held.by));
+            html.quiet(&format!(
+                "{} holds new claims until {ends}",
+                tracker::actor_in_words(&held.by)
+            ));
             self.said(html, super::why_held(held));
         }
         if let Some(moving) = status.run.as_ref().and_then(|run| run.moving.as_ref()) {
@@ -421,7 +424,7 @@ impl<'a> Page<'a> {
             self.lane(html, line, goal);
         }
         for line in &status.owner_sessions {
-            html.markup("<li><h3>Your session ")
+            html.markup("<li><h3>Session someone opened: ")
                 .text(&line.session)
                 .markup("</h3>");
             self.unit(html, UnitId(line.unit), &line.title);
@@ -617,7 +620,7 @@ impl<'a> Page<'a> {
                 html.markup("<li>").quiet(&format!(
                     "{} by {} at {}",
                     tried.event,
-                    tried.actor,
+                    tracker::actor_in_words(&tried.actor),
                     self.at(tried.at)
                 ));
                 self.said(html, &tried.note);
@@ -631,6 +634,9 @@ impl<'a> Page<'a> {
     fn queue(&self, html: &mut Html) {
         let queue = &self.status.queue;
         html.markup("<section id=\"queue\"><h2>Queue</h2>\n");
+        for notice in &queue.work_continues {
+            self.said(html, notice);
+        }
         if let Some(line) = queue.others_line() {
             html.quiet(&line);
         }

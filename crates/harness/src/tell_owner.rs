@@ -141,7 +141,7 @@ fn one_line(field: &str, text: &str) -> Result<String, String> {
 pub fn tool() -> SessionTool {
     SessionTool {
         name: TOOL.into(),
-        description: "Record what the owner can try to see the change you made in this unit, whether it kept to the request, and what you picked without asking. The pull request shows it below your report. Call it before you submit done. A later call replaces an earlier one. A review does not call it.".into(),
+        description: "Record what the operator can try to see the change you made in this unit, whether it kept to the request, and what you picked without asking. The pull request shows it below your report. Call it before you submit done. A later call replaces an earlier one. A review does not call it.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -164,7 +164,7 @@ pub fn tool() -> SessionTool {
                 },
                 (PICKED): {
                     "type": "array",
-                    "description": format!("What the request left open and you settled without asking, at most {MOST_PICKED} lines. Nothing waits for them: the owner reads them and may change one. Give an empty list when there is none. List only what a user of the change would notice, for example what \"greet with no name says hello to the world\", other_choice \"greet with no name is refused\". How the code works does not belong here, for example \"the greeting is built in a function of its own\"."),
+                    "description": format!("What the request left open and you settled without asking, at most {MOST_PICKED} lines. Nothing waits for them: the operator reads them and may change one. Give an empty list when there is none. List only what a user of the change would notice, for example what \"greet with no name says hello to the world\", other_choice \"greet with no name is refused\". How the code works does not belong here, for example \"the greeting is built in a function of its own\"."),
                     "items": {
                         "type": "object",
                         "properties": {

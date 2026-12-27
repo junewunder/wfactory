@@ -63,9 +63,59 @@ pub struct QueueSeen {
     pub listed: Vec<Listed>,
     pub unknown: Vec<String>,
     pub held: Vec<HeldSeen>,
+    pub assigned_elsewhere: BTreeMap<String, HeldSeen>,
     pub issue_kinds: Vec<String>,
     pub from_earlier: bool,
     pub held_by_level: HeldByLevel,
+}
+
+impl QueueSeen {
+    pub(crate) fn work_continues(
+        &self,
+        store: &Store,
+        unit: &tracker::Unit,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(key) = unit.key.as_deref() else {
+            return Ok(None);
+        };
+        let Some(why) = self
+            .assigned_elsewhere
+            .get(key)
+            .and_then(|held| held.why.as_ref())
+        else {
+            return Ok(None);
+        };
+        let continues = match unit.state {
+            State::Claimed | State::Waiting | State::ReadyToLand | State::Landing => true,
+            State::Queued => tracker::has_issue_claim(store.sql()?, unit.id)?,
+            _ => false,
+        };
+        Ok(continues.then(|| format!("{key} is {why}. Work on unit {} continues.", unit.id)))
+    }
+
+    pub(super) fn check_assignments(&mut self, viewer: Option<&str>) {
+        for listed in &self.listed {
+            for issue in &listed.listing.issues {
+                let Some(why) = issue.assigned_elsewhere(viewer) else {
+                    continue;
+                };
+                let key = lane::issue_key(&listed.repo, issue.number);
+                self.assigned_elsewhere.insert(
+                    key.clone(),
+                    HeldSeen {
+                        key,
+                        pull_request: None,
+                        url: None,
+                        head: None,
+                        permission_unknown: None,
+                        why: Some(why),
+                        by: "status".to_owned(),
+                        at: listed.listing.at,
+                    },
+                );
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
@@ -228,7 +278,7 @@ pub(crate) fn said_of_parked(parked: &ParkedIssue) -> String {
     };
     format!(
         "parked on this machine by {} since {}, {until}{why}",
-        parked.by,
+        tracker::actor_in_words(&parked.by),
         minute(parked.at)
     )
 }
@@ -400,7 +450,7 @@ impl ExemptLine {
         };
         format!(
             "by {} since {}: {}{not_listed}",
-            self.exemption.by,
+            tracker::actor_in_words(&self.exemption.by),
             self.exemption
                 .at
                 .to_zoned_datetime(TimeZone::system())
@@ -434,6 +484,8 @@ pub struct Queue {
     pub next: Vec<IssuesInOrder>,
     pub waiting: Vec<UnitId>,
     pub held_elsewhere: Vec<HeldLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub work_continues: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub under_their_level: Vec<UnderLevelLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -667,6 +719,9 @@ impl Queue {
                 SignedDuration::from_secs(listed.age_seconds)
             ));
         }
+        for notice in &self.work_continues {
+            text.push_str(&format!("  {notice}\n"));
+        }
         if let Some(line) = self.others_line() {
             text.push_str(&format!("{line}\n"));
         }
@@ -835,7 +890,15 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     };
     let all = lane::in_lane_order(Tracker::new(store).list(None)?, &seen.issue_kinds);
     let mut people = BTreeMap::new();
+    let mut work_continues = Vec::new();
+    let mut continuing = BTreeSet::new();
     for unit in &all {
+        if let Some(key) = &unit.key
+            && let Some(notice) = seen.work_continues(store, unit)?
+        {
+            work_continues.push(notice);
+            continuing.insert(key);
+        }
         if matches!(unit.state, State::Queued | State::ReadyToLand)
             && unit.attempt > 0
             && let Some(found) =
@@ -855,6 +918,11 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     let held: BTreeMap<&str, &HeldSeen> = seen
         .held
         .iter()
+        .chain(
+            seen.assigned_elsewhere
+                .values()
+                .filter(|held| !continuing.contains(&held.key)),
+        )
         .map(|held| (held.key.as_str(), held))
         .collect();
     let listing_of = |unit: &tracker::Unit| {
@@ -895,6 +963,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     }
     let mut takeable_issues = Vec::new();
     let mut shown = Queue {
+        work_continues,
         factory_holds_since: factory_holds.iter().map(|hold| hold.since).min(),
         to_land_under_their_level: all
             .iter()

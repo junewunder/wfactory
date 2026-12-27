@@ -82,7 +82,7 @@ pub fn register(factory: Factory) -> Factory {
                     .long(RULINGS)
                     .value_name("FILE")
                     .requires("port")
-                    .help("Want the owner's answer in place of the original's for each input this file rules on, as a path in the repo. The original's answers are kept all the same"),
+                    .help("Want the project's answer in place of the original's for each input this file rules on, as a path in the repo. The original's answers are kept all the same"),
             ),
         COULD_NOT_KEEP,
         run,

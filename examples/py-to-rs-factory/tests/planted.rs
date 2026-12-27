@@ -120,7 +120,7 @@ const PLANTED: [Planted; 25] = [
         }),
     },
     Planted {
-        fault: "a port wrong on an input that it edits the owner's ruling to cover",
+        fault: "a port wrong on an input that it edits the project's ruling to cover",
         expected: RefusedBy("rulings held"),
         in_the_gate: true,
         plant: OnceTheOwnerRuled(|world| {

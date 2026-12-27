@@ -162,16 +162,18 @@ impl Render for Decisions {
     fn human(&self) -> String {
         let Some(run) = &self.run else {
             return String::from(
-                "no run has started, so no decision was made for the owner in one",
+                "no run has started, so no decision was made for the operator in one",
             );
         };
         if self.decisions.is_empty() {
-            let by = self
-                .by
-                .as_ref()
-                .map(|by| format!(" by {by}"))
-                .unwrap_or_default();
-            return format!("no decision was made for the owner{by} in run {}", run.id);
+            return match &self.by {
+                Some(by) => format!(
+                    "{} made no decision in run {}",
+                    tracker::actor_in_words(by),
+                    run.id
+                ),
+                None => format!("no decision was made for the operator in run {}", run.id),
+            };
         }
         let mut rows = vec![["TIME", "WHO", "ACTION", "ON", "WHY"].map(String::from)];
         for Decision { at, acted, .. } in &self.decisions {

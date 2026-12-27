@@ -6,6 +6,7 @@ use jiff::SignedDuration;
 use lane::{Backoff, Clock, Gh, IssueListing, IssueQueue, Issues, WordsFrom};
 use serde_json::{Value, json};
 use support::Harness;
+use tracker::{NewFence, Outside, Tracker};
 
 const QUEUE: IssueQueue = IssueQueue {
     kind: "issue",
@@ -191,6 +192,52 @@ fn ten_idle_looks_confirm_everything_once_each_but_cannot_postpone_the_full_read
             "read everything after ten minutes: {calls:?}"
         );
     }
+}
+
+#[test]
+fn an_unchanged_queue_keeps_who_has_each_issue_and_lets_go_of_one_claimed_here() {
+    let mut world = World::new();
+    world.gh.respect_assignees = true;
+    let mut records: Value =
+        serde_json::from_slice(&std::fs::read(world.harness.dir.path().join("records")).unwrap())
+            .unwrap();
+    for issue in ["i1", "i2"] {
+        records["data"]["repository"][issue]["assignees"] =
+            json!({"nodes":[{"login":"colleague"}]});
+    }
+    world.write("records", records);
+    let elsewhere =
+        |world: &World| -> Vec<u64> { world.listing().assigned_elsewhere.into_keys().collect() };
+    assert_eq!(elsewhere(&world), [1, 2]);
+    world.calls();
+    assert_eq!(elsewhere(&world), [1, 2]);
+    let issue = Outside {
+        payload: Some(json!({"repo":"o/r","number":1})),
+        ..Outside::new("github:o/r#1", "one", "issue")
+    };
+    let fence = NewFence {
+        repo: "o/r".to_owned(),
+        issue: 1,
+        claim: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+    };
+    let claimed = Tracker::new(&mut world.harness.store()).claim_outside_fenced(
+        "lane-1",
+        SignedDuration::from_mins(5),
+        world.harness.clock.now(),
+        &issue,
+        &fence,
+    );
+    claimed.unwrap().unwrap();
+    assert_eq!(
+        elsewhere(&world),
+        [2],
+        "a claim here changes nothing on GitHub"
+    );
+    let calls = world.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|call| call.contains("If-None-Match")));
+    world.gh.respect_assignees = false;
+    assert_eq!(elsewhere(&world), Vec::<u64>::new());
 }
 
 #[test]

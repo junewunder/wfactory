@@ -404,6 +404,7 @@ field Gh::labels_from: LabelsFrom
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::project: Option<String>
+field Gh::respect_assignees: bool
 field Gh::token_command: Option<Vec<String>>
 field Gh::words_from: WordsFrom
 field GithubReply::login: String
@@ -1503,6 +1504,7 @@ field lane::github::Backoff::first_wait: std::time::Duration
 field lane::github::Backoff::longest_wait: std::time::Duration
 field lane::github::Backoff::patience: std::time::Duration
 field lane::github::Backoff::spread: std::time::Duration
+field lane::issue_queue::IssueListing::assigned_elsewhere: std::collections::BTreeMap<u64, String>
 field lane::issue_queue::IssueListing::closed_before: Vec<tracker::priorities::ClosedIssue>
 field lane::issue_queue::IssueListing::complete: bool
 field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, IssueHold>
@@ -3029,6 +3031,7 @@ fn Install::shim(&self) -> String, in impl Install
 fn Install::shim_in(&self, &std::path::Path) -> Option<std::path::PathBuf>, in impl Install
 fn Install::write_entries(&self, &std::path::Path, &[wf::install::App]) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
 fn Install::write_mcp_json(&self, &std::path::Path) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
+fn Issue::assigned_elsewhere(&self, Option<&str>) -> Option<String>, in impl Issue
 fn Issue::has_label(&self, &str) -> bool, in impl Issue
 fn Issue::is_open(&self) -> bool, in impl Issue
 fn IssueQueue::admits(&self, &Issue) -> bool, in impl IssueQueue

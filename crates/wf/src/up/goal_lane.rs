@@ -38,14 +38,14 @@ pub(crate) fn goal_lines(lane: &GoalLane, indent: &str) -> String {
     } else {
         format!(
             ", goal set by {} at {} because {}",
-            goal.set_by,
+            tracker::actor_in_words(&goal.set_by),
             local_time(goal.set_at),
             goal.why
         )
     };
     text.push_str(&format!(
         "{indent}started by {} at {}{set}\n",
-        lane.started_by,
+        tracker::actor_in_words(&lane.started_by),
         local_time(lane.started_at)
     ));
     text.push_str(&format!("{indent}{}\n", readings(lane)));

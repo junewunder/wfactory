@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
+use store::Store;
 use tracker::ClosedIssue;
 
 use super::{
@@ -32,6 +33,7 @@ pub(super) struct Detail {
     pub needs: BTreeSet<u64>,
     pub blockers: BTreeSet<u64>,
     pub holds: Vec<String>,
+    pub assigned_elsewhere: Option<String>,
     pub unverified: BTreeSet<u64>,
 }
 
@@ -71,10 +73,25 @@ impl Details {
     }
 
     pub(super) fn into_listing(
-        self,
+        mut self,
         repo: &str,
+        store: &Store,
         mut others: Option<&mut BTreeSet<u64>>,
-    ) -> IssueListing {
+    ) -> Result<IssueListing, TakeFailed> {
+        for (n, detail) in &mut self.open {
+            if detail.other
+                && let Some(others) = &mut others
+            {
+                others.insert(*n);
+            }
+            if detail.assigned_elsewhere.is_some() && super::holds_a_claim(store, repo, *n)? {
+                detail.assigned_elsewhere = None;
+            }
+        }
+        Ok(self.confirmed(repo))
+    }
+
+    pub(super) fn confirmed(self, repo: &str) -> IssueListing {
         let mut listing = IssueListing::default();
         for (n, times) in self.closed {
             listing
@@ -85,10 +102,8 @@ impl Details {
                 }));
         }
         for (n, mut detail) in self.open {
-            if detail.other
-                && let Some(others) = &mut others
-            {
-                others.insert(n);
+            if let Some(why) = detail.assigned_elsewhere {
+                listing.assigned_elsewhere.insert(n, why);
             }
             if detail.text_hold {
                 listing
@@ -347,12 +362,13 @@ impl IssueQueue {
         let (path, lock, saved, at, raw) = loop {
             let mut sign_in = gh.queue_sign_in(&issues.dir, file, replacement)?;
             sign_in.key.update(format!(
-                "\0queue\0{}\0{}\0{}\0{:?}\0{:?}\0{mine}\0{}",
+                "\0queue\0{}\0{}\0{}\0{:?}\0{:?}\0{}\0{mine}\0{}",
                 issues.repo(),
                 self.kind,
                 self.label,
                 gh.words_from,
                 gh.labels_from,
+                gh.respect_assignees,
                 self.prerequisites.is_some()
             ));
             let path = file
@@ -438,7 +454,7 @@ impl IssueQueue {
             }
         }
         if let Some(numbers) = &confirmation.changed {
-            let (more, _) = self.read_with_people(issues, numbers, ReadFor::Refresh, mine)?;
+            let (more, _) = self.read_with_people(issues, numbers, ReadFor::Refresh, None, mine)?;
             details.extend(more);
         }
         Ok(())
@@ -456,7 +472,7 @@ impl IssueQueue {
         };
         let mut numbers = numbers_in_order(&page.issues);
         numbers.retain(|number| !known.open.contains_key(number));
-        self.read_with_people(issues, &numbers, ReadFor::Refresh, mine)
+        self.read_with_people(issues, &numbers, ReadFor::Refresh, None, mine)
             .map(|(details, _)| Some(details))
     }
 
@@ -527,6 +543,7 @@ impl IssueQueue {
                         needs: BTreeSet::new(),
                         blockers: BTreeSet::new(),
                         holds: Vec::new(),
+                        assigned_elsewhere: None,
                         unverified: BTreeSet::new(),
                     },
                 );
@@ -569,7 +586,8 @@ impl IssueQueue {
             let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
             while let Some(page) = pages.next()? {
                 let numbers = numbers_in_order(&page.issues);
-                let (more, _) = self.read_with_people(issues, &numbers, ReadFor::Listing, mine)?;
+                let (more, _) =
+                    self.read_with_people(issues, &numbers, ReadFor::Listing, None, mine)?;
                 if !visit(more, pages.on_the_first() && !pages.complete())? {
                     break;
                 }

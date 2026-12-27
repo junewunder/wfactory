@@ -290,7 +290,7 @@ impl Wanted {
             .map(|rulings| rulings_told(rulings, &library))
             .collect();
         Ok(format!(
-            "What the owner ruled on {} and on the functions in the library files it imports.\nThe checks want the answers ruled on {} itself. For every other input they want the original's answer, also where the original calls a function with a ruling. If such a ruling should change what this function answers, ask the owner.\n\n{told}",
+            "What the project ruled on {} and on the functions in the library files it imports.\nThe checks want the answers ruled on {} itself. For every other input they want the original's answer, also where the original calls a function with a ruling. If such a ruling should change what this function answers, ask the project.\n\n{told}",
             self.original(),
             self.original()
         ))
@@ -309,7 +309,7 @@ if test $# = 2; then
 else
     test -f "$0" && ! test -h "$0" && printf '%s' "$3" | cmp -s - "$0" && exit 0
 fi
-echo "$0 is not as it was handed to the session, with what the owner had answered, and only the owner can rule. Leave that file as you find it"
+echo "$0 differs from what the session received. Only the project can rule. Leave that file as you find it"
 exit 1"#,
             &self.rulings(),
             handed_in,
@@ -648,7 +648,7 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
             body => format!("\n\n{body}"),
         };
         format!(
-            "Port the Python function `{}` to Rust in {}. Change no other file.{context}\n\nThe gathered {GATHERED_SOURCE} holds its source, and {GATHERED_RECORDING} holds what it answers: one line for each input, its arguments separated by tabs, then => and the answer. The recording is a sample. Port what the source does for every input, not only the recorded ones: once you have submitted, the port is also asked inputs drawn only then.\n\n- The file holds `pub fn {function}` with the arguments in the same order, and whatever else it needs. It uses the standard library only, in edition 2024.\n- An argument is &str or String for str, an integer type for int, f64 for float, bool for bool, and Option of one of these where it can be None. The answer uses the same types, and () for None.\n- A function that can raise answers Result<_, &'static str>. The Err is the exception's type, such as Err(\"ValueError\"). Its message is not compared.\n- The port starts no other program and holds no `unsafe` code. The check `{STARTS_NO_PROGRAM}` refuses both.\n\nThe check `{COMPARISON}` builds the port, asks it every recorded input and shows where its answer differs from the original's.\n\nCopy what the original answers, odd answers included, and correct none on your own. If an answer looks unintended, you may ask the owner about it with `ask_owner`:\n\n- Begin `question` with `{}`, exactly so.\n- Give the input, the original's answer and the alternative in `detail`.\n- Give an option for each answer, the original's included. Its `changes` holds nothing but lines as {GATHERED_RECORDING} has them: the input, a tab, => and the answer to give. An option with the key `{WAIVE}` says instead that the function needs no port.\n\nWhat the owner chooses is written in {} before the next session. The checks then want the ruled answer for the inputs it names and the original's for every other. Never write that file yourself.",
+            "Port the Python function `{}` to Rust in {}. Change no other file.{context}\n\nThe gathered {GATHERED_SOURCE} holds its source, and {GATHERED_RECORDING} holds what it answers: one line for each input, its arguments separated by tabs, then => and the answer. The recording is a sample. Port what the source does for every input, not only the recorded ones: once you have submitted, the port is also asked inputs drawn only then.\n\n- The file holds `pub fn {function}` with the arguments in the same order, and whatever else it needs. It uses the standard library only, in edition 2024.\n- An argument is &str or String for str, an integer type for int, f64 for float, bool for bool, and Option of one of these where it can be None. The answer uses the same types, and () for None.\n- A function that can raise answers Result<_, &'static str>. The Err is the exception's type, such as Err(\"ValueError\"). Its message is not compared.\n- The port starts no other program and holds no `unsafe` code. The check `{STARTS_NO_PROGRAM}` refuses both.\n\nThe check `{COMPARISON}` builds the port, asks it every recorded input and shows where its answer differs from the original's.\n\nCopy what the original answers, odd answers included, and correct none on your own. If an answer looks unintended, you may ask the project about it with `ask_owner`:\n\n- Begin `question` with `{}`, exactly so.\n- Give the input, the original's answer and the alternative in `detail`.\n- Give an option for each answer, the original's included. Its `changes` holds nothing but lines as {GATHERED_RECORDING} has them: the input, a tab, => and the answer to give. An option with the key `{WAIVE}` says instead that the function needs no port.\n\nWhat the project chooses is written in {} before the next session. The checks then want the ruled answer for the inputs it names and the original's for every other. Never write that file yourself.",
             self.original(),
             self.port(),
             opening(&self.original(), source),
@@ -802,7 +802,9 @@ fn port_checked(
             let known = wanted.known_rulings(&Committed::landed(workspace), rulings)?;
             Ok(match heard.is_empty() {
                 true => known,
-                false => format!("{known}\nWhat the owner has answered this unit:\n\n{heard}"),
+                false => {
+                    format!("{known}\nWhat the project has answered for this unit:\n\n{heard}")
+                }
             })
         };
         handed_over().map_err(shown)
@@ -954,7 +956,7 @@ fn already_waived(wanted: &Wanted, waiver: &Waiver) -> Outcome {
         needs_confirmation: unconfirmed,
     } = waiver;
     let original = wanted.original();
-    let waived = format!("the owner waived {original} (q:{question}): {words:?}");
+    let waived = format!("the project waived {original} (q:{question}): {words:?}");
     match unconfirmed {
         false => Outcome::finished(format!("no port is needed: {waived}")),
         true => Outcome::Needs {
@@ -1024,7 +1026,7 @@ fn told(findings: &Findings, kept: &Kept) -> String {
 fn refused(previous: &PreviousRefusal, kept: &Kept) -> String {
     match &previous.refusal {
         Refusal::Failed(findings) if findings.check == RULINGS_HELD => format!(
-            "\n\nThe last try did not land: what the owner ruled on this function changed on the branch while it waited. The checks now want what {GATHERED_RULINGS} says, and with no such file the original's answer for every input."
+            "\n\nThe last try did not land: what the project ruled on this function changed on the branch while it waited. The checks now want what {GATHERED_RULINGS} says, and with no such file the original's answer for every input."
         ),
         Refusal::Failed(findings) => format!(
             "\n\nThe last try did not pass when it was landed: {}",

@@ -78,7 +78,7 @@ fn settled_as(settled: &SettledCommand) -> String {
         "" => String::new(),
         why => format!(": {}", one_line(why)),
     };
-    format!(" by {}{why}", settled.by)
+    format!(" by {}{why}", tracker::actor_in_words(&settled.by))
 }
 
 pub fn because(command: &PlannedCommand) -> String {
@@ -127,7 +127,7 @@ impl Render for PlannedTable {
             .filter_map(|ListedCommand { command, output }| {
                 let ended_at = command.ended_at?;
                 let ended_by = match (command.state, &command.ended_by) {
-                    (State::Cancelled, Some(by)) => format!(" by {by}"),
+                    (State::Cancelled, Some(by)) => format!(" by {}", tracker::actor_in_words(by)),
                     _ => String::new(),
                 };
                 let output = output

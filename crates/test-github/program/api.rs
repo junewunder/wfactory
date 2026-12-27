@@ -1,3 +1,4 @@
+use crate::access::PERMISSIONS_THAT_PUSH;
 use crate::github::GitHub;
 use crate::graph;
 use crate::held_issues;
@@ -14,7 +15,6 @@ const THE_BASE_COMMIT_TOO: &str =
     "{status, sha: .base_commit.sha, at: .base_commit.commit.committer.date}";
 const NAMED_REPOSITORY: &str = "repos/o/r/collaborators/";
 const OWN_PERMISSION: &str = "query OwnPermission(";
-const PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
 const REVIEWERS: &str = "reviewers[]";
 const ONE_IS_ENOUGH: &str = "per_page=1";
 const FIRST_COMMENT: usize = 7000;
@@ -66,6 +66,12 @@ pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
             let text = github.needed(&format!("comments/{comment}"))?;
             let text = quoted(&text);
             says(format!(r#"{{"id":"IC_wf_{comment}","text":{text}}}"#))
+        }
+        ["labels", label] if github.text("label")?.as_deref() == Some(label) => Ok(()),
+        ["labels", _] => Err(Refused::because("gh: Not Found (HTTP 404)")),
+        ["labels"] => github.write("label", words.field("name")),
+        ["issues", number, "labels"] => {
+            PullRequest::new(github, number).write("label", words.field("labels[]"))
         }
         ["issues", number, "comments"] => comments(github, number, words),
         ["pulls", _, asked] if asked.starts_with("comments") => {
@@ -184,7 +190,7 @@ fn not_found() -> Refused {
 
 fn whole_permission(github: &GitHub, login: &str) -> Answer {
     github.refuses_as_told_in("refuse-permission")?;
-    let own = github.text_or("viewer-permission", "WRITE")?;
+    let own = github.viewer_permission()?;
     if !PERMISSIONS_THAT_PUSH.contains(&own.as_str()) {
         return Err(Refused::because(
             "gh: Must have push access to view collaborator permission. (HTTP 403)",
@@ -218,7 +224,7 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     }
     if asked.contains(OWN_PERMISSION) {
         github.refuses_as_told_in("refuse-own-permission")?;
-        let own = github.text_or("viewer-permission", "WRITE")?;
+        let own = github.viewer_permission()?;
         if words.flag("--jq")? == Some(".data.repository.viewerPermission") {
             return says(own);
         }
@@ -261,7 +267,10 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     if asked.contains(MERGED_PULL_REQUESTS) {
         return merged_pull_requests(github, &asked);
     }
-    if asked.contains(REMARKS) {
+    if asked.contains(REMARKS)
+        || asked.contains("query StackHeads(")
+        || asked.contains("query StackDetails(")
+    {
         return graph::answers(github, words);
     }
     if asked.contains(REPORTED_CHECKS) {

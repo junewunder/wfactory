@@ -94,14 +94,14 @@ DAILY_REPORT_AT = '09:00'
 BACKSTOP_EVERY = 60*60
 
 
-OUTSIDE_CHECK = '''All that watches a run is on one machine, so when that machine sleeps or loses its network, only something off it can tell the owner.
+OUTSIDE_CHECK = '''All that watches a run is on one machine, so when that machine sleeps or loses its network, only something off it can tell the operator.
 That is a dead man's switch: a service that expects a ping at intervals and alerts when none comes.
-Setting it up is the owner's choice: an agent signs up for no service and sends no pings unless they ask.
+Setting it up is the operator's choice: an agent signs up for no service and sends no pings unless they ask.
 
 1. Make a check at a service such as Healthchecks.io, or host one on another machine that is always on.
    Let it expect a ping every 10 minutes and alert after 90 without: any shorter, and a failed turn that the hourly backstop mends raises an alert.
-2. Send its alert somewhere the owner sees away from the desk.
-3. Put its ping URL in a file only the owner can read, such as `~/.config/wf/outside-check-url`, since whoever has it can keep the check quiet.
+2. Send its alert somewhere the operator sees away from the desk.
+3. Put its ping URL in a file only the operator can read, such as `~/.config/wf/outside-check-url`, since whoever has it can keep the check quiet.
 4. Save this script.
    It pings while the attending overseer waits or no run is open here, and needs `jq` and `curl`.
 
@@ -122,7 +122,7 @@ Setting it up is the owner's choice: an agent signs up for no service and sends 
 7. Say in the project's `docs/overseeing-a-run.md` that the check exists and on which machine its timer runs.
    The timer moves with the overseer when another machine takes over.
 
-When the alert comes, the owner wakes the machine or asks a thread on another one to take over.
+When the alert comes, the operator wakes the machine or asks a thread on another one to take over.
 If the stack lander went down with it, run `merge-here --from` with that machine's name too.
 '''
 
@@ -134,7 +134,7 @@ def outside_check(root, factory):
 
 def superseded_line(by):
     return (f'superseded: another thread{f", {by}," if by else ""} has taken over as the overseer. Stop waiting, run nothing more '
-            'for this run, delete the backstop task this thread scheduled, and tell the owner in one line that this thread has handed over.')
+            'for this run, delete the backstop task this thread scheduled, and tell the operator in one line that this thread has handed over.')
 
 
 def config():
@@ -385,9 +385,9 @@ def wait_command():
 
 def daily_report():
     """The call that schedules the daily report. Its title is the same for every overseer of ROOT, so a later one finds the task."""
-    prompt = (f'Write the daily report on the factory run in {ROOT} for its owner, who may be away and '
+    prompt = (f'Write the daily report on the factory run in {ROOT} for its operator, who may be away and '
               f'read it on a phone. Run this command once, in the foreground:\n\n{own_command("report")}\n\n'
-              'Your reply is the report, in at most ten short lines. Start with "All is well" or with what is not, what needs the owner first. '
+              'Your reply is the report, in at most ten short lines. Start with "All is well" or with what is not, what needs the operator first. '
               'Say what the command could not read, and do not call all well then. '
               'Name each unit and question by what it is about, with its number after it in parentheses. Always say when the overseer\'s last wait ended. '
               'If a run is unattended, say that its overseer has stopped, and that asking a new thread to take over as the overseer starts another. '
@@ -695,7 +695,7 @@ def handoff(seen, chosen, *, retired):
     result = dict(guide=guide(), project_notes=notes.read_text() if notes.exists() else None,
                   run=seen[chosen].get('run'), overseen=overseen, no_open_run=[name for name, s in seen.items() if not s.get('error') and not going(s)],
                   machines=views_with_trends(local), wait_command=wait_command(), backstop=backstop(), daily_report=daily_report(),
-                  next='Follow the guide as your job: orient from the notes and machines, report once to the owner, '
+                  next='Follow the guide as your job: orient from the notes and machines, report once to the operator, '
                        'make the daily_report call, which updates the scheduled task of its title if there is one, as the guide says, '
                        'call the tool in backstop with its arguments, then run wait_command in the background so its exit wakes you, '
                        'and handle what it prints.')
@@ -740,13 +740,13 @@ def take_over():
         chosen = next((name for name in every if active(seen[name])), None)
         if not chosen:
             raise ValueError('No run is open on any machine: ' + '; '.join(nothing_open(name, command, seen[name]) for name, command in every.items()) +
-                             '. There is nothing to take over, and nothing was started. Use overseer_start only if the owner asks to start the factory.')
+                             '. There is nothing to take over, and nothing was started. Use overseer_start only if the operator asks to start the factory.')
         retired = retire_watch(seen['local']['run']) if chosen == 'local' else None
     return handoff(seen, chosen, retired=retired)
 
 
 def signed(why):
-    """The flags that record who acts and why. A server that never attached has no name to give, so its command is recorded as the owner's."""
+    """The flags that record who acts and why. A server that never attached has no name to give, so its command is recorded as the operator's."""
     return [*(['--by', OVERSEER] if OVERSEER else []), *(['--note', why] if not why.startswith('-') else [f'--note={why}'])]
 
 
@@ -785,7 +785,7 @@ def stop_line(view, asked):
     return f'still running: {"it took the down, but its run is open again" if asked else "it was not asked to stop"}.'
 
 
-def stop(machine=None, why='the owner asked to stop the factory'):
+def stop(machine=None, why='the operator asked to stop the factory'):
     """End the runs of the machine named, of all, or of the only one that runs. With several running and none named, end none."""
     every = machines()
     if machine not in (None, 'all'):
@@ -812,10 +812,10 @@ def stop(machine=None, why='the owner asked to stop the factory'):
     if not after['local'].get('error'):
         result['run'] = after['local'].get('run')
     if unclear:
-        result['next'] = (f'Nothing was stopped, since runs are open on {", ".join(running)} and no machine was named. If the owner said which they mean, '
+        result['next'] = (f'Nothing was stopped, since runs are open on {", ".join(running)} and no machine was named. If the operator said which they mean, '
                           'call overseer_stop again with that machine, or with all. Otherwise ask them which.')
     else:
-        result['next'] = 'Tell the owner the line of each machine. Only one that says stopped has stopped.'
+        result['next'] = 'Tell the operator the line of each machine. Only one that says stopped has stopped.'
     return result
 
 
@@ -854,11 +854,11 @@ def tool(name, description, fields=None, required=None):
 count = {'type': 'integer', 'minimum': 1, 'maximum': 1000}
 string = {'type': 'string', 'minLength': 1}
 tools = [
-    tool('overseer_start', 'Use when the owner asks, in any words, for you to be the overseer and start the factory. Runs the factory\'s up on machine (default local) when no run is open there (one lane for 8h unless given lanes, until, or only labels); attaches to an open run without changing it, and to those of the other machines. Returns the guide, the project notes, what is overseen, which machines have no open run, every machine\'s status, the wait command and two ready schedule_task calls, the backstop and the daily report: follow the guide as your job from then on.',
+    tool('overseer_start', 'Use when the operator asks, in any words, for you to be the overseer and start the factory. Runs the factory\'s up on machine (default local) when no run is open there (one lane for 8h unless given lanes, until, or only labels); attaches to an open run without changing it, and to those of the other machines. Returns the guide, the project notes, what is overseen, which machines have no open run, every machine\'s status, the wait command and two ready schedule_task calls, the backstop and the daily report: follow the guide as your job from then on.',
          dict(lanes=count, until=string, only={'type': 'array', 'items': string, 'minItems': 1}, machine=string)),
-    tool('overseer_take_over', 'Use when the owner asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to every machine\'s open run, the local one or not, and errors without starting anything when none is open. Returns the guide, the project notes, what is overseen, which machines have no open run, every machine\'s status, the wait command and two ready schedule_task calls, the backstop and the daily report: follow the guide as your job from then on.'),
-    tool('overseer_status', 'Every machine\'s run, lanes, lanes for one goal, counts, what waits on the owner and how its last hours compare with the day before (trend), for check-ins. Changes nothing.'),
-    tool('overseer_stop', 'Only on an explicit owner request to stop the factory: runs the factory\'s down, which drains the run, on the machine named or on all of them, with the reason in why. Without a machine it ends the only run that is open, and with several open it stops none and lists them. answer has one line for each machine: stopped, ending at a time with what is still in flight, still running, or not reached.',
+    tool('overseer_take_over', 'Use when the operator asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to every machine\'s open run, the local one or not, and errors without starting anything when none is open. Returns the guide, the project notes, what is overseen, which machines have no open run, every machine\'s status, the wait command and two ready schedule_task calls, the backstop and the daily report: follow the guide as your job from then on.'),
+    tool('overseer_status', 'Every machine\'s run, lanes, lanes for one goal, counts, what waits on the operator and how its last hours compare with the day before (trend), for check-ins. Changes nothing.'),
+    tool('overseer_stop', 'Only on an explicit operator request to stop the factory: runs the factory\'s down, which drains the run, on the machine named or on all of them, with the reason in why. Without a machine it ends the only run that is open, and with several open it stops none and lists them. answer has one line for each machine: stopped, ending at a time with what is still in flight, still running, or not reached.',
          dict(machine=string | dict(description='A machine\'s name as overseer_status lists it, or all'), why=string)),
     tool('overseer_act', f'Run a factory command as the attached overseer on machine (default local) and return its output. Give args as one string per argument, e.g. ["tracker", "requeue", "32"], and the reason in why. A unit is its id, its key, OWNER/REPO#N or issue:N; a plain number is always a unit id, never an issue. The bridge supplies --by and --note. Choose one of {ACTION_NAMES}. {WAIT_IN_SHELL}',
          dict(args={'type': 'array', 'items': string, 'minItems': 1}, why=string, machine=string), ['args', 'why'])]
@@ -894,11 +894,11 @@ def call(name, a):
         return act(**a)
 
 
-INSTRUCTIONS = ('When the owner asks you, in any words, to be the overseer, to start the factory and oversee it, call overseer_start. '
+INSTRUCTIONS = ('When the operator asks you, in any words, to be the overseer, to start the factory and oversee it, call overseer_start. '
                 'When they ask you to take over as the overseer, or to oversee a run already going, call overseer_take_over; it never starts a run. '
                 'Either returns a guide: from then on it is your job in this thread. Follow it: orient, report once, schedule its daily report and backstop, then run its wait_command '
                 'in the background so its exit wakes you, handle what it prints, and run it again. overseer_status is for check-ins; '
-                'overseer_stop only when the owner explicitly asks to stop the factory: name the machine they mean, or all, and pass on the line it gives for each. Use overseer_act for factory commands on the owner\'s behalf.')
+                'overseer_stop only when the operator explicitly asks to stop the factory: name the machine they mean, or all, and pass on the line it gives for each. Use overseer_act for factory commands on the operator\'s behalf.')
 
 
 def serve():
@@ -982,20 +982,20 @@ def ago(at):
 
 
 def owner_waits(view):
-    """The waits only the owner can end, without what is listed already: every open question, and each stuck unit."""
+    """The waits only the operator can end, without what is listed already: every open question, and each stuck unit."""
     listed = tuple(f'unit {u["unit"]} ' for u in (view.get('needs_the_owner') or {}).get('stuck') or [])
     for wait in (view.get('waits') or {}).get('waiting') or []:
         on = [thing for thing in wait['on'] if not thing.startswith(('q:', *listed))]
         if wait['only_the_owner_moves'] and on:
-            yield f'only the owner can move {titled(wait)}, waiting since {ago(wait["since"])}: {"; ".join(map(brief, on))}'
+            yield f'only a person can move {titled(wait)}, waiting since {ago(wait["since"])}: {"; ".join(map(brief, on))}'
 
 
 def not_well(view):
-    """What the owner should hear of one machine, what needs them first."""
+    """What the operator should hear of one machine, what needs them first."""
     if view.get('error'):
         return [('cannot be reached: ' if view.get('unreachable') else '' if view.get('slow') else 'its status cannot be read: ') + view['error']]
     needs, attended = view.get('needs_the_owner') or {}, view.get('attended') or {}
-    found = [f'a question waits on the owner: {q["title"]} ({q["question"]}), asked {ago(q["asked_at"])}' for q in needs.get('questions') or []]
+    found = [f'a question waits on the operator: {q["title"]} ({q["question"]}), asked {ago(q["asked_at"])}' for q in needs.get('questions') or []]
     found += owner_waits(view)
     if view['active'] and not attended:
         found.append('unattended: no overseer has attended this run')

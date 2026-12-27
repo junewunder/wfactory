@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use regex::Regex;
 
 use crate::machine_first::{asked, commits_this_work_started_from};
 use crate::test_run::budgets::is_a_units_check;
-use crate::{files, sentence_lines};
+use crate::{files, sentence_lines, test_items};
 
 pub const ALLOWED: &[&str] = &[
     "AGENTS.md",
@@ -105,6 +106,63 @@ fn is_allowed(relative: &Path) -> bool {
     is_guide(relative) || ALLOWED.iter().any(|allowed| relative == Path::new(allowed))
 }
 
+fn ambiguous_role(role: &Regex, text: &str) -> bool {
+    role.captures_iter(text)
+        .any(|hit| hit.name("ambiguous").is_some())
+}
+
+fn help_lines(role: &Regex, source: &str) -> Vec<usize> {
+    if !source.to_ascii_lowercase().contains("owner") {
+        return Vec::new();
+    }
+    let words = test_items::words(source);
+    let mut lines = Vec::new();
+    let mut attribute_end = 0;
+    for (at, word) in words.iter().enumerate() {
+        if word.text == "#"
+            && let Some(end) = test_items::attribute_end(&words, at)
+        {
+            attribute_end = end;
+        }
+        if !matches!(
+            word.text,
+            "help"
+                | "long_help"
+                | "about"
+                | "long_about"
+                | "after_help"
+                | "after_long_help"
+                | "before_help"
+                | "before_long_help"
+                | "help_heading"
+                | "override_help"
+        ) {
+            continue;
+        }
+        let next = words.get(at + 1).map(|word| word.text);
+        let attribute = at < attribute_end && matches!(next, Some("=" | "("));
+        let builder = at > 0 && words[at - 1].text == "." && next == Some("(");
+        if attribute || builder {
+            let start = at + 2;
+            let end = test_items::end_of_configured(&words, start, "(");
+            for value in &words[start..end] {
+                if value.text.contains('"') && ambiguous_role(role, &value.text.replace("\\n", " "))
+                {
+                    lines.push(value.line_in(source));
+                }
+            }
+        }
+    }
+    lines
+}
+
+fn role_fault(path: &Path, line: usize) -> String {
+    format!(
+        "{}:{line}: replace 'owner' with 'operator' for the person running this factory, 'a session someone opened' for their session, or 'someone who may approve work' or 'someone who may merge' for the project",
+        path.display()
+    )
+}
+
 pub fn check(root: &Path) -> anyhow::Result<()> {
     check_of(is_a_units_check(), root)
 }
@@ -130,6 +188,28 @@ fn check_of(a_unit: bool, root: &Path) -> anyhow::Result<()> {
     }
     for guide in sentence_lines::ONE_SENTENCE_A_LINE {
         faults.extend(sentence_lines::sharing_a_line(guide, &read(guide)?));
+    }
+    let role = Regex::new(
+        r"\bOWNER/REPO\b|\bowner(?:\.acted|-session)\b|`owner`|::Owner\b|(?P<ambiguous>(?i:\bowners?\b))",
+    )?;
+    for path in &files {
+        let relative = path.strip_prefix(root)?;
+        if matches!(
+            relative.to_str(),
+            Some("README.md" | HARNESS_PAGE | "docs/overseer.md")
+        ) {
+            for (line, text) in std::fs::read_to_string(path)?.lines().enumerate() {
+                if ambiguous_role(&role, text) {
+                    faults.push(role_fault(relative, line + 1));
+                }
+            }
+        }
+    }
+    for path in files::with_extension(root, "rs")? {
+        let relative = path.strip_prefix(root)?;
+        for line in help_lines(&role, &std::fs::read_to_string(&path)?) {
+            faults.push(role_fault(relative, line));
+        }
     }
     if faults.is_empty() {
         return Ok(());
@@ -213,6 +293,55 @@ mod tests {
             std::fs::write(root.path().join(path), text).unwrap();
         }
         root
+    }
+
+    #[test]
+    fn docs_and_help_distinguish_the_operator_from_the_project() {
+        let root = with_docs("Ask the operator.\n");
+        let help = root.path().join("cli.rs");
+        std::fs::write(
+            &help,
+            r##"#[command(
+    about = "Ask the owner",
+    after_help = format!("An Owner's session for {name}")
+)]
+#[arg(long_help = r#"The OWNER merges"#)]
+Command::new("a").help("Tell the owners");
+"##,
+        )
+        .unwrap();
+        let refused = check(root.path()).unwrap_err().to_string();
+        for line in [2, 3, 5, 6] {
+            assert!(refused.contains(&format!("cli.rs:{line}:")), "{refused}");
+        }
+        for fix in [
+            "operator",
+            "session someone opened",
+            "someone who may approve work",
+            "someone who may merge",
+            "project",
+        ] {
+            assert!(refused.contains(fix), "{refused}");
+        }
+        std::fs::write(
+            &help,
+            r#"
+#[command(about = "repos/OWNER/REPO, owner.acted and owner-session")]
+#[arg(help = "Use `owner`, Factory::owner_check and ask_owner")]
+let field = "the owner";
+"#,
+        )
+        .unwrap();
+        check(root.path()).unwrap();
+        for page in ["README.md", HARNESS_PAGE, "docs/overseer.md"] {
+            let file = root.path().join(page);
+            std::fs::write(&file, "Use `Merges::Owner`.\nAsk the **owner**.\n").unwrap();
+            let refused = check(root.path()).unwrap_err().to_string();
+            assert_eq!(refused.lines().count(), 1, "{refused}");
+            assert!(refused.contains(&format!("{page}:2:")), "{refused}");
+            std::fs::write(file, "Use `Merges::Owner`.\n").unwrap();
+        }
+        check(root.path()).unwrap();
     }
 
     #[test]

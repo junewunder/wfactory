@@ -158,6 +158,7 @@ pub struct IssueListing {
     pub pull_requests: Vec<OpenPullRequest>,
     pub graph: BTreeMap<u64, BTreeSet<u64>>,
     pub holds: BTreeMap<u64, Vec<String>>,
+    pub assigned_elsewhere: BTreeMap<u64, String>,
     pub factory_holds: BTreeMap<u64, IssueHold>,
     pub holds_failed: bool,
     pub complete: bool,
@@ -168,6 +169,7 @@ impl IssueListing {
     fn waits_on_nothing(&self, number: u64) -> bool {
         self.graph.get(&number).is_none_or(BTreeSet::is_empty)
             && !self.holds.contains_key(&number)
+            && !self.assigned_elsewhere.contains_key(&number)
             && !self.factory_holds.contains_key(&number)
     }
 
@@ -177,6 +179,7 @@ impl IssueListing {
             pull_requests,
             graph,
             holds,
+            assigned_elsewhere,
             factory_holds,
             holds_failed: _,
             complete: _,
@@ -187,6 +190,7 @@ impl IssueListing {
         self.pull_requests.extend(pull_requests);
         self.graph.extend(graph);
         self.holds.extend(holds);
+        self.assigned_elsewhere.extend(assigned_elsewhere);
         self.factory_holds.extend(factory_holds);
     }
 }
@@ -265,10 +269,19 @@ pub(crate) struct Record {
     #[serde(skip)]
     pub(crate) trusted: bool,
     #[serde(skip)]
+    assigned_elsewhere: Option<String>,
+    #[serde(skip)]
     operator: Option<String>,
 }
 
 impl Record {
+    pub(crate) fn check_assignment(&self) -> Result<(), TakeFailed> {
+        if let Some(why) = &self.assigned_elsewhere {
+            return Err(format!("#{} is {why}. To take it, assign yourself or remove the other assignees on GitHub.", self.issue.number).into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn approval(
         &mut self,
         approvers: &mut Approvers<'_>,
@@ -309,8 +322,10 @@ fn parse(
                 return Err(format!("cannot verify labels for #{n}").into());
             }
             value["labels"] = value["labels"]["nodes"].take();
-            if value["assignees"].is_object() {
+            if value["assignees"]["nodes"].is_array() {
                 value["assignees"] = value["assignees"]["nodes"].take();
+            } else if issues.gh.respect_assignees {
+                return Err(format!("cannot verify assignees for #{n}").into());
             }
             let trusted = judge.trusts(&value)?;
             let mut record: Record =
@@ -319,6 +334,11 @@ fn parse(
                 return Err(format!("GitHub gave the wrong issue for #{n}").into());
             }
             record.trusted = trusted;
+            if issues.gh.respect_assignees && record.issue.is_open() {
+                record.assigned_elsewhere = record
+                    .issue
+                    .assigned_elsewhere(data["data"]["viewer"]["login"].as_str());
+            }
             record.operator = operator.clone();
             Ok(record)
         })
@@ -365,7 +385,7 @@ pub(crate) fn records(
         .repo()
         .split_once('/')
         .ok_or_else(|| "expected owner/repo".to_owned())?;
-    let assignees = if approval.mine() {
+    let assignees = if approval.mine() || issues.gh.respect_assignees {
         "assignees(first:100){nodes{login}} "
     } else {
         ""
@@ -426,7 +446,7 @@ impl IssueQueue {
     ) -> Result<IssueListing, TakeFailed> {
         let mut listing = IssueListing::default();
         listing.complete = self.each_page(issues, false, |details, _| {
-            listing.extend(details.into_listing(issues.repo(), None));
+            listing.extend(details.into_listing(issues.repo(), store, None)?);
             Ok(true)
         })?;
         let takeable = self.takeable(issues, store, &listing, &LabelFilter::default(), now)?;
@@ -594,11 +614,12 @@ impl IssueQueue {
         &self,
         issues: &Issues,
         numbers: &[u64],
+        store: &Store,
         listing: &mut IssueListing,
         mut others: Option<&mut BTreeSet<u64>>,
     ) -> Result<(), TakeFailed> {
         match (
-            self.read(issues, numbers, ReadFor::Listing, others.as_deref_mut()),
+            self.read_listing(issues, numbers, store, others.as_deref_mut()),
             numbers,
         ) {
             (Ok(more), _) => listing.extend(more),
@@ -615,6 +636,7 @@ impl IssueQueue {
                     self.read_each_it_can(
                         issues,
                         std::slice::from_ref(number),
+                        store,
                         listing,
                         others.as_deref_mut(),
                     )?;
@@ -664,15 +686,16 @@ impl IssueQueue {
         }
     }
 
-    fn read(
+    fn read_listing(
         &self,
         issues: &Issues,
         numbers: &[u64],
-        read_for: ReadFor<'_>,
+        store: &Store,
         others: Option<&mut BTreeSet<u64>>,
     ) -> Result<IssueListing, TakeFailed> {
-        let (read, _) = self.read_with_people(issues, numbers, read_for, others.is_some())?;
-        Ok(read.into_listing(issues.repo(), others))
+        let (read, _) =
+            self.read_with_people(issues, numbers, ReadFor::Listing, None, others.is_some())?;
+        read.into_listing(issues.repo(), store, others)
     }
 
     fn read_with_people(
@@ -680,6 +703,7 @@ impl IssueQueue {
         issues: &Issues,
         numbers: &[u64],
         read_for: ReadFor<'_>,
+        store: Option<&Store>,
         mine: bool,
     ) -> Result<(Details, Option<IssuePeople>), TakeFailed> {
         let verifying = !read_for.is_listing();
@@ -697,6 +721,15 @@ impl IssueQueue {
             .then(|| Approvers::of(issues, self.label, verifying));
         for batch in numbers.chunks(ASKED_AT_ONCE) {
             for mut record in records(issues, batch, read_for != ReadFor::Listing, approval)? {
+                if verifying {
+                    if record.assigned_elsewhere.is_some()
+                        && let Some(store) = store
+                        && holds_a_claim(store, issues.repo(), record.issue.number)?
+                    {
+                        record.assigned_elsewhere = None;
+                    }
+                    record.check_assignment()?;
+                }
                 let issue = &record.issue;
                 let n = issue.number;
                 let links = record
@@ -736,6 +769,7 @@ impl IssueQueue {
                     _ => {}
                 }
                 let mut holds = Vec::new();
+                let assigned_elsewhere = record.assigned_elsewhere.take();
                 let approved_by = match (&mut approvers, read_for) {
                     (Some(approvers), ReadFor::OptionalApproval(operator)) if record.trusted => {
                         if issue.has_label(self.label) {
@@ -824,6 +858,7 @@ impl IssueQueue {
                     needs,
                     blockers,
                     holds,
+                    assigned_elsewhere,
                     unverified: extra,
                 };
                 detail.verify_prerequisites(issues)?;
@@ -834,7 +869,8 @@ impl IssueQueue {
     }
 
     pub fn verify(&self, issues: &Issues, n: u64) -> Result<Issue, TakeFailed> {
-        waits_on_nothing_else(self.read(issues, &[n], ReadFor::Verify, None)?, n)
+        let (read, _) = self.read_with_people(issues, &[n], ReadFor::Verify, None, false)?;
+        waits_on_nothing_else(read.confirmed(issues.repo()), n)
     }
 
     pub(crate) fn verify_to_take(
@@ -845,9 +881,15 @@ impl IssueQueue {
         operator: Option<&str>,
     ) -> Result<(Issue, IssuePeople), TakeFailed> {
         let read_for = operator.map_or(ReadFor::Take, ReadFor::OptionalApproval);
-        let (read, people) =
-            self.read_with_people(issues, &[n], read_for, take.approved_by_others.is_some())?;
-        let listing = read.into_listing(issues.repo(), take.approved_by_others.as_mut());
+        let (read, people) = self.read_with_people(
+            issues,
+            &[n],
+            read_for,
+            Some(take.store),
+            take.approved_by_others.is_some(),
+        )?;
+        let listing =
+            read.into_listing(issues.repo(), take.store, take.approved_by_others.as_mut())?;
         Tracker::new(take.store).end_kept_priorities(&listing.closed_before, take.now)?;
         let issue = waits_on_nothing_else(listing, n)?;
         Ok((
@@ -890,8 +932,11 @@ impl IssueQueue {
             take.approved_by_others.is_some(),
             |mut details, first_of_many| {
                 details.open.retain(|n, _| !listing.graph.contains_key(n));
-                let mut more =
-                    details.into_listing(issues.repo(), take.approved_by_others.as_mut());
+                let mut more = details.into_listing(
+                    issues.repo(),
+                    take.store,
+                    take.approved_by_others.as_mut(),
+                )?;
                 if first_of_many {
                     let past_the_page: Vec<u64> = places
                         .iter()
@@ -903,6 +948,7 @@ impl IssueQueue {
                     self.read_each_it_can(
                         &issues,
                         &past_the_page,
+                        take.store,
                         &mut more,
                         take.approved_by_others.as_mut(),
                     )?;
@@ -1000,6 +1046,14 @@ impl IssueQueue {
         }
         Ok((offered, under_other_labels))
     }
+}
+
+fn holds_a_claim(store: &Store, repo: &str, n: u64) -> Result<bool, TakeFailed> {
+    let Some(unit) = crate::unit_with_key(store, &issue_key(repo, n))? else {
+        return Ok(false);
+    };
+    let conn = store.sql().map_err(tracker::Error::from)?;
+    Ok(tracker::has_issue_claim(conn, unit)?)
 }
 
 fn waits_on_nothing_else(mut listing: IssueListing, n: u64) -> Result<Issue, TakeFailed> {

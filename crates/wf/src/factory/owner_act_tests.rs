@@ -401,7 +401,7 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
                 (_, Some(plan)) => {
                     factory.plan_command(&ground, plan, &acting, (Path::new("/bin/f"), dir))?;
                 }
-                _ => panic!("{args:?} is no owner's command"),
+                _ => panic!("{args:?} is no operator command"),
             }
             ExitCode::SUCCESS
         }
@@ -414,7 +414,7 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
             };
             crate::commands::execute(command, &state_dir, &now, 0, &knows, &acting, out)?
         }
-        other => panic!("{other:?} is no owner's command"),
+        other => panic!("{other:?} is no operator command"),
     };
     assert_eq!(ended, ExitCode::SUCCESS);
     Ok(())
@@ -640,7 +640,7 @@ fn a_command_that_records_no_actor_and_a_name_that_is_wfs_own_refuse_by() {
         "lane-3",
     ] {
         let refused = refused(&["--by", name, "tracker", "park", "1", "--note", WHY]);
-        assert!(refused.contains("cannot act for the owner"), "{refused}");
+        assert!(refused.contains("cannot act for the operator"), "{refused}");
     }
 }
 
@@ -680,7 +680,7 @@ fn grant_is_refused_under_by_and_without_a_note_and_lists_alone() {
     let dir = prepared(OwnerAction::Park);
     let refused = |words: &[&str]| execute(dir.path(), words).unwrap_err().to_string();
     let by = refused(&["--by", OVERSEER, "grant", "1", "drop", "--note", WHY]);
-    assert!(by.contains("only the owner grants"), "{by}");
+    assert!(by.contains("only the operator grants"), "{by}");
     for (words, names) in [
         (&["grant"][..], "RUN"),
         (&["grant", "1"], "ACTION"),

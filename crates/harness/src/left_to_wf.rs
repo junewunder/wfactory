@@ -233,7 +233,7 @@ impl Write {
             Write::Issue => (
                 "wf writes to issues itself: the pull request it merges closes the unit's issue, and it files what a session reports with its tools.",
                 format!(
-                    "Put what the issue should say into the report you give {submit}. Report a defect outside your assignment with {}, split the issue with {}, and ask the owner with {ask}. {}",
+                    "Put what the issue should say into the report you give {submit}. Report a defect outside your assignment with {}, split the issue with {}, and ask the operator with {ask}. {}",
                     defect_reports::TOOL,
                     splitting::TOOL,
                     read("an issue")
@@ -254,13 +254,13 @@ impl Write {
                 ),
             ),
             Write::Release => (
-                "wf lands a lane's work by pushing it and merging its pull request, and leaves releases to the owner.",
+                "wf lands a lane's work by pushing it and merging its pull request, and leaves releases to the project maintainers.",
                 format!(
                     "Say in the report you give {submit} what should be released, or ask with {ask} if the work cannot go on without it. Listing, viewing and downloading releases passes."
                 ),
             ),
             Write::Repository => (
-                "wf lands a lane's work by pushing it and merging its pull request, and leaves the repositories and their settings to the owner.",
+                "wf lands a lane's work by pushing it and merging its pull request, and leaves the repositories and their settings to the project maintainers.",
                 format!(
                     "Say in the report you give {submit} what should change, or ask with {ask} if the work cannot go on without it. Viewing, listing and cloning repositories passes."
                 ),

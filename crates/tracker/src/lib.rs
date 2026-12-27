@@ -277,7 +277,9 @@ pub use crate::types::{
     is_question_name, is_spelled_as_no_unit,
 };
 pub use crate::undoes::newest_undo_of_each;
-pub use crate::units_of_issue::{IssuePeople, UnitOfIssue, issue_people_at, units_of_issue};
+pub use crate::units_of_issue::{
+    IssuePeople, UnitOfIssue, has_issue_claim, issue_people_at, units_of_issue,
+};
 pub use crate::waits::{
     LastLanding, Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting,
     WaitingSince, Woke, jobs_waited_for, landed_commit, last_landing, refuse_wait_cycle,
@@ -295,6 +297,7 @@ pub const LANDER_ACTOR: &str = "lander";
 pub const STACK_LANDER_ACTOR: &str = "stack-lander";
 pub const KEEPER_ACTOR: &str = "keeper";
 pub const OWNER_ACTOR: &str = "owner";
+pub const OWNER_PR_PROBE: &str = "owner-pr";
 pub const FACTORY_ACTOR: &str = "factory";
 pub const TIMER_ACTOR: &str = "timer";
 pub const LEASE_EXPIRED: &str = "lease expired";
@@ -303,6 +306,13 @@ pub const LANE_GONE: &str =
 pub const LAPSED_WHILE_CALLED_OFF: &str =
     "its lane was gone before it had stopped the attempt that was called off";
 pub const MAX_LAPSED_IN_A_ROW: usize = 3;
+
+pub fn actor_in_words(actor: &str) -> &str {
+    match actor {
+        OWNER_ACTOR => "the operator",
+        name => name,
+    }
+}
 
 pub struct Tracker<'store> {
     store: &'store mut Store,
@@ -1775,13 +1785,15 @@ pub fn called_off(conn: &Connection, id: UnitId, attempt: u32) -> Result<Option<
         .into_iter()
         .rfind(|moved| moved.to == unit.state && moved.from != moved.to);
     Ok(Some(match asked {
-        Some(asked) if asked.note.is_empty() => {
-            format!("{} asked to {} it", asked.actor, asked.event)
+        Some(asked) => {
+            let actor = actor_in_words(&asked.actor);
+            let mut why = format!("{actor} asked to {} it", asked.event);
+            if !asked.note.is_empty() {
+                why.push_str(": ");
+                why.push_str(&asked.note);
+            }
+            why
         }
-        Some(asked) => format!(
-            "{} asked to {} it: {}",
-            asked.actor, asked.event, asked.note
-        ),
         None => format!("it is {}", unit.state),
     }))
 }

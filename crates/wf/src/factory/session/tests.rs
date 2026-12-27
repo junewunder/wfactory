@@ -198,7 +198,7 @@ fn a_step_an_owners_session_did_has_no_output_of_wfs_to_read() {
     drop(store);
     let shown = unit.shown(&[]);
     assert!(
-        shown.contains("(a session the owner opened did this step"),
+        shown.contains("(a session someone opened did this step"),
         "{shown}"
     );
     assert!(!shown.contains("Prompt:"), "{shown}");

@@ -212,7 +212,11 @@ impl ClaimHolds {
     pub(crate) fn why(&self) -> String {
         let by_hand = self.by_hand.as_ref().map(|held| {
             let why = Some(held.why.as_str()).filter(|why| !why.trim().is_empty());
-            format!("{}: {}", held.by, why.unwrap_or("no reason given"))
+            format!(
+                "{}: {}",
+                tracker::actor_in_words(&held.by),
+                why.unwrap_or("no reason given")
+            )
         });
         let by_up = self.by_up.as_ref().map(|held| held.why.clone());
         let by_hours = self

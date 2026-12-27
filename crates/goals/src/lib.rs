@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod correction_comments;
 mod digest;
 mod free_text;
 mod gate_passes;
@@ -20,6 +21,7 @@ mod tried;
 mod usage;
 mod work;
 
+pub use crate::correction_comments::is_correction;
 pub use crate::digest::Digest;
 pub use crate::free_text::{FreeText, Places};
 pub use crate::gate_passes::GatePasses;
@@ -29,8 +31,8 @@ pub use crate::measures::{Counted, Measure, Measures, Named, Repeated, Unknown, 
 pub use crate::names::Name;
 pub use crate::owner_needs::{BelongsTo, Choice, NeedsTheOwner, OpenQuestion, ToRequeue};
 pub use crate::owner_view::{
-    Correction, MistakeName, OnGoal, Remark, Seen, ViewError, correct, open_corrections,
-    record_changes, see,
+    Correction, MistakeName, OnGoal, OwnerView, Remark, Seen, ViewError, open_corrections,
+    record_changes,
 };
 pub use crate::posted::{CommentWrite, DIGEST_TARGET_FILE, DigestTarget, Posting, Wrote};
 pub use crate::progress::{

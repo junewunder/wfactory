@@ -10,7 +10,7 @@ pub enum QuestionCommand {
         after_help = "A question with no options is answered with a note alone, as a sign-off. With options, the answer picks one of their keys, and each option says what choosing it changes."
     )]
     Add {
-        #[arg(help = "What the owner is asked, such as \"Keep the old API?\"")]
+        #[arg(help = "What the operator is asked, such as \"Keep the old API?\"")]
         title: String,
         #[arg(
             long,
@@ -20,7 +20,7 @@ pub enum QuestionCommand {
         #[arg(
             long,
             default_value = "",
-            help = "What the owner needs to know to answer"
+            help = "What the operator needs to know to answer"
         )]
         detail: String,
         #[arg(
@@ -32,7 +32,7 @@ pub enum QuestionCommand {
         #[arg(
             long,
             value_name = "KEY",
-            help = "The option to take if the owner has no view"
+            help = "The option to take if the operator has no view"
         )]
         default: Option<String>,
         #[arg(

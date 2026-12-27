@@ -578,7 +578,7 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     let status = String::from_utf8(status.stdout).unwrap();
     assert!(
         status.contains(&format!(
-            "  the owner's session claude-session-{SESSION}: unit {id} (Write done) at attempt 1, session since "
+            "  session claude-session-{SESSION} someone opened: unit {id} (Write done) at attempt 1, session since "
         )),
         "{status}"
     );
@@ -1590,7 +1590,7 @@ fn a_session_resumed_after_its_server_died_hears_of_the_job_its_new_server_accep
     let told = factory.told_at_a_start(SESSION, "resume");
     assert!(
         told.contains(&format!(
-            "the job count_slowly (job {slow}) was stopped: the owner's session that started it has ended"
+            "the job count_slowly (job {slow}) was stopped: the session that started it has ended"
         )),
         "{told}"
     );
@@ -1770,7 +1770,7 @@ fn an_owners_refused_waits_says_which_condition_failed_and_leaves_the_unit_and_t
         assert!(refused, "{text}");
         assert_eq!(
             text,
-            "needs is not offered to an owner's session: ask the owner in the thread, and to walk away from the unit, submit hands_back"
+            "needs is not offered to a session someone opened: ask the operator in the thread, and to walk away from the unit, submit hands_back"
         );
     }
     let (refused, text) = mcp.call(
@@ -1896,7 +1896,9 @@ fn a_unit_one_session_holds_is_refused_to_another_and_handing_it_back_does_not_c
         factory.not_counted(id),
         [(
             1,
-            String::from("the owner's session handed it back, which says nothing about the work")
+            String::from(
+                "the session someone opened handed it back, which says nothing about the work"
+            )
         )]
     );
 

@@ -37,7 +37,7 @@ pub const GENERAL: &[Question] = &[
     },
     Question {
         key: "unanswered-choice",
-        asks: "Does the issue mark a choice for the owner that nobody has answered?",
+        asks: "Does the issue mark a choice for the project that nobody has answered?",
         ready: Answer::No,
         asked_of: AskedOf::EveryIssue,
         read: unanswered_choice,

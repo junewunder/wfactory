@@ -347,7 +347,7 @@ impl LandsBy<'_> {
                 "Use MergeMethod::{fit:?} in PullRequest.method and .checks_merge_method(MergeMethod::{fit:?})."
             ),
             None => format!(
-                "{} to have the owner choose a permitted method.",
+                "{} to have someone who may merge choose a permitted method.",
                 self.leave_to_owner()
             ),
         };

@@ -41,7 +41,7 @@ use crate::workspace::Workspace;
 use crate::{Cx, Error, Landed, Outcome, Repo, Stop, unit_branch};
 
 pub const PR_PROBE: &str = "pr";
-pub const OWNER_PR_PROBE: &str = "owner-pr";
+pub const OWNER_PR_PROBE: &str = tracker::OWNER_PR_PROBE;
 pub const STACK_LANDER_PR_PROBE: &str = "stack-lander-pr";
 pub const DEFAULT_GH_PROGRAM: &str = "gh";
 pub const DEFAULT_GH_LIMIT: Duration = Duration::from_secs(60);
@@ -66,6 +66,7 @@ pub struct Gh {
     pub backoff: Backoff,
     pub words_from: WordsFrom,
     pub labels_from: LabelsFrom,
+    pub respect_assignees: bool,
     pub approval_for: Option<(crate::IssueRef, &'static str)>,
     pub about: Option<String>,
     pub factory: Option<String>,
@@ -82,6 +83,7 @@ impl Gh {
             backoff: Backoff::default(),
             words_from: WordsFrom::default(),
             labels_from: LabelsFrom::default(),
+            respect_assignees: false,
             approval_for: None,
             about: None,
             factory: None,

@@ -30,7 +30,7 @@ impl WaitedFor {
             WaitedFor::Build => "a build",
             WaitedFor::Usage => "usage",
             WaitedFor::Github => "GitHub",
-            WaitedFor::Owner => "the owner",
+            WaitedFor::Owner => "a person",
             WaitedFor::JobUnitOrTime => "a job, another unit or a time",
         }
     }

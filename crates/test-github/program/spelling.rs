@@ -11,7 +11,7 @@ const LISTS: &[&str] = &[
     "--base", "--head", "--jq", "--json", "--label", "--limit", "--repo", "--search", "--state",
 ];
 const VIEWS: &[&str] = &["--jq", "--json", "--repo"];
-const KNOWN: [Known; 13] = [
+const KNOWN: &[Known] = &[
     Known::of("pr", "list", LISTS, &[]),
     Known::of("pr", "view", VIEWS, &[]),
     Known::of(
@@ -36,6 +36,12 @@ const KNOWN: [Known; 13] = [
     ),
     Known::of("pr", "close", &["--comment", "--repo"], &[]),
     Known::of("issue", "list", LISTS, &[]),
+    Known::of(
+        "issue",
+        "edit",
+        &["--add-label", "--remove-label", "--repo"],
+        &[],
+    ),
     Known::of("issue", "view", VIEWS, &[]),
     Known::of(
         "issue",

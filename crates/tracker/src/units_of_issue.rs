@@ -11,6 +11,17 @@ pub struct IssuePeople {
     pub approved_by: String,
 }
 
+pub fn has_issue_claim(conn: &Connection, id: UnitId) -> Result<bool, Error> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM fence WHERE unit = ?2)
+                 OR EXISTS (SELECT 1 FROM transition
+                            WHERE machine = ?1 AND subject = ?2 AND event = 'claim'
+                              AND json_extract(detail, '$.issue_people') IS NOT NULL)",
+        )?
+        .query_row((State::NAME, id.0), |row| row.get(0))?)
+}
+
 pub fn issue_people_at(
     conn: &Connection,
     id: UnitId,

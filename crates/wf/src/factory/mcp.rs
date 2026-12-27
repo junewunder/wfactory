@@ -157,7 +157,7 @@ impl Factory {
         };
         let holder = match &session {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
-            Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
+            Served::Owner(owner) => format!("mcp of session {} someone opened", owner.scope.server),
         };
         let mut settings = self.settings(&holder, Vec::new());
         let mut gh = self.gh.impatient();
@@ -528,7 +528,7 @@ impl Factory {
         left.copy(state_dir);
         let reviewing = self.reviewing(&settings)?;
         let reader = reviewing.as_ref().map(Reviewing::reader);
-        ended.remove_copies_left(&mut runner, reader.as_ref())?;
+        ended.remove_copies_after_session_end(&mut runner, reader.as_ref())?;
         Ok(ExitCode::SUCCESS)
     }
 

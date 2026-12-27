@@ -65,7 +65,7 @@ fn draft_after_drop(
             why: String::from(DROP_CLOSES_NO_DRAFT_HERE),
         }));
     };
-    let why = format!("the owner dropped wf unit {unit}, which held this issue: {note}");
+    let why = format!("the operator dropped wf unit {unit}, which held this issue: {note}");
     Ok(match drafts.close(store, unit, &why, now) {
         Ok(Some(closed)) => Some(DraftAfterDrop::Closed { url: closed.url }),
         Ok(None) => None,

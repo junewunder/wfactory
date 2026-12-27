@@ -142,7 +142,7 @@ fn a_limit_set_for_a_while_says_until_when_and_what_follows_until_a_plain_set_re
 
     let shown = machine.said("b", &["machine", "show"]);
     assert!(
-        shown.contains(" left, then 2) ") && shown.contains("by owner, for a while: a game"),
+        shown.contains(" left, then 2) ") && shown.contains("by the operator, for a while: a game"),
         "{shown}"
     );
     let heavy = machine.limits()[0].take();
@@ -190,7 +190,7 @@ fn a_limit_set_for_a_while_says_until_when_and_what_follows_until_a_plain_set_re
     }
     let shown = machine.said("b", &["machine", "show"]);
     assert!(
-        shown.contains("by owner, 2 to 3, also ending 1 for a while"),
+        shown.contains("by the operator, 2 to 3, also ending 1 for a while"),
         "{shown}"
     );
 
@@ -199,7 +199,7 @@ fn a_limit_set_for_a_while_says_until_when_and_what_follows_until_a_plain_set_re
     machine.said("b", &["machine", "unset", "slots.gpu"]);
     let shown = machine.said("a", &["machine", "show"]);
     assert!(
-        shown.contains("by owner, 1 for a while back to not set"),
+        shown.contains("by the operator, 1 for a while back to not set"),
         "{shown}"
     );
 }

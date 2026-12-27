@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::json::{object, text};
 use crate::pull_request::PullRequest;
 use crate::state::{State, first_line_of};
 use crate::{Answer, Refused};
@@ -16,6 +17,7 @@ const VIEWER: &str = r#"{"login":"keeper","__typename":"User"}"#;
 pub struct GitHub {
     state: State,
     origin: PathBuf,
+    pub login: Option<String>,
 }
 
 impl Deref for GitHub {
@@ -27,8 +29,12 @@ impl Deref for GitHub {
 }
 
 impl GitHub {
-    pub fn new(state: State, origin: PathBuf) -> GitHub {
-        GitHub { state, origin }
+    pub fn new(state: State, origin: PathBuf, login: Option<String>) -> GitHub {
+        GitHub {
+            state,
+            origin,
+            login,
+        }
     }
 
     pub fn runs_the_hook_before(&self, group: &str, verb: &str) -> Answer {
@@ -181,6 +187,9 @@ impl GitHub {
     }
 
     pub fn viewer(&self) -> Answer<String> {
+        if let Some(login) = &self.login {
+            return Ok(object([("login", text(login)), ("__typename", text("User"))]).to_string());
+        }
         self.text_or("viewer", VIEWER)
     }
 

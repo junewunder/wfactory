@@ -300,7 +300,7 @@ pub enum Error {
     )]
     BroughtToNoBranch { unit: tracker::UnitId, head: String },
     #[error(
-        "unit {unit} works on {branch} in a work tree of its own, and the owner's checkout {} is on {branch}, which wf never switches it off: switch that checkout to another branch or detach it (git -C {} switch --detach), then take the unit again",
+        "unit {unit} works on {branch} in a work tree of its own, and the operator's checkout {} is on {branch}, which wf never switches it off: switch that checkout to another branch or detach it (git -C {} switch --detach), then take the unit again",
         checkout.display(), checkout.display()
     )]
     OwnersCheckoutOnTheUnitsBranch {
@@ -421,7 +421,7 @@ pub enum Error {
     MovedOn,
     #[error("the unit was submitted, and a job starts for it only before that")]
     SubmittedMeanwhile,
-    #[error("a review does not ask the owner: its verdict is pass or fix")]
+    #[error("a review does not ask the operator: its verdict is pass or fix")]
     ReviewDoesNotAsk,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
     NotMayRun { name: String, names: String },

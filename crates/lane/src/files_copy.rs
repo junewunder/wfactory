@@ -772,14 +772,33 @@ impl CopiedFor {
 }
 
 impl OwnerScope {
+    pub fn remove_copies_after_session_end(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        reader: Option<&ReviewReader<'_>>,
+    ) -> Result<(), Error> {
+        let wait = crate::start::stop_wait_limit(runner.stop_timeout, runner.poll);
+        self.remove_copies_within(runner, reader, wait)
+    }
+
     pub fn remove_copies_left(
         &self,
         runner: &mut CheckRunner<'_>,
         reader: Option<&ReviewReader<'_>>,
     ) -> Result<(), Error> {
-        settle_reviews_left(runner, reader)?;
+        self.remove_copies_within(runner, reader, SignedDuration::ZERO)
+    }
+
+    fn remove_copies_within(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        reader: Option<&ReviewReader<'_>>,
+        wait_for_stops: SignedDuration,
+    ) -> Result<(), Error> {
+        let budget = Budget::start(runner.clock, wait_for_stops);
+        let still_needed = settle_reviews_left(runner, reader, budget)?;
         for copy in FilesCopy::all_in(runner.state_dir, OWNER_COPIES_DIR)? {
-            if !copy.is_let_go()? {
+            if still_needed.contains(copy.id()) || !copy.is_let_go()? {
                 continue;
             }
             let mut in_use = false;

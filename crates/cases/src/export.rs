@@ -189,7 +189,7 @@ impl Summary {
                     .map_or(UNKNOWN.to_owned(), |count| count.to_string()),
             ),
             ("sealed check", sealed_check.to_string()),
-            ("owner decision", owner_decision.to_string()),
+            ("operator decision", owner_decision.to_string()),
             ("prerequisites", prerequisites.to_string()),
         ];
         if let Some(Offered { checks, jobs }) = &self.offered {

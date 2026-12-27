@@ -151,6 +151,40 @@ impl Issue {
     pub fn has_label(&self, name: &str) -> bool {
         self.labels.iter().any(|label| label.name == name)
     }
+
+    pub fn assigned_elsewhere(&self, viewer: Option<&str>) -> Option<String> {
+        let viewer = viewer
+            .and_then(crate::claim_part::shown_login)
+            .filter(|name| {
+                !name.eq_ignore_ascii_case(crate::words::GITHUBS_NAME_FOR_A_DELETED_ACCOUNT)
+            });
+        if self.assignees.is_empty()
+            || self.assignees.iter().any(|who| {
+                viewer
+                    .as_ref()
+                    .is_some_and(|login| who.login.eq_ignore_ascii_case(login))
+            })
+        {
+            return None;
+        }
+        let names = self
+            .assignees
+            .iter()
+            .map(|who| {
+                crate::claim_part::shown_login(&who.login).map_or_else(
+                    || "an unknown account".to_owned(),
+                    |login| format!("@{login}"),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let unknown = if viewer.is_none() {
+            " (the signed-in account is unknown)"
+        } else {
+            ""
+        };
+        Some(format!("assigned to {names}{unknown}"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -793,7 +827,33 @@ impl Issues {
                 }
             }
         };
+        let existing_fence = match &existing {
+            Some(unit) => {
+                tracker::fence_of(take.store.sql().map_err(tracker::Error::from)?, unit.id)?
+            }
+            None => None,
+        };
         if matches!(offered, OfferedBy::Factory) {
+            let check_assignment = match &existing {
+                _ if !self.gh.respect_assignees => false,
+                None => true,
+                Some(unit) => !tracker::has_issue_claim(
+                    take.store.sql().map_err(tracker::Error::from)?,
+                    unit.id,
+                )?,
+            };
+            if check_assignment {
+                let approval = crate::issue_queue::ApprovalFields::None;
+                for record in crate::issue_queue::records(self, &[at.number], true, approval)? {
+                    if let Err(error) = record.check_assignment() {
+                        if take.by_key() {
+                            return Err(error);
+                        }
+                        tracing::info!(name:"issue.deferred",key,why=%error,"issue.deferred");
+                        return Ok(None);
+                    }
+                }
+            }
             match self.require_trusted_text(at.number) {
                 Ok(()) => {}
                 Err(error @ Error::IssueByOthers { .. }) if !take.by_key() => {
@@ -803,12 +863,6 @@ impl Issues {
                 Err(error) => return Err(error.into()),
             }
         }
-        let existing_fence = match &existing {
-            Some(unit) => {
-                tracker::fence_of(take.store.sql().map_err(tracker::Error::from)?, unit.id)?
-            }
-            None => None,
-        };
         let mut gh = self.gh.impatient();
         gh.factory = gh.factory.or_else(|| take.gh.factory.clone());
         let site = crate::fence::Site {

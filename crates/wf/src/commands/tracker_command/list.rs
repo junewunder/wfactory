@@ -249,7 +249,7 @@ impl ListedWait {
             String::from("    wait over: a lane resumes it next")
         } else if self.only_the_owner_moves {
             format!(
-                "    only the owner can move it: {}",
+                "    only a person can move it: {}",
                 left(Standing::for_the_owner)
             )
         } else {

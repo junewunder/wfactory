@@ -34,7 +34,7 @@ fn command() -> Command {
     Culprit::augment_args(
         Command::new(COMMAND)
             .about("Queue a unit that names the commit which turned the default branch's gate red")
-            .after_help("No lane takes the unit: take it in an owner's session, which runs it there. It takes the branch's tip as red, goes back along first parents to the nearest commit recorded as passing the gate, in a unit's check or as the stack lander's gate, and gates commits between the two, halving them each time. The unit's note names the first commit that fails, or the range still in doubt once the runs are spent. A run that gives no verdict counts as a run and says nothing about its commit."),
+            .after_help("No lane takes the unit. Call take in a session someone opened to run it there. It takes the branch's tip as red, goes back along first parents to the nearest commit recorded as passing the gate, in a unit's check or as the stack lander's gate, and gates commits between the two, halving them each time. The unit's note names the first commit that fails, or the range still in doubt once the runs are spent. A run that gives no verdict counts as a run and says nothing about its commit."),
     )
 }
 
@@ -51,7 +51,7 @@ fn queue(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         now,
     )?;
     hand.show(
-        &format!("queued \"{TITLE}\" (unit {id}): no lane takes it, so call take with unit {id} in an owner's session"),
+        &format!("queued \"{TITLE}\" (unit {id}): no lane takes it, so call take with unit {id} in a session someone opened"),
         &json!({ "unit": id, "runs": asked.runs }),
     )
 }

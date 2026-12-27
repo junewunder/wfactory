@@ -204,7 +204,7 @@ fn why_it_idles(event: &str, fields: &Fields) -> Option<String> {
         "lane.finishes_waits" => "the stop time passed, and it only finishes units that wait",
         "lane.queue_full" => "the landing queue is full",
         "lane.blocked" => "every queued unit waits for something",
-        "lane.blocked_on_owner" => "what is left waits for the owner: see status",
+        "lane.blocked_on_owner" => "what is left waits for a person to act: see status",
         "lane.left_running" => "a queued unit waits for a job its last attempt left running",
         "lane.approved_by_others" => "issues approved by others and not assigned to you",
         "lane.only_other_labels" => "no unit has labels this lane takes",
@@ -339,7 +339,8 @@ mod tests {
         let look = || {
             tracing::info!(name: "lane.only_other_labels", queued = 2, "look");
             tracing::info!(name: "lane.approved_by_others", count = 3, "look");
-            tracing::info!(name: "lane.claims_held", why = "owner: lunch", "look");
+            tracing::info!(name: "lane.claims_held", why = "the operator: lunch", "look");
+            tracing::info!(name: "lane.blocked_on_owner", "look");
         };
         let said = shown(true, || {
             look();
@@ -350,7 +351,8 @@ mod tests {
         let reasons = [
             "idle: no unit has labels this lane takes",
             "idle: issues approved by others and not assigned to you",
-            "idle: lanes are kept from taking units: owner: lunch",
+            "idle: lanes are kept from taking units: the operator: lunch",
+            "idle: what is left waits for a person to act: see status",
         ];
         assert_eq!(
             said,

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use goals::{Correction, Listing, goal_in_the_same_repo};
 use serde::Serialize;
-use wf::{Cx, Gathered, Stop, Workspace};
+use wf::{Cx, Gathered, Gh, Stop, Workspace};
 
 use crate::intake::Assignment;
 
@@ -11,24 +11,28 @@ pub const GATHERED: &str = "corrections.json";
 #[derive(Serialize)]
 struct Open {
     goal: u64,
-    open_corrections_by_the_owner: Vec<Correction>,
+    open_corrections: Vec<Correction>,
 }
 
 pub fn gather(
     cx: &mut Cx<'_>,
     workspace: &Workspace,
-    issue: &Gathered,
+    gh: &Gh,
+    repo: &str,
+    issue: &Assignment,
 ) -> Result<Option<Gathered>, Stop> {
     let corrections = cx.gather(workspace, GATHERED, |tree| {
-        open_for(
-            &tree.path,
-            &Assignment::read(&tree.path.join(issue.relative_path()))?,
-        )
+        open_for(&tree.path, gh, repo, issue)
     })?;
     Ok((corrections.bytes() > 0).then_some(corrections))
 }
 
-pub fn open_for(work_tree: &Path, issue: &Assignment) -> Result<String, String> {
+pub fn open_for(
+    work_tree: &Path,
+    gh: &Gh,
+    repo: &str,
+    issue: &Assignment,
+) -> Result<String, String> {
     let state_dir = lane::state_dir_of(work_tree).ok_or_else(|| {
         format!(
             "{} is not where wf keeps a unit's work tree, so the state directory that holds the goals' corrections is unknown",
@@ -38,13 +42,14 @@ pub fn open_for(work_tree: &Path, issue: &Assignment) -> Result<String, String> 
     let Some(goal) = goal_of(state_dir, issue)? else {
         return Ok(String::new());
     };
-    let open = goals::open_corrections(state_dir, goal).map_err(|error| format!("{error:#}"))?;
+    let open = goals::open_corrections(state_dir, gh, work_tree, repo, goal)
+        .map_err(|error| format!("{error:#}"))?;
     if open.is_empty() {
         return Ok(String::new());
     }
     serde_json::to_string_pretty(&Open {
         goal,
-        open_corrections_by_the_owner: open,
+        open_corrections: open,
     })
     .map_err(|error| error.to_string())
 }

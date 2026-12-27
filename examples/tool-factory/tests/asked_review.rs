@@ -159,6 +159,7 @@ impl Checkout {
         command
             .args(args)
             .current_dir(&self.root)
+            .env("XDG_CONFIG_HOME", self.told("config"))
             .env("TOOL_FACTORY_REVIEWER", self.told("reviewer.sh"))
             .env("WF_USAGE_FILE", self.told("usage.json"))
             .env("CLAUDE_CODE_SESSION_ID", SESSION);
@@ -647,12 +648,23 @@ fn a_verdict_handed_in_while_no_server_ran_is_told_by_the_next_and_a_changed_tre
 }
 
 #[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "needs a job that has ended by the time its stop returns, as under systemd"
-)]
 fn a_session_that_ends_ends_its_review_and_removes_the_copy() {
+    ends_session_during_review(Checkout::with_a_change(PASSES));
+}
+
+#[test]
+fn session_cleanup_also_ends_the_review_under_the_supervisor() {
     let checkout = Checkout::with_a_change(PASSES);
+    std::fs::create_dir_all(checkout.told("config/wf")).unwrap();
+    std::fs::write(
+        checkout.told("config/wf/machine.toml"),
+        "job_runner = \"supervisor\"\n",
+    )
+    .unwrap();
+    ends_session_during_review(checkout);
+}
+
+fn ends_session_during_review(checkout: Checkout) {
     checkout.holds_the_reviewer();
     let mut mcp = checkout.mcp();
     mcp.asks(at_once());

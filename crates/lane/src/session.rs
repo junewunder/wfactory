@@ -918,7 +918,7 @@ Avoid running `gh` in the shell. It bypasses the wait every factory shares when 
 When you are finished, end the session by running exactly one of these commands, then stop:
 - `{submit} --outcome done --report \"<what you did>\"` when the work is done.
 - `{submit} --outcome cant --report \"<why it cannot be done>\"` if it cannot be done.
-- `{submit} --outcome needs --report \"<the question>\"` if the owner must decide something first.
+- `{submit} --outcome needs --report \"<the question>\"` if the operator must decide something first.
 - `{submit} --outcome hands-back --report \"<why>\"` if it should be tried again later.
 Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped. A submit whose answer says that it is not recorded does not count: do what the answer says, then submit again.
 Only make an intermediate commit if the factory asks for one. Leave the final commit to the harness.";
@@ -929,7 +929,7 @@ pub const TOOLS_FOOTER: &str = "
 When you are finished, end the session by calling the `submit` tool ({submit_tool}) once, then stop. Its `outcome` is one of:
 - `done` when the work is done; `report` says what you did.
 - `cant` if it cannot be done; `report` says why.
-- `needs` if the owner must decide something first; `report` is the question.
+- `needs` if the operator must decide something first; `report` is the question.
 - `hands_back` if it should be tried again later; `report` says why.
 {waits}Submitting ends the session: once you have submitted, do nothing more and stop. A session still running after it submitted is stopped. A submit whose answer says that it is not recorded does not count: do what the answer says, then submit again.
 {ask}{checks}{jobs}{inputs}Only make an intermediate commit if the factory asks for one. Leave the final commit to the harness.";
@@ -955,7 +955,7 @@ pub fn shell_join(words: &[String]) -> String {
 
 fn ask_line() -> String {
     format!(
-        "If the owner must decide something, look first with `past_answers` ({}) for an answer already given, then ask with `ask_owner` ({}), finish what does not depend on the answer, and submit `needs`: the work tree is kept for when the answer comes.\n",
+        "If the operator must decide something, look first with `past_answers` ({}) for an answer already given, then ask with `ask_owner` ({}), finish what does not depend on the answer, and submit `needs`: the work tree is kept for when the answer comes.\n",
         served_name(PAST_ANSWERS_TOOL),
         served_name(ASK_OWNER_TOOL)
     )
@@ -1816,7 +1816,7 @@ impl<'a> Cx<'a> {
     ) -> Result<&'s str, String> {
         let native = match &earlier.owner {
             Some(owner) if owner.provider == OWNERS_SESSION => {
-                Err("the owner's session had that conversation, not a lane's")
+                Err("that conversation belongs to a session someone opened")
             }
             Some(owner)
                 if owner.name != ask.choice.name || owner.provider != ask.worker.provider() =>

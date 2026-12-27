@@ -57,11 +57,11 @@ impl Server<'_> {
                         "outcome": {
                             "type": "string",
                             "enum": outcomes,
-                            "description": "done: the work is done. cant: it cannot be done. needs: the owner must decide something first. hands_back: try it again later. waits: nothing is left to do until the job named by job ends; the session is continued then."
+                            "description": "done: the work is done. cant: it cannot be done. needs: the operator must decide something first. hands_back: try it again later. waits: nothing is left to do until the job named by job ends; the session is continued then."
                         },
                         "report": {
                             "type": "string",
-                            "description": "What was done, why it cannot be done, the question for the owner, why to try later, or what you will do with the job's result"
+                            "description": "What was done, why it cannot be done, the question for the operator, why to try later, or what you will do with the job's result"
                         },
                         "job": {
                             "type": "integer",
@@ -81,11 +81,11 @@ impl Server<'_> {
                         "outcome": {
                             "type": "string",
                             "enum": outcomes,
-                            "description": "done: the work is done. cant: it cannot be done. needs: the owner must decide something first. hands_back: try it again later."
+                            "description": "done: the work is done. cant: it cannot be done. needs: the operator must decide something first. hands_back: try it again later."
                         },
                         "report": {
                             "type": "string",
-                            "description": "What was done, why it cannot be done, the question for the owner, or why to try later"
+                            "description": "What was done, why it cannot be done, the question for the operator, or why to try later"
                         }
                     },
                     "required": ["outcome", "report"],

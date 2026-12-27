@@ -197,8 +197,8 @@ impl DigestTarget {
 
 fn decisions(new: &[&OpenQuestion], factory: &str) -> String {
     let heading = match new {
-        [_] => "A new decision needs the owner",
-        _ => "New decisions need the owner",
+        [_] => "A new decision needs the operator",
+        _ => "New decisions need the operator",
     };
     let with_options = |shown| {
         let questions = new

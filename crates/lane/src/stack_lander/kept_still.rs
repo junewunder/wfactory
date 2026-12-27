@@ -6,7 +6,7 @@ use machines::kept_still::{Event, State};
 use machines::{Machine, step};
 use serde::{Deserialize, Serialize};
 
-use super::{Base, Finished, Gated, LISTED_AT_MOST, StackGate, StackLander, pass_by};
+use super::{Base, Finished, Gated, StackGate, StackLander, pass_by};
 use crate::git::Git;
 use crate::usage::{read_kept, write_kept};
 use crate::{Error, ToGate};
@@ -291,12 +291,10 @@ impl StackLander {
     }
 
     pub(super) fn frees_what_closed(&mut self, open: &BTreeSet<u64>) {
-        if open.len() < LISTED_AT_MOST {
-            let closed = |one: &Conflicting| !open.contains(&one.pull_request);
-            self.change_kept_still(|kept, now| {
-                kept.ends(now, |one| closed(one).then_some(Event::NoLongerOpen));
-            });
-        }
+        let closed = |one: &Conflicting| !open.contains(&one.pull_request);
+        self.change_kept_still(|kept, now| {
+            kept.ends(now, |one| closed(one).then_some(Event::NoLongerOpen));
+        });
     }
 
     pub(super) fn frees_what_landed(&mut self, landed: &[u64]) {

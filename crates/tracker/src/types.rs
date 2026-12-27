@@ -311,7 +311,7 @@ impl Display for Cause {
             Cause::ConflictRounds => "conflict rounds",
             Cause::MovedBaseRounds => "moved base rounds",
             Cause::BaseKeptMoving => "base kept moving",
-            Cause::NeedsOwner => "needs the owner",
+            Cause::NeedsOwner => "needs the operator",
             Cause::MissingCheckProgram { check, program } => {
                 return write!(f, "missing program {program} of the check {check}");
             }
@@ -433,24 +433,19 @@ impl Display for Wait {
                 on_the_owner,
             } => write!(
                 f,
-                "the landing queue is full at {cap}, held by {held_by}, and only the owner can empty it: {}",
+                "the landing queue is full at {cap}, held by {held_by}, and it needs a person to move it: {}",
                 on_the_owner.join("; ")
             ),
             Wait::Blocked {
                 in_flight: 0,
                 open_questions,
-            } if open_questions.is_empty() => write!(
-                f,
-                "every queued unit waits on a need that only the owner can meet now: requeue, unpark or add the unit it needs (tracker list shows what each waits on)"
-            ),
-            Wait::Blocked {
-                in_flight: 0,
-                open_questions,
-            } => write!(
-                f,
-                "every queued unit waits on a need that only the owner can meet now: answer or withdraw {}, or requeue, unpark or add the unit it needs (tracker list shows what each waits on)",
-                listed(open_questions)
-            ),
+            } => {
+                f.write_str("every queued unit waits on a need that only a person can meet now: ")?;
+                if !open_questions.is_empty() {
+                    write!(f, "answer or withdraw {}, or ", listed(open_questions))?;
+                }
+                f.write_str("requeue, unpark or add the unit it needs, or ask someone who may merge to land that unit's pull request (tracker list shows what each waits on)")
+            }
             Wait::Blocked {
                 in_flight,
                 open_questions,
@@ -463,7 +458,7 @@ impl Display for Wait {
                 open_questions,
             } => write!(
                 f,
-                "every queued unit waits on a need: {in_flight} units being worked or landed may meet some, and the owner can answer or withdraw {}",
+                "every queued unit waits on a need: {in_flight} units being worked or landed may meet some, and the operator can answer or withdraw {}",
                 listed(open_questions)
             ),
             Wait::OnlyOtherLabels { queued } => write!(
@@ -475,12 +470,12 @@ impl Display for Wait {
                 on_the_owner,
             } => write!(
                 f,
-                "nothing this lane takes is queued, and everything left waits on the owner: {} (tracker list marks each waiting unit only the owner can move)",
+                "nothing this lane takes is queued, and everything left waits for a person to act: {} (tracker list marks each waiting unit only a person can move)",
                 on_the_owner.join("; ")
             ),
             Wait::Waiting { moving, .. } => write!(
                 f,
-                "nothing this lane takes is queued: {moving} waiting units wait on work that can still end without the owner"
+                "nothing this lane takes is queued: {moving} waiting units wait on work that can still finish without a person having to act"
             ),
             Wait::LeftRunning { waits } => write!(
                 f,

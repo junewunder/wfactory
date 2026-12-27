@@ -333,6 +333,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let now = setup.clock.now();
     crate::draft_close::tidy(setup, now)?;
     crate::claim_confirm::tidy(setup, now)?;
+    crate::fence::kept::tidy(setup, now)?;
     let units = Tracker::new(setup.store).list(None)?;
     let mut tidied = Tidied::default();
     let listed = Jobs::new(setup.store, setup.os).list(None)?;
@@ -509,6 +510,7 @@ pub struct Watched {
     grace: crate::keeper::GraceWatch,
     pub(crate) no_old_spelling_at_start: bool,
     pub(crate) refs: Option<crate::unit_refs::NothingToDelete>,
+    pub(crate) check_kept_tips_at: Option<Timestamp>,
     pub(crate) found_nothing: bool,
 }
 

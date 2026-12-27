@@ -81,7 +81,7 @@ const ASKS_THE_OWNER: Story = Story {
         submits: vec![(Submitted::Needs, String::from("Which greeting?"))],
         ..session(&[])
     },
-    hears: "- q:1 \"Which greeting?\": the owner answered: hello, world",
+    hears: "- q:1 \"Which greeting?\": the operator answered: hello, world",
     ends_as: &[
         ("the unit did", "claim suspend resume finish"),
         (
