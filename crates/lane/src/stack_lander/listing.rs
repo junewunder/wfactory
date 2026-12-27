@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -8,7 +8,7 @@ use crate::Error;
 use crate::hand_over::HAND_OVER_LABEL;
 use crate::pull_request::{CheckState, Review};
 
-const HEADS: &str = "query=query StackHeads($search:String!,$after:String){search(query:$search,type:ISSUE,first:100,after:$after){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number headRefName headRefOid isCrossRepository createdAt}}}}";
+const HEADS: &str = "query=query StackHeads($search:String!,$after:String){search(query:$search,type:ISSUE,first:100,after:$after){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number headRefName headRefOid isCrossRepository isDraft createdAt}}}}";
 const SEARCH_LIMIT: usize = 1000;
 const BATCH: usize = 20;
 const DETAILS: &str = "number url title state isDraft isCrossRepository baseRefName headRefName headRefOid mergeable reviewDecision \
@@ -40,6 +40,8 @@ struct Found {
 struct Head {
     number: u64,
     head_ref_name: String,
+    head_ref_oid: String,
+    is_draft: bool,
     is_cross_repository: bool,
     created_at: jiff::Timestamp,
 }
@@ -147,26 +149,52 @@ impl StackLander {
         Ok(answer.data)
     }
 
-    pub(super) fn candidates(&self) -> Result<Vec<u64>, Error> {
-        let mut numbers = BTreeSet::new();
+    pub(super) fn open_pull_requests(&self) -> Result<Vec<Finished>, Error> {
+        let mut heads = BTreeMap::new();
         self.search(
             &format!("head:{}", tracker::BRANCH_PREFIX),
             false,
-            &mut numbers,
+            &mut heads,
         )?;
-        self.search(&format!("label:{HAND_OVER_LABEL}"), true, &mut numbers)?;
-        Ok(numbers.into_iter().collect())
+        self.search(
+            &format!("label:{HAND_OVER_LABEL} draft:false"),
+            true,
+            &mut heads,
+        )?;
+        let mut candidates = Vec::new();
+        let mut drafts = Vec::new();
+        for head in heads.into_values() {
+            if head.is_draft {
+                drafts.push(Finished {
+                    title: String::new(),
+                    is_draft: true,
+                    is_cross_repository: head.is_cross_repository,
+                    head_ref_name: head.head_ref_name,
+                    viewed: crate::pull_request::Viewed {
+                        number: head.number,
+                        state: String::from("OPEN"),
+                        head_ref_oid: head.head_ref_oid,
+                        ..Default::default()
+                    },
+                });
+            } else {
+                candidates.push(head.number);
+            }
+        }
+        let mut open = self.details(&candidates)?;
+        open.extend(drafts);
+        Ok(open)
     }
 
     fn search(
         &self,
         filter: &str,
         handed_over: bool,
-        numbers: &mut BTreeSet<u64>,
+        heads: &mut BTreeMap<u64, Head>,
     ) -> Result<(), Error> {
         let base = serde_json::to_string(&self.repo.branch)?;
         let query = format!(
-            "search=repo:{{owner}}/{{repo}} is:pr is:open draft:false base:{base} {filter} sort:created-asc"
+            "search=repo:{{owner}}/{{repo}} is:pr is:open base:{base} {filter} sort:created-asc"
         );
         let mut since = None;
         let mut after = None;
@@ -190,7 +218,7 @@ impl StackLander {
                 if !head.is_cross_repository
                     && (handed_over || head.head_ref_name.starts_with(tracker::BRANCH_PREFIX))
                 {
-                    numbers.insert(head.number);
+                    heads.insert(head.number, head);
                 }
             }
             if seen >= SEARCH_LIMIT && issue_count > seen {

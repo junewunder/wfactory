@@ -883,7 +883,8 @@ fn a_finished_change_lands_behind_five_hundred_newer_pull_requests_in_five_calls
     );
     assert!(
         reads.iter().any(|call| call.contains("head:wf/")
-            && call.contains("draft:false")
+            && call.contains("isDraft")
+            && call.contains("headRefOid")
             && !call.contains("reviews")
             && !call.contains("statusCheckRollup")),
         "{reads:?}"
@@ -3826,6 +3827,22 @@ fn a_units_pass_from_before_the_toolchain_changed_lands_nothing_unchecked() {
     stacks.round_with_passes_counted_by(&mut lander);
     stacks.assert_merged(older.number);
     assert_eq!(stacks.gates(), checks + 1);
+}
+
+#[test]
+fn repeating_an_old_hand_over_outside_a_unit_restores_the_missing_label_and_lands_it() {
+    let stacks = Stacks::new();
+    let handed = stacks.opens_outside_any_unit("chat.txt", "text");
+    let first = stacks.hands_over(handed).unwrap();
+    let label = stacks.gh.pr(handed).join("label");
+    std::fs::remove_file(&label).unwrap();
+    assert!(stacks.round().did_nothing());
+    assert_eq!(stacks.hands_over(handed).unwrap().head, first.head);
+    assert_eq!(
+        std::fs::read_to_string(label).unwrap().trim(),
+        "wf-handed-over"
+    );
+    assert_eq!(landings(&stacks.round()), [[handed]]);
 }
 
 #[test]

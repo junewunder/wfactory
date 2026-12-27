@@ -639,6 +639,19 @@ fn a_conflict_that_alone_stops_the_command_keeps_no_other_waiting_and_goes_to_it
 }
 
 #[test]
+fn a_conflicting_draft_is_left_to_its_lane_while_the_settler_runs() {
+    let (queue, two) = Queue::where_two_conflicts_with_the_branch();
+    queue.lets_the_lander_say_what_it_does();
+    let (mut lander, mut settler) = (queue.lander(), queue.settler());
+    std::fs::write(queue.gh.pr(1).join("draft"), "").unwrap();
+    assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
+    queue.round(&mut lander, &mut || panic!("a draft was checked"));
+    assert!(queue.says_it_settles(), "{:?}", queue.said());
+    assert!(queue.says_it_leaves(&two), "{:?}", queue.said());
+    assert!(!queue.says(&two));
+}
+
+#[test]
 fn one_not_settled_is_said_to_be_left_to_its_lane_at_that_head_only_and_until_the_lander_ends() {
     let (queue, two) = Queue::where_two_conflicts_with_the_branch();
     queue.lets_the_lander_say_what_it_does();

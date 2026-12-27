@@ -81,7 +81,7 @@ impl Finished {
 
 impl StackLander {
     pub(super) fn listed(&mut self) -> Result<Vec<Finished>, Error> {
-        let open = self.details(&self.candidates()?)?;
+        let open = self.open_pull_requests()?;
         self.listed_now = ListedNow::of(&open);
         Ok(open)
     }
