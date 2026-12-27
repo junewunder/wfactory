@@ -4,7 +4,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::words::{Account, WRITTEN_FIELDS};
-use crate::{Error, Gh, Roles};
+use crate::{AccountRole, Error, Gh, Roles};
 
 const ISSUES_PER_QUERY: usize = 10;
 
@@ -230,33 +230,41 @@ impl Filing {
         repo: &str,
         state_dir: &Path,
         draft: &impl serde::Serialize,
-    ) -> std::io::Result<()> {
+    ) -> Result<AccountRole, Error> {
         use std::io::{IsTerminal, Write};
         let terminal = matches!(self, Self::Command)
             && std::io::stdin().is_terminal()
             && std::io::stdout().is_terminal();
-        let why = match Roles::new(gh, root, repo).signed_in(None) {
+        let (why, lookup_failed) = match Roles::new(gh, root, repo).signed_in(None) {
             Ok(role) if terminal && !role.login.is_empty() => {
                 writeln!(
                     std::io::stderr().lock(),
                     "Writing to {repo} as @{}",
                     role.login
-                )?;
-                return Ok(());
+                )
+                .map_err(|source| Error::Io {
+                    what: "announce the signed-in account for",
+                    path: root.to_owned(),
+                    source,
+                })?;
+                return Ok(role);
             }
-            Ok(role) if role.may_merge() => return Ok(()),
-            Ok(role) => role.why,
-            Err(error) => error.to_string(),
+            Ok(role) if role.may_merge() => return Ok(role),
+            Ok(role) => (role.why, false),
+            Err(error) => (error.to_string(), true),
         };
-        let path = keep_draft(state_dir, repo, draft)?;
+        let path = keep_draft(state_dir, repo, draft).map_err(|source| Error::Io {
+            what: "keep the draft under",
+            path: state_dir.to_owned(),
+            source,
+        })?;
         tracing::warn!(name: "issue.kept_local", repo, path = %path.display(), why, "issue.kept_local");
-        Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!(
-                "nothing written to GitHub without confirmed write access to {repo} ({why}). Draft kept at {}",
-                path.display()
-            ),
-        ))
+        Err(Error::DraftKept {
+            repo: repo.to_owned(),
+            why,
+            path,
+            lookup_failed,
+        })
     }
 }
 

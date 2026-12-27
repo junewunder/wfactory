@@ -18,7 +18,7 @@ impl RunCheck {
         let writes = crate::roles::VIEWER_PERMISSIONS_THAT_PUSH.join("|");
         let script = format!(
             r#"set -e
-role=$(gh api graphql -f '{permission}' -f "owner=${{1%%/*}}" -f "name=${{1#*/}}" --jq '.data.repository.viewerPermission') || role=unknown
+role=$(gh api graphql -f '{permission}' -f "owner=${{1%%/*}}" -f "name=${{1#*/}}" --jq '.data.repository.viewerPermission')
 case "$role" in
   {writes}) ;;
   *) echo "Skipping commit status for $1 without confirmed write access ($role)" >&2; exit 0 ;;

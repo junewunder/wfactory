@@ -75,6 +75,7 @@ enum CheckVerdict, open
 enum Effort, open
 enum Ensured, open
 enum Entry<'c>, open
+enum FurtherFindings, open
 enum Got, open
 enum Handler, open
 enum Holds, open
@@ -392,6 +393,8 @@ field FlakyTest::times: u32
 field FreshReviewer::prompt: String
 field FreshReviewer::time_limit: jiff::SignedDuration
 field FreshReviewer::worker: WorkerChoice
+field FurtherFindings::Filed::0: String
+field FurtherFindings::KeptLocal::0: String
 field Gh::about: Option<String>
 field Gh::backoff: lane::github::Backoff
 field Gh::clock: lane::clock::SharedClock
@@ -1317,6 +1320,10 @@ field lane::error::Error::CorruptCandidate::column: &'static str
 field lane::error::Error::CorruptCandidate::value: String
 field lane::error::Error::DevServerStillStops::job: i64
 field lane::error::Error::DevServerStillStops::name: String
+field lane::error::Error::DraftKept::lookup_failed: bool
+field lane::error::Error::DraftKept::path: std::path::PathBuf
+field lane::error::Error::DraftKept::repo: String
+field lane::error::Error::DraftKept::why: String
 field lane::error::Error::FenceKeptMoving::branch: String
 field lane::error::Error::FenceKeptMoving::rounds: u32
 field lane::error::Error::FenceKeptMoving::why: String
@@ -2747,6 +2754,7 @@ fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop
 fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>, in impl Cx<'_>
 fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
 fn Cx::file_further_findings(&mut self, &'static str, impl Fn(&[String], &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
+fn Cx::file_or_keep_further_findings(&mut self, &'static str, impl Fn(&[String], &Workspace) -> Result<FurtherFindings, String> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gate_fixes_with(&mut self, impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
@@ -7279,6 +7287,8 @@ variant Ensured::Added(), open
 variant Ensured::Exists(), open
 variant Entry::Hit(), open
 variant Entry::Miss(), open
+variant FurtherFindings::Filed(), open
+variant FurtherFindings::KeptLocal(), open
 variant Got::Built, open
 variant Got::Hit, open
 variant Handler::WithData(), open
@@ -7672,6 +7682,7 @@ variant lane::error::Error::ClaimsAlreadyHeld
 variant lane::error::Error::Corrupt {}
 variant lane::error::Error::CorruptCandidate {}
 variant lane::error::Error::DevServerStillStops {}
+variant lane::error::Error::DraftKept {}
 variant lane::error::Error::FenceKeptMoving {}
 variant lane::error::Error::FenceLetGo {}
 variant lane::error::Error::FenceLost {}

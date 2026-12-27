@@ -21,6 +21,25 @@ fn files(fake: &Fake, findings: &[&str]) -> Result<String, String> {
     let findings: Vec<String> = findings.iter().map(|one| (*one).to_owned()).collect();
     work.file(&fake.gh(), fake.root(), fake.root(), &findings)
         .map_err(|error| format!("{error:#}"))
+        .map(|result| match result {
+            FurtherFindings::Filed(filed) => filed,
+            FurtherFindings::KeptLocal(why) => panic!("Expected an issue with write access: {why}"),
+        })
+}
+
+#[test]
+fn a_failed_lookup_or_an_unwritable_draft_still_fails_the_gather() {
+    let fake = Fake::new();
+    fake.holds("permission", &json!(123));
+    let lookup = files(&fake, &[QUIET]).unwrap_err();
+    assert!(lookup.contains("Draft kept at"), "{lookup}");
+
+    let fake = Fake::new();
+    fake.holds("permission", &json!("READ"));
+    fake.holds("drafts", &json!("a file in the way"));
+    let storage = files(&fake, &[QUIET]).unwrap_err();
+    assert!(storage.contains("cannot keep the draft"), "{storage}");
+    assert!(fake.writes().is_empty());
 }
 
 #[test]

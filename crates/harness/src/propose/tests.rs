@@ -214,3 +214,24 @@ fn a_scheduled_proposal_needs_write_access_even_when_the_factory_has_a_terminal(
     );
     assert!(fake.writes().is_empty());
 }
+
+#[test]
+fn a_marked_defect_gets_the_bug_label_and_leaves_the_days_proposal_free() {
+    let fake = Fake::new();
+    let named = Named::Defect("missing");
+    let defect = Draft::new(
+        "The names are missing".into(),
+        issue_reading::voice::marked_as("No names.", wf::UnitId(7), named),
+        named.to_string(),
+    );
+    fake.files(&defect, MORNING).unwrap();
+    assert_eq!(fake.issues()[0]["labels"], json!([{"name": crate::DEFECT}]));
+    fake.files(&draft("Sweep the hall", "dust"), NIGHT).unwrap();
+    let unmatched = Draft {
+        source_key: Named::Defect("different").to_string(),
+        title: "Oil every hinge".into(),
+        ..defect
+    };
+    let why = fake.refuses(&unmatched, NIGHT);
+    assert!(why.contains("the cap of 1 proposed a day"), "{why}");
+}

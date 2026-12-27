@@ -6,7 +6,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use crate::intake::issues::{Issues, Writer};
-use issue_reading::voice::{SOURCE_LINE, source_keys};
+use issue_reading::voice::{Named, SOURCE_LINE, named_in_mark, source_keys};
 use jiff::tz::TimeZone;
 use lane::issue_comments::Filing;
 use serde::{Deserialize, Serialize};
@@ -77,7 +77,7 @@ fn command() -> Command {
     Propose::augment_args(
         Command::new(NAME)
             .about("File one drafted issue without wf-ready, for the owner to approve or close")
-            .after_help("In a terminal, files under the signed-in account and names it. Without a terminal, requires write access or keeps the draft in the state directory. The command unapproved lists the issues nobody has approved yet. Refuses a draft that asks for a label, one whose source key is on an issue already, open or closed, one whose title is close to an open issue's unless each title holds the source key of its own proposal, and any draft once the day's cap is reached. A day is a UTC day, and a defect report does not count toward its cap. Two titles are close when at least four fifths of their distinct words are shared, whatever the order or case."),
+            .after_help("In a terminal, files under the signed-in account and names it. Without a terminal, requires write access or keeps the draft in the state directory. The command unapproved lists the issues nobody has approved yet. Refuses a draft that asks for a label, one whose source key is on an issue already, open or closed, one whose title is close to an open issue's unless each title holds the source key of its own proposal, and any ordinary proposal once the UTC day's cap is reached. A draft kept by report_defect is exempt from the cap and does not use it up. With write access it gets the bug label. Two titles are close when at least four fifths of their distinct words are shared, whatever the order or case."),
     )
 }
 
@@ -148,11 +148,15 @@ impl Draft {
         )
     }
 
+    fn is_defect(&self) -> bool {
+        defect_key(&self.body).as_deref() == Some(&self.source_key)
+    }
+
     fn already_in(&self, existing: &[Existing]) -> Option<String> {
-        if let Some(Existing { issue, .. }) = existing
-            .iter()
-            .find(|it| source_keys(&it.issue.body).any(|key| key == self.source_key))
-        {
+        if let Some(Existing { issue, .. }) = existing.iter().find(|it| {
+            source_keys(&it.issue.body).any(|key| key == self.source_key)
+                || defect_key(&it.issue.body).as_deref() == Some(&self.source_key)
+        }) {
             return Some(format!(
                 "issue #{} ({}) already carries the source key {}: a source is proposed once, even if the owner closed it",
                 issue.number,
@@ -183,7 +187,8 @@ impl Draft {
     }
 
     fn create(&self, issues: &Writer<'_>) -> Result<String> {
-        let url = issues.create_draft(&self.title, &self.body())?;
+        let label = self.is_defect().then_some(crate::DEFECT);
+        let url = issues.create_draft(&self.title, &self.body(), label)?;
         tracing::info!(
             name: "issue.proposed",
             url,
@@ -194,9 +199,17 @@ impl Draft {
     }
 }
 
+fn defect_key(body: &str) -> Option<String> {
+    match named_in_mark(body)? {
+        named @ Named::Defect(key) if !key.is_empty() => Some(named.to_string()),
+        _ => None,
+    }
+}
+
 impl Existing {
-    fn is_a_filed_draft(&self) -> bool {
-        source_keys(&self.issue.body).next().is_some()
+    fn counts_toward_cap(&self) -> bool {
+        let defect = defect_key(&self.issue.body);
+        source_keys(&self.issue.body).any(|key| Some(key) != defect.as_deref())
     }
 }
 
@@ -216,7 +229,7 @@ impl Proposals {
         let existing = existing(gh, root, repo)?;
         if let Some(why) = draft
             .already_in(&existing)
-            .or_else(|| self.why_full(&existing, now))
+            .or_else(|| self.why_full(draft, &existing, now))
         {
             bail!(why);
         }
@@ -250,7 +263,7 @@ impl Proposals {
                 passed_over.push(format!("{}: {why}", draft.source_key));
                 continue;
             }
-            let ended = match self.why_full(&existing, now) {
+            let ended = match self.why_full(&draft, &existing, now) {
                 Some(why) => Ended::AtTheCap { why },
                 None => Ended::Filed {
                     url: draft.create(&issues)?,
@@ -264,10 +277,13 @@ impl Proposals {
         })
     }
 
-    fn why_full(self, existing: &[Existing], now: Timestamp) -> Option<String> {
+    fn why_full(self, draft: &Draft, existing: &[Existing], now: Timestamp) -> Option<String> {
+        if draft.is_defect() {
+            return None;
+        }
         let today = existing
             .iter()
-            .filter(|it| it.is_a_filed_draft() && utc_day(it.created_at) == utc_day(now))
+            .filter(|it| utc_day(it.created_at) == utc_day(now) && it.counts_toward_cap())
             .count();
         (today >= self.a_day).then(|| {
             format!(

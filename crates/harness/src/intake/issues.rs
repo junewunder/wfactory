@@ -58,13 +58,16 @@ impl Filed {
     }
 }
 
-pub struct Writer<'a>(Issues<'a>);
+pub struct Writer<'a> {
+    issues: Issues<'a>,
+    role: lane::AccountRole,
+}
 
 impl<'a> std::ops::Deref for Writer<'a> {
     type Target = Issues<'a>;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.issues
     }
 }
 
@@ -74,9 +77,9 @@ impl<'a> Issues<'a> {
         filing: Filing,
         state_dir: &Path,
         draft: &impl serde::Serialize,
-    ) -> Result<Writer<'a>> {
-        filing.authorize(self.gh, self.root, self.repo, state_dir, draft)?;
-        Ok(Writer(self))
+    ) -> Result<Writer<'a>, lane::Error> {
+        let role = filing.authorize(self.gh, self.root, self.repo, state_dir, draft)?;
+        Ok(Writer { issues: self, role })
     }
 
     pub fn filed_as<M>(
@@ -165,13 +168,22 @@ impl<'a> Issues<'a> {
 }
 
 impl Writer<'_> {
-    pub fn create_draft(&self, title: &str, body: &str) -> Result<String> {
-        Ok(self.gh.run(
-            self.root,
-            &[
-                "issue", "create", "--repo", self.repo, "--title", title, "--body", body,
-            ],
-        )?)
+    pub fn create_draft(&self, title: &str, body: &str, label: Option<&str>) -> Result<String> {
+        let mut args = vec![
+            "issue", "create", "--repo", self.repo, "--title", title, "--body", body,
+        ];
+        if let Some(label) = label {
+            if self.role.may_merge() {
+                args.extend(["--label", label]);
+            } else {
+                use std::io::Write;
+                writeln!(
+                    std::io::stderr().lock(),
+                    "Filing without the {label} label because write access is unconfirmed"
+                )?;
+            }
+        }
+        Ok(self.gh.run(self.root, &args)?)
     }
 
     pub fn create(&self, title: &str, body: &str, labels: &[&str]) -> Result<Filed> {

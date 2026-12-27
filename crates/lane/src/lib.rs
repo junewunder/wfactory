@@ -368,6 +368,7 @@ pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
 pub use crate::fixes_asked::{FixAsked, fixes_asked};
 pub use crate::forge::Forge;
 pub use crate::forgotten::{FORGOTTEN_DIR, Forgetting, Forgotten, forgotten_on_request};
+pub use crate::further_findings::FurtherFindings;
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
