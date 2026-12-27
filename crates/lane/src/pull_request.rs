@@ -2277,13 +2277,17 @@ impl Cx<'_> {
                 }
                 Err(Gated::HandsBack { by, why }) => return Ok(self.hand_back(by, why)),
             }
-            head = self.push_fix(
+            let pushed = self.push_fix(
                 workspace,
                 &opened,
                 checked.commit(),
                 &pull_request.resolvers,
                 &mut findings,
             )?;
+            if pushed != head {
+                head = pushed;
+                queued = None;
+            }
             unpushed_fix = None;
             if findings.is_none()
                 && let Some(hearing) = &mut hearing
@@ -2297,7 +2301,6 @@ impl Cx<'_> {
                 self.say_red_at_base(workspace, &opened, &head, &red_at_base)?;
             }
             ungated = (head != checked.commit()).then(|| head.clone());
-            queued = None;
         }
     }
 
