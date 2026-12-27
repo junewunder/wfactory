@@ -163,6 +163,18 @@ fn tracing_free_warning(text: &str) {
     eprintln!("test-services: {text}");
 }
 
+pub fn terminal_master() -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::pty::{OpenptFlags, openpt};
+
+    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
+    #[cfg(target_os = "linux")]
+    let flags = flags | OpenptFlags::CLOEXEC;
+    let master = openpt(flags)?;
+    #[cfg(not(target_os = "linux"))]
+    rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC)?;
+    Ok(master)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -577,3 +577,13 @@ fn a_fence_or_a_user_service_is_refused_by_a_message_that_names_the_real_one() {
         assert!(refused.contains("World::on_real_systemd"), "{refused}");
     }
 }
+
+#[test]
+fn keep_the_terminal_master_out_of_child_processes() {
+    let master = test_services::terminal_master().unwrap();
+    let flags = rustix::io::fcntl_getfd(&master).unwrap();
+    assert!(
+        flags.contains(rustix::io::FdFlags::CLOEXEC),
+        "set close-on-exec when opening a terminal"
+    );
+}
