@@ -149,6 +149,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
             ..lane::Gh::on(crate::SystemClock)
         })
     }),
+    ("merge_method", |f| {
+        f.checks_merge_method(lane::MergeMethod::Rebase)
+    }),
     ("pull_requests_every", |f| Factory {
         pull_requests_every: Some(SignedDuration::from_secs(85)),
         ..f

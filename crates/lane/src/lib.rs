@@ -15,6 +15,7 @@ mod base_on_remote;
 mod began;
 mod being_checked;
 mod blame;
+pub mod branch_rules;
 mod brings_back;
 mod brought;
 mod build;

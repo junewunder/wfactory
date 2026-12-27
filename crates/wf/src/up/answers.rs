@@ -40,6 +40,8 @@ pub struct UpLine {
     pub in_flight: Vec<Preview>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignInLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub branch_rules: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub way_back: Option<crate::way_back::WayBack>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,6 +120,9 @@ impl Render for UpLine {
         text.push_str(&in_flight_lines(&self.in_flight, self.now));
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
+        }
+        for line in &self.branch_rules {
+            text.push_str(&format!("\n{line}"));
         }
         text.push_str(&sign_in_lines(self.github_sign_in.as_ref(), &self.sign_ins));
         text

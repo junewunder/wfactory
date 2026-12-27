@@ -106,6 +106,7 @@ impl Factory {
 
     fn makes_the_call(&self, method: &str) -> Option<bool> {
         Some(match method {
+            "checks_merge_method" => self.merge_method.is_some(),
             "check_by_eye" => !self.checks_by_eye.is_empty(),
             "checkout_job" => !self.checkout_jobs.is_empty(),
             "job_variables" => !self.job_variables.is_empty(),
@@ -277,6 +278,9 @@ mod tests {
     type Makes = fn(Factory) -> Factory;
 
     const CALLS: &[(&str, Makes)] = &[
+        ("checks_merge_method", |f| {
+            f.checks_merge_method(lane::MergeMethod::Squash)
+        }),
         ("check_by_eye", |f| f.check_by_eye(by_eye())),
         ("deletes_landed_remote_branches_every", |f| {
             f.deletes_landed_remote_branches_every(SignedDuration::from_hours(1))

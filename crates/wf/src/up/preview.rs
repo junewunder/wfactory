@@ -48,6 +48,8 @@ pub struct InFlightLine {
     pub github_sign_in: Option<GithubSignIn>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignInLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub branch_rules: Vec<String>,
     #[serde(skip)]
     pub now: Timestamp,
 }
@@ -148,6 +150,7 @@ impl InFlight {
             lingering,
             github_sign_in,
             sign_ins,
+            branch_rules: Vec::new(),
             now,
         }
     }
@@ -327,6 +330,9 @@ impl Render for InFlightLine {
         });
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
+        }
+        for line in &self.branch_rules {
+            text.push_str(&format!("\n{line}"));
         }
         text.push_str(&sign_in_lines(self.github_sign_in.as_ref(), &self.sign_ins));
         text

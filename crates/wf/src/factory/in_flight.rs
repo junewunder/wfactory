@@ -158,9 +158,7 @@ pub(super) mod tests {
     }
 
     pub(in crate::factory) fn makes_the_state_impossible_to_copy(dir: &Path) {
-        crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH)
-            .unwrap()
-            .sql()
+        rusqlite::Connection::open(dir.join("state").join(crate::commands::DATABASE_FILE))
             .unwrap()
             .execute_batch(
                 "CREATE TABLE spare (id INTEGER PRIMARY KEY);
