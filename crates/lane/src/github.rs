@@ -472,7 +472,24 @@ pub fn run_github_job(gh: &Gh, args: &[&str]) -> Result<crate::git::RanBytes, To
     let command = gh.token_command.as_ref().ok_or(ToolError::SignIn {
         why: "no factory token command was found for this job",
     })?;
-    gh.with_token(Path::new("."), args, &[], command, None)
+    let dir = Path::new(".");
+    gh.with_token(dir, args, &[], command, |env| {
+        let output = std::process::Command::new(&gh.program)
+            .args(args)
+            .envs(env.iter().copied())
+            .output()
+            .map_err(|source| ToolError::Spawn {
+                program: gh.program.display().to_string(),
+                args: crate::gh_log::shown(args),
+                dir: dir.to_owned(),
+                source,
+            })?;
+        Ok(crate::git::RanBytes {
+            code: output.status.code(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    })
 }
 
 pub(crate) fn job_launcher() -> Result<[String; 2], crate::Error> {

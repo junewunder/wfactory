@@ -160,12 +160,12 @@ impl Gh {
         args: &[&str],
         env: &[(&str, &str)],
         command: &[String],
-        input: Option<&[u8]>,
+        run: impl Fn(&[(&str, &str)]) -> Result<RanBytes, ToolError>,
     ) -> Result<RanBytes, ToolError> {
         self.with_fresh_token(command, |token| {
             let mut env = env.to_vec();
             env.extend(token_env(token));
-            let mut ran = ran_bytes(Tool::gh(&self.program), dir, args, self.limit, &env, input)?;
+            let mut ran = run(&env)?;
             crate::gh_log::ran(dir, args, self.about.as_deref(), ran.code);
             if refused_token(ran.code, refusal_in(&ran.stderr)) {
                 return Ok(None);

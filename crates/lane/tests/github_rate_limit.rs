@@ -660,9 +660,19 @@ fn stopped_by_the_os_at_its_limit() -> os::Observed {
     })
 }
 
+fn signed_in_job(run: &lane::Run) -> String {
+    format!(
+        "{} {} {}",
+        os::executable().unwrap().display(),
+        lane::GITHUB_JOB,
+        run.command[1..].join(" ")
+    )
+}
+
 fn an_unanswered_job_is_not_counted(
     program: lane::Program,
     verb: &str,
+    token_command: Option<Vec<String>>,
     says: &'static str,
     then: Vec<os::Observed>,
     expected: &str,
@@ -674,6 +684,7 @@ fn an_unanswered_job_is_not_counted(
     setup.settings.max_attempts = 1;
     setup.settings.poll = SignedDuration::from_mins(1);
     setup.settings.gh = github.gh(Duration::ZERO);
+    setup.settings.gh.token_command = token_command;
     let issues = Issues::new(&setup.settings.gh, &harness.root, "o/r");
     let run = match verb {
         "view" => issues.view_step(1),
@@ -685,7 +696,11 @@ fn an_unanswered_job_is_not_counted(
         .os
         .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
     let clock = harness.clock.clone();
-    harness.check_does(&run.command.join(" "), move |spec| {
+    let command = match setup.settings.gh.token_command {
+        Some(_) => signed_in_job(&run),
+        None => run.command.join(" "),
+    };
+    harness.check_does(&command, move |spec| {
         std::fs::write(&spec.output, says).unwrap();
         if then == [stopped_by_the_os_at_its_limit()] {
             clock.advance(lane::ISSUE_COMMAND_LIMIT);
@@ -726,6 +741,7 @@ fn an_issue_step_github_leaves_unanswered_begins_a_wait_and_is_not_counted() {
             an_unanswered_job_is_not_counted(
                 issue_step,
                 verb,
+                None,
                 says,
                 vec![support::exited(1)],
                 says.lines().next().unwrap(),
@@ -734,6 +750,7 @@ fn an_issue_step_github_leaves_unanswered_begins_a_wait_and_is_not_counted() {
         an_unanswered_job_is_not_counted(
             issue_step,
             verb,
+            None,
             "",
             vec![running()],
             &lane::past_its_limit(lane::ISSUE_COMMAND_LIMIT),
@@ -742,11 +759,48 @@ fn an_issue_step_github_leaves_unanswered_begins_a_wait_and_is_not_counted() {
 }
 
 #[test]
+fn a_signed_in_issue_step_can_outlast_a_direct_call_but_costs_no_attempt_at_its_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = FakeGithub::new(dir.path());
+    let mut gh = github.gh(Duration::ZERO);
+    gh.limit = Duration::from_millis(250);
+    gh.token_command = Some(vec!["echo".into(), "synthetic-token".into()]);
+    os::write_program(
+        &gh.program,
+        r#"#!/bin/sh
+test "$GH_TOKEN" = synthetic-token || exit 1
+exec sleep 0.5
+"#,
+    )
+    .unwrap();
+    let run = Issues::new(&gh, dir.path(), "o/r").comment_step(1, "working");
+    let args = run.command[1..]
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        gh.ran(dir.path(), &args),
+        Err(ToolError::TimedOut { .. })
+    ));
+    let ran = lane::run_github_job(&gh, &args).expect("let the issue job enforce its own limit");
+    assert_eq!(ran.code, Some(0));
+    an_unanswered_job_is_not_counted(
+        issue_step,
+        "comment",
+        gh.token_command,
+        "",
+        vec![running()],
+        &lane::past_its_limit(lane::ISSUE_COMMAND_LIMIT),
+    );
+}
+
+#[test]
 fn a_started_gh_job_github_leaves_unanswered_begins_a_wait_and_is_not_counted() {
     for says in UNANSWERED {
         an_unanswered_job_is_not_counted(
             started_issue_step,
             "view",
+            None,
             says,
             vec![support::exited(1)],
             says.lines().next().unwrap(),
@@ -755,6 +809,7 @@ fn a_started_gh_job_github_leaves_unanswered_begins_a_wait_and_is_not_counted() 
     an_unanswered_job_is_not_counted(
         started_issue_step,
         "view",
+        None,
         "",
         vec![stopped_by_the_os_at_its_limit()],
         &lane::past_its_limit(lane::ISSUE_COMMAND_LIMIT),
@@ -1121,12 +1176,7 @@ fn a_started_issue_step_refused_twice_reports_a_sign_in_error_even_on_replay() {
     setup.settings.gh = github.gh(Duration::ZERO);
     setup.settings.gh.token_command = Some(vec!["get-token".into()]);
     let run = Issues::new(&setup.settings.gh, &harness.root, "o/r").close_step(1, "done");
-    let command = format!(
-        "{} {} {}",
-        os::executable().unwrap().display(),
-        lane::GITHUB_JOB,
-        run.command[1..].join(" ")
-    );
+    let command = signed_in_job(&run);
     harness.check_does(&command, |_| vec![support::exited(4)]);
     let start = |cx: &mut Cx<'_>| {
         let workspace = cx.workspace().unwrap();
