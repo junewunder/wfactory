@@ -1,0 +1,2 @@
+What changed: Factories recognize their signed issue claims and read commit history when Git displays signatures by default.
+What to do: Keep log.showSignature enabled if you use it. No change is needed.

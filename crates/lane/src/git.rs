@@ -233,6 +233,9 @@ impl Git<'_> {
         input: Option<&[u8]>,
     ) -> Result<RanBytes, ToolError> {
         let mut command = self.command();
+        if matches!(args.first(), Some(&("log" | "show" | "reflog"))) {
+            command.args(["-c", "log.showSignature=false"]);
+        }
         command.args(args).envs(env.iter().copied());
         let ran = ran_shown_as(shown(args), command, dir, self.limit, input)?;
         tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");

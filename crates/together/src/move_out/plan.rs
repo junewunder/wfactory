@@ -89,6 +89,7 @@ impl Asked<'_> {
         let since = format!("--since={}", changed.at.as_second() - 1);
         let answer = self.git.bytes(&[
             "log",
+            "--no-show-signature",
             "--format=",
             "--raw",
             "-z",

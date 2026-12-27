@@ -19,6 +19,7 @@ impl Committed<'_> {
 
     pub fn git(&self, args: &[&str]) -> anyhow::Result<String> {
         let output = Command::new("git")
+            .args(["-c", "log.showSignature=false"])
             .args(args)
             .current_dir(self.tree)
             .output()
