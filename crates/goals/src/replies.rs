@@ -39,7 +39,7 @@ pub(crate) enum Note {
     },
     AlreadySeen {
         at: Timestamp,
-        transitions: Vec<i64>,
+        transitions: BTreeSet<i64>,
     },
 }
 
@@ -58,7 +58,22 @@ impl Note {
         let lock = File::create(path.with_extension("lock"))?;
         lock.lock()?;
         let mut kept = notes(state_dir)?;
-        kept.insert(url.to_owned(), self);
+        match (kept.get_mut(url), self) {
+            (
+                Some(Self::AlreadySeen { transitions, .. }),
+                Self::AlreadySeen {
+                    transitions: more, ..
+                },
+            ) => {
+                transitions.extend(more);
+            }
+            (Some(_), Self::Dismissed { .. }) => {
+                anyhow::bail!("digest reply at {url} already recorded: check goals replies");
+            }
+            (_, note) => {
+                kept.insert(url.to_owned(), note);
+            }
+        }
         write_whole(&path, &serde_json::to_string(&kept)?)
             .with_context(|| format!("cannot write {}", path.display()))?;
         tracing::info!(name: "goals.reply_noted", url, "goals.reply_noted");
@@ -94,7 +109,7 @@ impl Reply {
         Ok(())
     }
 
-    pub(crate) fn waiting(state_dir: &Path, conn: &Connection) -> anyhow::Result<Vec<Reply>> {
+    fn kept(state_dir: &Path) -> anyhow::Result<Vec<Reply>> {
         let Some(target) = DigestTarget::kept(state_dir)? else {
             return Ok(Vec::new());
         };
@@ -104,8 +119,16 @@ impl Reply {
         };
         let thread: Thread = serde_json::from_slice(&bytes)
             .with_context(|| format!("cannot read {}: post the digest again", path.display()))?;
-        if thread.issue != target.url() || thread.replies.is_empty() {
+        if thread.issue != target.url() {
             return Ok(Vec::new());
+        }
+        Ok(thread.replies)
+    }
+
+    pub(crate) fn waiting(state_dir: &Path, conn: &Connection) -> anyhow::Result<Vec<Reply>> {
+        let mut replies = Self::kept(state_dir)?;
+        if replies.is_empty() {
+            return Ok(replies);
         }
         let mut recorded = conn
             .prepare(
@@ -115,11 +138,8 @@ impl Reply {
             .query_map([State::NAME], |row| row.get::<_, String>(0))?
             .collect::<Result<BTreeSet<_>, _>>()?;
         recorded.extend(notes(state_dir)?.into_keys());
-        Ok(thread
-            .replies
-            .into_iter()
-            .filter(|reply| !recorded.contains(&reply.url))
-            .collect())
+        replies.retain(|reply| !recorded.contains(&reply.url));
+        Ok(replies)
     }
 
     pub fn unrecorded(state_dir: &Path) -> anyhow::Result<Vec<Reply>> {
@@ -128,16 +148,19 @@ impl Reply {
 
     pub(crate) fn check(state_dir: &Path, url: &str) -> anyhow::Result<()> {
         anyhow::ensure!(
-            Self::unrecorded(state_dir)?
-                .iter()
-                .any(|reply| reply.url == url),
-            "no unrecorded digest reply at {url}: use a URL from goals replies"
+            Self::kept(state_dir)?.iter().any(|reply| reply.url == url),
+            "no digest reply at {url} on the configured issue: use a URL from goals replies"
         );
         Ok(())
     }
 
     pub fn dismiss(state_dir: &Path, url: &str, at: Timestamp) -> anyhow::Result<()> {
-        Self::check(state_dir, url)?;
+        anyhow::ensure!(
+            Self::unrecorded(state_dir)?
+                .iter()
+                .any(|reply| reply.url == url),
+            "no unrecorded digest reply at {url}: use a URL from goals replies"
+        );
         Note::Dismissed { at }.keep(state_dir, url)
     }
 

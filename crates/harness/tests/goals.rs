@@ -1497,6 +1497,9 @@ fn only_a_recorded_reply_disappears_from_the_digest_replies_and_the_report() {
     checkout.says(&correct);
     assert_eq!(checkout.goal(4)["corrections"][0]["reply"], FIRST_REPLY);
     assert_eq!(checkout.replies(), json!([]));
+    checkout.says(&["goals", "seen", "1", "--reply", FIRST_REPLY]);
+    let history = checkout.store().transitions("owner_view", 1).unwrap();
+    assert_eq!(history[0].detail["reply"], FIRST_REPLY);
     checkout.says(&["goals", "seen", "4"]);
     checkout.says(&["schedule", "run", "goals-digest"]);
     assert_eq!(checkout.replies(), json!([]));
@@ -1519,6 +1522,32 @@ fn replies_come_from_the_last_complete_read_of_the_configured_issue() {
     assert_eq!(checkout.replies(), replies);
     checkout.says(&["goals", "digest", "--to", "1"]);
     assert_eq!(checkout.replies(), json!([]));
+    checkout.refuses(&["goals", "seen", "1", "--reply", FIRST_REPLY]);
+}
+
+#[test]
+fn one_reply_can_confirm_two_goals_that_were_already_seen() {
+    let checkout = Checkout::with_digest_replies(&["Both look good"]);
+    checkout.says(&POST);
+    checkout.says(&["goals", "seen", "1", "4"]);
+    checkout.says(&["goals", "seen", "1", "--reply", FIRST_REPLY]);
+    assert_eq!(checkout.replies(), json!([]));
+    checkout.says(&["goals", "seen", "4", "--reply", FIRST_REPLY]);
+    checkout.says(&["goals", "seen", "4", "--reply", FIRST_REPLY]);
+    checkout.refuses(&["goals", "replies", "--dismiss", FIRST_REPLY]);
+
+    let transitions = [1, 4].map(|goal| {
+        let history = checkout.store().transitions("owner_view", goal).unwrap();
+        assert_eq!(history.len(), 1);
+        history[0].id
+    });
+    let notes = std::fs::read(checkout.at().join("state/goals-reply-notes.json")).unwrap();
+    let notes: Value = serde_json::from_slice(&notes).unwrap();
+    assert_eq!(
+        notes[FIRST_REPLY]["already_seen"]["transitions"],
+        json!(transitions),
+        "keep both existing see transitions with the reply"
+    );
 }
 
 #[test]
@@ -1596,7 +1625,9 @@ fn a_run_that_ends_posts_the_digest_once_more() {
 
 #[test]
 fn a_refused_second_post_keeps_the_first_correction_and_says_which_goal_remains() {
-    let checkout = Checkout::with_comments();
+    let checkout = Checkout::with_digest_replies(&["Keep the files"]);
+    checkout.says(&POST);
+    let before = checkout.held_by_gh("comments").len();
     std::fs::write(
         checkout.at().join("api/fault"),
         r#"{"write":2,"lands":false}"#,
@@ -1610,19 +1641,32 @@ fn a_refused_second_post_keeps_the_first_correction_and_says_which_goal_remains(
         "Keep the files",
         "--also",
         "1",
+        "--reply",
+        FIRST_REPLY,
     ]);
     assert!(refused.contains("Already corrected #4"), "{refused}");
     assert!(refused.contains("retry only #1"), "{refused}");
-    let posted = checkout.held_by_gh("comments");
+    let posted = &checkout.held_by_gh("comments")[before..];
     assert_eq!(posted.len(), 1);
     assert_eq!(posted[0][0], "issues/4/comments");
     assert_eq!(checkout.events(4), ["correct"]);
     let corrected = checkout.goal(4);
+    assert_eq!(corrected["corrections"][0]["reply"], FIRST_REPLY);
+    assert_eq!(checkout.replies(), json!([]));
     let id = corrected["corrections"][0]["id"].as_str().unwrap();
     assert!(posted[0][1].as_str().unwrap().contains(id));
     assert!(checkout.events(1).is_empty());
-    checkout.says(&["goals", "correct", "1", "--misunderstood", "Keep the files"]);
-    let retried = checkout.held_by_gh("comments");
+    checkout.says(&[
+        "goals",
+        "correct",
+        "1",
+        "--misunderstood",
+        "Keep the files",
+        "--reply",
+        FIRST_REPLY,
+    ]);
+    assert_eq!(checkout.goal(1)["corrections"][0]["reply"], FIRST_REPLY);
+    let retried = &checkout.held_by_gh("comments")[before..];
     assert_eq!(retried.len(), 2);
     assert_eq!(retried[0], posted[0]);
     assert_eq!(retried[1][0], "issues/1/comments");

@@ -558,11 +558,11 @@ impl<'a> OwnerView<'a> {
         }
         let mut change = store.change()?;
         let views = settle(&mut change, &goals, self.now)?;
-        let mut already_seen = Vec::new();
+        let mut already_seen = BTreeSet::new();
         for &goal in numbers {
             let from = views.recorded(goal);
             if from == State::Seen {
-                already_seen.push(views.by_goal[&goal].last);
+                already_seen.insert(views.by_goal[&goal].last);
             } else {
                 let detail = match &self.reply {
                     Some(url) => json!({"reply": url}),

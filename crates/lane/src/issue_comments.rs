@@ -176,12 +176,6 @@ pub fn short_threads(
     threads
 }
 
-pub fn own_comments(gh: &Gh, root: &Path, repo: &str, issue: u64) -> Result<Vec<Comment>, Error> {
-    let mut comments = all_comments(gh, root, repo, issue)?;
-    comments.retain(|comment| comment.viewer_did_author);
-    Ok(comments)
-}
-
 pub fn all_comments(gh: &Gh, root: &Path, repo: &str, issue: u64) -> Result<Vec<Comment>, Error> {
     let missing = || Error::NoSuchIssue {
         repo: repo.to_owned(),

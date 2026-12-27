@@ -50,7 +50,7 @@ enum GoalCommand {
     Digest(DigestArgs),
     #[command(
         about = "List unrecorded replies to the digest from the last post",
-        after_help = "Each post keeps the comments after the digest on the configured issue, except comments bearing the factory's mark. Listing them contacts no one and records nothing. Give a URL to goals correct --reply or goals seen --reply to record it locally with the goal, or use --dismiss if nothing needs doing. With --json each reply has author, at, first_line and url."
+        after_help = "Each post keeps the comments after the digest on the configured issue, except comments bearing the factory's mark. Listing them contacts no one and records nothing. Give a URL to goals correct --reply or goals seen --reply to record it locally with the goal, or use --dismiss if nothing needs doing. If a reply covers several goals, you can reuse its URL after it leaves this list. With --json each reply has author, at, first_line and url."
     )]
     Replies {
         #[arg(
