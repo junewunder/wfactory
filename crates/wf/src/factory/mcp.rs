@@ -159,7 +159,14 @@ impl Factory {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
             Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
         };
-        let settings = self.settings(&holder, Vec::new());
+        let mut settings = self.settings(&holder, Vec::new());
+        let mut gh = self.gh.impatient();
+        if matches!(session, Served::Owner(_)) {
+            gh.token_command = None;
+            if self.fresh_reviewer.is_some() {
+                settings.session_path = self.session_path(state_dir, &Factory::exe()?)?;
+            }
+        }
         if let Err(error) = lane::cut_old_outputs(
             &mut store,
             state_dir,
@@ -242,7 +249,7 @@ impl Factory {
             })
         });
         let mut server = Server {
-            gh: self.gh.impatient(),
+            gh,
             default_branch: self.default_branch(),
             factory: &self.name,
             session,
@@ -887,6 +894,9 @@ impl Factory {
         let state_dir = state_dir.to_path_buf();
         let settings = Settings {
             lease_ttl: *self.owner_lease,
+            session_path: self
+                .session_path(&state_dir, &exe)
+                .map_err(|error| error.to_string())?,
             tools_command: self
                 .session_tools
                 .then(|| vec![exe.clone(), String::from("mcp")]),

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::github::{hold_github, write_github};
 use crate::words::{BOT_SUFFIX, GITHUBS_NAME_FOR_A_DELETED_ACCOUNT};
@@ -135,8 +135,7 @@ pub struct Roles<'a> {
 impl<'a> Roles<'a> {
     pub fn new(gh: &Gh, dir: &'a Path, repo: &'a str) -> Roles<'a> {
         let file = gh.backoff.file().map(|file| {
-            let mut key = Sha256::new();
-            key.update(gh.program.as_os_str().as_encoded_bytes());
+            let mut key = gh.sign_in_key();
             key.update([0]);
             key.update(repo.to_ascii_lowercase());
             file.with_added_extension(format!("roles-{:x}.json", key.finalize()))

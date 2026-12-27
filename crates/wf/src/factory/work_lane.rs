@@ -89,6 +89,7 @@ impl Factory {
             repo,
             state_dir: state_dir.to_path_buf(),
             settings: Settings {
+                session_path: self.session_path(state_dir, &exe)?,
                 tools_command: self
                     .session_tools
                     .then(|| vec![exe.clone(), String::from("mcp")]),

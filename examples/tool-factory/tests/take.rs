@@ -747,6 +747,102 @@ grep -q done notes.txt || { echo "notes.txt does not say done, only: $(cat notes
     }
 }
 
+fn assert_no_github_token_in(dir: &Path) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            assert_no_github_token_in(&entry.path());
+        } else if kind.is_file() {
+            let contents = std::fs::read(entry.path()).unwrap();
+            assert!(
+                !String::from_utf8_lossy(&contents).contains("synthetic-ticket-"),
+                "give the token only to gh, never to Factory::env or a job: found it in {}",
+                entry.path().display()
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane under a stand-in for systemd"
+)]
+fn only_gh_gets_the_factory_or_lane_token_and_an_opened_session_gets_neither() {
+    let (factory, id) = Factory::with_notes_to_write();
+    let scripts = Scripted::beside(&factory);
+    let services = test_services::StandIn::install(&scripts.dir).unwrap();
+    scripts.write("token", "#!/bin/sh\necho synthetic-ticket-\"$1\"\n");
+    scripts.write(
+        "gh",
+        r#"#!/bin/sh
+case "$GH_TOKEN" in
+  synthetic-ticket-write) echo "writer refused: $GH_TOKEN" >&2; exit 1;;
+  synthetic-ticket-read) echo "$GH_TOKEN" >&2; echo "done as reader";;
+  "") echo "ordinary sign-in";;
+  *) exit 2;;
+esac
+"#,
+    );
+    scripts.write(
+        "worker",
+        r#"#!/bin/sh
+set -eu
+test -z "${GH_TOKEN:-}"
+test "$(gh auth git-credential get)" = "ordinary sign-in"
+gh api user > notes.txt
+eval "$WF_SUBMIT --outcome done --report 'wrote notes'"
+"#,
+    );
+    let config = factory.world().join("config");
+    std::fs::create_dir_all(config.join("wf")).unwrap();
+    let token = scripts.dir.join("token");
+    std::fs::write(
+        config.join("wf/github.toml"),
+        format!(
+            "[tool-factory]\nfactory = [{token:?}, \"write\"]\nsession = [{token:?}, \"read\"]\n"
+        ),
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        scripts.dir.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let github = factory.world().join("github.json");
+    let runtime = services.runtime_dir();
+    let env = [
+        ("PATH", path.as_str()),
+        ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+        (test_services::RUNTIME_DIR_ENV, runtime.to_str().unwrap()),
+        (lane::GITHUB_FILE_ENV, github.to_str().unwrap()),
+        ("GH_TOKEN", ""),
+        ("GITHUB_TOKEN", ""),
+    ];
+    let writer = factory
+        .command(&["pr", "show", "7"])
+        .envs(env)
+        .env("TOOL_FACTORY_PULLS", "1")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&writer.stderr);
+    assert!(error.contains("writer refused"), "{writer:?}");
+    assert!(
+        !error.contains("synthetic-ticket-"),
+        "hide the token in gh errors"
+    );
+    let lane = scripts.lane(&factory, "--once").envs(env).output().unwrap();
+    assert!(lane.status.success(), "{lane:?}");
+    assert_eq!(factory.unit(id)["state"], "done", "{lane:?}");
+    assert_eq!(factory.origin_notes(), "done as reader");
+    let mut mcp = mcp_with(&factory.root, &env);
+    let log = mcp.answered("github_read", json!({"kind":"job","number":7}));
+    assert!(log.contains("ordinary sign-in"), "{log}");
+    mcp.end();
+    assert_no_github_token_in(&factory.root.join(".wf"));
+}
+
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),

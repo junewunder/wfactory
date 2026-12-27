@@ -24,11 +24,15 @@ impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
         revision.names_this_program();
         crate::pinned_version::names_this_program();
+        if let Some(result) = self.invokes_gh() {
+            return crate::exit_code(result);
+        }
         if self.harness_file.is_none()
             && let Some((manifest, _)) = self.crate_built_from()
         {
             crate::logging::look_for_harness(Some(manifest));
         }
+        self = self.with_github_commands();
         self = self.with_planned_variables(|name| std::env::var(name).ok());
         self = self.with_this_persons_private_file();
         self = match self.checked() {
@@ -120,6 +124,7 @@ impl Factory {
         {
             cli.global.state_dir = Some(temporary.into());
         }
+        self = self.sign_in_for_command(&cli.command);
         let acting = match cli.acting() {
             Ok(acting) => acting,
             Err(refused) => return crate::exit_code(Err(refused)),

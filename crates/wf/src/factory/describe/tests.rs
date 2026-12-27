@@ -224,6 +224,10 @@ const EXAMPLES: &[(&str, Sets)] = &[
 
 const NOT_SHOWN: &[(&str, &str)] = &[
     (
+        "session_token_command",
+        "the operator names it in a private file on this machine and describe never prints the command",
+    ),
+    (
         "planned_env",
         "main reads it from the timer of a planned command, never from the factory's code",
     ),

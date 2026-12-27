@@ -12,6 +12,7 @@ mod doctor;
 mod file_guards;
 mod fork;
 mod git_hook;
+mod github_tokens;
 mod goal_lane;
 mod guards;
 mod harness_file;
@@ -148,6 +149,7 @@ pub struct Factory {
     takes_wishes: Chosen<Option<crate::Wishes>>,
     kinds: Vec<lane::LaneKind>,
     gh: Chosen<lane::Gh>,
+    session_token_command: Option<Vec<String>>,
     pull_requests_every: Option<SignedDuration>,
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
     sends_messages_with: Option<crate::up::Sender>,
@@ -252,6 +254,7 @@ impl Factory {
             holds_takes_while_paused: Chosen::by_wf(false),
             takes_wishes: Chosen::by_wf(None),
             kinds: Vec::new(),
+            session_token_command: None,
             gh: Chosen::by_wf(lane::Gh {
                 factory: Some(name.to_owned()),
                 ..lane::Gh::on(SystemClock)

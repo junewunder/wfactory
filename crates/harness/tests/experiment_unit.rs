@@ -667,3 +667,14 @@ fn what_a_factory_did_just_before_it_ended_still_counts() {
         Waited::Held
     );
 }
+
+#[test]
+fn the_experiments_comment_renews_the_factory_sign_in_in_the_job() {
+    let checkout = Checkout::with_an_experiment("1", "");
+    checkout.workers_give_up_at_once();
+    checkout.is_asked_for_by_an_issue();
+    checkout.github.asks_for_a_fresh_factory_token();
+    succeeds(checkout.lane());
+    assert_eq!(checkout.github.comments_on_the_issue().len(), 1);
+    checkout.github.sent_as_factory("issue comment");
+}

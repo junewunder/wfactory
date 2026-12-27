@@ -622,8 +622,8 @@ impl Error {
 
     pub fn says_nothing_about_the_work(&self) -> bool {
         self.is_the_stores_own_trouble()
-            || self.is_githubs_rate_limit()
-            || self.unanswered().is_some()
+            || matches!(self, Error::Tool(error) if error.says_nothing_about_the_work())
+            || matches!(self, Error::Unanswered { .. })
     }
 
     pub fn unanswered(&self) -> Option<String> {
@@ -663,6 +663,7 @@ impl Error {
             return Cause::Disk;
         }
         match self {
+            Self::Tool(ToolError::SignIn { .. }) => Cause::ProviderSignIn,
             Self::StepFromAnotherBuild { .. } => Cause::AnotherBuild,
             Self::BringsBack { .. } => Cause::brings_back(),
             Self::Jobs(jobs::Error::NoRoom(room)) if room.room.disk.refuses() => Cause::Disk,

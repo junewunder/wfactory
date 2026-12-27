@@ -375,9 +375,9 @@ pub use crate::gather::{
 };
 pub use crate::git::{AUTHOR, GIT_PROTOCOLS_ENV, Git, ToolError, WFS_OWN_GIT, held_by_another_git};
 pub use crate::github::{
-    Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
-    REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,
-    share_github_file,
+    Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GITHUB_JOB, GITHUB_SIGN_IN_EXIT,
+    GithubCalls, LONGEST_WAIT, PATIENCE, REFUSALS_FORGOTTEN_AFTER, Refused, github_file,
+    read_github, refused_for_rate_limit, run_github_job, share_github_file,
 };
 pub use crate::github_ask::{GithubAsk, ListedBy, WhichListed};
 pub use crate::github_repository::{github_repositories, github_repository};
@@ -738,6 +738,7 @@ pub struct Settings {
     pub checks_run_again: u32,
     pub queue_cap: u32,
     pub tools_command: Option<Vec<String>>,
+    pub session_path: Option<String>,
     pub submit_grace: SignedDuration,
     pub memory_reserve: u64,
     pub machine_file: Option<PathBuf>,
@@ -758,6 +759,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    fn set_session_path(&self, vars: &mut BTreeMap<String, String>) {
+        if let Some(path) = &self.session_path {
+            vars.insert(String::from("PATH"), path.clone());
+        }
+    }
+
     pub fn new(
         holder: impl Into<String>,
         submit_command: Vec<String>,
@@ -781,6 +788,7 @@ impl Settings {
             checks_run_again: DEFAULT_CHECKS_RUN_AGAIN,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
             tools_command: None,
+            session_path: None,
             submit_grace: DEFAULT_SUBMIT_GRACE,
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             machine_file: None,

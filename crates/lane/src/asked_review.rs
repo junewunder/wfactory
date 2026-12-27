@@ -794,7 +794,7 @@ impl OwnerScope {
         )?;
         let started = copied_for.write_copy_of(&held, &commit).and_then(|()| {
             let asked = (&review, &not_settled[..]);
-            self.start_reviewer(runner, asked, offer, &held.copy, budget)
+            self.start_reviewer(runner, asked, settings, offer, &held.copy, budget)
         });
         let given_up = |runner: &mut CheckRunner<'_>, why: &str| {
             let now = runner.clock.now();
@@ -875,6 +875,7 @@ impl OwnerScope {
         &self,
         runner: &mut CheckRunner<'_>,
         (review, not_settled): (&AskedReview, &[ReviewFinding]),
+        settings: &Settings,
         offer: &ReviewerOffer<'_>,
         copy: &FilesCopy,
         budget: Budget,
@@ -918,6 +919,7 @@ impl OwnerScope {
             source,
         })?;
         let mut vars: BTreeMap<String, String> = runner.passed_env.clone();
+        settings.set_session_path(&mut vars);
         vars.extend([
             (String::from(WF_REVIEW), review.id.to_string()),
             (

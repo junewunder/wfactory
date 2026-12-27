@@ -151,6 +151,34 @@ mod tests {
         lines.filter(|line| line.starts_with("  unit ")).collect()
     }
 
+    #[test]
+    fn the_preview_keeps_the_github_login_and_the_logout_warning_under_their_own_names() {
+        use crate::up::{GithubSignIn, SignInLostAtReboot};
+
+        let json = |sign_in| {
+            let line = InFlight::default().line(
+                opens_a_run(),
+                os::Build::of(b"next"),
+                os::Lingering::On,
+                sign_in,
+                Vec::new(),
+                jiff::Timestamp::UNIX_EPOCH,
+            );
+            serde_json::to_value(line).unwrap()
+        };
+        let plain = json(None);
+        assert!(plain.get("github_login").is_none());
+        assert!(plain.get("sign_in_lost_at_reboot").is_none());
+        let login = json(Some(GithubSignIn::GithubLogin(String::from("writer"))));
+        assert_eq!(login["github_login"], "writer");
+        let lost = SignInLostAtReboot::of("git.example.test");
+        let warning = json(Some(GithubSignIn::SignInLostAtReboot(lost)));
+        assert_eq!(
+            warning["sign_in_lost_at_reboot"]["host"],
+            "git.example.test"
+        );
+    }
+
     fn in_flight(fate: Fate) -> Preview {
         Preview {
             unit: tracker::UnitId(3),

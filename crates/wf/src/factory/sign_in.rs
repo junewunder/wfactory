@@ -6,7 +6,7 @@ use anyhow::Context;
 use os::Os;
 
 use super::Factory;
-use crate::up::{SignInLostAtReboot, Starting};
+use crate::up::{GithubSignIn, SignInLostAtReboot, Starting};
 
 struct GithubSignInQuestion {
     gh: lane::Gh,
@@ -119,7 +119,7 @@ impl Factory {
         services_env: impl FnOnce() -> BTreeMap<String, String>,
         passed_env: impl FnOnce() -> BTreeMap<String, String>,
     ) -> Option<GithubSignInQuestion> {
-        self.needs_github_sign_in
+        (self.needs_github_sign_in || self.gh.token_command.is_some())
             .then(|| self.sign_in_question_with(root, services_env(), passed_env()))
     }
 
@@ -171,7 +171,7 @@ impl Factory {
         root: &Path,
         services_env: impl FnOnce() -> BTreeMap<String, String>,
         passed_env: impl FnOnce() -> BTreeMap<String, String>,
-    ) -> anyhow::Result<Option<SignInLostAtReboot>> {
+    ) -> anyhow::Result<Option<GithubSignIn>> {
         let Some(question) = self.github_sign_in_question(root, services_env, passed_env) else {
             return Ok(None);
         };
@@ -184,25 +184,42 @@ impl Factory {
             lane::HeldSignIn::OnlyByTheLoginSession | lane::HeldSignIn::WithNobodyLoggedIn => {}
         }
         let mut checked = std::collections::BTreeSet::new();
+        let mut login = None;
         for queue in self.issue_queues() {
             let Ok(repo) = (queue.repository)(root) else {
                 continue;
             };
-            if checked.insert(repo.clone())
-                && let Ok(role) =
-                    lane::Roles::new(&question.gh, root, &repo).signed_in(Some(&question.lanes_env))
-                && role.may == lane::May::OnlySuggest
+            if !checked.insert(repo.clone()) {
+                continue;
+            }
+            let role = match lane::Roles::new(&question.gh, root, &repo)
+                .signed_in(Some(&question.lanes_env))
             {
+                Ok(role) => role,
+                Err(error @ lane::Error::Tool(lane::ToolError::SignIn { .. })) => {
+                    return Err(error.into());
+                }
+                Err(_) => continue,
+            };
+            if role.may == lane::May::OnlySuggest {
                 anyhow::bail!(
                     "up needs write access for an issue lane. {}. Use `take` in a session to work on one issue.",
                     role.why
                 );
             }
+            login = Some(role.login);
         }
-        Ok(
-            (held == lane::HeldSignIn::OnlyByTheLoginSession)
-                .then(|| SignInLostAtReboot::of(&host)),
-        )
+        if question.gh.token_command.is_some() {
+            let login = match login.filter(|login| !login.is_empty()) {
+                Some(login) => login,
+                None => question.gh.impatient().signed_in_login(root).context(
+                    "up started nothing: it could not identify the factory's GitHub sign-in",
+                )?,
+            };
+            return Ok(Some(GithubSignIn::GithubLogin(login)));
+        }
+        Ok((held == lane::HeldSignIn::OnlyByTheLoginSession)
+            .then(|| GithubSignIn::SignInLostAtReboot(SignInLostAtReboot::of(&host))))
     }
 
     pub(super) fn open_run_loses_its_sign_in_at_reboot(
@@ -361,6 +378,7 @@ test -n "$GH_TOKEN" || exit 1
 test "$1 $2" = "auth token" && exit 0
 test "$1 $2" = "api graphql" || exit 1
 case "$GH_TOKEN" in
+    expired) echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1 ;;
     offline) echo 'error connecting to api.github.com' >&2; exit 1 ;;
     limited) echo 'GraphQL: API rate limit exceeded' >&2; exit 1 ;;
     unknown) role=UNKNOWN ;;
@@ -375,6 +393,35 @@ printf '{"data":{"viewer":{"login":"keeper"},"repository":{"viewerPermission":"%
         gh.program = program;
         gh.backoff.file = Some(dir.join("github.json"));
         gh
+    }
+
+    #[test]
+    fn up_and_its_dry_run_name_the_factorys_writer_with_or_without_an_issue_queue() {
+        for issues in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut gh = scripted_gh(dir.path());
+            let command = dir.path().join("token");
+            os::write_program(&command, "#!/bin/sh\necho synthetic-writer\n").unwrap();
+            gh.token_command = Some(vec![command.display().to_string()]);
+            let factory = Factory::new("f").gh(gh).needs_github_sign_in();
+            let factory = if issues {
+                factory.issue_lane("issues", QUEUE)
+            } else {
+                factory
+            };
+            let os = Scripted::new();
+            if issues {
+                os.set_environment([(String::from("GH_TOKEN"), String::from("reader"))].into());
+            }
+            for args in [&["--lanes", "1", "--dry-run"][..], &["--lanes", "1"]] {
+                let text = up_of(&factory, &os, dir.path(), args).unwrap();
+                assert!(text.contains("wf writes on GitHub as keeper"), "{text}");
+                assert!(!text.contains("synthetic-writer"), "{text}");
+            }
+            os::write_program(&command, "#!/bin/sh\necho expired\n").unwrap();
+            let refused = up_of(&factory, &os, dir.path(), &["--dry-run"]).unwrap_err();
+            assert!(refused.contains("sign-in"), "{refused}");
+        }
     }
 
     #[test]
