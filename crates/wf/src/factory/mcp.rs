@@ -528,7 +528,7 @@ impl Factory {
         left.copy(state_dir);
         let reviewing = self.reviewing(&settings)?;
         let reader = reviewing.as_ref().map(Reviewing::reader);
-        ended.remove_copies_left(&mut runner, reader.as_ref())?;
+        ended.remove_copies_after_session_end(&mut runner, reader.as_ref())?;
         Ok(ExitCode::SUCCESS)
     }
 
