@@ -716,6 +716,40 @@ esac
     }
 
     #[test]
+    fn hand_back_checks_the_stack_lander_before_migrating_an_older_run_it_cannot_preview() {
+        let (dir, factory) = stack(r#"[{"type":"pull_request"}]"#);
+        let os = Scripted::new();
+        let state = dir.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let live = state.join(crate::commands::DATABASE_FILE);
+        store::create_as_of(&live, uuid::Uuid::from_u128(7), "run_stack_lander").unwrap();
+        rusqlite::Connection::open(&live)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO run (started_at, upped_at, lanes, grace_ms, stack_lander)
+                 VALUES (0, 0, 1, 0, 1)",
+            )
+            .unwrap();
+        makes_the_state_impossible_to_copy(dir.path());
+        let before = store::identify(&live).unwrap();
+        let up = |words: &[&str]| up_of(&factory, &os, dir.path(), words);
+        let failed = up(&[]).unwrap_err();
+        assert!(failed.contains(crate::up::PREVIEW_FAILED), "{failed}");
+        let refused = up(&["--hand-back"]).unwrap_err();
+        assert!(refused.contains("pull_request"), "{refused}");
+        assert_eq!(store::identify(&live).unwrap(), before);
+        assert!(os.starts().is_empty());
+
+        std::fs::write(dir.path().join("rules"), "[]").unwrap();
+        up(&["--hand-back"]).unwrap();
+        assert_eq!(
+            store::identify(&live).unwrap().schema,
+            store::SCHEMA_VERSION
+        );
+        assert!(open_run(dir.path()).unwrap().stack_lander);
+    }
+
+    #[test]
     fn allowed_methods_are_compared_with_the_programs_method_and_reviews_are_conditions() {
         let rules = r#"[{"type":"pull_request","parameters":{"allowed_merge_methods":["rebase"],"required_approving_review_count":2,"require_code_owner_review":true}}]"#;
         for method in [MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase] {

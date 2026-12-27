@@ -497,6 +497,21 @@ impl Store {
         id_if_a_run_is_open(&open_read_only(live)?)
     }
 
+    pub fn open_run_keeps_stack_lander(live: &Path) -> Result<bool, Error> {
+        let conn = open_read_only(live)?;
+        if version_of(&conn)? < schema_with("run_stack_lander")? {
+            return Ok(false);
+        }
+        Ok(conn
+            .query_row(
+                "SELECT stack_lander FROM run WHERE ended_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
     pub fn id_if_a_run_is_open(&self) -> Result<Option<Uuid>, Error> {
         id_if_a_run_is_open(self.sql()?)
     }

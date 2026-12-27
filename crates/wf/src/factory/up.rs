@@ -16,6 +16,19 @@ use crate::up::Upped;
 
 pub(super) const REPLAYS_BEFORE_UP_GIVES_UP: u32 = 10;
 
+fn branch_rules_after_failed_preview(
+    state_dir: &Path,
+    check_rules: impl FnOnce(bool) -> anyhow::Result<Vec<String>>,
+) -> anyhow::Result<Vec<String>> {
+    let live = state_dir.join(crate::commands::DATABASE_FILE);
+    match store::Store::open_run_keeps_stack_lander(&live) {
+        Ok(keep) => check_rules(keep),
+        Err(why) => Ok(vec![format!(
+            "warning: could not compare branch rules with this run because wf could not read whether it keeps the stack lander: {why}"
+        )]),
+    }
+}
+
 fn was_taken_since_the_replay(error: &anyhow::Error) -> bool {
     let of_the_tracker =
         |error: &tracker::Error| matches!(error, tracker::Error::TakenSinceTheReplay { .. });
@@ -275,12 +288,7 @@ impl Factory {
             (Some(notes), _, _) => notes,
             (None, Some(plan), _) => check_rules(plan.settings.stack_lander)?,
             (None, None, Some(last)) => check_rules(last.stack_lander)?,
-            (None, None, None) => {
-                let mut store =
-                    store::Store::open_to_read(&state_dir.join(crate::commands::DATABASE_FILE))?;
-                let open = tracker::Runs::new(&mut store).open_run()?;
-                check_rules(open.is_some_and(|run| run.stack_lander))?
-            }
+            (None, None, None) => branch_rules_after_failed_preview(&state_dir, check_rules)?,
         };
         let claims = std::cell::RefCell::new(None::<lane::ClaimHold<'_>>);
         let look_again = || {
@@ -589,6 +597,21 @@ pub(super) mod tests {
 
     pub(in crate::factory) fn asks_no_worker() -> Factory {
         Factory::new("f").env("PATH", "/no-worker-here")
+    }
+
+    #[test]
+    fn hand_back_warns_when_it_cannot_read_whether_the_run_keeps_the_stack_lander() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = super::branch_rules_after_failed_preview(dir.path(), |_| {
+            panic!("do not guess which machine lands")
+        })
+        .unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|line| line.contains("warning: could not compare branch rules with this run")),
+            "{notes:?}"
+        );
     }
 
     #[test]
