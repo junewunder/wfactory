@@ -209,7 +209,7 @@ impl Observed {
 
     pub fn judge_changes(&mut self, commit: &str, changes: &JudgeChanges) {
         self.note(Observation {
-            name: String::from("What the candidate changed in its judge"),
+            name: String::from("Changes to checks and session behavior"),
             commit: commit.to_owned(),
             judgement: Judgement::OnlyListed,
             detail: changes.to_text(),
