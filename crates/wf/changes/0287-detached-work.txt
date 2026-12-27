@@ -1,0 +1,2 @@
+What changed: Cleanup keeps the work tree of an unfinished unit when HEAD is detached or on another branch and there are edits or unreferenced commits (lane::Error::WorkOffBranch).
+What to do: Bring the work onto the named unit branch before removing the tree.
