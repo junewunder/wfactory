@@ -141,6 +141,30 @@ pub struct Checkout<'a> {
     pub starting: &'a lane::Starting,
 }
 
+impl Checkout<'_> {
+    pub fn holds_unit(&self) -> Result<bool, String> {
+        if let Some(holds) = self.record.holds_unit {
+            return holds();
+        }
+        self.command_holds_unit()
+            .map_err(|error| format!("cannot tell whether this session works a unit: {error:#}"))
+    }
+
+    fn command_holds_unit(&self) -> anyhow::Result<bool> {
+        let database = self.state_dir.join(crate::DATABASE_FILE);
+        if !database.try_exists()? {
+            return Ok(false);
+        }
+        let mut store = store::Store::open_to_read(&database)?;
+        let Some(holder) = crate::jobs_heard::holder_running_this_command(&store)? else {
+            return Ok(false);
+        };
+        Ok(!tracker::Tracker::new(&mut store)
+            .held_by(&holder)?
+            .is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ToolScope<'a> {
     pub unit: &'a Unit,
@@ -274,14 +298,14 @@ impl Server<'_> {
         let store = RefCell::new(&mut self.store);
         let (session, os, clock) = (&self.session, self.os, self.clock);
         let state_dir = &self.state_dir;
-        let holds_no_unit = |store: &mut store::Store| {
+        let holds_unit = |store: &mut store::Store| {
             let Served::Owner(owner) = session else {
-                return Err(OF_A_UNIT.to_owned());
+                return Ok(true);
             };
             if let Some(taking) = &owner.taking {
                 match taking.hold(store, state_dir, clock.now()) {
                     Ok(None) => {}
-                    Ok(Some(_)) => return Err(OF_A_UNIT.to_owned()),
+                    Ok(Some(_)) => return Ok(true),
                     Err(why) => {
                         return Err(format!(
                             "whether this session works a unit could not be read ({why}): try again"
@@ -289,7 +313,16 @@ impl Server<'_> {
                     }
                 }
             }
-            Ok(&**owner)
+            Ok(false)
+        };
+        let holds_no_unit = |store: &mut store::Store| {
+            if let Served::Owner(owner) = session
+                && !holds_unit(store)?
+            {
+                Ok(&**owner)
+            } else {
+                Err(OF_A_UNIT.to_owned())
+            }
         };
         let began = clock.now();
         let checks_a_tree = |asked: &TreeToCheck<'_>| {
@@ -331,6 +364,9 @@ impl Server<'_> {
                 .and_then(|verified| VerifiedHere::of(verified, state_dir, &owner.scope.checkout))
                 .map_err(|error| format!("{error:#}"))
         };
+        let mut record = CheckRecord::answered_by(&asks_the_record).added_to_by(&checks_a_tree);
+        let holds = || holds_unit(&mut store.borrow_mut());
+        record.holds_unit = Some(&holds);
         call(&Checkout {
             root: match (&held, session) {
                 (Some(scope), _) => &scope.workspace,
@@ -341,7 +377,7 @@ impl Server<'_> {
             state_dir,
             session: asking.as_deref(),
             starting: &self.starting,
-            record: CheckRecord::answered_by(&asks_the_record).added_to_by(&checks_a_tree),
+            record,
             default_branch: &self.default_branch,
         })
     }
