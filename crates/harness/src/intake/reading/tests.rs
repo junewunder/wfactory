@@ -130,6 +130,8 @@ fn each_part_of_a_reference_is_labelled_with_where_it_came_from() {
 fn the_body_and_each_comment_are_labelled_with_whose_words_they_are() {
     for (voice, who) in [
         (json!("owner"), "the owner"),
+        (json!("approver"), "a project approver"),
+        (json!("unknownRole"), "someone else whose role is unknown"),
         (json!("factory"), "the factory"),
         (json!("someoneElse"), "someone else"),
         (Value::Null, "an unknown voice"),

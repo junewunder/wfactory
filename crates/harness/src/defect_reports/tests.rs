@@ -139,7 +139,7 @@ fn a_first_report_files_one_bug_that_carries_the_mark_and_is_not_approved() {
     );
     let body = issue["body"].as_str().unwrap();
     assert_eq!(marked_by(body), Some(unit));
-    assert_eq!(Voice::of(body, "OWNER"), Voice::Factory);
+    assert_eq!(Voice::of(body, || unreachable!()), Ok(Voice::Factory));
     assert_eq!(world.github.writes().len(), 1);
     assert!(
         !world

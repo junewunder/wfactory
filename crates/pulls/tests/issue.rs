@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use issue_reading::{ASSOCIATION_QUERY, PARENT_FIELDS, RAW_FIELDS};
+use issue_reading::{PARENT_FIELDS, RAW_FIELDS};
 use pulls::{IssueShown, Known, issue};
 use serde_json::{Value, json};
 use wf::{
@@ -14,7 +14,6 @@ const HANDS: &str = "hands";
 const ISSUE: &str = "issue";
 const WITHOUT_LINKS: &str = "without_links";
 const PARENT: &str = "parent";
-const ASSOCIATION: &str = "association";
 const WRITERS: &str = "writers";
 const TITLES_AND_LABELS: &str =
     "the titles and labels, one to a line, each after the number it belongs to";
@@ -34,7 +33,7 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("gh");
         let script = format!(
-            "#!/bin/sh\ncd '{}'\necho \"$*\" >> calls\ncase \"$*\" in\n*'query IssueOrPullRequest('*) asked={HANDS};;\n*'{ASSOCIATION_QUERY}'*) asked={ASSOCIATION};;\n*'query Writers('*) asked={WRITERS};;\n*'--json {RAW_FIELDS}') asked={ISSUE};;\n*'--json {PARENT_FIELDS}') asked={PARENT};;\n*) asked={WITHOUT_LINKS};;\nesac\nif [ -f \"$asked.refused\" ]; then cat \"$asked.refused\" >&2; exit 1; fi\nexec cat \"$asked\"\n",
+            "#!/bin/sh\ncd '{}'\necho \"$*\" >> calls\ncase \"$*\" in\n*'query IssueOrPullRequest('*) asked={HANDS};;\n*'/collaborators/keeper/permission') asked=keeper;;\n*'/collaborators/ada/permission') asked=ada;;\n*'query Writers('*) asked={WRITERS};;\n*'--json {RAW_FIELDS}') asked={ISSUE};;\n*'--json {PARENT_FIELDS}') asked={PARENT};;\n*) asked={WITHOUT_LINKS};;\nesac\nif [ -f \"$asked.refused\" ]; then cat \"$asked.refused\" >&2; exit 1; fi\nexec cat \"$asked\"\n",
             dir.path().display()
         );
         os::write_program(&program, script).unwrap();
@@ -54,10 +53,8 @@ impl World {
             PARENT,
             &json!({"id": "I_40", "title": "Make readers stay", "body": "Readers leave.", "url": link(40)}),
         );
-        world.answers(
-            ASSOCIATION,
-            &json!({"data": {"node": {"authorAssociation": "OWNER"}}}),
-        );
+        world.answers("keeper", &json!({"permission":"write","role_name":"write"}));
+        world.answers("ada", &json!({"permission":"read","role_name":"read"}));
         world
     }
 
@@ -161,7 +158,7 @@ fn comment(n: usize, body: &str) -> Value {
 
 fn alone() -> Value {
     json!({
-        "id": "I_42", "number": 42, "title": "Say hello", "body": "Greet the reader.", "state": "OPEN",
+        "id": "I_42", "author": {"login": "keeper"}, "number": 42, "title": "Say hello", "body": "Greet the reader.", "state": "OPEN",
         "url": link(42), "labels": [], "parent": null, "subIssues": list(&[]), "blockedBy": list(&[]),
         "blocking": list(&[]), "comments": [],
     })
@@ -251,7 +248,10 @@ fn one_call_shows_the_parent_the_open_blocker_and_the_closed_pull_request_with_t
                  title of #8: Change 8\n\
                  label of #42: wf-ready"
             ),
-            outside("the body of issue 42, by the owner", "Greet the reader."),
+            outside(
+                "the body of issue 42, by a project approver",
+                "Greet the reader."
+            ),
             outside(
                 "the body of the parent issue, the reason for the request and not work to do",
                 "Readers leave."

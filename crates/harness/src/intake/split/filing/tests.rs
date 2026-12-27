@@ -72,7 +72,7 @@ fn two_pieces_become_sub_issues_and_the_second_is_natively_blocked_by_the_first(
             "{body}"
         );
         assert_eq!(marked_by(body), Some(UNIT));
-        assert_eq!(Voice::of(body, "OWNER"), Voice::Factory);
+        assert_eq!(Voice::of(body, || unreachable!()), Ok(Voice::Factory));
     }
     assert_eq!(
         fake.links_written(),

@@ -54,11 +54,11 @@ impl World {
         let empty = json!({"nodes": [], "totalCount": 0});
         let answer = json!({
             "data": {
-                "node": {"authorAssociation": "OWNER"},
                 "repository": {"issueOrPullRequest": {
                     "__typename": "Issue", "url": ISSUE_URL, "assignedActors": page(&[]), "closedByPullRequestsReferences": page(&[]),
                 }},
             },
+            "author": {"login": "ada"}, "permission": "read", "role_name": "read",
             "id": "I_42", "number": 42, "title": "Say hello", "body": "Greet the reader.", "state": "OPEN", "url": ISSUE_URL,
             "labels": [], "parent": null, "subIssues": empty, "blockedBy": empty, "blocking": empty, "comments": comments,
         });

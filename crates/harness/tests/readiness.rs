@@ -12,11 +12,8 @@ const FAKE_GH: &str = r#"cd "$(dirname "$0")/../github"
 case "$1 $2" in
 "issue list") echo "$*" > asked; cat list ;;
 "issue view") cat "$3" ;;
-"api graphql")
-  case "$*" in
-  *authorAssociation*) echo '{"data":{"node":{"authorAssociation":"OWNER"}}}' ;;
-  *) cat writers ;;
-  esac ;;
+"api graphql") cat writers ;;
+"api repos/o/r/collaborators/keeper/permission") echo '{"permission":"write","role_name":"write"}' ;;
 *) exit 1 ;;
 esac"#;
 
@@ -27,6 +24,7 @@ fn issue(number: u64, title: &str, body: &str) -> Value {
     let none = json!({"nodes": [], "totalCount": 0});
     json!({
         "id": format!("I_{number}"),
+        "author": {"login":"keeper"},
         "number": number,
         "title": title,
         "body": body,

@@ -95,18 +95,6 @@ impl Assignment {
         }
     }
 
-    #[cfg(test)]
-    pub fn from_raw(
-        answer: &str,
-        claimed: u64,
-        read_parent: impl FnOnce(&LinkedIssue) -> Result<issue_reading::ParentAnswer, String>,
-        trusted: impl FnOnce(&[&str]) -> Result<wf::Trusted, String>,
-        association_answer: impl FnOnce(&str) -> Result<String, String>,
-    ) -> Result<Assignment, String> {
-        Seen::from_answers(answer, read_parent, trusted, association_answer)
-            .and_then(|seen| Assignment::of_a_unit(seen, claimed))
-    }
-
     pub fn of_a_unit(seen: Seen, claimed: u64) -> Result<Assignment, String> {
         let Seen {
             answer,

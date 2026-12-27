@@ -1,16 +1,14 @@
 use std::path::Path;
 
-use lane::{Gh, IssueRef, ToolError};
+use lane::{Gh, IssueRef, Roles, ToolError};
 
 use crate::answer::{LinkedIssue, Part};
 use crate::seen::{ParentAnswer, Seen};
 
 pub const RAW_FIELDS: &str =
-    "id,number,title,body,state,url,labels,comments,parent,subIssues,blockedBy,blocking";
-const FIELDS_WITHOUT_LINKS: &str = "id,number,title,body,state,url,labels,comments";
+    "id,number,title,body,author,state,url,labels,comments,parent,subIssues,blockedBy,blocking";
+const FIELDS_WITHOUT_LINKS: &str = "id,number,title,body,author,state,url,labels,comments";
 pub const PARENT_FIELDS: &str = "id,title,body,url";
-pub const ASSOCIATION_QUERY: &str =
-    "query=query CommentAssociation($id:ID!){node(id:$id){... on Comment{authorAssociation}}}";
 
 fn view(gh: &Gh, root: &Path, at: &IssueRef, fields: &str) -> Result<String, ToolError> {
     let number = at.number.to_string();
@@ -49,15 +47,12 @@ pub fn seen_even_without_its_links(gh: &Gh, root: &Path, at: &IssueRef) -> Resul
 
 fn judged(gh: &Gh, root: &Path, at: &IssueRef, answer: &str) -> Result<Seen, String> {
     let asking = gh.asking_about("issue", [at.number]);
+    let roles = Roles::new(&asking, root, &at.repo);
     Seen::from_answers(
         answer,
         |parent| read_parent(gh, root, parent),
         |ids| asking.trusted(root, ids).map_err(|error| error.to_string()),
-        |id| {
-            let id = format!("id={id}");
-            let args = ["api", "graphql", "-f", ASSOCIATION_QUERY, "-f", &id];
-            asking.run(root, &args).map_err(|error| error.to_string())
-        },
+        |login| roles.of(login).map_err(|error| error.to_string()),
     )
 }
 

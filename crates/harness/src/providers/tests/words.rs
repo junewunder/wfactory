@@ -249,6 +249,10 @@ fn the_pull_request_fix_and_its_review_read_new_edits_once_even_across_replays()
         written_by(state, id, "keeper");
     }
     written_by(state, "IC_1", "stranger");
+    write(
+        &state.join("accounts/keeper"),
+        &json!({"permission":"write","role_name":"write"}),
+    );
     let source = state.join("issue_text");
     write(&source, &raw_answer(&[]));
     write(&state.join("issue_text-40"), &parent_answer());
@@ -305,7 +309,7 @@ fn the_pull_request_fix_and_its_review_read_new_edits_once_even_across_replays()
         );
         assert_eq!(changes[0]["earlierBody"], "Keep it to hello.");
         assert_eq!(changes[0]["comment"]["body"], "Say hello twice.");
-        assert_eq!(changes[0]["comment"]["voice"], "owner");
+        assert_eq!(changes[0]["comment"]["voice"], "approver");
     }
 }
 
