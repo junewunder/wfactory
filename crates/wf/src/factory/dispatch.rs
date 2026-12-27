@@ -24,6 +24,11 @@ impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
         revision.names_this_program();
         crate::pinned_version::names_this_program();
+        if self.harness_file.is_none()
+            && let Some((manifest, _)) = self.crate_built_from()
+        {
+            crate::logging::look_for_harness(Some(manifest));
+        }
         self = self.with_planned_variables(|name| std::env::var(name).ok());
         self = self.with_this_persons_private_file();
         self = match self.checked() {
@@ -95,6 +100,20 @@ impl Factory {
             Ok(cli) => cli,
             Err(error) => error.exit(),
         };
+        if cli.command.manages_factory()
+            && let Some(top) = crate::logging::serving_superproject()
+        {
+            let here = if matches!(cli.command, FactoryCommand::Wf(Command::Setup(_))) {
+                " For a private harness of the submodule's own, run `wf setup --private` here."
+            } else {
+                ""
+            };
+            return crate::exit_code(Err(anyhow::anyhow!(
+                "{} belongs to {}. Run this command from that checkout.{here}",
+                self.name,
+                top.display()
+            )));
+        }
         let doctor = std::env::var_os(os::DOCTOR_STATE_DIR);
         if matches!(cli.command, FactoryCommand::Mcp(_))
             && let Some(temporary) = &doctor

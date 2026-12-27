@@ -166,6 +166,7 @@ fn served_in(script: &str) -> Vec<String> {
 
 fn codex_script(serves: &[String]) -> String {
     [
+        ("@FIND_HARNESS@", crate::logging::FIND_HARNESS),
         ("@STAND_IN@", include_str!("stand_in.sh")),
         ("@MARK@", CODEX_SCRIPT_MARK),
         ("@NAME@", MCP_SERVER),

@@ -136,6 +136,14 @@ fn said_of(left_out: &[LeftOut], opening: &str, event: &str) -> Option<String> {
 }
 
 impl OwnerText {
+    pub(crate) fn served_from(mut self, checkout: &Path) -> Self {
+        self.opening.push_str(&format!(
+            " The harness runs checks in {}.",
+            checkout.display()
+        ));
+        self
+    }
+
     pub fn holding(&mut self, claim: &tracker::Claim) {
         self.holds = Some(holds_line(claim));
     }

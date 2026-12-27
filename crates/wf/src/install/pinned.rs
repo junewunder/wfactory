@@ -6,8 +6,8 @@ use anyhow::{Context, bail};
 use serde::Serialize;
 
 use super::json_in_place::Unfit;
-use super::mcp_entry::starts_the_pinned_server;
-use super::{MCP_JSON, Planned, Written, plain};
+use super::mcp_entry::{pinned_entry, starts_the_pinned_server};
+use super::{MCP_JSON, MCP_SERVER, Planned, Written, plain};
 use crate::cli::WriteLauncherAsked;
 use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::output::Render;
@@ -386,11 +386,15 @@ impl Render for LauncherWritten {
     fn human(&self) -> String {
         let path = self.path.display();
         let pins = format!("wf {} for {}", self.version, self.systems.join(", "));
-        match self.done {
+        let written = match self.done {
             Written::Unchanged => format!("{path} already pins {pins}: nothing changed\n"),
             Written::Added | Written::Updated => format!(
                 "wrote {path}, which pins {pins}: commit it, and `sh {PINNED_LAUNCHER} COMMAND` runs that wf on those systems\n"
             ),
-        }
+        };
+        let server = serde_json::json!({"mcpServers": {(MCP_SERVER): pinned_entry()}});
+        format!(
+            "{written}For sessions that start anywhere in the checkout, including submodules, add this server to {MCP_JSON}\n{server}\n"
+        )
     }
 }

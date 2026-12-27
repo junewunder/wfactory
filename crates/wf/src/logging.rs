@@ -2,7 +2,7 @@ use std::io::{ErrorKind, IsTerminal, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -19,6 +19,8 @@ use crate::steps::Steps;
 pub const STATE_DIR_NAME: &str = ".wf";
 pub const LOG_FILE: &str = "log.db";
 pub const IGNORE_FILE: &str = ".gitignore";
+pub(crate) const FIND_HARNESS: &str = include_str!("install/find_harness.sh");
+static SERVING_SUPERPROJECT: OnceLock<PathBuf> = OnceLock::new();
 const READABLE_BY_ALL: u32 = 0o644;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,7 +155,7 @@ pub fn find_state_dir_in_time(flag_or_env: Option<&Path>) -> anyhow::Result<Stat
         None => std::env::current_dir()
             .ok()
             .filter(|_| std::env::var_os("GIT_DIR").is_none())
-            .and_then(|from| state_dir_without_git(&from))
+            .and_then(|from| state_dir_without_git(serving_superproject().unwrap_or(&from)))
             .map(|dir| StateDirFound {
                 dir,
                 chosen_by: ChosenBy::MainCheckout,
@@ -193,7 +195,7 @@ pub enum NoMainCheckout {
 }
 
 pub fn main_checkout() -> Result<PathBuf, NoMainCheckout> {
-    main_checkout_of(Path::new("."))
+    main_checkout_of(serving_superproject().unwrap_or(Path::new(".")))
 }
 
 pub fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
@@ -352,11 +354,118 @@ fn git_lines(dir: &Path, args: &[&str]) -> Option<Vec<String>> {
     Some(text.lines().map(str::to_owned).collect())
 }
 
+pub(crate) fn serving_superproject() -> Option<&'static Path> {
+    SERVING_SUPERPROJECT.get().map(PathBuf::as_path)
+}
+
+fn checkouts_to_search(here: &Path) -> Option<Vec<PathBuf>> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let script = format!(
+        r#"{FIND_HARNESS}
+top=$(pwd -P) || exit 1
+list_checkout() {{ printf '%s\0' "$top"; return 1; }}
+find_harness list_checkout
+"#
+    );
+    let asked = os::RunsWithInput::default()
+        .run(&os::WithInput {
+            program: Path::new("sh"),
+            args: &["-c".into(), script],
+            dir: here,
+            env: &Default::default(),
+            input: &[],
+            limit: STATE_DIR_LIMIT,
+            stdout_kept_from_its_start: usize::MAX,
+            stderr_kept_from_its_end: 0,
+        })
+        .ok()?;
+    Some(
+        asked
+            .stdout
+            .bytes
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|bytes| PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+            .collect(),
+    )
+}
+
+fn has_shared_harness(top: &Path, manifest: Option<&str>) -> bool {
+    match manifest {
+        Some(manifest) => top.join(manifest).is_file(),
+        None => {
+            top.join(harness_file::FILE).symlink_metadata().is_ok()
+                || crate::install::Install::that_wrote_the_entry_in(top)
+                    .is_some_and(|install| top.join(install.manifest).is_file())
+        }
+    }
+}
+
+fn superproject_without_git(manifest: Option<&str>) -> Option<PathBuf> {
+    let mut found = SurelyFound::here()?;
+    loop {
+        found = found.superproject()?;
+        if has_shared_harness(&found.top, manifest)
+            || manifest.is_none() && crate::own_harness::private_file_of(&found).is_some()
+        {
+            return Some(found.top);
+        }
+    }
+}
+
+pub(crate) fn look_for_harness(manifest: Option<&str>) -> Option<String> {
+    let from = std::env::current_dir().ok()?;
+    let mut enclosing = from.ancestors().filter(|dir| dir.join(".git").exists());
+    enclosing.nth(1)?;
+    let name = manifest.map(str::to_owned);
+    let searched =
+        crate::status::within(STATE_DIR_LIMIT, move || search_for_harness(name.as_deref()));
+    let top = match searched {
+        Some(Ok(top)) => top?,
+        Some(Err(missing)) => return Some(missing),
+        None => superproject_without_git(manifest)?,
+    };
+    if !crate::cli::FactoryCli::manages_this_checkouts_harness(manifest.is_some()) {
+        let _ = SERVING_SUPERPROJECT.set(top);
+    }
+    None
+}
+
+fn search_for_harness(manifest: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let Some(here) = toplevel_by_files_or_git() else {
+        return Ok(None);
+    };
+    let has_harness = |top: &Path| {
+        has_shared_harness(top, manifest)
+            || manifest.is_none() && crate::own_harness::file_in(top).is_some()
+    };
+    if has_harness(&here) {
+        return Ok(None);
+    }
+    let checkouts = checkouts_to_search(&here).unwrap_or_default();
+    if checkouts.len() <= 1 {
+        return Ok(None);
+    }
+    if let Some(top) = checkouts.iter().skip(1).find(|top| has_harness(top)) {
+        return Ok(Some(top.clone()));
+    }
+    let file = manifest.unwrap_or(harness_file::FILE);
+    let looked = checkouts
+        .iter()
+        .map(|top| top.display().to_string())
+        .collect::<Vec<_>>();
+    Err(format!("No {file} was found in {}", looked.join(", ")))
+}
+
 pub fn toplevel_by_files_or_git() -> Option<PathBuf> {
     SurelyFound::here().map_or_else(git_toplevel, |found| Some(found.top))
 }
 
 pub fn git_toplevel() -> Option<PathBuf> {
+    if let Some(top) = serving_superproject() {
+        return Some(top.to_owned());
+    }
     let output = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()

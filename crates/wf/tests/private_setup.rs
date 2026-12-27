@@ -66,6 +66,22 @@ impl World {
         self.at("it's a repo")
     }
 
+    fn add_submodule(&self) -> PathBuf {
+        git(
+            &self.repo(),
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                "../other",
+                "inner",
+            ],
+        );
+        self.repo().join("inner")
+    }
+
     fn private(&self, file: &str) -> PathBuf {
         self.repo().join(".wf/private").join(file)
     }
@@ -268,6 +284,86 @@ fn a_private_setup_changes_nothing_git_sees_and_serves_every_worktree_and_no_oth
     );
     let mode = world.at("home/.claude.json").metadata().unwrap();
     assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn a_submodule_can_use_the_private_harness_of_its_superproject() {
+    let world = World::new();
+    world.set_up_with(MINE);
+    let inner = world.add_submodule();
+    let tools = world.offered_by(world.entry_of_codex(), &inner);
+    assert!(
+        tools.iter().any(|tool| tool["name"] == "run_check"),
+        "{tools:?}"
+    );
+    let ran = world.wf_in(&inner, &["run-check", "mine"]);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(!inner.join(".wf").exists());
+}
+
+#[test]
+fn a_submodule_gets_its_own_launcher_and_private_harness_beside_an_outer_pin() {
+    let world = World::new();
+    let outer = world.repo();
+    let inner = world.add_submodule();
+    let pin = |top: &Path, version: &str| {
+        let archive = format!("wf-{version}-x86_64-unknown-linux-musl.tar.gz");
+        world.write("SUMS", &format!("{}  {archive}\n", "0a".repeat(32)));
+        world.answers_in(top, &["write-launcher", world.at("SUMS").to_str().unwrap()]);
+        std::fs::read_to_string(top.join("wf.sh")).unwrap()
+    };
+    std::fs::write(outer.join("wf.toml"), THEIRS).unwrap();
+    let original = pin(&outer, "9.8.7");
+    git(&outer, &["add", "wf.sh", "wf.toml"]);
+    git(&outer, &["commit", "-qm", "shared harness"]);
+    let own = pin(&inner, env!("CARGO_PKG_VERSION"));
+    assert_ne!(original, own);
+    let setup = world.answers_in(&inner, &["setup", "--private"]);
+    let file = inner.join(".wf/private/wf.toml");
+    assert_eq!(setup["file"], json!(file));
+    assert!(file.is_file());
+    assert!(inner.join(".wf/private/wf.sh").is_file());
+    let settings: Value = serde_json::from_str(&world.read("home/.claude.json")).unwrap();
+    assert!(settings["projects"][inner.to_str().unwrap()]["mcpServers"]["wf"].is_object());
+    assert!(world.entry_of_claude_code(&outer).is_none());
+    assert!(!outer.join(".wf/private").exists());
+    assert_eq!(
+        std::fs::read_to_string(outer.join("wf.sh")).unwrap(),
+        original
+    );
+    assert_eq!(
+        std::fs::read_to_string(outer.join("wf.toml")).unwrap(),
+        THEIRS
+    );
+}
+
+#[test]
+fn a_submodule_cannot_update_convert_or_remove_the_outer_harness() {
+    let world = World::new();
+    let inner = world.add_submodule();
+    world.set_up_with(MINE);
+    std::fs::write(world.repo().join("wf.toml"), THEIRS).unwrap();
+    let settings = world.read("home/.claude.json");
+    let update = world.wf_in(&inner, &["update", "--check"]);
+    assert!(!update.status.success(), "{update:?}");
+    assert!(
+        said(&update).contains("unrecognized subcommand"),
+        "{update:?}"
+    );
+    let convert = world.wf_in(&inner, &["write-crate", "new-factory"]);
+    assert!(!convert.status.success(), "{convert:?}");
+    assert!(
+        said(&convert).contains(inner.join("wf.toml").to_str().unwrap()),
+        "{convert:?}"
+    );
+    assert!(!world.repo().join("harness").exists());
+    world.answers_in(&inner, &["remove", "--yes"]);
+    assert_eq!(world.read("home/.claude.json"), settings);
+    assert_eq!(
+        std::fs::read_to_string(world.private("wf.toml")).unwrap(),
+        MINE
+    );
+    assert!(!inner.join(".wf").exists());
 }
 
 #[test]

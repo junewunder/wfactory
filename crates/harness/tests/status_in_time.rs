@@ -145,7 +145,36 @@ fn with_a_slow_github_status_names_the_faults_and_shows_the_last_listing_and_its
 
 #[test]
 fn with_a_slow_git_status_finds_the_state_and_shows_the_last_listing() {
+    status_with_a_slow_git(false);
+}
+
+#[test]
+fn with_a_slow_git_status_in_a_submodule_shows_the_superprojects_last_listing() {
+    status_with_a_slow_git(true);
+}
+
+fn status_with_a_slow_git(in_submodule: bool) {
     let github = GitHub::with_a_ready_issue();
+    let repo = github.world.repo();
+    let from = if in_submodule {
+        std::fs::create_dir_all(repo.join("crates/harness")).unwrap();
+        std::fs::write(repo.join("crates/harness/Cargo.toml"), "").unwrap();
+        support::git(
+            &repo,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                github.world.at("origin.git").to_str().unwrap(),
+                "inner",
+            ],
+        );
+        repo.join("inner")
+    } else {
+        repo
+    };
     let in_the_checkout = |mut command: Command| {
         command.env("WF_STATE_DIR", github.world.repo().join(".wf"));
         command
@@ -154,8 +183,11 @@ fn with_a_slow_git_status_finds_the_state_and_shows_the_last_listing() {
     let first = answers(in_the_checkout(status(&github)));
     is_slow(&github, "git");
     let mut late = status(&github);
-    late.env_remove("WF_STATE_DIR");
+    late.env_remove("WF_STATE_DIR").current_dir(&from);
     let shown = answers_in_time(late);
+    if in_submodule {
+        assert!(!from.join(".wf").exists());
+    }
     assert!(asked(&github, "git").exists());
     assert_eq!(parts_not_read(&shown), ["git"], "{shown:#}");
     shows_the_last_listing(&shown, &first);

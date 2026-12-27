@@ -64,8 +64,7 @@ pub(super) fn longer_than_any_wait() -> jiff::SignedDuration {
 }
 
 impl Install {
-    fn codex_entry(&self) -> Vec<(&'static str, Value)> {
-        let start = self.mcp_entry();
+    fn codex_entry(&self, start: &Value) -> Vec<(&'static str, Value)> {
         vec![
             (COMMAND, start["command"].clone()),
             ("args", start["args"].clone()),
@@ -74,8 +73,8 @@ impl Install {
         ]
     }
 
-    fn differing_from_codex_entry(&self, held: &Value) -> Vec<(&'static str, Value)> {
-        self.codex_entry()
+    fn differing_from_codex_entry(&self, top: &Path, held: &Value) -> Vec<(&'static str, Value)> {
+        self.codex_entry(&self.entry_for_checkout(top, held))
             .into_iter()
             .map(|(key, ours)| match key {
                 ENV_VARS => (key, with_all_of(&ours, &held[key])),
@@ -140,7 +139,7 @@ impl Install {
                 Unfit::NoPlace => format!(
                     "{at} writes its servers in a way mcp --install cannot add to or change without touching other lines, so it leaves it: take out what it says of the server {MCP_SERVER}, put this in, then run `{} mcp --install` again\n{}",
                     self.name,
-                    toml_in_place::table(&ENTRY, &self.codex_entry(), "\n")
+                    toml_in_place::table(&ENTRY, &self.codex_entry(&self.mcp_entry()), "\n")
                 ),
             };
             anyhow::Error::new(unfit).context(said)
@@ -148,10 +147,11 @@ impl Install {
         let (done, text) = match toml_in_place::value_at(&text, &ENTRY).map_err(refused)? {
             None => (
                 Written::Added,
-                toml_in_place::with_table(&text, &ENTRY, &self.codex_entry()).map_err(refused)?,
+                toml_in_place::with_table(&text, &ENTRY, &self.codex_entry(&self.mcp_entry()))
+                    .map_err(refused)?,
             ),
             Some(held) if self.wrote(top, &held) => {
-                let differing = self.differing_from_codex_entry(&held);
+                let differing = self.differing_from_codex_entry(top, &held);
                 if differing.is_empty() {
                     (Written::Unchanged, text)
                 } else {
@@ -204,7 +204,9 @@ impl Install {
                 Err(_) => Found::NotToml,
                 Ok(None) => Found::NoEntry,
                 Ok(Some(held)) if !self.wrote(top, &held) => Found::NotOurs,
-                Ok(Some(held)) if self.differing_from_codex_entry(&held).is_empty() => return None,
+                Ok(Some(held)) if self.differing_from_codex_entry(top, &held).is_empty() => {
+                    return None;
+                }
                 Ok(Some(_)) => Found::Differs,
             },
         };

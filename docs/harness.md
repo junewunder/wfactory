@@ -140,7 +140,7 @@ Leave the harness out where no command can judge the work, or where there are to
    For a trial, follow the README and put only the chosen tables in `.wf/private/wf.toml`.
    For a shared file the person runs `wf setup --accept 1,3` with their own numbers, knowing the other proposals shown will be recorded as declined.
    To share a trial instead, `wf setup --share` moves the private file and guides into the checkout.
-   For a shared server, use `wf write-launcher SHA256SUMS` with the release's checksums and set the wf server in `.mcp.json` to run `sh wf.sh mcp`.
+   For a shared server, run `wf write-launcher SHA256SUMS` with the release's checksums and copy the wf server it prints into `.mcp.json` so sessions in submodules find the nearest `wf.sh`.
    Have the person review the launcher and run `sh wf.sh get` once per machine.
    They inspect the shared file and its scripts and run `wf trust` in their terminal if they agree.
    Commit the file, launcher and server settings together once the owner is satisfied.

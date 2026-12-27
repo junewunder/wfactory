@@ -161,6 +161,21 @@ impl Cli {
 }
 
 impl FactoryCli {
+    pub(crate) fn manages_this_checkouts_harness(compiled_factory: bool) -> bool {
+        let Ok(cli) = Self::try_parse() else {
+            return false;
+        };
+        if cli.command.manages_factory() {
+            return !compiled_factory;
+        }
+        matches!(
+            cli.command,
+            FactoryCommand::Wf(
+                Command::Setup(_) | Command::WriteLauncher(_) | Command::WriteCrate(_)
+            )
+        )
+    }
+
     pub fn acting(&self) -> anyhow::Result<Acting> {
         if let FactoryCommand::Wf(command) = &self.command
             && command.by_picks_what_is_listed()
@@ -188,6 +203,19 @@ impl FactoryCli {
 }
 
 impl FactoryCommand {
+    pub(crate) fn manages_factory(&self) -> bool {
+        matches!(
+            self,
+            Self::Update(_)
+                | Self::Install
+                | Self::Mcp(McpArgs { install: true, .. })
+                | Self::Wf(
+                    Command::Remove(RemoveAsked { machine: None, .. })
+                        | Command::Setup(SetupAsked { private: true, .. })
+                )
+        )
+    }
+
     pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
         let (action, note) = match self {
             FactoryCommand::Up(args) if args.back => (OwnerAction::MoveBack, &args.note),
@@ -704,7 +732,7 @@ pub enum Command {
     Setup(SetupAsked),
     #[command(
         about = "Write wf.sh at the top of this checkout: a script to commit that fetches the wf this repository pins, checks it and runs it",
-        after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` installs without starting wf. To install a copy by hand, run `sh wf.sh get FILE` with the archive for this system. To fetch from a mirror, set WF_RELEASES to an https: or file: address with vVERSION/wf-VERSION-SYSTEM.tar.gz under it. A file: folder can also hold the archives directly. curl uses its usual proxy variables such as HTTPS_PROXY and NO_PROXY.\n\nStarted as an agent app's server, `sh wf.sh mcp`, it fetches nothing: without the program it answers the app itself, and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. With a wf.toml beside it, `sh wf.sh update` moves wf.sh to a newer release. It needs no factory and leaves no state directory behind."
+        after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` installs without starting wf. To install a copy by hand, run `sh wf.sh get FILE` with the archive for this system. To fetch from a mirror, set WF_RELEASES to an https: or file: address with vVERSION/wf-VERSION-SYSTEM.tar.gz under it. A file: folder can also hold the archives directly. curl uses its usual proxy variables such as HTTPS_PROXY and NO_PROXY.\n\nFor a shared server, copy the wf entry this command prints into .mcp.json. It looks for wf.sh in the current checkout and then each superproject, and runs the first it finds with mcp. The server fetches nothing. Without the program it answers the app itself and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. With a wf.toml beside it, `sh wf.sh update` moves wf.sh to a newer release. It needs no factory and leaves no state directory behind."
     )]
     WriteLauncher(WriteLauncherAsked),
     #[command(

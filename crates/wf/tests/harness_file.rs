@@ -187,6 +187,7 @@ impl Checkout {
     fn mcp_in(&self, folder: &Path) -> Mcp {
         let mut child = self
             .command_in(folder, &["mcp"])
+            .env("PWD", folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -681,6 +682,162 @@ fn without_the_file_plain_wf_is_no_factory() {
     let without = checkout.json(&["tracker", "list"]);
     checkout.write(CHECKS_AND_JOBS);
     assert_eq!(checkout.json(&["tracker", "list"]), without);
+}
+
+fn add_submodule(top: &Path) -> PathBuf {
+    let source = tempfile::tempdir().unwrap();
+    git(source.path(), &["init", "-q"]);
+    git(source.path(), &["commit", "-qm", "seed", "--allow-empty"]);
+    git(
+        top,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.path().to_str().unwrap(),
+            "vendor/a module",
+        ],
+    );
+    top.join("vendor/a module")
+}
+
+const AT_TOP: &str = "format = 1\n[check.here]\ncommand = \"test -f marker\"\ntime = \"1m\"\n";
+
+#[test]
+fn a_submodule_uses_the_nearest_harness_and_runs_its_checks_at_that_top() {
+    let checkout = Checkout::accepted(AT_TOP);
+    let outer = &checkout.root;
+    let middle = add_submodule(outer);
+    let inner = add_submodule(&middle);
+    let below = inner.join("below");
+    std::fs::create_dir(&below).unwrap();
+    std::fs::write(outer.join("marker"), "").unwrap();
+    for from in [&outer.join("vendor"), &middle, &below] {
+        let mut mcp = checkout.mcp_in(from);
+        assert!(
+            mcp.instructions.contains(outer.to_str().unwrap()),
+            "{}",
+            mcp.instructions
+        );
+        let checks = choices(&mcp.tools(), "run_check", "check");
+        assert!(
+            checks.as_array().unwrap().contains(&json!("here")),
+            "{checks}"
+        );
+        if from == &below {
+            let passed = mcp.call("run_check", &json!({"check": "here"}));
+            assert!(passed.contains("passed"), "{passed}");
+        }
+    }
+    assert!(!inner.join(".wf").exists());
+    assert!(!middle.join(".wf").exists());
+    std::fs::write(middle.join("wf.toml"), ONE_OTHER_CHECK).unwrap();
+    checkout.accepts_in(&middle);
+    for from in [&middle, &below] {
+        let mut mcp = checkout.mcp_in(from);
+        let offered = choices(&mcp.tools(), "run_check", "check");
+        let checks = offered.as_array().unwrap();
+        assert!(
+            checks.contains(&json!("of-the-tree")) && !checks.contains(&json!("here")),
+            "{checks:?}"
+        );
+        assert!(
+            mcp.instructions.contains(middle.to_str().unwrap()),
+            "{}",
+            mcp.instructions
+        );
+    }
+    assert!(middle.join(".wf/log.db").exists());
+    assert!(!inner.join(".wf").exists());
+}
+
+#[test]
+fn a_symlink_in_pwd_at_the_submodules_top_still_finds_the_outer_check() {
+    let checkout = Checkout::accepted(AT_TOP);
+    let inner = add_submodule(&checkout.root);
+    let parent = checkout.root.parent().unwrap();
+    let link = parent.join("link");
+    std::os::unix::fs::symlink(parent, &link).unwrap();
+    let from = link.join(inner.strip_prefix(parent).unwrap());
+    let mut mcp = checkout.mcp_in(&from);
+    assert!(
+        mcp.instructions.contains(checkout.root.to_str().unwrap()),
+        "use the physical checkout path to find the superproject: {}",
+        mcp.instructions
+    );
+    let checks = choices(&mcp.tools(), "run_check", "check");
+    assert!(
+        checks.as_array().unwrap().contains(&json!("here")),
+        "{checks}"
+    );
+    assert!(!inner.join(".wf").exists());
+}
+
+#[test]
+fn the_superprojects_linked_tree_supplies_the_check_and_its_main_checkout_the_state() {
+    let checkout = Checkout::holding(LINT);
+    commit(&checkout.root, LINT);
+    git(&checkout.root, &["worktree", "add", "-q", "../tree"]);
+    let tree = checkout.root.with_file_name("tree");
+    std::fs::write(tree.join("wf.toml"), AT_TOP).unwrap();
+    std::fs::write(tree.join("marker"), "").unwrap();
+    let inner = add_submodule(&tree);
+    checkout.accepts_in(&tree);
+    let ran = checkout
+        .command_in(&inner, &["run-check", "here"])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(!inner.join(".wf").exists());
+    assert!(!tree.join(".wf").exists());
+    assert!(
+        !checkout
+            .json(&["job", "list"])
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn plain_wf_uses_the_state_of_the_installed_factory_around_a_submodule() {
+    let checkout = Checkout::without_the_file();
+    let inner = add_submodule(&checkout.root);
+    let factory = wf::Install::new("factory", "tools/Cargo.toml", "factory").unwrap();
+    checkout.put("tools/Cargo.toml", "");
+    factory.write_mcp_json(&checkout.root).unwrap();
+    let ran = checkout
+        .command_in(&inner, &["tracker", "add", "a lamp"])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(!inner.join(".wf").exists());
+    assert!(checkout.root.join(".wf/log.db").exists());
+}
+
+#[test]
+fn a_missing_harness_names_each_checkout_but_an_independent_clone_does_not_look_outside() {
+    let checkout = Checkout::without_the_file();
+    let inner = add_submodule(&checkout.root);
+    let ran = checkout.command_in(&inner, &["mcp"]).output().unwrap();
+    assert!(!ran.status.success());
+    let why = said(&ran);
+    assert!(
+        why.contains(inner.to_str().unwrap())
+            && why.matches(checkout.root.to_str().unwrap()).count() == 2,
+        "{why}"
+    );
+    checkout.write(LINT);
+    let independent = checkout.root.join("other");
+    git(&checkout.root, &["init", "-q", "other"]);
+    let ran = checkout
+        .command_in(&independent, &["mcp"])
+        .output()
+        .unwrap();
+    assert!(!ran.status.success(), "{ran:?}");
+    assert!(said(&ran).contains("unrecognized subcommand"));
 }
 
 const DECLARED: &str = "description = \"Say a word\"\ntime = \"20s\"\n";
@@ -1683,6 +1840,50 @@ fn status_tells_of_a_bad_guard_before_anything_made_a_state_directory() {
     );
     assert!(told.contains("there is no factory state"), "{told}");
     assert!(!state.exists());
+}
+
+#[test]
+fn doctor_starts_the_pinned_server_printed_by_write_launcher_from_a_submodule() {
+    let checkout = Checkout::accepted(LINT);
+    let module = add_submodule(&checkout.root);
+    let home = checkout.dir.path().join("home");
+    let platform = if cfg!(target_os = "macos") {
+        "apple-darwin"
+    } else {
+        "unknown-linux-musl"
+    };
+    let archive = format!(
+        "wf-{}-{}-{platform}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH
+    );
+    let checksum = "a".repeat(64);
+    checkout.put("SUMS", &format!("{checksum}  {archive}.tar.gz\n"));
+    let wrote = checkout.wf(&["write-launcher", "SUMS"]);
+    assert!(wrote.status.success(), "{wrote:?}");
+    let shown = String::from_utf8(wrote.stdout).unwrap();
+    checkout.put(".mcp.json", shown.lines().last().unwrap());
+    let packed = home.join(format!(".cache/wf/{archive}-{checksum}"));
+    std::fs::create_dir_all(&packed).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_wf-without-guides"), packed.join("wf")).unwrap();
+    let ran = checkout
+        .command_in(&module, &["--json", "doctor"])
+        .env("HOME", home)
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("MCP_TIMEOUT")
+        .output()
+        .unwrap();
+    let told: Value = serde_json::from_slice(&ran.stdout).unwrap_or_else(|_| panic!("{ran:?}"));
+    let findings = told["findings"].as_array().unwrap();
+    let about = |what: &str| findings.iter().find(|part| part["about"] == what).unwrap();
+    assert_eq!(about("server")["stands"], "working", "{told}");
+    let session = about("session");
+    assert_eq!(session["stands"], "working", "{told}");
+    assert!(
+        session["evidence"].as_str().unwrap().contains("run_check"),
+        "{told}"
+    );
+    assert!(!module.join(".wf").exists());
 }
 
 #[test]

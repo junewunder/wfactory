@@ -30,7 +30,10 @@ impl SurelyFound {
         if is_led_elsewhere {
             return None;
         }
-        SurelyFound::around(&std::env::current_dir().ok()?)
+        match crate::logging::serving_superproject() {
+            Some(top) => SurelyFound::around(top),
+            None => SurelyFound::around(&std::env::current_dir().ok()?),
+        }
     }
 
     pub fn around(folder: &Path) -> Option<SurelyFound> {
@@ -58,6 +61,13 @@ impl SurelyFound {
 
     pub fn is_linked(&self) -> bool {
         self.own != self.store
+    }
+
+    pub fn superproject(&self) -> Option<SurelyFound> {
+        let outer = Self::around(self.top.parent()?)?;
+        self.own
+            .starts_with(outer.own.join("modules"))
+            .then_some(outer)
     }
 
     fn settings_keep_files_in_the_top(&self) -> bool {
@@ -160,6 +170,21 @@ mod tests {
             assert!(found.is_some(), "{folder:?}");
             assert_eq!(found, top_git_names(&folder), "{folder:?}");
         }
+    }
+
+    #[test]
+    fn without_git_only_a_submodule_points_back_to_the_checkout_that_holds_it() {
+        let (_temp, at) = world(&format!(
+            r#"{MAIN}; git -C tree submodule --quiet add "$PWD/main" libs/inner; git init -q tree/independent"#
+        ));
+        let outer = |path: &str| {
+            SurelyFound::around(&at.join(path))
+                .unwrap()
+                .superproject()
+                .map(|found| found.top)
+        };
+        assert_eq!(outer("tree/libs/inner/sub"), Some(at.join("tree")));
+        assert_eq!(outer("tree/independent"), None);
     }
 
     #[test]

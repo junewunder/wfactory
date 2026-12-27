@@ -1062,7 +1062,13 @@ impl Factory {
         let main_checkout =
             crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone());
         let hands_over_to = self.hands_over_to(main_checkout.clone());
-        let mut instructions = self.owner_text(state_dir, &command, holder.is_some(), other_code);
+        let mut instructions = self.owner_text(
+            &scope.checkout,
+            state_dir,
+            &command,
+            holder.is_some(),
+            other_code,
+        );
         if let Some(parent) = &ids.parent {
             instructions.started_by(parent);
         }
@@ -1111,6 +1117,7 @@ impl Factory {
 
     pub(super) fn owner_text(
         &self,
+        checkout: &Path,
         state_dir: &Path,
         command: &str,
         knows_its_session: bool,
@@ -1135,6 +1142,7 @@ impl Factory {
             other_code,
             hands_over: self.stack_lander.is_some(),
         })
+        .served_from(checkout)
     }
 
     fn held_while_paused(&self, holder: Option<&str>) -> Option<crate::owner_take::LanesPlan> {

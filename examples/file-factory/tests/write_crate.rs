@@ -248,6 +248,50 @@ fn a_session_is_offered_the_same_before_and_after_and_a_check_added_to_the_file_
 }
 
 #[test]
+fn through_the_shim_a_job_runs_in_the_submodule_and_a_check_at_the_factorys_top() {
+    let world = World::holding(&[(
+        "wf.toml",
+        "format = 1\n[check.here]\ncommand = 'test -f marker'\ntime = '1m'\n",
+    )]);
+    world.put("marker", "");
+    let source = World::holding(&[]);
+    world.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        source.repo.to_str().unwrap(),
+        "module",
+    ]);
+    let module = world.repo.join("module");
+    std::fs::create_dir_all(world.repo.join("examples/file-factory")).unwrap();
+    let manifest = "examples/file-factory/Cargo.toml";
+    world.put(manifest, "");
+    let factory = wf::Install::new("file-factory", manifest, "file-factory").unwrap();
+    let shim = factory.install_shim(world.dir.path(), None).unwrap();
+    let copy = world.repo.join(".wf/run/0a");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::os::unix::fs::symlink(THE_CRATE, copy.join("file-factory")).unwrap();
+    let run = |args: &[&str]| {
+        let ran = world
+            .command(shim.path.to_str().unwrap(), &["--running"])
+            .args(args)
+            .current_dir(&module)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", said(&ran));
+    };
+    run(&["job", "run", "--", "touch", "ran"]);
+    assert!(
+        module.join("ran").is_file(),
+        "keep the caller's directory for jobs"
+    );
+    run(&["run-check", "here"]);
+    assert!(!module.join(".wf").exists());
+}
+
+#[test]
 fn the_crate_is_the_compiled_example_under_its_own_name_and_pins_the_commit_of_this_wf() {
     let world = World::ready();
     let told = world.writes_the_crate();
