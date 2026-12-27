@@ -135,6 +135,33 @@ fn take_issue(
 }
 
 #[test]
+fn a_reader_taking_an_unlabelled_report_by_key_is_told_how_to_get_it_approved() {
+    let world = World::new();
+    let fake = &world.gh;
+    fake.viewer_has("READ");
+    let record = serde_json::json!({"data": {
+        "viewer": {"login": "keeper", "__typename": "User"},
+        "repository": {"i61": {
+            "number": 61, "title": "issue 61", "state": "OPEN",
+            "author": {"login": "reporter", "__typename": "User"},
+            "editor": null, "lastEditedAt": null, "labels": {"nodes": []},
+            "blockedBy": {"totalCount": 0, "nodes": []}
+        }}
+    }});
+    std::fs::write(fake.state.join("fresh"), record.to_string()).unwrap();
+    let gh = lane::Gh {
+        words_from: lane::WordsFrom::SignedInAccount,
+        labels_from: lane::LabelsFrom::WhoMayApprove,
+        ..pull_requests::gh_for(fake, &world.repo())
+    };
+    let why = take_issue(&world, 61, &gh).unwrap_err().to_string();
+    assert!(
+        why.contains("an account that may approve work must read the issue and apply approved"),
+        "{why}"
+    );
+}
+
+#[test]
 fn a_reader_records_who_applied_the_label_without_needing_permission_to_check_their_role() {
     let maintainer = serde_json::json!({"login": "mai", "__typename": "User"});
     for (current_label, actor, expected) in [

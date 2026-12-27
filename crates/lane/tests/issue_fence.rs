@@ -4501,6 +4501,10 @@ fn queue_that_asks_who_applied(
 }
 
 fn take_by_key(held: &HeldQueue, number: u64) -> Claim {
+    try_take_by_key(held, number).map(claimed).unwrap().unwrap()
+}
+
+fn try_take_by_key(held: &HeldQueue, number: u64) -> Result<Took, TakeFailed> {
     let harness = &held.harness;
     lane::take_by_key(
         &mut harness.store(),
@@ -4517,9 +4521,6 @@ fn take_by_key(held: &HeldQueue, number: u64) -> Claim {
             held_by_level: &tracker::HeldByLevel::default(),
         },
     )
-    .map(claimed)
-    .unwrap()
-    .unwrap()
 }
 
 fn operators_queue(labels: LabelsFrom, by: [&str; 3], assigned: &[u64]) -> HeldQueue {
@@ -4760,6 +4761,266 @@ fn counting_every_label_still_records_its_author_and_marks_deleted_accounts_unkn
 fn why_held(held: &HeldQueue) -> [Option<String>; 3] {
     let holds = listed(held).unwrap().holds;
     [61, 62, 63].map(|number| holds.get(&number).map(|why| why.join(", ")))
+}
+
+const EDITED: &str =
+    "edited after it was approved: read it again, then remove and re-apply the label";
+const MINUTE_LATER: &str = "2026-02-03T04:06:06Z";
+
+fn reports_by_strangers() -> HeldQueue {
+    let by = || labelings(&[applied(READY, "mai", "User")], None);
+    let mut held = queue_that_asks_who_applied(LabelsFrom::WhoMayApprove, [by(), by(), by()]);
+    held.words_from = WordsFrom::SignedInAccount;
+    for file in ["listing", "fresh"] {
+        let path = held.fake.state.join(file);
+        let mut answer: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        answer["data"]["viewer"] = account("keeper");
+        let records = &mut answer["data"]["repository"];
+        for number in [61, 62, 63] {
+            let report = &mut records[format!("i{number}")];
+            written_by(report, "stranger", None);
+            report["body"] = issue(number).body.into();
+            report["renames"] = serde_json::json!({"nodes": []});
+            report["repository"] = serde_json::json!({"nameWithOwner": REPO});
+        }
+        records["i62"]["lastEditedAt"] = MINUTE_LATER.into();
+        records["i62"]["editor"] = account("stranger");
+        records["i63"]["renames"]["nodes"] = serde_json::json!([{"createdAt": MINUTE_LATER}]);
+        std::fs::write(path, answer.to_string()).unwrap();
+    }
+    held
+}
+
+#[test]
+fn a_checked_label_covers_the_body_and_title_only_as_they_stood_at_approval() {
+    let held = reports_by_strangers();
+    assert_eq!(
+        why_held(&held),
+        [None, Some(EDITED.into()), Some(EDITED.into())]
+    );
+    for number in [62, 63] {
+        let why = verified(&held, number).unwrap_err();
+        assert!(why.contains(EDITED), "{why}");
+        let why = try_take_by_key(&held, number).unwrap_err().to_string();
+        assert!(why.contains(EDITED), "{why}");
+    }
+    let issues = Issues::new(&held.gh(), &held.harness.root, REPO);
+    let titles = held
+        .kind
+        .issue_queue()
+        .unwrap()
+        .listed_to_show(&issues, SignedDuration::ZERO)
+        .unwrap();
+    assert_eq!(
+        titles
+            .issues
+            .iter()
+            .map(|issue| issue.title.as_str())
+            .collect::<Vec<_>>(),
+        ["issue 61", lane::TITLE_LEFT_OUT, lane::TITLE_LEFT_OUT]
+    );
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.state_of(61), Some(State::Done));
+    assert!(
+        held.fake
+            .calls()
+            .iter()
+            .any(|call| call.contains("IssueRecords") && call.contains("RENAMED_TITLE_EVENT"))
+    );
+    for file in ["listing", "fresh"] {
+        let path = held.fake.state.join(file);
+        let mut answer: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let first = applied(READY, "mai", "User");
+        let mut again = first.clone();
+        again["createdAt"] = "2026-02-03T04:07:06Z".into();
+        for number in [62, 63] {
+            answer["data"]["repository"][format!("i{number}")]["labelings"] =
+                labelings(&[first.clone(), again.clone()], None);
+        }
+        std::fs::write(path, answer.to_string()).unwrap();
+    }
+    assert_eq!(why_held(&held), [None, None, None]);
+    for number in [62, 63] {
+        let released = verified(&held, number).unwrap();
+        assert_eq!(released.title, issue(number).title);
+        assert_eq!(released.body, issue(number).body);
+    }
+}
+
+fn writer(fake: &FakeGh, id: &str, node: &serde_json::Value) {
+    let fields = node.to_string();
+    fake.written(id, &fields[1..fields.len() - 1]);
+}
+
+#[test]
+fn work_start_uses_the_approved_title_and_suggests_the_queue_only_until_an_edit() {
+    let held = reports_by_strangers();
+    let harness = &held.harness;
+    let answer: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(held.fake.state.join("fresh")).unwrap()).unwrap();
+    let queue = held.kind.issue_queue().unwrap();
+    let starting = lane::Starting {
+        issue_queues: vec![
+            lane::IssueQueue {
+                label: "other",
+                ..queue
+            },
+            queue,
+        ],
+        ..lane::Starting::of(Repo::new(&harness.root))
+    };
+    for (number, draft, title, kind) in [
+        (61, 1, "issue 61", Some(ISSUE_KIND)),
+        (62, 2, "Work on o/r#62", None),
+    ] {
+        let report = &answer["data"]["repository"][format!("i{number}")];
+        writer(&held.fake, &format!("I_{number}"), report);
+        let mut shown = issue(number);
+        shown.labels.push(lane::IssueLabel { name: READY.into() });
+        std::fs::write(
+            held.fake.state.join(format!("issue_text-{number}")),
+            serde_json::to_string(&shown).unwrap(),
+        )
+        .unwrap();
+        let started = lane::WorkStart {
+            starting: &starting,
+            root: &harness.root,
+            state_dir: &harness.state_dir,
+            gh: &held.gh(),
+            on: lane::StartOn::Issue(number),
+            in_a_new_tree: false,
+        }
+        .begin()
+        .unwrap();
+        assert_eq!(held.fake.pr_file(draft, "title"), title);
+        assert_eq!(started.would_be_taken_as.as_deref(), kind);
+    }
+}
+
+#[test]
+fn a_fresh_view_needs_the_label_its_approver_and_the_edit_history() {
+    let held = reports_by_strangers();
+    let mut gh = held.gh();
+    gh.approval_for = Some((lane::issue_of_key(&key(61)).unwrap(), READY));
+    let issues = Issues::new(&gh, &held.harness.root, REPO);
+    let answer: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(held.fake.state.join("fresh")).unwrap()).unwrap();
+    let report = &answer["data"]["repository"]["i61"];
+    let refused = |report: &serde_json::Value| {
+        writer(&held.fake, "I_61", report);
+        issues.view(61).unwrap_err().to_string()
+    };
+    let mut edited = report.clone();
+    edited["lastEditedAt"] = MINUTE_LATER.into();
+    assert!(refused(&edited).contains(EDITED));
+    let approved_at = &report["labelings"]["nodes"][0]["createdAt"];
+    edited["lastEditedAt"] = approved_at.clone();
+    assert!(
+        refused(&edited).contains(EDITED),
+        "the body edit could be later in the same second"
+    );
+    let mut renamed = report.clone();
+    renamed["renames"]["nodes"] = serde_json::json!([{"createdAt": approved_at}]);
+    assert!(
+        refused(&renamed).contains(EDITED),
+        "the rename could be later in the same second"
+    );
+    let mut incomplete = report.clone();
+    incomplete["renames"] = serde_json::Value::Null;
+    assert!(refused(&incomplete).contains("edit history"));
+    let mut removed = report.clone();
+    removed["labels"]["nodes"] = serde_json::json!([]);
+    assert!(
+        refused(&removed)
+            .contains("an account that may approve work must read the issue and apply wf-ready")
+    );
+    held.fake.gives_role("mai", "read", "read");
+    assert!(refused(report).contains("mai has the role read"));
+}
+
+#[test]
+fn the_worker_reads_the_approved_report_but_no_comment_or_other_issue_by_the_reporter() {
+    let held = reports_by_strangers();
+    let harness = &held.harness;
+    let claim = take_by_key(&held, 61);
+    let answer: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(held.fake.state.join("fresh")).unwrap()).unwrap();
+    let mut report = answer["data"]["repository"]["i61"].clone();
+    writer(&held.fake, "I_61", &report);
+    report["number"] = 64.into();
+    writer(&held.fake, "I_64", &report);
+    let mut comment = serde_json::json!({});
+    written_by(&mut comment, "stranger", None);
+    writer(&held.fake, "IC_1", &comment);
+    std::fs::write(
+        held.fake.state.join("issue_text-61"),
+        serde_json::to_string(&issue(61)).unwrap(),
+    )
+    .unwrap();
+    let readings = support::Readings::default();
+    harness.plan(SessionPlan {
+        reads_what_its_prompt_names: Some(readings.clone()),
+        ..SessionPlan::done("hello again")
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.kind = Some(held.kind.clone());
+    setup.settings.gh = held.gh();
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let gh = cx.gh().clone();
+    let mut asked = ask("Read the report.");
+    asked.read_first.push(
+        cx.gather(&workspace, "issue.txt", |tree| {
+            let issues = Issues::new(&gh, &tree.path, REPO);
+            let report = issues.view(61)?;
+            let trusted = gh.trusted(&tree.path, &["I_61", "IC_1", "I_64"])?;
+            assert!(trusted.text("I_61"));
+            assert!(!trusted.comment("IC_1") && !trusted.text("I_64"));
+            Ok::<_, lane::Error>(format!("{}\n{}", report.title, report.body))
+        })
+        .unwrap(),
+    );
+    cx.session(&workspace, &asked).unwrap();
+    assert_eq!(
+        readings.lock().unwrap()[0].content,
+        "issue 61\nwhat issue 61 asks for"
+    );
+    assert!(
+        held.fake
+            .calls()
+            .iter()
+            .any(|call| call.contains("query Writers") && call.contains("RENAMED_TITLE_EVENT"))
+    );
+}
+
+#[test]
+fn a_title_change_during_gathering_stops_even_a_program_that_does_not_check_the_writer() {
+    let held = reports_by_strangers();
+    let harness = &held.harness;
+    let claim = take_by_key(&held, 61);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.kind = Some(held.kind.clone());
+    setup.settings.gh = held.gh();
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let gathered = cx.gather(&workspace, "issue.txt", |_| {
+        let answer: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(held.fake.state.join("fresh")).unwrap()).unwrap();
+        let mut report = answer["data"]["repository"]["i61"].clone();
+        report["renames"]["nodes"] = serde_json::json!([{"createdAt": MINUTE_LATER}]);
+        writer(&held.fake, "I_61", &report);
+        Ok::<_, String>(String::from("changed title"))
+    });
+    assert!(
+        matches!(gathered, Err(Stop::GatherFailed { ref why, .. }) if why.contains(EDITED)),
+        "{gathered:?}"
+    );
+    assert!(!workspace.path.join(".wf-gathered/issue.txt").exists());
+    assert!(harness.os.starts().is_empty());
 }
 
 fn verified(held: &HeldQueue, number: u64) -> Result<Issue, String> {

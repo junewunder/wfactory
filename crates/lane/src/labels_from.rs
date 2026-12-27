@@ -5,9 +5,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::words::Account;
-use crate::{AccountRole, Error, FRESH_ISSUES_ENV, Issues, Roles, TakeFailed};
+use crate::{AccountRole, Error, FRESH_ISSUES_ENV, Gh, Issues, Roles, TakeFailed, WordsFrom};
 
 pub const WAITS_FOR_AN_APPROVER: &str = "an account that may approve work to apply ";
+pub const EDITED_AFTER_APPROVAL: &str =
+    "edited after it was approved: read it again, then remove and re-apply the label";
 const PAGES_LIMIT: usize = 10;
 const LABELING_FIELDS: &str = "pageInfo{hasPreviousPage startCursor} nodes{... on LabeledEvent{createdAt actor{login __typename} label{name}}}";
 
@@ -48,14 +50,57 @@ struct Label {
     name: String,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct Edits {
+    #[serde(rename = "lastEditedAt")]
+    body: Option<Timestamp>,
+    editor: Option<serde::de::IgnoredAny>,
+    renames: Option<Renames>,
+}
+
+#[derive(Deserialize)]
+struct Renames {
+    nodes: Vec<Rename>,
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    #[serde(rename = "createdAt")]
+    at: Timestamp,
+}
+
+impl Edits {
+    fn hold_after(&self, at: Timestamp) -> Option<&'static str> {
+        if self.body.is_some_and(|edited| edited >= at)
+            || self
+                .renames
+                .as_ref()
+                .is_some_and(|titles| titles.nodes.iter().any(|title| title.at >= at))
+        {
+            Some(EDITED_AFTER_APPROVAL)
+        } else if self.renames.is_none() || (self.editor.is_some() && self.body.is_none()) {
+            Some(
+                "GitHub did not give the edit history needed to verify the approval: try again when it is available",
+            )
+        } else {
+            None
+        }
+    }
+}
+
 enum Latest {
     Applied(Labeling),
     Unknown(&'static str),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Approval {
     By(String),
     Held(String),
+}
+
+pub(crate) fn missing_label(label: &str) -> String {
+    format!("an account that may approve work must read the issue and apply {label}")
 }
 
 pub(crate) struct Approvers<'a> {
@@ -66,8 +111,21 @@ pub(crate) struct Approvers<'a> {
     known: BTreeMap<String, AccountRole>,
 }
 
-pub(crate) fn labelings_query() -> String {
-    format!("labelings:timelineItems(itemTypes:[LABELED_EVENT],last:20){{{LABELING_FIELDS}}} ")
+impl Gh {
+    pub(crate) fn checks_approval_for_text(&self) -> bool {
+        self.labels_from != LabelsFrom::Anyone && self.words_from != WordsFrom::Everyone
+    }
+
+    pub(crate) fn labelings_query(&self) -> String {
+        let renames = if self.checks_approval_for_text() {
+            "renames:timelineItems(itemTypes:[RENAMED_TITLE_EVENT],last:1){nodes{... on RenamedTitleEvent{createdAt}}}"
+        } else {
+            ""
+        };
+        format!(
+            "labelings:timelineItems(itemTypes:[LABELED_EVENT],last:20){{{LABELING_FIELDS}}} {renames} "
+        )
+    }
 }
 
 impl<'a> Approvers<'a> {
@@ -85,14 +143,24 @@ impl<'a> Approvers<'a> {
         }
     }
 
+    pub(crate) fn checks_who_applied(&self) -> bool {
+        self.issues.gh.labels_from != LabelsFrom::Anyone
+    }
+
     pub(crate) fn approval(
         &mut self,
         issue: u64,
         latest: Option<Labelings>,
+        edits: Option<&Edits>,
     ) -> Result<Approval, TakeFailed> {
-        let why = match self.judged(issue, latest) {
-            Ok(Approval::By(login)) => return Ok(Approval::By(login)),
-            Ok(Approval::Held(why)) => why,
+        let approval = if self.checks_who_applied() {
+            self.judged(issue, latest, edits)
+        } else {
+            self.applied_by(issue, latest)
+                .map(|login| Approval::By(login.unwrap_or_default()))
+        };
+        let why = match approval.map_err(TakeFailed::from) {
+            Ok(approval) => return Ok(approval),
             Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) if !self.fresh => {
                 crate::unread::some_left_unread();
                 tracing::warn!(name: "issue.label_unverified", issue, why, "issue.label_unverified");
@@ -100,49 +168,52 @@ impl<'a> Approvers<'a> {
             }
             Err(error) => return Err(error),
         };
-        Ok(Approval::Held(format!(
-            "{WAITS_FOR_AN_APPROVER}{}: {why}",
-            self.label
-        )))
+        Ok(self.held(why))
+    }
+
+    fn held(&self, why: String) -> Approval {
+        Approval::Held(format!("{WAITS_FOR_AN_APPROVER}{}: {why}", self.label))
     }
 
     pub(crate) fn applied_by(
         &self,
         issue: u64,
         latest: Option<Labelings>,
-    ) -> Result<Option<String>, TakeFailed> {
+    ) -> Result<Option<String>, Error> {
         Ok(match self.latest(issue, latest)? {
             Latest::Applied(applied) => applied.actor.map(Account::login_to_ask_about),
             Latest::Unknown(_) => None,
         })
     }
 
-    fn judged(&mut self, issue: u64, latest: Option<Labelings>) -> Result<Approval, TakeFailed> {
-        if self.issues.gh.labels_from == LabelsFrom::Anyone {
-            return Ok(Approval::By(
-                self.applied_by(issue, latest)?.unwrap_or_default(),
-            ));
-        }
+    pub(crate) fn judged(
+        &mut self,
+        issue: u64,
+        latest: Option<Labelings>,
+        edits: Option<&Edits>,
+    ) -> Result<Approval, Error> {
         let applied = match self.latest(issue, latest)? {
             Latest::Applied(applied) => applied,
-            Latest::Unknown(why) => return Ok(Approval::Held(unknown(why))),
+            Latest::Unknown(why) => return Ok(self.held(unknown(why))),
         };
         let login = applied
             .actor
             .map(Account::login_to_ask_about)
             .unwrap_or_default();
         let role = self.role(login)?;
-        Ok(if role.may_approve() {
-            Approval::By(role.login)
-        } else {
-            Approval::Held(format!(
+        Ok(if !role.may_approve() {
+            self.held(format!(
                 "it was applied at {}, and {}",
                 applied.at, role.why
             ))
+        } else if let Some(why) = edits.and_then(|edits| edits.hold_after(applied.at)) {
+            Approval::Held(why.to_owned())
+        } else {
+            Approval::By(role.login)
         })
     }
 
-    fn role(&mut self, login: String) -> Result<AccountRole, TakeFailed> {
+    fn role(&mut self, login: String) -> Result<AccountRole, Error> {
         if let Some(role) = self.known.get(&login) {
             return Ok(role.clone());
         }
@@ -155,7 +226,7 @@ impl<'a> Approvers<'a> {
         Ok(role)
     }
 
-    fn latest(&self, issue: u64, first: Option<Labelings>) -> Result<Latest, TakeFailed> {
+    fn latest(&self, issue: u64, first: Option<Labelings>) -> Result<Latest, Error> {
         let Some(mut page) = first else {
             return Ok(Latest::Unknown("GitHub gave no list of who applied labels"));
         };

@@ -396,6 +396,7 @@ field FreshReviewer::worker: WorkerChoice
 field FurtherFindings::Filed::0: String
 field FurtherFindings::KeptLocal::0: String
 field Gh::about: Option<String>
+field Gh::approval_for: Option<(IssueRef, &'static str)>
 field Gh::backoff: lane::github::Backoff
 field Gh::clock: lane::clock::SharedClock
 field Gh::factory: Option<String>
@@ -1352,6 +1353,7 @@ field lane::error::Error::Io::path: std::path::PathBuf
 field lane::error::Error::Io::source: std::io::Error
 field lane::error::Error::Io::what: &'static str
 field lane::error::Error::IssueByOthers::key: String
+field lane::error::Error::IssueByOthers::why: String
 field lane::error::Error::Jobs::0: jobs::error::Error
 field lane::error::Error::JoinedARun::job: i64
 field lane::error::Error::Json::0: serde_json::Error
@@ -3436,6 +3438,7 @@ fn Tracker::working_on(self, Option<os::build::Build>) -> Tracker<'store>, in im
 fn Trusted::comment(&self, &str) -> bool, in impl Trusted
 fn Trusted::everything() -> Trusted, in impl Trusted
 fn Trusted::text(&self, &str) -> bool, in impl Trusted
+fn Trusted::text_refusal(&self, &str) -> Option<&str>, in impl Trusted
 fn Unit::payload<T: serde::de::DeserializeOwned>(&self) -> Result<T, PayloadMisfit>, in impl Unit
 fn Unit::queue_place(&self) -> tracker::types::QueuePlace, in impl Unit
 fn UnitName::id(&self) -> Option<UnitId>, in impl UnitName

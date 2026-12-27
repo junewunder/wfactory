@@ -611,7 +611,7 @@ impl Issues {
         parse_issue(&format!("issue view {number}"), &shown)
     }
 
-    fn require_trusted_text(&self, number: u64) -> Result<(), Error> {
+    pub(crate) fn require_trusted_text(&self, number: u64) -> Result<(), Error> {
         if self.gh.words_from == crate::WordsFrom::Everyone {
             return Ok(());
         }
@@ -621,12 +621,14 @@ impl Issues {
         ];
         let id = self.gh.run(&self.dir, &args)?;
         let gh = self.gh.asking_about("issue", [number]);
-        if gh.trusted(&self.dir, &[&id])?.text(&id) {
-            return Ok(());
+        let trusted = gh.trusted(&self.dir, &[&id])?;
+        if let Some(why) = trusted.text_refusal(&id) {
+            return Err(Error::IssueByOthers {
+                key: issue_key(&self.repo, number),
+                why: why.to_owned(),
+            });
         }
-        Err(Error::IssueByOthers {
-            key: issue_key(&self.repo, number),
-        })
+        Ok(())
     }
 
     pub fn comment(&self, number: u64, body: &str) -> Result<(), Error> {

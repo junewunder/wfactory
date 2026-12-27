@@ -86,7 +86,10 @@ Everything it promises nothing about is the factory's own Rust.
   wf stops no factory on another machine, and two that go on from one backup work the same units.
 - Plain `wf` runs and offers no command of a clone's `wf.toml` before a person has accepted it with `wf trust`.
   A factory in a Rust crate asks for no such yes.
-- Text on GitHub reaches a session only from the accounts `Gh::words_from` names, by default everyone.
+- Text on GitHub reaches a session only from the accounts `Gh::words_from` names (by default everyone), with one exception.
+  When `Gh::labels_from` checks approvers, the session may also read the claimed issue's title and body as they stood when an account that may approve work applied the queue's label.
+  An edit in the same second or later requires fresh approval.
+  Comments still follow `Gh::words_from`.
   That does not cover a `gh` that a session runs in its shell.
 - A command a session hands to a person runs at most once, after a yes in that person's terminal, and wf keeps nothing it read or printed.
 - Every state change is logged by the one function that makes it, and so is every tool call of a lane's session.
@@ -175,6 +178,7 @@ Leave the harness out where no command can judge the work, or where there are to
 5. **Say where work comes from.**
    Keep wf's queue, use `Factory::issue_lane` for GitHub issues with a label and schedule `Hand::issue_needs` beside it, or name a kind of lane whose function lists the owner's tracker.
    Set `Gh::labels_from` where people with only triage access, issue forms or workflows can apply that label.
+   Checking approvers also lets a lane take an approved report from a stranger.
    Done when a take claims the item the owner expects.
 6. **Start lanes.**
    `up --dry-run` says what is missing.

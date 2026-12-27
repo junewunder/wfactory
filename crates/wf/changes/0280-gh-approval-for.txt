@@ -1,0 +1,2 @@
+What changed: Gh::approval_for names the issue and label whose approval can cover the title and body when the factory checks who applied the label. A later edit to either requires a new approval. Comments still follow Gh::words_from. Error::IssueByOthers now includes why the text was held back.
+What to do: When constructing Gh, set approval_for to None. Issue lanes set it on Cx::gh for the claimed issue. Use that Gh when gathering. Match Error::IssueByOthers with { key, .. } or read why as well.

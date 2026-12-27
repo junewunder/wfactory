@@ -354,8 +354,8 @@ pub enum Error {
         "wf cannot tell who wrote a text on GitHub, so it trusts none of the answer: {why}. Compare the fields gh returns with lane::words"
     )]
     WriterUnknown { why: String },
-    #[error("{key} is held back: {}", crate::words::NOT_THE_FACTORYS_WORDS)]
-    IssueByOthers { key: String },
+    #[error("{key} is held back: {why}")]
+    IssueByOthers { key: String, why: String },
     #[error(
         "the log of job {job} is left out: another account started its run or its code came from a fork, so its output may hold their words"
     )]

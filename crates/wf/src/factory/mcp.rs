@@ -888,6 +888,7 @@ impl Factory {
             handover: handover.clone(),
         };
         let programs = self.programs.clone();
+        let kinds = self.lane_kinds();
         let worker = self.worker.clone();
         let named_workers = self.named_workers.clone();
         let repo = self.repo(root);
@@ -947,7 +948,7 @@ impl Factory {
                         prepare,
                         watched: lane::Watched::default(),
                         between_polls: None,
-                        kind: None,
+                        kind: kinds.iter().find(|kind| kind.issue_queue().is_some_and(|queue| queue.kind == claim.unit.kind)).cloned(),
                         taken_by: Some(taken_by.clone()),
                         scopes: scopes.clone(),
                     };

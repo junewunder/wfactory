@@ -121,7 +121,11 @@ pub(crate) fn kept_holds(state_dir: &Path, key: &str) -> anyhow::Result<Vec<Kept
         .flat_map(|wait| wait.on)
         .map(|on| match on {
             words if words == NOT_THE_FACTORYS_WORDS => KeptHold::OthersWords,
-            why if why.starts_with(lane::WAITS_FOR_AN_APPROVER) => KeptHold::LabelNotCounted(why),
+            why if why == lane::EDITED_AFTER_APPROVAL
+                || why.starts_with(lane::WAITS_FOR_AN_APPROVER) =>
+            {
+                KeptHold::LabelNotCounted(why)
+            }
             issue if is_an_issue(&issue) => KeptHold::Issue(issue),
             why => KeptHold::Factorys { why, since: None },
         })
