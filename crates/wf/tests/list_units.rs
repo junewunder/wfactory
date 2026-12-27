@@ -177,6 +177,7 @@ fn a_pull_request_waits_on_the_requested_reviewer_even_when_a_person_merges_it()
     units.tracker().suspend(unit, 1, "waits", now).unwrap();
     let probe = tracker::Probe::new(lane::OWNER_PR_PROBE, HOUR, |_| {
         Ok(tracker::Probing::WaitsFor {
+            action: tracker::RequestedAction::Review,
             why: String::from("pull request #7 needs a review by reviewer"),
             people: vec![String::from("reviewer")],
             you: false,

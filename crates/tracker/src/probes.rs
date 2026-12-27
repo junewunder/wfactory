@@ -8,12 +8,21 @@ use serde::{Deserialize, Serialize};
 use store::Store;
 
 use crate::ahead::ahead_of;
+use crate::news::REMIND_AFTER;
 use crate::wait_input::{WaitRow, open_waits};
 use crate::{Error, On, Probed, UnitId};
 
 pub type ProbeFn = fn(&str) -> Result<Option<String>, String>;
 
 pub type ProbeCheck = Arc<dyn Fn(&str) -> Result<Probing, String> + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestedAction {
+    Review,
+    Merge,
+    RunChecks,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probing {
@@ -33,6 +42,7 @@ pub enum Probing {
         why: String,
     },
     WaitsFor {
+        action: RequestedAction,
         why: String,
         people: Vec<String>,
         you: bool,
@@ -214,8 +224,14 @@ pub(crate) enum MovedBy {
     },
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct RequestedSince {
+    action: RequestedAction,
+    by_action: BTreeMap<RequestedAction, Requests>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Requests {
     by_person: BTreeMap<String, Timestamp>,
     you: Option<Timestamp>,
     others: Option<Timestamp>,
@@ -226,6 +242,7 @@ impl RequestedSince {
         conn: &Connection,
         name: &str,
         arg: &str,
+        action: RequestedAction,
         people: &[String],
         you: bool,
         now: Timestamp,
@@ -238,15 +255,30 @@ impl RequestedSince {
             )
             .optional()?
             .flatten();
-        let mut asked: Self = previous
+        let mut history: Self = previous
             .as_deref()
             .map(serde_json::from_str)
             .transpose()?
-            .unwrap_or_default();
-        asked.by_person = people
+            .unwrap_or_else(|| Self {
+                action,
+                by_action: BTreeMap::new(),
+            });
+        history.action = action;
+        history
+            .by_action
+            .entry(action)
+            .or_default()
+            .update(people, you, now);
+        Ok(serde_json::to_string(&history)?)
+    }
+}
+
+impl Requests {
+    fn update(&mut self, people: &[String], you: bool, now: Timestamp) {
+        self.by_person = people
             .iter()
             .map(|name| {
-                let since = asked
+                let since = self
                     .by_person
                     .iter()
                     .find(|(old, _)| old.eq_ignore_ascii_case(name))
@@ -255,11 +287,17 @@ impl RequestedSince {
             })
             .collect();
         if you {
-            asked.you.get_or_insert(now);
-        } else {
-            asked.others.get_or_insert(now);
+            self.you.get_or_insert(now);
         }
-        Ok(serde_json::to_string(&asked)?)
+        let already_due = self
+            .others
+            .is_some_and(|since| now.duration_since(since) >= REMIND_AFTER);
+        if !already_due {
+            self.others = (!you).then(|| {
+                let first = self.by_person.values().copied().min().unwrap_or(now);
+                first.max(now.checked_sub(REMIND_AFTER).unwrap_or(Timestamp::MIN))
+            });
+        }
     }
 }
 
@@ -289,13 +327,17 @@ pub(crate) fn moved_by(
     };
     let by = match (people, you, since) {
         (Some(names), Some(you), Some(json)) => {
-            let asked: RequestedSince = serde_json::from_str(&json)?;
-            let since =
-                if you { asked.you } else { asked.others }.ok_or_else(|| Error::CorruptProbe {
-                    probe: format!("{name}:{arg}"),
-                    column: "requested_since",
-                    value: json,
-                })?;
+            let mut history: RequestedSince = serde_json::from_str(&json)?;
+            let corrupt = || Error::CorruptProbe {
+                probe: format!("{name}:{arg}"),
+                column: "requested_since",
+                value: json.clone(),
+            };
+            let asked = history
+                .by_action
+                .remove(&history.action)
+                .ok_or_else(corrupt)?;
+            let since = if you { asked.you } else { asked.others }.ok_or_else(corrupt)?;
             MovedBy::People {
                 people: serde_json::from_str(&names)?,
                 you,
@@ -421,10 +463,17 @@ fn record(
     let at = now.as_millisecond();
     let goes_on = matches!(said, Ok(Probing::GoesOn { .. }));
     let (people, you, requested_since) = match &said {
-        Ok(Probing::WaitsFor { people, you, .. }) => (
+        Ok(Probing::WaitsFor {
+            action,
+            people,
+            you,
+            ..
+        }) => (
             Some(serde_json::to_string(people)?),
             Some(*you),
-            Some(RequestedSince::update(conn, name, arg, people, *you, now)?),
+            Some(RequestedSince::update(
+                conn, name, arg, *action, people, *you, now,
+            )?),
         ),
         _ => (None, None, None),
     };

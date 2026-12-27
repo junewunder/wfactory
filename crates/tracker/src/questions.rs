@@ -42,19 +42,38 @@ pub fn question_approver(conn: &Connection, by: Option<AskedBy>) -> Result<Optio
         }))
 }
 
+pub(crate) fn tell_question_at() -> String {
+    let limit = format!(
+        "question.created_at + {}",
+        millis(SignedDuration::from_mins(6))
+    );
+    format!(
+        "coalesce((
+            SELECT min({limit}, coalesce(ended_at, {limit}),
+                       coalesce(question.kept_local_at, question.posted_at, {limit}))
+            FROM run WHERE started_at <= question.created_at
+              AND (ended_at IS NULL OR ended_at >= question.created_at)
+            ORDER BY run.id DESC LIMIT 1
+         ), question.created_at)"
+    )
+}
+
 pub(crate) fn question_waits_on_you(
     conn: &Connection,
     id: QuestionId,
     posts_questions: bool,
+    cursor: Cursor,
 ) -> Result<bool, Error> {
-    let (you, checked): (bool, bool) = conn.query_row(
-        "SELECT resolved_at IS NULL AND asked_you IS NOT 0,
-                posted_at IS NOT NULL OR kept_local_at IS NOT NULL
+    let (you, due): (bool, bool) = conn
+        .prepare_cached(&format!(
+            "SELECT resolved_at IS NULL AND asked_you IS NOT 0, {} <= max(created_at, ?2)
          FROM question WHERE id = ?1",
-        [id.0],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    if !you || checked || !posts_questions {
+            tell_question_at()
+        ))?
+        .query_row(params![id.0, cursor.at], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    if !you || due || !posts_questions {
         return Ok(you);
     }
     let question = load_question(conn, &QuestionRef::Id(id))?;

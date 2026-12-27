@@ -34,7 +34,7 @@ use crate::waits::{Waiting, moving_without_the_owner, wait_of, waiting_since};
 use crate::{Cause, Error, On, QuestionId, QuestionRef, Stands, UnitId};
 
 pub const LONG_WAIT: SignedDuration = SignedDuration::from_mins(30);
-const REMIND_AFTER: SignedDuration = SignedDuration::from_hours(3 * 24);
+pub(crate) const REMIND_AFTER: SignedDuration = SignedDuration::from_hours(3 * 24);
 pub const LONG_FOLDER_WAIT: SignedDuration = SignedDuration::from_mins(5);
 pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(5);
 pub const LANDER_SEAT: u32 = 0;
@@ -189,7 +189,7 @@ impl NewsKind {
     pub fn told_when(self) -> &'static str {
         match self {
             NewsKind::QuestionAsked => {
-                "a question is asked of you, with how many units wait on it. Where the factory posts questions to an approver, it waits for the posting attempt and tells you if the question stays local"
+                "a question is asked of you, with how many units wait on it. If the factory posts questions to an approver, it tells you when the question is posted to you or kept local. It treats an unposted question as yours after six minutes or when the run ends, whichever comes first"
             }
             NewsKind::UnitStuck => {
                 "a unit gets stuck; units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read"
@@ -996,15 +996,16 @@ fn read(
     let mut not_as_of = Vec::new();
     let graph = WaitGraph::read(conn)?;
     let questions: Vec<(i64, Option<String>, Option<i64>)> = conn
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT id, CASE WHEN asked_you = 0 THEN recipient END,
                  CASE WHEN asked_you = 0 THEN posted_at + ?3
-                      ELSE coalesce(kept_local_at, posted_at) END AS tell_at
+                      ELSE {} END AS tell_at
              FROM question WHERE id <= ?2 AND resolved_at IS NULL
                AND ((asked_you IS NOT 0 AND id > ?1)
                  OR (tell_at > ?4 AND tell_at <= ?5))
              ORDER BY id",
-        )?
+            crate::questions::tell_question_at()
+        ))?
         .query_map(
             params![
                 after.question,
@@ -1027,6 +1028,7 @@ fn read(
             )
         } else {
             let at = if posts_questions
+                && tell_at != Some(question.created_at.as_millisecond())
                 && crate::question_approver(conn, question.asked_by)?.is_some()
             {
                 let Some(at) = tell_at.filter(|at| *at > after.at && *at <= cursor.at) else {
@@ -1748,6 +1750,44 @@ pub(crate) fn wake_at(waiting: &Waiting) -> Option<Timestamp> {
     probe_wake(waiting).map(|(at, _)| at)
 }
 
+fn probe_in_news(thing: &crate::Standing, at: Timestamp, you: bool) -> Option<String> {
+    let Stands::WaitsFor {
+        you: asked,
+        requested_since,
+        people,
+        ..
+    } = &thing.stands
+    else {
+        return None;
+    };
+    if *asked != you || !matches!(thing.on, On::Probe { .. }) {
+        return None;
+    }
+    if you {
+        return Some(thing.for_the_owner());
+    }
+    let due: Vec<_> = people
+        .iter()
+        .filter(|name| {
+            requested_since
+                .get(*name)
+                .is_some_and(|since| at.duration_since(*since) >= REMIND_AFTER)
+        })
+        .map(String::as_str)
+        .collect();
+    if due.len() == people.len() {
+        Some(thing.for_the_owner())
+    } else if due.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "{} waits for a review by {}",
+            thing.on,
+            due.join(", ")
+        ))
+    }
+}
+
 fn waiting_on_people(
     conn: &Connection,
     after: Cursor,
@@ -1774,13 +1814,12 @@ fn waiting_on_people(
         let on = waiting
             .things
             .iter()
-            .filter(|thing| {
-                matches!(thing.on, On::Probe { .. })
-                    && matches!(thing.stands, Stands::WaitsFor { you: asked, .. } if asked == you)
-            })
-            .map(|thing| thing.for_the_owner())
+            .filter_map(|thing| probe_in_news(thing, at, you))
             .collect::<Vec<_>>()
             .join("; ");
+        if on.is_empty() {
+            continue;
+        }
         let item = NewsItem::new(NewsKind::WaitingOnPeople, at, format!("{who}: {on}"));
         items.push(item.of_unit(unit, crate::load(conn, unit)?.title));
     }
@@ -1808,6 +1847,7 @@ fn last_unit_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
 
 fn waits_told_apart(
     conn: &Connection,
+    cursor: Cursor,
     now: Timestamp,
     posts_questions: bool,
 ) -> Result<BTreeSet<UnitId>, Error> {
@@ -1825,7 +1865,8 @@ fn waits_told_apart(
         for thing in &waiting.things {
             match &thing.on {
                 On::Question(QuestionRef::Id(id)) => {
-                    if crate::questions::question_waits_on_you(conn, *id, posts_questions)? {
+                    if crate::questions::question_waits_on_you(conn, *id, posts_questions, cursor)?
+                    {
                         yours.insert(unit);
                     } else {
                         apart.insert(unit);
@@ -1859,9 +1900,12 @@ fn waits_told_apart(
             continue;
         }
         let waits_on_you = match row.get::<_, Option<i64>>(1)? {
-            Some(id) => {
-                crate::questions::question_waits_on_you(conn, QuestionId(id), posts_questions)?
-            }
+            Some(id) => crate::questions::question_waits_on_you(
+                conn,
+                QuestionId(id),
+                posts_questions,
+                cursor,
+            )?,
             None => !row.get::<_, bool>(3)?,
         };
         if waits_on_you {
@@ -1897,7 +1941,7 @@ pub(crate) fn all_wait_on_the_owner(
     if open.is_empty() || !moving_without_the_owner(conn, now)?.is_empty() {
         return Ok(None);
     }
-    let apart = waits_told_apart(conn, now, posts_questions)?;
+    let apart = waits_told_apart(conn, cursor, now, posts_questions)?;
     open.retain(|unit| !apart.contains(unit));
     if open.is_empty() {
         return Ok(None);

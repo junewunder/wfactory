@@ -261,6 +261,15 @@ fn news_returns_to_the_question_after_posting_or_keeping_it_local() {
     ] {
         let world = World::new();
         let mut store = world.store("state");
+        tracker::Runs::new(&mut store)
+            .up(
+                &tracker::Up {
+                    lanes: Some(1),
+                    ..tracker::Up::default()
+                },
+                now(),
+            )
+            .unwrap();
         let claimed = Tracker::new(&mut store)
             .with_issue_people(Some(tracker::IssuePeople {
                 asked_by: "reporter".into(),

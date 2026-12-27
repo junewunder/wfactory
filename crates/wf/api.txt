@@ -104,6 +104,7 @@ enum Rebase, open
 enum Refusal, open
 enum Remedy, open
 enum Reply, open
+enum RequestedAction, open
 enum Reviewed, open
 enum Said, open
 enum SaidOrDid, open
@@ -586,6 +587,7 @@ field Probing::Met::detail: String
 field Probing::NeedsAPerson::why: String
 field Probing::NotYet::why: String
 field Probing::NothingReported::why: String
+field Probing::WaitsFor::action: RequestedAction
 field Probing::WaitsFor::people: Vec<String>
 field Probing::WaitsFor::why: String
 field Probing::WaitsFor::you: bool
@@ -4046,6 +4048,7 @@ impl Clone for RefusedTry
 impl Clone for Remedy
 impl Clone for Replies
 impl Clone for Reply
+impl Clone for RequestedAction
 impl Clone for Resolver
 impl Clone for ReviewAsk
 impl Clone for Reviewed
@@ -4471,6 +4474,7 @@ impl Copy for Plan
 impl Copy for QuestionId
 impl Copy for QueueCap
 impl Copy for QueueHeld
+impl Copy for RequestedAction
 impl Copy for Revision
 impl Copy for SessionOnACopy
 impl Copy for Submitter
@@ -4744,6 +4748,7 @@ impl Eq for RefusedTry
 impl Eq for Remedy
 impl Eq for Replies
 impl Eq for Reply
+impl Eq for RequestedAction
 impl Eq for Resolver
 impl Eq for ReviewAsk
 impl Eq for Reviewed
@@ -5153,6 +5158,7 @@ impl Ord for On
 impl Ord for Plan
 impl Ord for QuestionId
 impl Ord for QuestionRef
+impl Ord for RequestedAction
 impl Ord for Tier
 impl Ord for UnitId
 impl Ord for jobs::machine_change::Limit
@@ -5289,6 +5295,7 @@ impl PartialEq for RefusedTry
 impl PartialEq for Remedy
 impl PartialEq for Replies
 impl PartialEq for Reply
+impl PartialEq for RequestedAction
 impl PartialEq for Resolver
 impl PartialEq for ReviewAsk
 impl PartialEq for Reviewed
@@ -5660,6 +5667,7 @@ impl PartialOrd for On
 impl PartialOrd for Plan
 impl PartialOrd for QuestionId
 impl PartialOrd for QuestionRef
+impl PartialOrd for RequestedAction
 impl PartialOrd for Tier
 impl PartialOrd for UnitId
 impl PartialOrd for jobs::machine_change::Limit
@@ -5734,6 +5742,7 @@ impl serde::Deserialize for Ran
 impl serde::Deserialize for Rebase
 impl serde::Deserialize for RedAtBase
 impl serde::Deserialize for Refusal
+impl serde::Deserialize for RequestedAction
 impl serde::Deserialize for ReviewAsk
 impl serde::Deserialize for Reviewed
 impl serde::Deserialize for Run
@@ -5857,6 +5866,7 @@ impl serde::Serialize for Rebase
 impl serde::Serialize for RedAtBase
 impl serde::Serialize for Refusal
 impl serde::Serialize for Reply
+impl serde::Serialize for RequestedAction
 impl serde::Serialize for ReviewAsk
 impl serde::Serialize for Reviewed
 impl serde::Serialize for Run
@@ -6172,6 +6182,7 @@ impl std::fmt::Debug for RefusedTry
 impl std::fmt::Debug for Remedy
 impl std::fmt::Debug for Replies
 impl std::fmt::Debug for Reply
+impl std::fmt::Debug for RequestedAction
 impl std::fmt::Debug for Resolver
 impl std::fmt::Debug for ReviewAsk
 impl std::fmt::Debug for Reviewed
@@ -7430,6 +7441,9 @@ variant Remedy::Words(), open
 variant Reply::Answered {}, open
 variant Reply::Defaulted {}, open
 variant Reply::Withdrawn {}, open
+variant RequestedAction::Merge, open
+variant RequestedAction::Review, open
+variant RequestedAction::RunChecks, open
 variant Reviewed::AnotherApproach {}, open
 variant Reviewed::Fix {}, open
 variant Reviewed::NoVerdict {}, open

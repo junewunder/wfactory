@@ -6,8 +6,8 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use tracker::{
-    Cause, On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, PULL_REQUEST_SYNC_STEP, Probe, Stands,
-    UnitId,
+    Cause, On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, PULL_REQUEST_SYNC_STEP, Probe,
+    RequestedAction, Stands, UnitId,
 };
 
 use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_under_way};
@@ -55,7 +55,7 @@ pub const AFTER_REVIEW_TRIES: u32 = 3;
 pub const AFTER_REVIEW_PAUSE: SignedDuration = SignedDuration::from_secs(10);
 pub const LOG_TAIL_CHARS: usize = 8 * 1024;
 pub const PR_FIELDS: &str = "number,url,state,mergeCommit,headRefName,headRefOid,mergeable,statusCheckRollup,reviewDecision,reviews,comments";
-const ASKED_REVIEWERS_FIELD: &str = "reviewRequests";
+const ASKED_REVIEWERS_FIELDS: &str = "reviewRequests,author";
 pub(crate) const AWAITS_A_REVIEW: &str = "waits for an approving review";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,7 +168,7 @@ impl Gh {
 
     fn asked_to_review(&self, dir: &Path, number: u64) -> Result<AskedReviewers, String> {
         let number = number.to_string();
-        let args = ["pr", "view", &number, "--json", ASKED_REVIEWERS_FIELD];
+        let args = ["pr", "view", &number, "--json", ASKED_REVIEWERS_FIELDS];
         let shown = self.run(dir, &args).map_err(|error| error.to_string())?;
         serde_json::from_str(&shown).map_err(|error| error.to_string())
     }
@@ -201,6 +201,7 @@ impl Gh {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AskedReviewers {
+    author: Option<Author>,
     review_requests: Vec<AskedReviewer>,
 }
 
@@ -215,6 +216,13 @@ impl AskedReviewers {
     }
 
     fn asks_viewer(&self, gh: &Gh, dir: &Path, login: &str) -> Result<bool, Error> {
+        if self
+            .author
+            .as_ref()
+            .is_some_and(|author| author.login.eq_ignore_ascii_case(login))
+        {
+            return Ok(false);
+        }
         if self.asks_directly(login) {
             return Ok(true);
         }
@@ -946,7 +954,7 @@ fn waiting_at_github(
     if role.may == crate::May::Unknown {
         return Err(format!("{why}. {}", role.why));
     }
-    let (why, people, you) = match reviewers {
+    let (action, why, people, you) = match reviewers {
         Some((asked, mut names)) => {
             if names.is_empty() {
                 names.push(String::from("a reviewer"));
@@ -960,9 +968,10 @@ fn waiting_at_github(
                             role.login
                         )
                     })?;
-            (why, names, you)
+            (RequestedAction::Review, why, names, you)
         }
         None if held_check => (
+            RequestedAction::RunChecks,
             why,
             vec![String::from("anyone who may run the checks")],
             role.may_merge(),
@@ -970,13 +979,19 @@ fn waiting_at_github(
         None => {
             let who = "anyone who may merge";
             (
+                RequestedAction::Merge,
                 format!("pull request #{number} waits for a merge by {who}"),
                 vec![String::from(who)],
                 role.may_merge(),
             )
         }
     };
-    Ok(tracker::Probing::WaitsFor { why, people, you })
+    Ok(tracker::Probing::WaitsFor {
+        action,
+        why,
+        people,
+        you,
+    })
 }
 
 fn more_remarks_may_follow(number: u64, unheard: usize) -> String {

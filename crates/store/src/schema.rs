@@ -2066,6 +2066,7 @@ ALTER TABLE question ADD COLUMN recipient TEXT;
 ALTER TABLE question ADD COLUMN asked_you INTEGER CHECK (asked_you IN (0, 1));
 ALTER TABLE question ADD COLUMN posted_at INTEGER;
 ALTER TABLE question ADD COLUMN kept_local_at INTEGER;
+UPDATE question SET kept_local_at = created_at WHERE resolved_at IS NULL;
 ",
         then: None,
     },

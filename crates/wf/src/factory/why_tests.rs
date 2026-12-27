@@ -1108,6 +1108,7 @@ fn a_review_needed_before_the_factory_merges_lasts_until_someone_acts() {
     );
     let probe = tracker::Probe::new("pr", MINUTE, |_| {
         Ok(tracker::Probing::WaitsFor {
+            action: tracker::RequestedAction::Review,
             why: String::from("review required"),
             people: vec![String::from("reviewer")],
             you: false,

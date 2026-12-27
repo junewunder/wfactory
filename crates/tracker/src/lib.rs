@@ -221,7 +221,8 @@ pub use crate::planned_commands::{
 pub use crate::priorities::{ClosedIssue, KeptPriority, NewPriority, Prioritized, kept_priorities};
 pub use crate::probes::{
     NextLook, OWNER_PR_PROBE, OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes,
-    Probing, STILL_BEING_ASKED, nothing_reported_since, refuse_unregistered, waits_on_the_owner,
+    Probing, RequestedAction, STILL_BEING_ASKED, nothing_reported_since, refuse_unregistered,
+    waits_on_the_owner,
 };
 pub use crate::question_defaults::log_time_changed_by_asker;
 pub use crate::questions::{

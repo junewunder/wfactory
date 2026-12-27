@@ -1466,6 +1466,7 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
                 store,
                 probe,
                 tracker::Probing::WaitsFor {
+                    action: tracker::RequestedAction::Review,
                     why: String::from("pull request #7 needs a review"),
                     people: vec![String::from("operator")],
                     you: true,
@@ -6449,6 +6450,7 @@ fn the_reviewers_and_the_person_asked_for_an_answer_are_grouped_apart_from_your_
     tracker::record_question_recipient(&mut store, question.id, "reviewer", "operator", at(2))
         .unwrap();
     let needs_review = |you| tracker::Probing::WaitsFor {
+        action: tracker::RequestedAction::Review,
         why: String::from("pull request #7 needs a review"),
         people: if you {
             vec![String::from("operator"), String::from("reviewer")]
@@ -6530,6 +6532,7 @@ fn each_reviewer_has_the_age_of_their_own_request() {
     let probe = lane::OWNER_PR_PROBE;
     passes_and_waits(&mut store, "Change parser", probe, 1);
     let review = |names: &[&str]| tracker::Probing::WaitsFor {
+        action: tracker::RequestedAction::Review,
         why: String::from("review required"),
         people: names.iter().map(|name| (*name).to_owned()).collect(),
         you: false,
@@ -6658,6 +6661,7 @@ fn status_says_when_the_full_landing_queue_waits_on_you() {
         &mut store,
         lane::OWNER_PR_PROBE,
         tracker::Probing::WaitsFor {
+            action: tracker::RequestedAction::Merge,
             why: String::from("pull request #7 needs a merge"),
             people: vec![String::from("anyone who may merge")],
             you: true,

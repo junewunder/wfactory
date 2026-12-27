@@ -1412,6 +1412,7 @@ fn a_person_merging_does_not_mean_the_signed_in_account_can_move_the_pull_reques
             .unwrap()
     };
     gh.decides_on_reviews(1, "REVIEW_REQUIRED");
+    std::fs::write(gh.pr(1).join("author"), "writer").unwrap();
     gh.asks_for_reviews_by(1, "colleague", "keeper");
     let others = waiting();
     assert_eq!(others.people(), ["colleague", "keeper"]);
@@ -1446,6 +1447,8 @@ fn a_review_requested_from_a_team_waits_on_its_members_who_can_approve() {
     let gh = FakeGh::new(&harness);
     let (lane, id) = green_and_waiting(&harness, &gh);
     gh.decides_on_reviews(1, "REVIEW_REQUIRED");
+    let author = gh.pr(1).join("author");
+    std::fs::write(&author, "writer").unwrap();
     let requests = gh.pr(1).join("review_requests");
     std::fs::write(&requests, r#"[{"slug":"o/keepers"}]"#).unwrap();
     let waiting = || {
@@ -1470,6 +1473,18 @@ fn a_review_requested_from_a_team_waits_on_its_members_who_can_approve() {
         you.only_the_owner_moves().is_some(),
         "check every page of the viewer's memberships"
     );
+    std::fs::write(&author, "Keeper").unwrap();
+    let others = waiting();
+    assert!(
+        gh.called("pr view 1 --json reviewRequests,author") > 0,
+        "ask GitHub for the pull request author alongside the requested reviewers"
+    );
+    assert_eq!(others.people(), ["o/keepers"]);
+    assert!(
+        others.waits_on_others() && others.only_the_owner_moves().is_none(),
+        "a team member cannot approve their own pull request"
+    );
+    std::fs::write(&author, "writer").unwrap();
     std::fs::write(&requests, r#"[{"slug":"keepers"}]"#).unwrap();
     assert!(
         waiting().only_the_owner_moves().is_some(),
