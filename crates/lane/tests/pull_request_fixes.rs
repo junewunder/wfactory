@@ -1180,3 +1180,165 @@ fn a_log_that_cannot_be_read_gives_the_reason_beside_the_notes_the_job_left() {
     assert!(prompt.contains(&told), "{prompt}");
     assert!(!prompt.contains("GitHub has no failed log"), "{prompt}");
 }
+
+#[test]
+fn gate_a_contributors_push_before_the_factory_merges() {
+    for at_merge in [false, true] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let lane = Lane::new(&harness, &gh);
+        add(&harness, "factory-gated");
+        no_breaks_check(&harness, &gh);
+        harness.plan(SessionPlan::done("hello, world"));
+        lane.work(Mode::Once);
+        let other = pull_requests::the_owner_commits_on_the_branch(&harness, &gh);
+        let moved = support::git(&other, &["rev-parse", "HEAD"]);
+        if at_merge {
+            gh.hook_before(
+                "pr-merge",
+                &format!("git -C '{}' push -q origin HEAD", other.display()),
+            );
+        } else {
+            support::git(&other, &["push", "-q", "origin", "HEAD"]);
+        }
+        std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+        harness.clock.advance(EVERY);
+        let settled = lane.work(Mode::UntilEmpty);
+        assert_eq!(gh.head_of(1), moved, "{settled:?}");
+        assert_eq!(
+            pull_requests::effects(&harness, "pull_request_sync"),
+            0,
+            "checking a contribution starts no repair round"
+        );
+        assert!(
+            gated(&harness, NO_BREAKS).contains(&moved),
+            "gate the new head before merging it (at merge: {at_merge}): {settled:?}"
+        );
+        assert_eq!(
+            pull_requests::landed_files(&settled),
+            Some(lane::MergedFiles::SameAsGated)
+        );
+    }
+}
+
+#[test]
+fn replay_an_older_wait_on_a_contributors_head_and_check_it_before_merging() {
+    replay_a_contribution(None);
+}
+
+#[test]
+fn gate_a_contribution_when_an_older_build_stopped_just_before_merge() {
+    replay_a_contribution(Some(false));
+}
+
+#[test]
+fn gate_a_contribution_before_retrying_an_interrupted_merge() {
+    replay_a_contribution(Some(true));
+}
+
+fn replay_a_contribution(merge_started: Option<bool>) {
+    fn before(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+        match support::fix_and_gate(cx, unit)? {
+            Ok((workspace, checked)) => {
+                let mut request = pull_requests::pull_request(Merges::Factory);
+                request.gate.clear();
+                cx.land_by_pull_request(&workspace, checked, &request)
+            }
+            Err(outcome) => Ok(outcome),
+        }
+    }
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let old = Lane {
+        owner_program: before,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    no_breaks_check(&harness, &gh);
+    harness.plan(SessionPlan::done("hello, world"));
+    old.work(Mode::Once);
+    let moved = the_owner_pushes_to_the_branch(&harness, &gh);
+    harness.clock.advance(EVERY);
+    old.ask_github();
+    old.work(Mode::Once);
+    assert_eq!(
+        waits_on(&harness, id),
+        on_pull_request(&harness, id, PR_PROBE, 1, &moved)
+    );
+    assert!(!gated(&harness, NO_BREAKS).contains(&moved));
+    gh.checks_on_head(1, PASSED_TEST);
+    harness.clock.advance(EVERY);
+    if let Some(started) = merge_started {
+        std::fs::write(gh.state.join("queue_merge"), "").unwrap();
+        old.ask_github();
+        assert!(support::killed_after(
+            |command| command.starts_with("pr merge"),
+            || {
+                old.work(Mode::Once);
+            }
+        ));
+        std::fs::remove_file(gh.pr(1).join("queued")).unwrap();
+        if !started {
+            harness.sql().execute(
+            "DELETE FROM effect WHERE seq > (SELECT max(seq) FROM effect WHERE kind = 'pull_request_previous_removal')",
+            [],
+        ).unwrap();
+            assert_eq!(pull_requests::effects(&harness, "pull_request_merge"), 0);
+        }
+        harness.clock.advance(EVERY);
+    }
+    let new = Lane {
+        owner_program: pull_requests::factory_merges_gated_for_breaks,
+        build: support::next_build(),
+        ..old
+    };
+    let settled = new.work(Mode::UntilEmpty);
+    assert!(
+        gated(&harness, NO_BREAKS).contains(&moved),
+        "check the head after replaying the earlier wait: {settled:?}"
+    );
+    pull_requests::landed_alone(&harness, &gh, id, &settled);
+}
+
+#[test]
+fn read_the_outcome_of_a_contribution_before_syncing_a_deleted_branch() {
+    for merged in [true, false] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let lane = Lane::new(&harness, &gh);
+        add(&harness, "factory-gated");
+        no_breaks_check(&harness, &gh);
+        harness.plan(SessionPlan::done("hello, world"));
+        lane.work(Mode::Once);
+        let moved = the_owner_pushes_to_the_branch(&harness, &gh);
+        harness.clock.advance(EVERY);
+        lane.ask_github();
+        if merged {
+            gh.owner_merges(1, "--squash");
+        } else {
+            gh.run(&["pr", "close", "1"]);
+        }
+        support::git(
+            &harness.origin,
+            &[
+                "update-ref",
+                "-d",
+                &format!("refs/heads/{}", gh.branch_of(1)),
+            ],
+        );
+        let settled = lane.work(Mode::UntilEmpty);
+        assert!(
+            matches!(
+                (&settled.last().unwrap().ended, merged),
+                (Ok(Outcome::Landed(_)), true) | (Ok(Outcome::SetAside { .. }), false)
+            ),
+            "{settled:?}"
+        );
+        assert!(!gated(&harness, NO_BREAKS).contains(&moved));
+        assert_eq!(
+            pull_requests::effects(&harness, "pull_request_sync"),
+            0,
+            "read the outcome before trying to sync a deleted branch"
+        );
+    }
+}
