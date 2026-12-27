@@ -59,6 +59,10 @@ impl World {
         World::holding(&[("wf.toml", FILE), (".mcp.json", STARTS_PLAIN_WF)])
     }
 
+    fn with_guides() -> World {
+        World::holding(&[("wf.toml", "format = 1\nguides = true\n")])
+    }
+
     fn a_person_accepts_the_file(&self) {
         let trusted = in_a_terminal(self.command(PLAIN_WF, &["trust"]), "yes");
         assert_eq!(trusted.code, Some(0), "{}", trusted.shown);
@@ -248,6 +252,59 @@ fn a_session_is_offered_the_same_before_and_after_and_a_check_added_to_the_file_
 }
 
 #[test]
+fn the_crate_keeps_the_guides_of_plain_wf_until_the_file_switches_them_off() {
+    let world = World::with_guides();
+    std::fs::create_dir(world.repo.join("guides")).unwrap();
+    world.put(
+        "guides/lamps.md",
+        "+++\ncue = \"About the lamps\"\npaths = [\"lamps/**\"]\n+++\nMind the lamps.\n",
+    );
+    world.a_person_accepts_the_file();
+    let list = |program| world.run(program, &["guides", "list"]);
+    let before = list(PLAIN_WF);
+    assert!(before.status.success(), "{}", said(&before));
+    assert!(
+        said(&before).contains("About the lamps"),
+        "{}",
+        said(&before)
+    );
+
+    world.writes_the_crate();
+    let after = list(THE_CRATE);
+    assert!(
+        after.status.success(),
+        "keep guides enabled in the crate: {}",
+        said(&after)
+    );
+    assert_eq!(after.stdout, before.stdout);
+
+    for off in ["format = 1\nguides = false\n", "format = 1\n"] {
+        world.put("wf.toml", off);
+        assert_eq!(list(THE_CRATE).status.code(), Some(2), "honour {off:?}");
+    }
+}
+
+#[test]
+fn write_crate_explains_which_file_controls_guards_and_guides() {
+    let world = World::with_guides();
+    for argument in ["--help", "sample"] {
+        let ran = world.run(PLAIN_WF, &["write-crate", argument]);
+        assert!(ran.status.success(), "{}", said(&ran));
+        let told = said(&ran);
+        for words in [
+            "wf.toml",
+            "checks, jobs, tools and guards",
+            "guides = true above the tables",
+        ] {
+            assert!(
+                told.contains(words),
+                "mention {words} in write-crate {argument}: {told}"
+            );
+        }
+    }
+}
+
+#[test]
 fn through_the_shim_a_job_runs_in_the_submodule_and_a_check_at_the_factorys_top() {
     let world = World::holding(&[(
         "wf.toml",
@@ -293,7 +350,7 @@ fn through_the_shim_a_job_runs_in_the_submodule_and_a_check_at_the_factorys_top(
 
 #[test]
 fn the_crate_is_the_compiled_example_under_its_own_name_and_pins_the_commit_of_this_wf() {
-    let world = World::ready();
+    let world = World::with_guides();
     let told = world.writes_the_crate();
     let example = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = std::fs::read_to_string(example.join("src/main.rs")).unwrap();
@@ -313,6 +370,7 @@ fn the_crate_is_the_compiled_example_under_its_own_name_and_pins_the_commit_of_t
     assert_eq!(names(&manifest), names(&its_example));
     let version = said(&world.run(PLAIN_WF, &["--version"]));
     let pin = &manifest["dependencies"]["wf"];
+    assert_eq!(&manifest["dependencies"]["guides"], pin);
     let rev = pin["rev"].as_str().unwrap();
     assert!(version.contains(rev), "{rev}: {version}");
     assert_eq!(told["wf_revision"], rev);
@@ -450,6 +508,10 @@ fn what_would_not_become_a_working_crate_is_refused_and_nothing_is_written() {
     let world = World::ready();
     let told = said(&world.run(THE_CRATE, &["write-crate", "sample"]));
     assert!(told.contains("in a Rust crate already"), "{told}");
+    assert!(
+        told.contains(".giving_guides_with(Some(guides::register))"),
+        "{told}"
+    );
     assert!(!world.repo.join("harness").exists());
 }
 

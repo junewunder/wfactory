@@ -2888,6 +2888,7 @@ fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factor
 fn Factory::explains_failures(self, ExplainsFailures) -> Factory, in impl Factory
 fn Factory::fetches_the_branch_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
+fn Factory::giving_guides_with(self, Option<GivesGuides>) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
 fn Factory::guard(self, guard::Guard) -> Factory, in impl Factory
 fn Factory::guard_pack(self, guard::Pack) -> Factory, in impl Factory

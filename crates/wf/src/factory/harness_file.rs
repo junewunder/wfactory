@@ -98,7 +98,7 @@ impl Factory {
             .or_else(|| crate::own_harness::file_here().map(|_| Factory::plain_wf()))
     }
 
-    pub(crate) fn giving_guides_with(self, gives_guides: Option<GivesGuides>) -> Factory {
+    pub fn giving_guides_with(self, gives_guides: Option<GivesGuides>) -> Factory {
         Factory {
             gives_guides,
             ..self
@@ -478,7 +478,7 @@ impl Factory {
     pub(super) fn write_crate(&self, asked: &WriteCrateAsked, out: Output) -> anyhow::Result<()> {
         if !self.is_plain_wf() {
             anyhow::bail!(
-                "{} is a factory in a Rust crate already: call .reads_wf_toml() in it to have the checks, jobs and tools of a {FILE}",
+                "{} is a factory in a Rust crate already. Call .reads_wf_toml() for the checks, jobs, tools and guards of {FILE}. To honour guides = true, add the guides dependency and call .giving_guides_with(Some(guides::register))",
                 self.name
             );
         }
