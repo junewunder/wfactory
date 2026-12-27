@@ -1,5 +1,6 @@
 mod harness;
 mod in_git;
+mod machine;
 mod private;
 mod shown;
 mod state;
@@ -33,6 +34,32 @@ pub(crate) struct OfTheFactory {
     pub(crate) has_guides: bool,
 }
 
+impl OfTheFactory {
+    fn or_the_one_installed_in(self, tops: &[PathBuf], state_dir: &Path) -> Self {
+        let written = tops
+            .iter()
+            .find_map(|top| Install::that_wrote_the_entry_in(top));
+        let name = match &written {
+            Some(written) => Some(written.name.clone()),
+            None => FactoriesHere::of_this_process().and_then(|here| here.factory_of(state_dir)),
+        };
+        let is_this_one = |own: &Install| name.as_ref().is_none_or(|name| *name == own.name);
+        if self.install.as_ref().is_some_and(is_this_one) {
+            return self;
+        }
+        OfTheFactory {
+            install: written,
+            has_guides: false,
+        }
+    }
+}
+
+pub(crate) fn while_in_use(state_dir: &Path) -> anyhow::Result<std::fs::File> {
+    let dir = std::fs::File::open(state_dir)?;
+    dir.lock_shared()?;
+    Ok(dir)
+}
+
 pub(crate) fn remove(
     asked: &RemoveAsked,
     state_dir: Option<&Path>,
@@ -40,6 +67,9 @@ pub(crate) fn remove(
     now: Timestamp,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
+    if asked.machine.is_some() {
+        return machine::remove(asked.yes, out);
+    }
     let mut plan = Plan::look(asked, state_dir, factory, now)?;
     if !asked.yes {
         out.show(&plan.shown)?;
@@ -101,10 +131,8 @@ impl Plan {
                 tops.push(top);
             }
         }
-        let install = factory.install.or_else(|| {
-            tops.iter()
-                .find_map(|top| Install::that_wrote_the_entry_in(top))
-        });
+        let factory = factory.or_the_one_installed_in(&tops, &state.dir);
+        let install = factory.install;
         let before = BeforeInstall::kept_in(&state.dir);
         let mut checkouts = Vec::new();
         for top in &tops {

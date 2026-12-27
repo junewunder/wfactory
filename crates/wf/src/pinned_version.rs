@@ -103,6 +103,7 @@ impl Asked {
         };
         self.is(VERIFY)
             || CHANGES_THE_PIN.contains(&command.as_str())
+            || (self.is("remove") && self.has(&["--machine"]))
             || (self.is(MCP) && self.has(&GOES_ON_WITH_A_SERVER_OF_THIS_PROGRAM))
             || (!self.is_a_hook() && was_started_by_wf())
     }

@@ -127,14 +127,14 @@ fn heard(name: &str, ended: Output) -> anyhow::Result<Heard> {
 }
 
 pub fn refuse_a_name_left_over(matches: &clap::ArgMatches) -> anyhow::Result<()> {
-    let shows_status = matches.subcommand_name() == Some(STATUS);
+    let local = matches!(matches.subcommand_name(), Some(STATUS | "remove"));
     let mut at = Some(matches);
     while let Some(matches) = at {
         let name = matches.try_get_one::<String>(SENT_TO).ok().flatten();
         if name.is_some_and(String::is_empty) {
             anyhow::ensure!(
-                shows_status,
-                "a value is required for {FLAG}: only status takes it without a machine's name, to show every factory on this machine"
+                local,
+                "a value is required for {FLAG}: only status and remove take it without a machine's name"
             );
         } else if name.is_some() {
             anyhow::bail!("give {FLAG} once, with one machine's name: nothing ran");

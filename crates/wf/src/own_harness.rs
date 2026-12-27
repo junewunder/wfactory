@@ -177,7 +177,10 @@ pub(crate) fn setup(
         return crate::run(global, "setup", |_, _, out| shares.carry_out(out));
     }
     let plan = Plan::look(asked, &main, &top, folder, served_by)?;
-    crate::run(global, "setup", |_, _, out| plan.carry_out(out))
+    crate::run(global, "setup", |state_dir, clock, out| {
+        crate::commands::open_store(state_dir, clock())?;
+        plan.carry_out(out)
+    })
 }
 
 struct Plan {
@@ -221,7 +224,7 @@ impl Plan {
                 Serves::ByTheRepositorysFactory {
                     name,
                     written_before: OwnSettings::of_this_person()
-                        .without_the_server(main, &folder)?,
+                        .without_private_servers(Some(main))?,
                 }
             }
             None => Serves::FromSettings {

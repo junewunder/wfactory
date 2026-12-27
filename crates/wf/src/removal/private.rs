@@ -18,8 +18,20 @@ pub(super) fn look(
             .in_the_way
             .extend(state_is_kept_elsewhere(state, main));
     }
-    let edits = OwnSettings::of_this_person().without_the_server(main, &folder)?;
-    for edit in &edits {
+    let edits = OwnSettings::of_this_person().without_private_servers(Some(main))?;
+    show(&edits, shown, disk);
+    for part in crate::own_harness::files_in(&folder) {
+        shown.items.push(Item {
+            kind: Kind::Private,
+            what: part.display().to_string(),
+            used: Some(disk.measure(&part)),
+        });
+    }
+    Ok(edits)
+}
+
+pub(super) fn show(edits: &[Edit], shown: &mut Removal, disk: &mut DiskWalk) {
+    for edit in edits {
         let path = edit.path.display();
         shown.items.push(Item {
             kind: if edit.is_a_script {
@@ -35,12 +47,4 @@ pub(super) fn look(
             used: edit.removes_the_file().then(|| disk.measure(&edit.path)),
         });
     }
-    for part in crate::own_harness::files_in(&folder) {
-        shown.items.push(Item {
-            kind: Kind::Private,
-            what: part.display().to_string(),
-            used: Some(disk.measure(&part)),
-        });
-    }
-    Ok(edits)
 }
