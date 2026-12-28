@@ -200,6 +200,38 @@ impl Factory {
         .map_err(anyhow::Error::msg)
     }
 
+    pub(super) fn github_words_warning(&self) -> Option<String> {
+        let factory = self.gh.token_command.is_some();
+        let session = self.session_token_command.is_some();
+        if !factory && !session {
+            return None;
+        }
+        let (words, effect) = match self.gh.words_from {
+            lane::WordsFrom::SignedInAccount => (
+                "issue text and comments",
+                "With SignedInAccount, wf may hold your issues or omit your comments if you use another account.",
+            ),
+            lane::WordsFrom::Nobody => (
+                "issue text",
+                "With WordsFrom::Nobody, wf skips all comments and may hold issues you write under another account.",
+            ),
+            _ => return None,
+        };
+        let lane = if factory {
+            "the factory token's account"
+        } else {
+            "the usual gh account"
+        };
+        let tool = if session {
+            "the session token's account"
+        } else {
+            "the usual gh account"
+        };
+        Some(format!(
+            "warning: lanes trust {words} from {lane}. A unit's github_read trusts {words} from {tool}. {effect} To include your account, set Gh::words_from to WordsFrom::SignedInAccountAnd(&[\"your-login\"]) or use WhoCanPush to trust repository writers."
+        ))
+    }
+
     pub(super) fn github_sign_in_for_up(
         &self,
         root: &Path,
@@ -455,6 +487,50 @@ printf '{"data":{"viewer":{"login":"keeper"},"repository":{"viewerPermission":"%
             os::write_program(&command, "#!/bin/sh\necho expired\n").unwrap();
             let refused = up_of(&factory, &os, dir.path(), &["--dry-run"]).unwrap_err();
             assert!(refused.contains("sign-in"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn up_explains_whose_github_text_is_trusted_when_either_sign_in_changes() {
+        use lane::WordsFrom::{Everyone, Nobody, SignedInAccount, SignedInAccountAnd, WhoCanPush};
+
+        for (from, writer, reader, warns) in [
+            (SignedInAccount, true, false, true),
+            (SignedInAccount, false, true, true),
+            (SignedInAccount, true, true, true),
+            (Nobody, false, true, true),
+            (Nobody, true, true, true),
+            (SignedInAccount, false, false, false),
+            (SignedInAccountAnd(&["operator"]), true, true, false),
+            (WhoCanPush, false, true, false),
+            (Everyone, true, false, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut gh = scripted_gh(dir.path());
+            gh.words_from = from;
+            gh.token_command = writer.then(|| vec!["echo".into(), "synthetic-writer".into()]);
+            let mut factory = Factory::new("f").gh(gh);
+            factory.session_token_command = reader.then(|| vec!["false".into()]);
+            let os = Scripted::new();
+            for args in [&["--lanes", "1", "--dry-run"][..], &["--lanes", "1"]] {
+                let text = up_of(&factory, &os, dir.path(), args).unwrap();
+                assert_eq!(
+                    text.contains("SignedInAccountAnd"),
+                    warns,
+                    "explain how to trust the operator only for sign-in dependent text: {from:?} {args:?} {text}"
+                );
+                if warns {
+                    let (lanes, tool) = text.split_once("github_read")
+                        .expect("explain which account a unit's github_read trusts separately from the lanes");
+                    assert!(
+                        lanes.contains("issue text") && tool.contains("issue text"),
+                        "{text}"
+                    );
+                    assert_eq!(lanes.contains("factory token"), writer, "{text}");
+                    assert_eq!(tool.contains("session token"), reader, "{text}");
+                    assert_eq!(text.contains("all comments"), from == Nobody, "{text}");
+                }
+            }
         }
     }
 

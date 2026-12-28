@@ -378,6 +378,7 @@ impl Factory {
                 )
                 .telling_session_settings(&up.session_settings, &was_set);
             line.branch_rules = branch_rules.clone();
+            line.github_words_warning = self.github_words_warning();
             line.outside_mine = outside_mine;
             Ok(line)
         };
@@ -529,6 +530,7 @@ impl Factory {
             installed: crate::up::installed_name(started.installed),
             lingering,
             github_sign_in,
+            github_words_warning: self.github_words_warning(),
             build,
             unit_scopes: self.unit_scopes(),
             session_settings: self.settings_shown(session_settings),

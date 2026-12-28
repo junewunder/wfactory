@@ -23,6 +23,8 @@ pub struct UpLine {
     pub lingering: Lingering,
     #[serde(flatten)]
     pub github_sign_in: Option<GithubSignIn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_words_warning: Option<String>,
     pub build: os::Build,
     pub moves: bool,
     pub restarts: bool,
@@ -124,7 +126,11 @@ impl Render for UpLine {
         for line in &self.branch_rules {
             text.push_str(&format!("\n{line}"));
         }
-        text.push_str(&sign_in_lines(self.github_sign_in.as_ref(), &self.sign_ins));
+        text.push_str(&sign_in_lines(
+            self.github_sign_in.as_ref(),
+            self.github_words_warning.as_deref(),
+            &self.sign_ins,
+        ));
         text
     }
 }

@@ -186,29 +186,36 @@ impl Factory {
         if self.session_token_command.is_none() {
             return Ok(None);
         }
-        let path = self
-            .passed_env()
-            .remove("PATH")
-            .context("a session with a GitHub token command needs PATH to find gh")?;
-        let quote = |word: &str| lane::shell_join(&[word.to_owned()]);
-        let script = format!(
-            "#!/bin/sh\nexport PATH={}\nif [ \"$1 $2\" = 'auth git-credential' ]; then exec gh \"$@\"; fi\nexec {} {SESSION_GH} \"$@\"\n",
-            quote(&path),
-            quote(exe),
-        );
-        let dir = std::path::absolute(state_dir)?
-            .join(SESSION_BIN)
-            .join(os::Build::of(script.as_bytes()).hex());
-        std::fs::create_dir_all(&dir)?;
-        let mut program = tempfile::NamedTempFile::new_in(&dir)?;
-        program.write_all(script.as_bytes())?;
-        program
-            .as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o700))?;
-        program.persist(dir.join("gh"))?;
-        let path = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&path)))?;
-        Ok(Some(path.to_string_lossy().into_owned()))
+        path_with_session_gh(state_dir, exe, &self.passed_env()).map(Some)
     }
+}
+
+pub(crate) fn path_with_session_gh(
+    state_dir: &Path,
+    exe: &str,
+    env: &std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<String> {
+    let path = env
+        .get("PATH")
+        .context("a session with a GitHub token command needs PATH to find gh")?;
+    let quote = |word: &str| lane::shell_join(&[word.to_owned()]);
+    let script = format!(
+        "#!/bin/sh\nexport PATH={}\nif [ \"$1 $2\" = 'auth git-credential' ]; then exec gh \"$@\"; fi\nexec {} {SESSION_GH} \"$@\"\n",
+        quote(path),
+        quote(exe),
+    );
+    let dir = std::path::absolute(state_dir)?
+        .join(SESSION_BIN)
+        .join(os::Build::of(script.as_bytes()).hex());
+    std::fs::create_dir_all(&dir)?;
+    let mut program = tempfile::NamedTempFile::new_in(&dir)?;
+    program.write_all(script.as_bytes())?;
+    program
+        .as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    program.persist(dir.join("gh"))?;
+    let path = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(path)))?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
