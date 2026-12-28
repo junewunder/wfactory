@@ -13,8 +13,8 @@ use crate::parked_issues::{give_what_its_issue_kept, is_parked};
 use crate::run_move::held_for_a_move;
 use crate::wishes::opens_once_a_listing_offers_it;
 use crate::{
-    Claim, Error, Hold, Keeps, LabelFilter, NewUnit, Tracker, Unit, UnitId, Wait, apply,
-    lease_until, load, queue_full, waiting_to_land,
+    Claim, Error, Keeps, LabelFilter, NewUnit, Tracker, Unit, UnitId, Wait, apply, lease_until,
+    load, queue_full, waiting_to_land,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -191,14 +191,7 @@ impl Tracker<'_> {
             }
         };
         opens_once_a_listing_offers_it(&mut change, &candidate.key, holder, now)?;
-        let lease = Hold {
-            holder: holder.to_owned(),
-            until,
-        };
-        let keeps = match people {
-            Some(people) => Keeps::Issue(lease, people),
-            None => Keeps::Lease(lease),
-        };
+        let keeps = Keeps::claim(holder, until, people);
         let unit = apply(&mut change, id, Event::Claim, holder, "", now, keeps)?;
         if let Some(fence) = fence {
             record_fence(change.sql(), id, fence, now)?;
