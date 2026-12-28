@@ -242,7 +242,8 @@ const TAGGED: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const GH: &str = r#"#!/bin/sh
 case "$*" in
 "api --paginate"*) cat "$HERE/releases" ;;
-api*commits/tags/v1.2.3*) cat "$HERE/tagged" ;;
+api*commits/refs/tags/v1.2.3*) cat "$HERE/tagged" ;;
+api*commits/tags/*) echo "gh: No commit found for SHA: tags/v1.2.3 (HTTP 422)" >&2; exit 1 ;;
 "release create"*) printf '%s\n' "$@" > "$HERE/created" ;;
 *) exit 9 ;;
 esac

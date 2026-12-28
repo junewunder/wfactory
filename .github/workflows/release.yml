@@ -108,7 +108,7 @@ jobs:
             echo "::error::$GITHUB_REF_NAME has a release or a draft already, and this run changes neither: $there"
             exit 1
           fi
-          tagged=$(gh api "repos/{owner}/{repo}/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          tagged=$(gh api "repos/{owner}/{repo}/commits/refs/tags/$GITHUB_REF_NAME" --jq .sha)
           if [ "$tagged" != "$GITHUB_SHA" ]; then
             echo "::error::$GITHUB_REF_NAME now names $tagged, and these archives are of $GITHUB_SHA"
             exit 1
