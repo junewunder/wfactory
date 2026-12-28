@@ -860,9 +860,66 @@ esac
         }
     }
 
+    const LINEAR_REBASE_ONLY: &str = r#"[{"type":"required_linear_history"},{"type":"pull_request","parameters":{"allowed_merge_methods":["rebase"]}}]"#;
+
+    fn both_rules_recommend_rebase(why: &str, fix: &str) {
+        assert!(
+            !why.contains("MergeMethod::Squash"),
+            "recommend only rebase: {why}"
+        );
+        for rule in ["required_linear_history", "allowed_merge_methods"] {
+            assert!(
+                why.lines()
+                    .any(|line| line.contains(rule) && line.contains(fix)),
+                "recommend {fix} for {rule}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_stack_lander_is_told_to_use_a_method_that_fits_both_rules() {
+        let (dir, factory) = stack(LINEAR_REBASE_ONLY);
+        let why = up_of(&factory, &Scripted::new(), dir.path(), KEEP[0]).unwrap_err();
+        assert!(why.contains("Merges::Factory"), "{why}");
+        both_rules_recommend_rebase(&why, "MergeMethod::Rebase");
+    }
+
+    #[test]
+    fn only_rules_without_a_bypass_limit_the_recommendation_across_pages() {
+        let (dir, factory) = checkout(
+            "https://github.com/o/r",
+            r#"[{"type":"pull_request","parameters":{"allowed_merge_methods":["squash","rebase"]}},{"type":"required_signatures","ruleset_id":7}]"#,
+        );
+        std::fs::write(
+            dir.path().join("next"),
+            r#"[{"type":"pull_request","parameters":{"allowed_merge_methods":["rebase","merge"]}}]"#,
+        ).unwrap();
+        let factory = factory.checks_merge_method(MergeMethod::Merge);
+        let why = up_of(&factory, &Scripted::new(), dir.path(), BOTH[0]).unwrap_err();
+        assert!(
+            why.contains(".checks_merge_method(MergeMethod::Rebase)"),
+            "{why}"
+        );
+    }
+
     #[test]
     fn changing_the_declared_method_as_told_allows_up() {
         for (rules, method, fix) in [
+            (
+                LINEAR_REBASE_ONLY,
+                MergeMethod::Merge,
+                Some(MergeMethod::Rebase),
+            ),
+            (
+                r#"[{"type":"pull_request","parameters":{"allowed_merge_methods":["merge"]}},{"type":"required_linear_history"}]"#,
+                MergeMethod::Merge,
+                None,
+            ),
+            (
+                r#"[{"type":"required_signatures"},{"type":"pull_request","parameters":{"allowed_merge_methods":["rebase"]}}]"#,
+                MergeMethod::Squash,
+                None,
+            ),
             (
                 r#"[{"type":"required_linear_history"}]"#,
                 MergeMethod::Merge,
@@ -893,15 +950,17 @@ esac
             assert!(os.starts().is_empty());
             let fixed = match fix {
                 Some(fit) => {
-                    assert!(
-                        why.contains(&format!(".checks_merge_method(MergeMethod::{fit:?})")),
-                        "{why}"
-                    );
+                    let call = format!(".checks_merge_method(MergeMethod::{fit:?})");
+                    assert!(why.contains(&call), "{why}");
+                    if rules == LINEAR_REBASE_ONLY {
+                        both_rules_recommend_rebase(&why, &call);
+                    }
                     original.checks_merge_method(fit)
                 }
                 None => {
                     assert!(
                         why.contains("Remove .checks_merge_method(...)")
+                            && !why.contains(".checks_merge_method(MergeMethod::")
                             && why.contains("Merges::Project"),
                         "{why}"
                     );

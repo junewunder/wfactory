@@ -21,6 +21,31 @@ struct Rule {
     parameters: Option<Parameters>,
 }
 
+fn allows(methods: &[String], method: MergeMethod) -> bool {
+    methods
+        .iter()
+        .any(|name| name == method.flag().trim_start_matches('-'))
+}
+
+impl Rule {
+    fn permits(&self, method: MergeMethod, signs_commits: bool) -> bool {
+        match self.kind.as_str() {
+            "pull_request" => self
+                .parameters
+                .as_ref()
+                .and_then(|p| p.allowed_merge_methods.as_ref())
+                .is_none_or(|methods| allows(methods, method)),
+            "required_linear_history" => method != MergeMethod::Merge,
+            "required_signatures" => match method {
+                MergeMethod::Rebase => false,
+                MergeMethod::Merge => signs_commits,
+                MergeMethod::Squash => true,
+            },
+            _ => true,
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Parameters {
@@ -129,6 +154,7 @@ impl Branch<'_> {
             &["--paginate", "--slurp"],
         ) {
             Ok(pages) => {
+                let mut rules = Vec::new();
                 for rule in pages.into_iter().flatten() {
                     if !lands_elsewhere && let Some(id) = rule.ruleset_id {
                         let skips = bypass
@@ -142,7 +168,18 @@ impl Branch<'_> {
                             continue;
                         }
                     }
-                    way.compare(rule, self.signs_commits, &mut refused, &mut notes);
+                    rules.push(rule);
+                }
+                let fit = [MergeMethod::Squash, MergeMethod::Rebase, MergeMethod::Merge]
+                    .into_iter()
+                    .find(|&method| {
+                        rules
+                            .iter()
+                            .all(|rule| rule.permits(method, self.signs_commits))
+                    });
+                let fix = way.method_fix(fit);
+                for rule in rules {
+                    way.compare(rule, &fix, self.signs_commits, &mut refused, &mut notes);
                 }
             }
             Err(why) => notes.push(format!(
@@ -256,6 +293,7 @@ impl LandsBy<'_> {
     fn compare(
         self,
         rule: Rule,
+        fix: &str,
         signs_commits: bool,
         refused: &mut Vec<String>,
         notes: &mut Vec<String>,
@@ -264,8 +302,8 @@ impl LandsBy<'_> {
         match rule.kind.as_str() {
             "pull_request" => {
                 match self {
-                    Self::Stack { .. } => refused.push(String::from(
-                        "pull_request forbids the stack lander's direct push. Remove .stack_lander(...) and use cx.land_by_pull_request(...) with Merges::Factory."
+                    Self::Stack { .. } => refused.push(format!(
+                        "pull_request forbids the stack lander's direct push. {fix}"
                     )),
                     Self::Undeclared => notes.push(String::from(
                         "pull_request would refuse a direct push by cx.land(...). Use cx.land_by_pull_request(...)."
@@ -273,19 +311,16 @@ impl LandsBy<'_> {
                     Self::PullRequest(_) => {}
                 }
                 if let Some(methods) = &parameters.allowed_merge_methods {
-                    self.check_methods(methods, refused, notes);
+                    self.check_methods(methods, fix, refused, notes);
                 }
                 parameters.reviews(notes);
             }
             "required_linear_history" => match self {
-                Self::Stack { .. } => refused.push(String::from(
-                    "required_linear_history forbids merge commits. Remove .stack_lander(...) and use cx.land_by_pull_request(...) with Merges::Factory and MergeMethod::Squash."
+                Self::Stack { .. } | Self::PullRequest(MergeMethod::Merge) => refused.push(format!(
+                    "required_linear_history forbids merge commits. {fix}"
                 )),
-                Self::PullRequest(MergeMethod::Merge) => refused.push(String::from(
-                    "required_linear_history forbids merge commits. Use MergeMethod::Squash in PullRequest.method and .checks_merge_method(MergeMethod::Squash)."
-                )),
-                Self::Undeclared => notes.push(String::from(
-                    "required_linear_history needs MergeMethod::Squash or MergeMethod::Rebase"
+                Self::Undeclared => notes.push(format!(
+                    "required_linear_history forbids merge commits. {fix}"
                 )),
                 _ => {}
             },
@@ -337,7 +372,13 @@ impl LandsBy<'_> {
         format!("{how} cx.land_by_pull_request(...) with Merges::Project")
     }
 
-    fn check_methods(self, methods: &[String], refused: &mut Vec<String>, notes: &mut Vec<String>) {
+    fn check_methods(
+        self,
+        methods: &[String],
+        fix: &str,
+        refused: &mut Vec<String>,
+        notes: &mut Vec<String>,
+    ) {
         let method = match self {
             Self::Stack { .. } => MergeMethod::Merge,
             Self::PullRequest(method) => method,
@@ -346,29 +387,27 @@ impl LandsBy<'_> {
                 return;
             }
         };
-        let allowed = |method: &MergeMethod| {
-            methods
-                .iter()
-                .any(|name| name == method.flag().trim_start_matches('-'))
-        };
-        if allowed(&method) {
+        if allows(methods, method) {
             return;
         }
-        let fit = [MergeMethod::Squash, MergeMethod::Rebase, MergeMethod::Merge]
-            .into_iter()
-            .find(allowed);
-        let fix = match fit {
-            Some(fit) => format!(
-                "Use MergeMethod::{fit:?} in PullRequest.method and .checks_merge_method(MergeMethod::{fit:?})."
-            ),
-            None => format!(
-                "{} to have someone who may merge choose a permitted method.",
-                self.leave_to_owner()
-            ),
-        };
         refused.push(format!(
             "allowed_merge_methods {methods:?} excludes MergeMethod::{method:?}. {fix}"
         ));
+    }
+
+    fn method_fix(self, fit: Option<MergeMethod>) -> String {
+        match (self, fit) {
+            (Self::Stack { .. }, Some(fit)) => format!(
+                "Remove .stack_lander(...) and use cx.land_by_pull_request(...) with Merges::Factory and MergeMethod::{fit:?}."
+            ),
+            (_, Some(fit)) => format!(
+                "Use MergeMethod::{fit:?} in PullRequest.method and .checks_merge_method(MergeMethod::{fit:?})."
+            ),
+            (_, None) => format!(
+                "No merge method fits all branch rules. {} to have the project handle landing.",
+                self.leave_to_owner()
+            ),
+        }
     }
 }
 
