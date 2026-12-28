@@ -10,7 +10,15 @@ use wf::{Value, json};
 
 const LINT: &str = "xtask_lint";
 const FULL: &str = "xtask_check";
-const PROSE: [&str; 3] = ["AGENTS.md", "CLAUDE.md", "LICENSE"];
+const PROSE: [&str; 7] = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "LICENSE",
+    "docs/images/lane-dark.svg",
+    "docs/images/lane-light.svg",
+    "docs/images/parts-dark.svg",
+    "docs/images/parts-light.svg",
+];
 
 fn world() -> World {
     let world = World::new();
