@@ -454,6 +454,53 @@ fn a_tracked_path_can_stand_beside_an_area_given_in_words() {
 }
 
 #[test]
+fn explicit_paths_take_precedence_over_area_names_only_in_path_columns_and_after_list_separators() {
+    let repo = Repo::new();
+    repo.track(&[
+        (
+            "AGENTS.md",
+            "| Area | Path | Read |
+|---|---|---|
+| Docs | `apps/docs-site` | [Site](docs/site.md) |
+
+| Area | Directory | Read |
+|---|---|---|
+| Docs | apps/docs-site | [Pages](pages.md) |
+| Scripts | apps/missing | [Tasks](tasks.md) |
+
+| Area | Description | Read |
+|---|---|---|
+| Scripts | run `tests` | [Build](build.md) |
+
+- Docs: `apps/docs-site`, see [Site](site.md)
+- Scripts: run `tests` before reading [Release](release.md)
+",
+        ),
+        ("docs/site.md", "Site."),
+        ("site.md", "Site."),
+        ("pages.md", "Pages."),
+        ("tasks.md", "Tasks."),
+        ("build.md", "Build."),
+        ("release.md", "Release."),
+        ("apps/docs-site/main", ""),
+        ("scripts/build", ""),
+        ("tests/main", ""),
+    ]);
+    let shown = repo.json(&[]);
+    assert_eq!(shown["guides_left_out"], serde_json::json!([]), "{shown}");
+    let guides = shown["proposals"].as_array().unwrap();
+    assert_eq!(guides.len(), 6, "{shown}");
+    for guide in guides {
+        let expected = match guide["from"].as_str().unwrap() {
+            "docs/site.md" | "site.md" | "pages.md" => "apps/docs-site/**",
+            "build.md" | "release.md" | "tasks.md" => "scripts/**",
+            other => panic!("unexpected document {other}"),
+        };
+        assert_eq!(guide["paths"][0], expected, "{shown}");
+    }
+}
+
+#[test]
 fn a_document_named_by_its_path_leaves_the_code_path_visible() {
     let repo = Repo::new();
     repo.track(&[
@@ -676,6 +723,110 @@ fn editing_a_cue_or_grouping_areas_does_not_offer_the_document_twice() {
     assert_eq!(
         repo.json(&[])["proposals"][0]["from"],
         "docs/layout.md#forms"
+    );
+}
+
+#[test]
+fn a_link_to_a_guide_counts_once_when_covered_and_ordinary_documents_in_guides_still_work() {
+    let repo = Repo::new();
+    repo.track(&[
+        (
+            "AGENTS.md",
+            "| Area | Read |
+|---|---|
+| `apps/web` | [Web](guides/web.md) |
+| `apps/web` | [Again](guides/web.md) |
+| `apps/mobile` | [Web](guides/web.md) |
+| `apps/web` | [Layout](docs/guides/layout.md) |
+",
+        ),
+        ("apps/web/main", ""),
+        ("apps/mobile/main", ""),
+        (
+            "guides/web.md",
+            "+++\ncue = 'Web'\npaths = ['apps/web/**']\n+++\nAlign labels.",
+        ),
+        (
+            "docs/guides/layout.md",
+            "+++\ntitle = 'Layout'\n+++\nUse columns.",
+        ),
+    ]);
+    let shown = repo.json(&[]);
+    assert_eq!(shown["in_the_file"], 1, "{shown}");
+    assert_eq!(shown["proposals"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["proposals"][0]["from"], "docs/guides/layout.md");
+    assert_eq!(shown["proposals"][0]["paths"][0], "apps/web/**");
+    let missing = shown["guides_left_out"].as_array().unwrap();
+    assert_eq!(missing.len(), 1, "{shown}");
+    assert_eq!(missing[0]["document"], "guides/web.md");
+    assert!(
+        missing[0]["why"].as_str().unwrap().contains("apps/mobile"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_linked_guide_must_cover_every_tracked_file_from_its_own_folder() {
+    let repo = Repo::new();
+    repo.track(&[
+        ("pkg/AGENTS.md", "- `src/web`: [Web](guides/web.md#forms)"),
+        ("pkg/src/web/main", ""),
+        ("pkg/src/web/forms/input", ""),
+        (
+            "pkg/guides/web.md",
+            "+++\ncue = 'Web'\npaths = ['src/*/*']\n+++\n# Forms\n\nAlign labels.",
+        ),
+    ]);
+    let partial = repo.json(&[]);
+    assert_eq!(partial["in_the_file"], 0, "{partial}");
+    assert_eq!(partial["proposals"], serde_json::json!([]), "{partial}");
+    assert_eq!(
+        partial["guides_left_out"][0]["document"],
+        "pkg/guides/web.md"
+    );
+
+    repo.write(
+        "pkg/guides/web.md",
+        "+++\ncue = 'Web'\npaths = ['src/**']\n+++\n# Forms\n\nAlign labels.",
+    );
+    let covered = repo.json(&[]);
+    assert_eq!(covered["in_the_file"], 1, "{covered}");
+    assert_eq!(covered["proposals"], serde_json::json!([]), "{covered}");
+    assert_eq!(
+        covered["guides_left_out"],
+        serde_json::json!([]),
+        "{covered}"
+    );
+}
+
+#[test]
+fn a_leading_slash_resolves_areas_and_links_from_the_top_even_with_local_matches() {
+    let repo = Repo::new();
+    repo.track(&[
+        (
+            "nested/AGENTS.md",
+            "| Area | Read |\n|---|---|\n| `/apps/web` | [Layout](/docs/layout.md#forms) |",
+        ),
+        ("nested/apps/web/main", ""),
+        ("nested/docs/layout.md", "# Forms\n\nLocal."),
+        ("apps/web/main", ""),
+        ("docs/layout.md", "# Forms\n\nTop."),
+    ]);
+    let shown = repo.json(&[]);
+    assert_eq!(shown["guides_left_out"], serde_json::json!([]), "{shown}");
+    assert_eq!(shown["proposals"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["proposals"][0]["from"], "docs/layout.md#forms");
+    assert_eq!(shown["proposals"][0]["paths"][0], "apps/web/**");
+
+    repo.write(
+        "nested/AGENTS.md",
+        "- /apps/web: [Escape](/../docs/layout.md)\n- /apps/web: [External](//docs/layout.md)",
+    );
+    let outside = repo.json(&[]);
+    assert_eq!(outside["proposals"], serde_json::json!([]), "{outside}");
+    assert_eq!(
+        outside["guides_left_out"][0]["document"], "/../docs/layout.md",
+        "{outside}"
     );
 }
 
