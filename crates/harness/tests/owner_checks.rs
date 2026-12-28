@@ -10,7 +10,7 @@ use wf::{Value, json};
 
 const LINT: &str = "xtask_lint";
 const FULL: &str = "xtask_check";
-const PROSE: [&str; 7] = [
+const PROSE: &[&str] = &[
     "AGENTS.md",
     "CLAUDE.md",
     "LICENSE",
