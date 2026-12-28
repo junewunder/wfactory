@@ -82,6 +82,7 @@ fn write_factory(args: &Args) -> anyhow::Result<String> {
 fn is_checkout_root(repo: &Path) -> bool {
     let git = repo.join(".git");
     git.is_file()
+        || git.join("HEAD").is_file()
         || git
             .read_dir()
             .is_ok_and(|mut entries| matches!(entries.next(), Some(Ok(_))))

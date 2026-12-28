@@ -337,17 +337,29 @@ fn an_empty_git_directory_does_not_make_a_checkout() {
 
 #[test]
 fn an_unreadable_empty_git_directory_does_not_make_a_checkout() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    assert_not_a_checkout(&repo, write_with_git_mode(&repo, 0o000));
+}
+
+#[test]
+fn a_checkout_whose_git_directory_can_be_searched_but_not_listed_gets_a_factory() {
+    let world = World::new();
+    let output = write_with_git_mode(&world.repo, 0o300);
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(world.harness().join("Cargo.toml").is_file());
+}
+
+fn write_with_git_mode(repo: &Path, mode: u32) -> Output {
+    use std::os::unix::fs::PermissionsExt;
+
     let git = repo.join(".git");
-    std::fs::create_dir_all(&git).unwrap();
     let original = git.metadata().unwrap().permissions();
-    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let output = write_factory(&repo, "sample", &FROM_GIT);
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(mode)).unwrap();
+    let output = write_factory(repo, "sample", &FROM_GIT);
     std::fs::set_permissions(&git, original).unwrap();
-    assert_not_a_checkout(&repo, output);
+    output
 }
 
 fn assert_not_a_checkout(folder: &Path, output: Output) {
