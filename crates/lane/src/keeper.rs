@@ -757,7 +757,7 @@ impl<'a> Keeper<'a> {
             };
             let why = format!(
                 "{} restarts it{because}; its sessions keep running",
-                restart.by
+                tracker::actor_in_words(&restart.by)
             );
             if let Some(stopped) = self.stop_member(run, member, job, &why, now)? {
                 *job = stopped;

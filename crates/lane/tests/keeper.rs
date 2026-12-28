@@ -2105,6 +2105,47 @@ fn waits_as(returned: &[Returned], says: &str) {
 }
 
 #[test]
+fn a_lane_restart_names_the_operator_in_the_stop_reason_and_keeps_the_stored_actor() {
+    for (acting, actor, reason) in [
+        (
+            tracker::Acting::default(),
+            "owner",
+            "the operator restarts it; its sessions keep running",
+        ),
+        (
+            tracker::Acting::new("overseer-2", "it hangs").unwrap(),
+            "overseer-2",
+            "overseer-2 restarts it (it hangs); its sessions keep running",
+        ),
+    ] {
+        let harness = Harness::new();
+        let run = a_run_of_one_lane(&harness, StopTime::Keep);
+        let job = member_jobs(&harness, LANE).pop().unwrap();
+        Restarts::ask(
+            &mut harness.store(),
+            &*harness.os,
+            &run,
+            vec![Member::Lane(1)],
+            &acting,
+            harness.clock.now(),
+        )
+        .unwrap();
+        keep_once(&harness, &mut || Ok(()));
+
+        let mut store = harness.store();
+        let run = Runs::new(&mut store).get(run.id).unwrap();
+        assert_eq!(run.restarts[&1].by, actor, "keep the stored restart actor");
+        let stop = store
+            .transitions("job", job.id.0)
+            .unwrap()
+            .into_iter()
+            .find(|change| change.event == "stop")
+            .unwrap();
+        assert_eq!(stop.note, reason, "use actor_in_words in the stop reason");
+    }
+}
+
+#[test]
 fn a_restarted_lanes_process_is_replaced_while_its_session_runs_on_and_its_attempt_ends_it() {
     support::quiet_crashes();
     let harness = Arc::new(Harness::new());
