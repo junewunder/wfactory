@@ -119,6 +119,7 @@ pub struct Tree {
     pub brings: Vec<Change>,
     pub restores_a_stash: bool,
     pub restored_ignores: BTreeMap<usize, Vec<PathBuf>>,
+    pub may_change_any_ignore: bool,
     index: BTreeMap<PathBuf, Content>,
     disk: BTreeMap<PathBuf, Content>,
     rest_of_the_index: Content,
@@ -151,6 +152,7 @@ impl Tree {
             brings: Vec::new(),
             restores_a_stash: false,
             restored_ignores: BTreeMap::new(),
+            may_change_any_ignore: false,
             index: BTreeMap::new(),
             disk: BTreeMap::new(),
             rest_of_the_index: Content::Index,
@@ -272,9 +274,14 @@ impl Tree {
         }
     }
 
-    pub fn everything_is(&mut self, nth: usize, base: String) -> anyhow::Result<()> {
+    pub fn changes_ignores(&mut self, nth: usize, against: &[&str]) -> anyhow::Result<()> {
         let paths = [format!(":(glob)**/{}", super::ignored::IGNORES)];
-        self.restores_ignores(nth, &changed_names(&self.top, &[&base], &paths)?);
+        self.restores_ignores(nth, &changed_names(&self.top, against, &paths)?);
+        Ok(())
+    }
+
+    pub fn everything_is(&mut self, nth: usize, base: String) -> anyhow::Result<()> {
+        self.changes_ignores(nth, &[&base])?;
         self.index.clear();
         self.disk.clear();
         self.let_go.clear();
@@ -496,11 +503,6 @@ pub fn forked_from(top: &Path, one: &str, other: &str) -> anyhow::Result<String>
         Some(base) => Ok(String::from_utf8_lossy(&base).trim().to_owned()),
         None => empty_tree(top),
     }
-}
-
-pub fn holds(top: &Path, commit: &str, older: &str) -> anyhow::Result<bool> {
-    let asked = ["merge-base", "--is-ancestor", older, commit];
-    Ok(Git::new(top, &asked).bytes_or_none_at_exit_1()?.is_some())
 }
 
 pub fn changed_names(

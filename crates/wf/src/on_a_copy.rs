@@ -25,6 +25,7 @@ pub(crate) struct DefaultWorker {
     pub worker: Arc<dyn Worker + Send + Sync>,
     pub env: BTreeMap<String, String>,
     pub gets_tools: bool,
+    pub uses_session_gh: bool,
 }
 
 pub struct OnACopy {
@@ -104,6 +105,11 @@ impl OnACopy {
         std::fs::write(&prompt_file, &prompt)
             .with_context(|| format!("cannot write {}", prompt_file.display()))?;
         let submit = vec![program.clone(), String::from("submit")];
+        let mut env = self.worker.env.clone();
+        if self.worker.uses_session_gh {
+            let path = crate::factory::path_with_session_gh(asked.state_dir, &program, &env)?;
+            env.insert(String::from("PATH"), path);
+        }
         let told = SessionEnv {
             submit_command: submit.clone(),
             may_run: Vec::new(),
@@ -118,7 +124,6 @@ impl OnACopy {
         let cannot = |why: String| anyhow::anyhow!("the worker cannot start here: {why}");
         worker.validate(&told).map_err(cannot)?;
         let command = worker.command(&prompt, &told).map_err(cannot)?;
-        let mut env = self.worker.env.clone();
         env.extend(
             [
                 (

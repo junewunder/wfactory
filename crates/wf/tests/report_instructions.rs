@@ -408,6 +408,28 @@ fn git_show_reads_a_revision_path_from_the_top_even_in_a_subfolder() {
 }
 
 #[test]
+fn git_grep_counts_a_root_pathspec_for_the_file_even_from_a_subfolder() {
+    let past = Past::of(&[
+        ("AGENTS.md", "- Read `AGENTS.md`.\n- Check `infra/`."),
+        ("infra/main.tf", ""),
+    ]);
+    let searches = [
+        "cd infra && git grep vpc :/AGENTS.md",
+        "cd infra && git grep vpc -- :/AGENTS.md",
+        "git -C infra grep -e vpc ':(top)AGENTS.md' ':!*.lock'",
+    ];
+    for (n, command) in searches.iter().enumerate() {
+        past.session(&format!("s{n}"), &past.repo, &[bash(command)]);
+    }
+    let report = past.report();
+    assert_eq!(need(&report, "- Check `infra/`."), Some(0));
+    assert_eq!(
+        need(&report, "- Read `AGENTS.md`."),
+        Some(searches.len() as u64)
+    );
+}
+
+#[test]
 fn recursive_searches_without_a_path_use_the_folder_they_ran_in() {
     let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
     let searches = [
@@ -420,6 +442,8 @@ fn recursive_searches_without_a_path_use_the_folder_they_ran_in() {
         "cd infra && ag --context 3",
         "cd infra && ag -G '.*tf' vpc",
         "cd infra && git grep vpc",
+        "cd infra && git grep vpc ':!*.lock'",
+        "cd infra && git grep vpc ':(exclude,glob)*.lock'",
         "cd infra && git grep vpc -- ':!*.lock'",
         "cd infra && git grep vpc -- ':^*.lock'",
         "cd infra && git grep vpc -- ':(exclude)*.lock'",

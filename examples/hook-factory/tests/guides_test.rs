@@ -225,6 +225,34 @@ fn a_worker_that_obeys_the_guide_only_when_given_it_passes_3_of_3_against_0_of_3
 }
 
 #[test]
+fn both_guide_trials_run_gh_with_only_the_session_sign_in() {
+    let world = World::whose_worker(&format!(
+        r#"
+assert not os.environ.get("GH_TOKEN") and not os.environ.get("GH_ENTERPRISE_TOKEN")
+subprocess.run(["gh", "api", "user"], check=True)
+{OBEYS}"#
+    ));
+    let config = world.base().join(".config/wf");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("github.toml"),
+        "[hook-factory]\nfactory = [\"echo\", \"synthetic-writer\"]\nsession = [\"echo\", \"synthetic-reader\"]\n",
+    )
+    .unwrap();
+    os::write_program(
+        world.services.as_ref().unwrap().dir().join("gh"),
+        "#!/bin/sh\ntest \"$GH_TOKEN\" = synthetic-reader && test \"$GH_ENTERPRISE_TOKEN\" = synthetic-reader\n",
+    )
+    .unwrap();
+    let tested = world.tested("1");
+    assert!(
+        tested.status.success(),
+        "give both trials the session PATH so only gh gets the reader token: {}",
+        text(&tested)
+    );
+}
+
+#[test]
 fn a_worker_that_always_succeeds_shows_that_the_case_proves_nothing() {
     let world = World::whose_worker(ALWAYS_RIGHT);
     let tested = world.tested("2");

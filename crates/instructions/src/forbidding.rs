@@ -526,18 +526,12 @@ impl Sentence<'_> {
                 let is_not_to = self.word(ban.begins) == "not";
                 let follows_is = ["is", "are"].contains(&self.word_before(ban.begins));
                 let is_passive = self.word(ends) == "be" || (follows_is && !is_not_to);
-                let is_of_something_else =
-                    |pronoun| !is_passive || !self.is_said_of_a_name(pronoun);
-                if tells_which.is_some_and(is_of_something_else) {
-                    return Vec::new();
-                }
                 if is_passive {
-                    let done = self.word(ends + usize::from(self.word(ends) == "be"));
-                    return if LEFT_OUT.contains(&done) {
-                        Vec::new()
-                    } else {
-                        self.before(begins)
-                    };
+                    let done = ends + usize::from(self.word(ends) == "be");
+                    return self.passive_ban(begins, done, tells_which);
+                }
+                if tells_which.is_some() {
+                    return Vec::new();
                 }
                 let after = self.after(ends);
                 if !after.is_empty() || self.asks_for_something(ends) {
@@ -552,6 +546,23 @@ impl Sentence<'_> {
                 self.what_it_points_back_to(ban.begins, ends)
             }
         }
+    }
+
+    fn passive_ban(&self, begins: usize, done: usize, tells_which: Option<usize>) -> Vec<usize> {
+        if LEFT_OUT.contains(&self.word(done)) {
+            return Vec::new();
+        }
+        let before = self.before(begins);
+        if before.is_empty()
+            && matches!(self.word(done), "run" | "rerun" | "executed" | "invoked")
+            && self.tokens.get(done + 1) == Some(&Token::Mark(':'))
+        {
+            return self.after(done + 1);
+        }
+        if tells_which.is_some_and(|pronoun| !self.is_said_of_a_name(pronoun)) {
+            return Vec::new();
+        }
+        before
     }
 
     fn asks_for_something(&self, from: usize) -> bool {
@@ -1138,6 +1149,18 @@ mod tests {
             ("Commands that you must not run: `npm`", &["npm"]),
             ("Commands that are forbidden: `npm`", &["npm"]),
             (
+                "Commands that must never be run: `npm` or `yarn`",
+                &["npm", "yarn"],
+            ),
+            (
+                "These commands should not be executed: `make all`",
+                &["make all"],
+            ),
+            (
+                "`make all` must not be run: use `make unit`.",
+                &["make all"],
+            ),
+            (
                 "`gen/` is a folder, `dist/` files which must not be edited.",
                 &["dist/"],
             ),
@@ -1201,6 +1224,9 @@ mod tests {
             "Run the tests that don't touch the database: `make unit`",
             "Run the tests which never touch the database: `make unit`",
             "Run the tests that must never touch the database: `make unit`",
+            "Run the tests that must not be skipped: `make unit`",
+            "Files that must not be edited: `make gen` writes them.",
+            "The full suite must not be run, use `make unit`.",
             "Run the tests that avoid the database: `make unit`",
             "Run the tests that are not allowed to touch the database: `make unit`",
             "Run the tests that do not touch the database and never start a server: `make unit`",

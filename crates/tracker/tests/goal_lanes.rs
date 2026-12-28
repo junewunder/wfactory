@@ -131,6 +131,28 @@ fn a_goal_lane_takes_its_label_alone_until_it_is_ended_or_the_run_stops() {
 }
 
 #[test]
+fn mine_still_checks_a_working_goal_lane_with_zero_regular_lanes() {
+    let (_dir, mut store, _) = opened();
+    start(&mut store, 1);
+    let mut runs = Runs::new(&mut store);
+    let up = Up {
+        lanes: Some(0),
+        mine: Some(true),
+        lane_kinds: Some(tracker::LaneKinds {
+            first: String::from("custom"),
+            with_issue_queue: [String::from("issues")].into(),
+        }),
+        ..Up::default()
+    };
+    assert!(matches!(
+        runs.up(&up, at(2)),
+        Err(Error::MineNeedsIssueLane)
+    ));
+    runs.end_goal_lane(TRIM.name, at(3)).unwrap();
+    assert!(runs.up(&up, at(4)).unwrap().run.mine);
+}
+
+#[test]
 fn a_goal_lane_ends_with_its_run_and_the_next_run_has_none() {
     let (_dir, mut store, run) = opened();
     start(&mut store, 1);

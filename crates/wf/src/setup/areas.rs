@@ -16,6 +16,7 @@ impl Link {
 pub struct Cell {
     pub names: Vec<String>,
     pub paths: Vec<String>,
+    leading_paths: usize,
     links: Vec<Link>,
 }
 
@@ -23,6 +24,7 @@ pub struct Cell {
 pub struct Row {
     cells: Vec<Cell>,
     column: Option<usize>,
+    path_columns: Vec<usize>,
     pub table: bool,
 }
 
@@ -47,6 +49,10 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Cell {
+    pub fn only_names(&self) -> bool {
+        !self.names.is_empty() && self.paths.is_empty() && self.links.is_empty()
+    }
+
     pub fn has_folder_link(&self) -> bool {
         self.links.iter().any(|link| {
             instructions::file_linked(&link.target).is_some_and(|path| path.ends_with('/'))
@@ -61,6 +67,9 @@ impl Cell {
                 ..Link::default()
             });
         } else if code || word.contains('/') {
+            if self.links.is_empty() && self.names.iter().all(String::is_empty) {
+                self.leading_paths += 1;
+            }
             self.paths.push(word.to_owned());
         } else if let Some(name) = self.names.last_mut() {
             if !name.is_empty() {
@@ -87,6 +96,7 @@ impl Row {
         self.cells.push(Cell {
             names: vec![String::new()],
             paths: Vec::new(),
+            leading_paths: 0,
             links: Vec::new(),
         });
     }
@@ -107,22 +117,21 @@ impl Row {
         }
     }
 
-    fn area_column(&self) -> Option<usize> {
-        const HEADINGS: &[&str] = &[
-            "area",
-            "areas",
-            "path",
-            "paths",
-            "folder",
-            "folders",
-            "directory",
-            "directories",
-        ];
-        self.cells.iter().position(|cell| {
-            cell.names
-                .iter()
-                .any(|name| HEADINGS.contains(&name.to_ascii_lowercase().as_str()))
-        })
+    fn columns(&self) -> (Option<usize>, Vec<usize>) {
+        let mut area = None;
+        let mut paths = Vec::new();
+        for (index, cell) in self.cells.iter().enumerate() {
+            for name in &cell.names {
+                match name.to_ascii_lowercase().as_str() {
+                    "path" | "paths" | "folder" | "directory" => paths.push(index),
+                    "area" | "areas" | "folders" | "directories" => {}
+                    _ => continue,
+                }
+                area.get_or_insert(index);
+                break;
+            }
+        }
+        (area, paths)
     }
 
     pub fn links(&self) -> impl Iterator<Item = &Link> {
@@ -133,6 +142,19 @@ impl Row {
         self.cells
             .iter()
             .flat_map(|cell| &cell.paths)
+            .map(String::as_str)
+    }
+
+    pub fn explicit_paths(&self) -> impl Iterator<Item = &str> {
+        let columns = self.path_columns.iter().filter_map(|&i| self.cells.get(i));
+        let after_separator = self.cells.get(1).filter(|_| !self.table);
+        columns
+            .flat_map(|cell| &cell.paths)
+            .chain(
+                after_separator
+                    .into_iter()
+                    .flat_map(|cell| &cell.paths[..cell.leading_paths]),
+            )
             .map(String::as_str)
     }
 
@@ -185,6 +207,7 @@ pub fn in_document(text: &str) -> Mentions {
     let mut saw_paragraph = false;
     let mut link = None;
     let mut column = None;
+    let mut path_columns = Vec::new();
     let mut code_block = false;
     for event in Parser::new_ext(text, options) {
         match &event {
@@ -198,10 +221,11 @@ pub fn in_document(text: &str) -> Mentions {
             Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Row {
                 table: true,
                 column,
+                path_columns: path_columns.clone(),
                 ..Row::default()
             }),
             Event::End(TagEnd::TableHead) => {
-                column = rows.pop().and_then(|head| head.area_column());
+                (column, path_columns) = rows.pop().map(|head| head.columns()).unwrap_or_default();
             }
             Event::Start(Tag::Item) => {
                 let mut row = Row::default();

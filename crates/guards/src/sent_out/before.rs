@@ -9,7 +9,7 @@ use super::flags::{Flags, Read};
 use super::ignored::IgnoredByThen;
 use super::tree::{
     Added, BRANCHES, Change, Content, Covers, HEAD, Stand, Tree, change_of, changed_names,
-    empty_tree, forked_from, holds, is_head, revision, tracked_names,
+    empty_tree, forked_from, is_head, revision, tracked_names,
 };
 use super::{Place, Sending};
 use crate::git::Git;
@@ -423,7 +423,14 @@ impl Sending<'_> {
             || !read.texts.is_empty()
             || (is_unknown && read.operands.len() == 1);
         if is_a_switch {
+            let from = tree.now.tip.clone();
             self.switches(at, &read, switches.as_deref(), tree)?;
+            if from != tree.now.tip {
+                match (from, tree.now.tip.clone()) {
+                    (Some(from), Some(to)) => tree.changes_ignores(at.nth, &[&from, &to])?,
+                    _ => tree.may_change_any_ignore = true,
+                }
+            }
         } else if !read.operands.is_empty() {
             let (named, paths) = match at.around_the_dashes(SWITCHES) {
                 Some((before, paths)) => (before.first().cloned(), paths),
@@ -515,6 +522,7 @@ impl Sending<'_> {
             return Ok(());
         }
         if read.has(&["--continue"]) {
+            tree.may_change_any_ignore = true;
             tree.now.is_unread_after(at.name);
             return Ok(());
         }
@@ -536,24 +544,31 @@ impl Sending<'_> {
                 named => tree.stand_of(named)?,
             };
             let Some(other) = stand else {
+                tree.may_change_any_ignore = true;
                 tree.now.is_unread_after(at.name);
                 continue;
             };
-            if read.has(&["--squash"]) {
-                squashes(tree, &other)?;
-                continue;
-            }
+            let squash = read.has(&["--squash"]);
             if let (Some(ours), Some(theirs)) = (&tree.now.tip, &other.tip) {
-                if holds(&tree.top, ours, theirs)? {
+                let base = forked_from(&tree.top, ours, theirs)?;
+                if base == *theirs {
                     continue;
                 }
-                let is_moved_along = !read.has(&["--no-ff", "--no-commit"]);
-                if is_moved_along && holds(&tree.top, theirs, ours)? {
+                let is_moved_along =
+                    base == *ours && !squash && !read.has(&["--no-ff", "--no-commit"]);
+                tree.changes_ignores(at.nth, &[&base, theirs])?;
+                if is_moved_along {
                     tree.now = other;
                     continue;
                 }
+            } else {
+                tree.may_change_any_ignore = true;
             }
-            tree.now.takes_in(other);
+            if squash {
+                squashes(tree, &other)?;
+            } else {
+                tree.now.takes_in(other);
+            }
         }
         Ok(())
     }
@@ -629,6 +644,7 @@ fn squashes(tree: &mut Tree, other: &Stand) -> anyhow::Result<()> {
 }
 
 fn pulls(at: &At<'_>, tree: &mut Tree) -> anyhow::Result<()> {
+    tree.may_change_any_ignore = true;
     let read = PULLS.read(at.args);
     let remote = match read.operands.first() {
         Some(remote) => remote.clone(),
@@ -666,6 +682,7 @@ fn picks(at: &At<'_>, tree: &mut Tree) -> anyhow::Result<()> {
         _ => None,
     };
     let Some(commits) = commits else {
+        tree.may_change_any_ignore = true;
         tree.now.is_unread_after(at.name);
         return Ok(());
     };
@@ -676,6 +693,9 @@ fn picks(at: &At<'_>, tree: &mut Tree) -> anyhow::Result<()> {
     let is_only_staged = read.has(&["-n", "--no-commit"]);
     for commit in commits.lines() {
         let mut change = change_of(&tree.top, commit, against)?;
+        for parent in &change.from {
+            tree.changes_ignores(at.nth, &[parent, commit])?;
+        }
         if at.name == "revert" {
             change = Change {
                 from: vec![commit.to_owned()],

@@ -378,6 +378,7 @@ impl Factory {
                 )
                 .telling_session_settings(&up.session_settings, &was_set);
             line.branch_rules = branch_rules.clone();
+            line.github_words_warning = self.github_words_warning();
             line.outside_mine = outside_mine;
             Ok(line)
         };
@@ -529,6 +530,7 @@ impl Factory {
             installed: crate::up::installed_name(started.installed),
             lingering,
             github_sign_in,
+            github_words_warning: self.github_words_warning(),
             build,
             unit_scopes: self.unit_scopes(),
             session_settings: self.settings_shown(session_settings),
@@ -951,14 +953,26 @@ pub(super) mod tests {
                 "{line}"
             );
         }
+        up(&["--lanes", "0"]);
         let run = open_run(dir.path()).unwrap();
+        assert_eq!((run.lanes, run.mine), (0, true));
         refuses(&factory, &["--kind", "custom=1"]);
         refuses(&factory, &["--lanes", "2"]);
         assert_eq!(open_run(dir.path()).unwrap(), run);
-        let now = jiff::Timestamp::UNIX_EPOCH;
-        let mut store = crate::commands::open_store(&dir.path().join("state"), now).unwrap();
-        assert!(tracker::Runs::new(&mut store).close(&run, || now).unwrap());
-        drop(store);
+        let close = |run: &tracker::Run| {
+            let now = jiff::Timestamp::UNIX_EPOCH;
+            let mut store = crate::commands::open_store(&dir.path().join("state"), now).unwrap();
+            assert!(tracker::Runs::new(&mut store).close(run, || now).unwrap());
+        };
+        close(&run);
+        up(&["--like-last", "--lanes", "0"]);
+        let restarted = open_run(dir.path()).unwrap();
+        assert_eq!((restarted.lanes, restarted.mine), (0, true));
+        refuses(&factory, &["--lanes", "2"]);
+        up(&["--lanes", "3"]);
+        let resumed = open_run(dir.path()).unwrap();
+        assert_eq!((resumed.lanes, resumed.mine), (3, true));
+        close(&resumed);
         refuses(&factory, &["--like-last", "--kind", "custom=1"]);
         assert_eq!(open_run(dir.path()), None);
         up(&["--like-last", "--kind", "custom=1", "--mine=false"]);

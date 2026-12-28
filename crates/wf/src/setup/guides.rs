@@ -51,6 +51,14 @@ pub struct Found {
     pub left_out: Vec<LeftOut>,
     pub declined: usize,
     pub existing: usize,
+    linked: BTreeSet<(String, String)>,
+}
+
+fn path_from(file: &str, path: &str) -> Option<String> {
+    match path.strip_prefix('/') {
+        Some(rooted) => instructions::path_from("", rooted),
+        None => instructions::path_from(file, path),
+    }
 }
 
 #[derive(Default)]
@@ -83,7 +91,7 @@ impl<'a> Folders<'a> {
     fn exact(&self, file: &str, area: &str) -> Option<&'a str> {
         let path = area.trim_end_matches("/**");
         let lookup = |from| {
-            let path = instructions::path_from(from, path)?;
+            let path = path_from(from, path)?;
             self.counts
                 .get_key_value(path.as_str())
                 .map(|(&folder, _)| folder)
@@ -100,7 +108,12 @@ struct Checkout<'a> {
     top: &'a Path,
     files: &'a ListedFiles,
     folders: Folders<'a>,
-    tracked: usize,
+    tracked: &'a BTreeSet<PathBuf>,
+}
+
+enum Resolved {
+    Document(String),
+    Guide(String, Vec<Area>),
 }
 
 impl Checkout<'_> {
@@ -122,12 +135,12 @@ impl Checkout<'_> {
         std::fs::read_to_string(real).map_err(|error| error.to_string())
     }
 
-    fn resolve(&self, file: &str, target: &str) -> Result<String, String> {
+    fn resolve(&self, file: &str, target: &str) -> Result<Resolved, String> {
         let path = if target.starts_with('#') {
             file.to_owned()
         } else {
             instructions::file_linked(target)
-                .and_then(|to| instructions::path_from(file, &to))
+                .and_then(|to| path_from(file, &to))
                 .ok_or_else(|| String::from("points outside the repository or names no file"))?
         };
         if !areas::markdown(&path) {
@@ -139,22 +152,36 @@ impl Checkout<'_> {
             ));
         }
         let text = self.read(&path, |name| self.files.contains(name))?;
-        if let Some((_, anchor)) = target.split_once('#') {
+        let from = if let Some((_, anchor)) = target.split_once('#') {
             let from = format!("{path}#{anchor}");
             Named::read(&from, Path::new(""))?.given_from(&text)?;
-            Ok(from)
+            Some(from)
         } else if text.trim().is_empty() {
-            Err(format!("{path} is empty"))
+            return Err(format!("{path} is empty"));
         } else {
-            Ok(path)
+            None
+        };
+        if is_a_guides_file(Path::new(&path))
+            && let Some(areas) = Front::read(&text)
+        {
+            return Ok(Resolved::Guide(path, areas));
         }
+        Ok(Resolved::Document(from.unwrap_or(path)))
     }
 
     fn row(&self, file: &str, row: &Row, found: &mut Found) {
         let mut folders = Vec::new();
         let mut missing = Vec::new();
         let area = row.area();
-        if let Some(area) = area {
+        if area.is_some_and(areas::Cell::only_names) {
+            folders.extend(
+                row.explicit_paths()
+                    .filter_map(|path| self.folders.exact(file, path)),
+            );
+        }
+        if folders.is_empty()
+            && let Some(area) = area
+        {
             for path in &area.paths {
                 if let Some(folder) = self
                     .folders
@@ -218,16 +245,69 @@ impl Checkout<'_> {
             if folders.is_empty() && (missing.is_empty() || !row.table && target.starts_with('#')) {
                 continue;
             }
-            match self.resolve(file, target) {
-                Ok(from) => {
+            let document = match self.resolve(file, target) {
+                Ok(Resolved::Document(from)) => {
                     for folder in folders {
                         self.propose(file, &from, folder, found);
                     }
-                    for area in missing {
-                        found.leave_out(file, &from, format!("{area} needs a path from a person"));
-                    }
+                    from
                 }
-                Err(why) => found.leave_out(file, target, why),
+                Ok(Resolved::Guide(path, areas)) => {
+                    self.linked_guide(file, &path, &areas, folders, found);
+                    path
+                }
+                Err(why) => {
+                    found.leave_out(file, target, why);
+                    continue;
+                }
+            };
+            for area in missing {
+                found.leave_out(
+                    file,
+                    &document,
+                    format!("{area} needs a path from a person"),
+                );
+            }
+        }
+    }
+
+    fn linked_guide(
+        &self,
+        file: &str,
+        path: &str,
+        areas: &[Area],
+        folders: &[&str],
+        found: &mut Found,
+    ) {
+        let base = guide_folder(Path::new(path));
+        let globs: Vec<_> = areas
+            .iter()
+            .flat_map(|area| &area.paths)
+            .filter_map(|pattern| {
+                globset::GlobBuilder::new(pattern)
+                    .literal_separator(true)
+                    .build()
+                    .ok()
+            })
+            .map(|glob| glob.compile_matcher())
+            .collect();
+        for &folder in folders {
+            let covered = self
+                .tracked
+                .range(PathBuf::from(folder)..)
+                .take_while(|file| file.starts_with(folder))
+                .all(|file| {
+                    file.strip_prefix(base)
+                        .is_ok_and(|relative| globs.iter().any(|glob| glob.is_match(relative)))
+                });
+            if covered {
+                found.linked.insert((path.to_owned(), folder.to_owned()));
+            } else {
+                found.leave_out(
+                    file,
+                    path,
+                    format!("already a guide, but its paths do not cover {folder}"),
+                );
             }
         }
     }
@@ -235,13 +315,13 @@ impl Checkout<'_> {
     fn propose(&self, file: &str, from: &str, folder: &str, found: &mut Found) {
         let covered = self.folders.counts[folder];
         let pattern = format!("{}/**", globset::escape(folder).replace('\\', "\\\\"));
-        if covered > self.tracked / 3 {
+        if covered > self.tracked.len() / 3 {
             found.leave_out(
                 file,
                 from,
                 format!(
                     "{pattern} is too wide: {covered} of {} tracked files, more than one third",
-                    self.tracked
+                    self.tracked.len()
                 ),
             );
             return;
@@ -253,7 +333,7 @@ impl Checkout<'_> {
             cue: format!("When changing files under {folder}."),
             paths: [pattern],
             covered,
-            tracked: self.tracked,
+            tracked: self.tracked.len(),
             destination: String::new(),
         });
     }
@@ -271,15 +351,33 @@ impl Found {
 
 #[derive(Deserialize)]
 struct Area {
-    from: String,
+    from: Option<String>,
+    #[serde(default)]
     paths: Vec<String>,
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum Front {
-    One(Area),
-    Many { areas: Vec<Area> },
+struct Front {
+    #[serde(rename = "cue")]
+    _cue: String,
+    #[serde(flatten)]
+    area: Area,
+    areas: Option<Vec<Area>>,
+}
+
+impl Front {
+    fn read(text: &str) -> Option<Vec<Area>> {
+        let text = text.replace("\r\n", "\n");
+        let (front, _) = split_guide(&text)?;
+        let front: Self = toml::from_str(front).ok()?;
+        Some(front.areas.unwrap_or_else(|| vec![front.area]))
+    }
+}
+
+fn guide_folder(path: &Path) -> &Path {
+    path.parent()
+        .and_then(Path::parent)
+        .unwrap_or(Path::new(""))
 }
 
 #[derive(Default)]
@@ -287,21 +385,13 @@ struct Existing(BTreeMap<String, BTreeSet<String>>);
 
 impl Existing {
     fn include(&mut self, path: &Path, text: &str) {
-        let text = text.replace("\r\n", "\n");
-        let Some((front, _)) = split_guide(&text) else {
+        let Some(areas) = Front::read(text) else {
             return;
         };
-        let areas = match toml::from_str::<Front>(front) {
-            Ok(Front::One(area)) => vec![area],
-            Ok(Front::Many { areas }) => areas,
-            Err(_) => return,
-        };
-        let folder = path
-            .parent()
-            .and_then(Path::parent)
-            .unwrap_or(Path::new(""));
+        let folder = guide_folder(path);
         for area in areas {
-            let from = folder.join(area.from).display().to_string();
+            let Some(from) = area.from else { continue };
+            let from = folder.join(from).display().to_string();
             let paths = self.0.entry(from).or_default();
             for pattern in area.paths {
                 paths.insert(folder.join(pattern).display().to_string());
@@ -323,7 +413,7 @@ pub fn find(top: &Path, files: &ListedFiles, declined: &BTreeSet<String>) -> any
         top,
         files,
         folders: Folders::of(&tracked),
-        tracked: tracked.len(),
+        tracked: &tracked,
     };
     let mut found = Found::default();
     let mut names = BTreeSet::new();
@@ -356,6 +446,7 @@ pub fn find(top: &Path, files: &ListedFiles, declined: &BTreeSet<String>) -> any
             }
         }
     }
+    found.existing = found.linked.len();
     let mut seen = BTreeSet::new();
     found.guides.retain_mut(|guide| {
         let place = guide.place();

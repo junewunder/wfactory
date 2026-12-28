@@ -316,6 +316,32 @@ x try <file>
 }
 
 #[test]
+fn a_passive_ban_discourages_the_block_it_introduces_and_leaves_the_next_recommendation_alone() {
+    for introduction in [
+        "These commands must not be run:",
+        "Commands that must never be run:",
+    ] {
+        let guide = format!(
+            "{introduction}\n\n```sh\nnpm run all\n```\n\nBefore you push, run:\n\n```sh\nnpm run lint\n```\n"
+        );
+        let package = r#"{"scripts": {"all": "x test -r", "lint": "x lint"}}"#;
+        let listing = listed(&[("package.json", package), ("AGENTS.md", &guide)]);
+        assert_eq!(
+            marks(&listing),
+            [
+                ("npm run all", Some(Discouraged)),
+                ("npm run lint", Some(Recommended)),
+            ],
+            "{guide}"
+        );
+        assert_eq!(
+            scripts(&listing)[0].guides[0].sentence.as_deref(),
+            Some(introduction)
+        );
+    }
+}
+
+#[test]
 fn what_the_words_do_not_settle_has_no_mark() {
     let listing = listed(&[(
         "AGENTS.md",

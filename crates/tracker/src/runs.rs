@@ -471,14 +471,15 @@ impl Up {
             kinds,
             stack_lander,
         };
-        if mine
-            && let Some(kinds) = &self.lane_kinds
-            && !kinds
-                .selected(&settings, open)
-                .iter()
-                .any(|name| kinds.with_issue_queue.contains(*name))
-        {
-            return Err(Error::MineNeedsIssueLane);
+        if mine && let Some(kinds) = &self.lane_kinds {
+            let selected = kinds.selected(&settings, open);
+            if !selected.is_empty()
+                && !selected
+                    .into_iter()
+                    .any(|name| kinds.with_issue_queue.contains(name))
+            {
+                return Err(Error::MineNeedsIssueLane);
+            }
         }
         Ok(settings)
     }

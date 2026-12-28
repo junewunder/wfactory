@@ -76,6 +76,7 @@ pub use file_guards::GivesGuides;
 pub(crate) use file_guards::WrongInAFile;
 pub(crate) use git_hook::REFUSES_EXIT as GIT_HOOK_REFUSES_EXIT;
 pub use git_hook::{SET_BY_AN_AGENT_APP, set_by_an_agent_app};
+pub(crate) use github_tokens::path_with_session_gh;
 pub(crate) use harness_file::tools_left_out_of_the_file;
 pub use rehearsed::{Rehearsed, Stage};
 pub(crate) use run_answers::ANSWERS_ITSELF_ENV;
@@ -1404,6 +1405,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             worker: (*self.worker).clone(),
             env: self.passed_env(),
             gets_tools: *self.session_tools,
+            uses_session_gh: self.session_token_command.is_some(),
         }
     }
 

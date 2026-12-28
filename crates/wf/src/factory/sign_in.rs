@@ -200,6 +200,38 @@ impl Factory {
         .map_err(anyhow::Error::msg)
     }
 
+    pub(super) fn github_words_warning(&self) -> Option<String> {
+        let factory = self.gh.token_command.is_some();
+        let session = self.session_token_command.is_some();
+        if !factory && !session {
+            return None;
+        }
+        let (words, effect) = match self.gh.words_from {
+            lane::WordsFrom::SignedInAccount => (
+                "issue text and comments",
+                "With SignedInAccount, wf may hold your issues or omit your comments if you use another account.",
+            ),
+            lane::WordsFrom::Nobody => (
+                "issue text",
+                "With WordsFrom::Nobody, wf skips all comments and may hold issues you write under another account.",
+            ),
+            _ => return None,
+        };
+        let lane = if factory {
+            "the factory token's account"
+        } else {
+            "the usual gh account"
+        };
+        let tool = if session {
+            "the session token's account"
+        } else {
+            "the usual gh account"
+        };
+        Some(format!(
+            "warning: lanes trust {words} from {lane}. A unit's github_read trusts {words} from {tool}. {effect} To include your account, set Gh::words_from to WordsFrom::SignedInAccountAnd(&[\"your-login\"]) or use WhoCanPush to trust repository writers."
+        ))
+    }
+
     pub(super) fn github_sign_in_for_up(
         &self,
         root: &Path,
@@ -455,6 +487,50 @@ printf '{"data":{"viewer":{"login":"keeper"},"repository":{"viewerPermission":"%
             os::write_program(&command, "#!/bin/sh\necho expired\n").unwrap();
             let refused = up_of(&factory, &os, dir.path(), &["--dry-run"]).unwrap_err();
             assert!(refused.contains("sign-in"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn up_explains_whose_github_text_is_trusted_when_either_sign_in_changes() {
+        use lane::WordsFrom::{Everyone, Nobody, SignedInAccount, SignedInAccountAnd, WhoCanPush};
+
+        for (from, writer, reader, warns) in [
+            (SignedInAccount, true, false, true),
+            (SignedInAccount, false, true, true),
+            (SignedInAccount, true, true, true),
+            (Nobody, false, true, true),
+            (Nobody, true, true, true),
+            (SignedInAccount, false, false, false),
+            (SignedInAccountAnd(&["operator"]), true, true, false),
+            (WhoCanPush, false, true, false),
+            (Everyone, true, false, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut gh = scripted_gh(dir.path());
+            gh.words_from = from;
+            gh.token_command = writer.then(|| vec!["echo".into(), "synthetic-writer".into()]);
+            let mut factory = Factory::new("f").gh(gh);
+            factory.session_token_command = reader.then(|| vec!["false".into()]);
+            let os = Scripted::new();
+            for args in [&["--lanes", "1", "--dry-run"][..], &["--lanes", "1"]] {
+                let text = up_of(&factory, &os, dir.path(), args).unwrap();
+                assert_eq!(
+                    text.contains("SignedInAccountAnd"),
+                    warns,
+                    "explain how to trust the operator only for sign-in dependent text: {from:?} {args:?} {text}"
+                );
+                if warns {
+                    let (lanes, tool) = text.split_once("github_read")
+                        .expect("explain which account a unit's github_read trusts separately from the lanes");
+                    assert!(
+                        lanes.contains("issue text") && tool.contains("issue text"),
+                        "{text}"
+                    );
+                    assert_eq!(lanes.contains("factory token"), writer, "{text}");
+                    assert_eq!(tool.contains("session token"), reader, "{text}");
+                    assert_eq!(text.contains("all comments"), from == Nobody, "{text}");
+                }
+            }
         }
     }
 
@@ -860,9 +936,66 @@ esac
         }
     }
 
+    const LINEAR_REBASE_ONLY: &str = r#"[{"type":"required_linear_history"},{"type":"pull_request","parameters":{"allowed_merge_methods":["rebase"]}}]"#;
+
+    fn both_rules_recommend_rebase(why: &str, fix: &str) {
+        assert!(
+            !why.contains("MergeMethod::Squash"),
+            "recommend only rebase: {why}"
+        );
+        for rule in ["required_linear_history", "allowed_merge_methods"] {
+            assert!(
+                why.lines()
+                    .any(|line| line.contains(rule) && line.contains(fix)),
+                "recommend {fix} for {rule}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_stack_lander_is_told_to_use_a_method_that_fits_both_rules() {
+        let (dir, factory) = stack(LINEAR_REBASE_ONLY);
+        let why = up_of(&factory, &Scripted::new(), dir.path(), KEEP[0]).unwrap_err();
+        assert!(why.contains("Merges::Factory"), "{why}");
+        both_rules_recommend_rebase(&why, "MergeMethod::Rebase");
+    }
+
+    #[test]
+    fn only_rules_without_a_bypass_limit_the_recommendation_across_pages() {
+        let (dir, factory) = checkout(
+            "https://github.com/o/r",
+            r#"[{"type":"pull_request","parameters":{"allowed_merge_methods":["squash","rebase"]}},{"type":"required_signatures","ruleset_id":7}]"#,
+        );
+        std::fs::write(
+            dir.path().join("next"),
+            r#"[{"type":"pull_request","parameters":{"allowed_merge_methods":["rebase","merge"]}}]"#,
+        ).unwrap();
+        let factory = factory.checks_merge_method(MergeMethod::Merge);
+        let why = up_of(&factory, &Scripted::new(), dir.path(), BOTH[0]).unwrap_err();
+        assert!(
+            why.contains(".checks_merge_method(MergeMethod::Rebase)"),
+            "{why}"
+        );
+    }
+
     #[test]
     fn changing_the_declared_method_as_told_allows_up() {
         for (rules, method, fix) in [
+            (
+                LINEAR_REBASE_ONLY,
+                MergeMethod::Merge,
+                Some(MergeMethod::Rebase),
+            ),
+            (
+                r#"[{"type":"pull_request","parameters":{"allowed_merge_methods":["merge"]}},{"type":"required_linear_history"}]"#,
+                MergeMethod::Merge,
+                None,
+            ),
+            (
+                r#"[{"type":"required_signatures"},{"type":"pull_request","parameters":{"allowed_merge_methods":["rebase"]}}]"#,
+                MergeMethod::Squash,
+                None,
+            ),
             (
                 r#"[{"type":"required_linear_history"}]"#,
                 MergeMethod::Merge,
@@ -893,15 +1026,17 @@ esac
             assert!(os.starts().is_empty());
             let fixed = match fix {
                 Some(fit) => {
-                    assert!(
-                        why.contains(&format!(".checks_merge_method(MergeMethod::{fit:?})")),
-                        "{why}"
-                    );
+                    let call = format!(".checks_merge_method(MergeMethod::{fit:?})");
+                    assert!(why.contains(&call), "{why}");
+                    if rules == LINEAR_REBASE_ONLY {
+                        both_rules_recommend_rebase(&why, &call);
+                    }
                     original.checks_merge_method(fit)
                 }
                 None => {
                     assert!(
                         why.contains("Remove .checks_merge_method(...)")
+                            && !why.contains(".checks_merge_method(MergeMethod::")
                             && why.contains("Merges::Project"),
                         "{why}"
                     );

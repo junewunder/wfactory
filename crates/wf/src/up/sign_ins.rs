@@ -82,12 +82,19 @@ pub enum GithubSignIn {
     SignInLostAtReboot(SignInLostAtReboot),
 }
 
-pub(super) fn sign_in_lines(github: Option<&GithubSignIn>, sign_ins: &[SignInLine]) -> String {
+pub(super) fn sign_in_lines(
+    github: Option<&GithubSignIn>,
+    words_warning: Option<&str>,
+    sign_ins: &[SignInLine],
+) -> String {
     let mut lines = match github {
         Some(GithubSignIn::GithubLogin(login)) => format!("\nwf writes on GitHub as {login}"),
         Some(GithubSignIn::SignInLostAtReboot(lost)) => format!("\n{}", lost.says),
         None => String::new(),
     };
+    if let Some(warning) = words_warning {
+        lines.push_str(&format!("\n{warning}"));
+    }
     lines.extend(sign_ins.iter().map(|line| format!("\n{}", line.says)));
     lines
 }
