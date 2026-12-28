@@ -345,9 +345,25 @@ fn an_unreadable_empty_git_directory_does_not_make_a_checkout() {
 
 #[test]
 fn a_checkout_whose_git_directory_can_be_searched_but_not_listed_gets_a_factory() {
+    assert_written_without_listing_git(&World::new());
+}
+
+#[test]
+fn a_head_symlink_to_an_unborn_branch_is_recognized_without_listing_git() {
     let world = World::new();
+    let head = world.repo.join(".git/HEAD");
+    std::fs::remove_file(&head).unwrap();
+    std::os::unix::fs::symlink("refs/heads/main", head).unwrap();
+    assert_written_without_listing_git(&world);
+}
+
+fn assert_written_without_listing_git(world: &World) {
     let output = write_with_git_mode(&world.repo, 0o300);
-    assert!(output.status.success(), "{}", said(&output));
+    assert!(
+        output.status.success(),
+        "check the .git/HEAD entry without following symlinks: {}",
+        said(&output)
+    );
     assert!(world.harness().join("Cargo.toml").is_file());
 }
 
