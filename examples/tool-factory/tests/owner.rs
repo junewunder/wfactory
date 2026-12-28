@@ -732,6 +732,20 @@ fn started_by_codex(entry: &Value, checkout: &Checkout) -> Mcp {
 }
 
 #[test]
+fn codex_passes_the_persons_settings_to_the_installed_server() {
+    let checkout = Checkout::new();
+    let entry = codex_entry(&checkout);
+    let passed = words(&entry["env_vars"]);
+    for name in ["XDG_CONFIG_HOME", "WF_PERSONAL_SHOW_TITLE"] {
+        assert_eq!(
+            passed.iter().filter(|&&variable| variable == name).count(),
+            1,
+            "mcp --install must name {name} once in the Codex server's env_vars: {passed:?}"
+        );
+    }
+}
+
+#[test]
 fn a_session_opened_in_codex_starts_a_job_and_finds_it_again_through_the_variables_its_entry_names()
 {
     let checkout = Checkout::new();
