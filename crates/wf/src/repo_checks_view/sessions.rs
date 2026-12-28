@@ -40,8 +40,8 @@ impl Seen {
         *last = (*last).max(at);
     }
 
-    fn merge(&mut self, other: Self) {
-        for (session, at) in other.sessions {
+    fn merge(&mut self, other: &Self) {
+        for (&session, &at) in &other.sessions {
             self.record(session, at);
         }
     }
@@ -65,42 +65,75 @@ struct Places {
     unplaced: BTreeSet<usize>,
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Located {
+    public: String,
+    words: Vec<String>,
+}
+
 #[derive(Default)]
 struct Other {
-    by_form: BTreeMap<String, Seen>,
+    by_file: BTreeMap<Located, Seen>,
+    unplaced: BTreeMap<String, Seen>,
 }
 
 impl Other {
-    fn commands(self, ran: &Ran) -> BTreeMap<String, Seen> {
-        let mut forms = self.by_form;
-        if forms.len() <= 1 {
-            return forms;
+    fn runs(&mut self, ran: Ran, shell: &PublicShell, shown: shell::PublicCommand) -> &mut Seen {
+        if shown.paths.is_empty() {
+            return self.unplaced.entry(shown.text).or_default();
         }
-        let masked = public(ran, PublicShell::starting_anywhere(None));
-        if forms.len() == 2
-            && let Some(unplaced) = forms.remove(&masked)
-            && let Some(known) = forms.values_mut().next()
-        {
-            known.merge(unplaced);
-            return forms;
-        }
-        if forms.values().any(Seen::frequent) {
-            return forms;
-        }
-        let mut all = Seen::default();
-        for seen in forms.into_values() {
-            all.merge(seen);
-        }
-        BTreeMap::from([(masked, all)])
+        let words = std::iter::once(ran.program)
+            .chain(ran.args)
+            .map(|word| {
+                shell
+                    .path_inside(&word)
+                    .filter(|path| shown.paths.contains(path))
+                    .unwrap_or(word)
+            })
+            .collect();
+        let command = Located {
+            public: shown.text,
+            words,
+        };
+        self.by_file.entry(command).or_default()
     }
-}
 
-fn public(ran: &Ran, mut shell: PublicShell) -> String {
-    let words: Vec<_> = std::iter::once(&ran.program)
-        .chain(&ran.args)
-        .map(String::as_str)
-        .collect();
-    shell.command(&shell::typed(&words))
+    fn count_files<'a>(&'a self, totals: &mut BTreeMap<&'a Located, Seen>) {
+        for (command, runs) in &self.by_file {
+            let total = totals.entry(command).or_default();
+            total.merge(runs);
+            if self.by_file.len() == 1 {
+                for seen in self.unplaced.values() {
+                    total.merge(seen);
+                }
+            }
+        }
+    }
+
+    fn unnamed(&self, typed: &str, totals: &BTreeMap<&Located, Seen>) -> Option<(String, Seen)> {
+        if self.by_file.len() == 1 {
+            return None;
+        }
+        if self.by_file.is_empty() && self.unplaced.len() == 1 {
+            let (command, runs) = self.unplaced.first_key_value()?;
+            return runs.frequent().then(|| (command.clone(), runs.clone()));
+        }
+        let mut runs = Seen::default();
+        for seen in self.unplaced.values() {
+            runs.merge(seen);
+        }
+        let frequent_file = self
+            .by_file
+            .keys()
+            .any(|command| totals.get(command).is_some_and(Seen::frequent));
+        if !runs.frequent() && !frequent_file {
+            for seen in self.by_file.values() {
+                runs.merge(seen);
+            }
+        }
+        runs.frequent()
+            .then(|| (PublicShell::starting_anywhere(None).command(typed), runs))
+    }
 }
 
 fn resolved(path: PathBuf) -> PathBuf {
@@ -140,7 +173,7 @@ pub(super) struct History {
     pub sessions: usize,
     repository: Repository,
     listed: BTreeMap<Ran, Places>,
-    others: BTreeMap<Ran, Other>,
+    others: BTreeMap<String, Other>,
 }
 
 fn commands(text: &str, start: &Path) -> impl Iterator<Item = (Ran, Option<PathBuf>)> + use<> {
@@ -259,7 +292,7 @@ impl History {
                 let directory = place.map(|(_, directory)| directory);
                 places.record(directory, session, call.at);
             } else {
-                let shell = match place {
+                let mut shell = match place {
                     Some((top, directory)) => PublicShell::showing_only_files(
                         top,
                         &top.join(directory),
@@ -267,12 +300,16 @@ impl History {
                     ),
                     None => PublicShell::starting_anywhere(None),
                 };
-                let command = public(&ran, shell);
-                let other = self.others.entry(ran).or_default();
-                other
-                    .by_form
-                    .entry(command)
+                let words: Vec<_> = std::iter::once(&ran.program)
+                    .chain(&ran.args)
+                    .map(String::as_str)
+                    .collect();
+                let typed = shell::typed(&words);
+                let shown = shell.command_with_its_paths(&typed);
+                self.others
+                    .entry(typed)
                     .or_default()
+                    .runs(ran, &shell, shown)
                     .record(session, call.at);
             }
         }
@@ -321,11 +358,23 @@ impl History {
     }
 
     pub fn undocumented(self) -> Vec<Undocumented> {
-        let mut frequent: Vec<_> = self
-            .others
+        let mut totals = BTreeMap::new();
+        for other in self.others.values() {
+            other.count_files(&mut totals);
+        }
+        let mut rows = BTreeMap::<String, Seen>::new();
+        for (typed, other) in &self.others {
+            if let Some((masked, runs)) = other.unnamed(typed, &totals) {
+                rows.entry(masked).or_default().merge(&runs);
+            }
+        }
+        for (command, seen) in totals {
+            if seen.frequent() {
+                rows.entry(command.public.clone()).or_default().merge(&seen);
+            }
+        }
+        let mut frequent: Vec<_> = rows
             .into_iter()
-            .flat_map(|(ran, other)| other.commands(&ran))
-            .filter(|(_, seen)| seen.frequent())
             .map(|(command, seen)| Undocumented {
                 command,
                 usage: seen.usage(),

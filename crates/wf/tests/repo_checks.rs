@@ -569,6 +569,82 @@ fn a_missing_file_and_an_unknown_folder_count_with_the_one_known_file() {
 }
 
 #[test]
+fn a_script_without_dot_slash_keeps_its_name_when_one_folder_has_no_script() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    std::fs::create_dir(repo.join("scripts")).unwrap();
+    std::fs::write(repo.join("scripts/check.sh"), "").unwrap();
+    let folder = projects(world.path(), &repo);
+    for day in 1..=4 {
+        session(&folder, &format!("top-{day}"), &[(day, "scripts/check.sh")]);
+    }
+    session(&folder, "missing", &[(5, "cd web && scripts/check.sh")]);
+    let read =
+        || serde_json::from_slice::<Value>(&listed(&repo, world.path(), &["--json"])).unwrap();
+    assert_eq!(
+        read()["undocumented"],
+        json!([{"command":"scripts/check.sh","sessions":5,"last_run":"2026-01-05T10:00:00Z"}])
+    );
+    session(
+        &folder,
+        "unknown",
+        &[(6, r#"cd "$DIR" && scripts/check.sh"#)],
+    );
+    assert_eq!(
+        read()["undocumented"],
+        json!([{"command":"scripts/check.sh","sessions":6,"last_run":"2026-01-06T10:00:00Z"}])
+    );
+}
+
+#[test]
+fn frequent_commands_that_look_alike_after_masking_share_one_public_row() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    let folder = projects(world.path(), &repo);
+    for day in 1..=6 {
+        let mut calls = Vec::new();
+        if day <= 5 {
+            calls.push((day, "cat /elsewhere/private-one"));
+        }
+        if day >= 2 {
+            calls.push((day, "cat /elsewhere/private-two"));
+        }
+        session(&folder, &format!("day-{day}"), &calls);
+    }
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    assert_eq!(
+        json["undocumented"],
+        json!([{"command":"cat <outside>","sessions":6,"last_run":"2026-01-06T10:00:00Z"}])
+    );
+}
+
+#[test]
+fn interpreter_runs_match_by_script_path_and_keep_private_arguments_distinct() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    std::fs::write(repo.join("web/gen.py"), "").unwrap();
+    let folder = projects(world.path(), &repo);
+    for day in 1..=5 {
+        let path = if day <= 3 {
+            "web/gen.py"
+        } else {
+            "./web/gen.py"
+        };
+        let different = format!("python3 {path} private-{day}");
+        session(
+            &folder,
+            &format!("day-{day}"),
+            &[(day, &different), (day, &format!("python3 {path}"))],
+        );
+    }
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    assert_eq!(
+        json["undocumented"],
+        json!([{"command":"python3 web/gen.py","sessions":5,"last_run":"2026-01-05T10:00:00Z"}])
+    );
+}
+
+#[test]
 fn a_frequent_command_with_no_frequent_file_counts_distinct_sessions_without_naming_a_file() {
     let world = tempfile::tempdir().unwrap();
     let repo = with_scripts(world.path());
@@ -685,11 +761,7 @@ fn a_guide_line_counts_only_sessions_that_ran_every_part() {
     assert_eq!(check["last_run"], "2026-01-03T10:00:00Z");
 }
 
-#[test]
-fn a_session_can_enter_a_sibling_or_nested_worktree_without_transcripts_of_its_own() {
-    let world = tempfile::tempdir().unwrap();
-    let repo = with_scripts(world.path());
-    std::fs::copy(repo.join("web/package.json"), repo.join("package.json")).unwrap();
+fn add_worktrees(repo: &Path, trees: &[&str]) {
     let git = |args: &[&str]| {
         let result = Command::new("git")
             .args([
@@ -701,15 +773,68 @@ fn a_session_can_enter_a_sibling_or_nested_worktree_without_transcripts_of_its_o
                 "commit.gpgsign=false",
             ])
             .args(args)
-            .current_dir(&repo)
+            .current_dir(repo)
             .output()
             .unwrap();
         assert!(result.status.success(), "{result:?}");
     };
     git(&["add", "."]);
     git(&["commit", "-qm", "first"]);
-    for (name, tree) in [("one", "../sibling"), ("two", "nested")] {
+    for tree in trees {
         git(&["worktree", "add", "-q", "--detach", tree]);
+    }
+}
+
+#[test]
+fn equivalent_script_paths_across_worktrees_count_once_per_session_and_per_file() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    for dir in ["scripts", "web/scripts"] {
+        std::fs::create_dir(repo.join(dir)).unwrap();
+        std::fs::write(repo.join(dir).join("check.sh"), "").unwrap();
+    }
+    add_worktrees(&repo, &["../sibling"]);
+    let folder = projects(world.path(), &repo);
+    session(
+        &folder,
+        "one",
+        &[(1, "./scripts/check.sh"), (8, "scripts/check.sh")],
+    );
+    session(&folder, "two", &[(2, "scripts/check.sh")]);
+    session(&folder, "three", &[(3, "cd web && ../scripts/check.sh")]);
+    for (name, tree) in [("four", &repo), ("five", &world.path().join("sibling"))] {
+        let path = tree.join("scripts/check.sh").canonicalize().unwrap();
+        session(
+            &projects(world.path(), tree),
+            name,
+            &[(4, path.to_str().unwrap())],
+        );
+    }
+    session(&folder, "web-one", &[(1, "web/scripts/check.sh")]);
+    for day in 2..=5 {
+        session(
+            &folder,
+            &format!("web-{day}"),
+            &[(day, "cd web && scripts/check.sh")],
+        );
+    }
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    assert_eq!(
+        json["undocumented"],
+        json!([
+            {"command":"scripts/check.sh","sessions":5,"last_run":"2026-01-08T10:00:00Z"},
+            {"command":"web/scripts/check.sh","sessions":5,"last_run":"2026-01-05T10:00:00Z"}
+        ])
+    );
+}
+
+#[test]
+fn a_session_can_enter_a_sibling_or_nested_worktree_without_transcripts_of_its_own() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    std::fs::copy(repo.join("web/package.json"), repo.join("package.json")).unwrap();
+    add_worktrees(&repo, &["../sibling", "nested"]);
+    for (name, tree) in [("one", "../sibling"), ("two", "nested")] {
         let web = repo.join(tree).join("web").canonicalize().unwrap();
         session(
             &projects(world.path(), &repo),
