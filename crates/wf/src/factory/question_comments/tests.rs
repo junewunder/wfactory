@@ -576,6 +576,51 @@ fn a_deleted_issue_retries_only_its_own_question_until_it_is_settled() {
 }
 
 #[test]
+fn a_missing_repository_ends_retries_only_once_the_question_is_settled() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.sync(&mut store).unwrap();
+    fs::write(
+        world.dir.path().join("api/refuse_comment_read"),
+        "GraphQL: Could not resolve to a Repository with the name 'o/r'. (repository)",
+    )
+    .unwrap();
+    assert!(world.sync(&mut store).is_err());
+    cli(&store, &["answer", "1", "old", "--note", "keep it"]);
+    world.sync(&mut store).unwrap();
+    let calls = world.held("calls");
+    world.sync(&mut store).unwrap();
+    assert_eq!(
+        world.held("calls"),
+        calls,
+        "retire the settled edit when GitHub cannot resolve the repository"
+    );
+}
+
+#[test]
+fn a_temporary_graphql_failure_retries_the_settled_edit() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.sync(&mut store).unwrap();
+    cli(&store, &["answer", "1", "old", "--note", "keep it"]);
+    let refusal = world.dir.path().join("api/refuse_comment_read");
+    fs::write(
+        &refusal,
+        "GraphQL: Something went wrong while executing your query. (repository)",
+    )
+    .unwrap();
+    assert!(world.sync(&mut store).is_err());
+    fs::remove_file(refusal).unwrap();
+    world.sync(&mut store).unwrap();
+    assert!(
+        world.posted().contains("keep it"),
+        "retry the settled edit after GitHub recovers"
+    );
+}
+
+#[test]
 fn a_locked_conversation_ends_retries_of_a_settled_edit() {
     let world = World::new();
     let mut store = world.store("state");

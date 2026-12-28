@@ -126,12 +126,14 @@ fn permanent_refusal(error: &lane::Error) -> Option<&'static str> {
             ..
         } => Some("no write access"),
         lane::Error::NoSuchIssue { .. } => Some("issue missing"),
-        lane::Error::Tool(lane::ToolError::Failed { stderr, .. })
-            if stderr.contains("HTTP 422") && stderr.to_ascii_lowercase().contains("locked") =>
-        {
-            Some("locked")
-        }
         lane::Error::Tool(lane::ToolError::Failed { stderr, .. }) => {
+            let message = stderr.to_ascii_lowercase();
+            if message.contains("could not resolve to a repository with the name") {
+                return Some("repository unavailable");
+            }
+            if stderr.contains("HTTP 422") && message.contains("locked") {
+                return Some("locked");
+            }
             ["HTTP 403", "HTTP 404", "HTTP 410", "HTTP 423"]
                 .into_iter()
                 .find(|status| stderr.contains(status))

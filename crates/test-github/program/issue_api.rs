@@ -114,6 +114,9 @@ fn comments_on(state: &State, words: &Words) -> Answer {
     if !words.iter().any(|word| word == "--paginate") {
         return Err(refused("a list was read without all its pages"));
     }
+    if let Some(why) = state.text("refuse_comment_read")? {
+        return Err(refused(&why));
+    }
     if state.text("deleted_issue")?.as_deref() == Some(words.field("number")) {
         let repository = object([("issue", null())]);
         return says(object([("data", object([("repository", repository)]))]).to_string());
