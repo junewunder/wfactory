@@ -572,6 +572,35 @@ fn a_local_follow_up_survives_deletion_of_the_squash_merged_branch() {
 }
 
 #[test]
+fn a_follow_up_committed_while_checking_the_squash_merge_stays_on_the_branch() {
+    let world = World::new();
+    let clone = world.clone_of("one", Some(FIRST));
+    world.merges_title_and_deletes_branch(&clone, "--squash");
+    let branch = clone.branch();
+    world.fake.hook_before(
+        "pr-list",
+        r#"set -e
+echo follow-up > follow-up.txt
+git add follow-up.txt
+git -c user.name=a -c user.email=a@example.com commit -q -m follow-up
+git rev-parse HEAD > "$FAKE_GH_STATE/follow-up""#,
+    );
+
+    let restarted = world.called(&clone, json!({"title": TITLE}));
+
+    let follow_up = std::fs::read_to_string(world.fake.state.join("follow-up")).unwrap();
+    assert_eq!(
+        git(&clone.root, &["rev-parse", &branch]),
+        follow_up.trim(),
+        "recheck the local branch after looking up merged pull requests before pushing"
+    );
+    let refused = restarted.unwrap_err();
+    assert!(refused.contains("no remote has"), "{refused}");
+    assert!(world.on_the_remote().is_empty());
+    assert_eq!(world.fake.pull_requests(), [1]);
+}
+
+#[test]
 fn a_follow_up_pushed_to_a_merged_branch_stays_on_it_and_gets_a_draft() {
     for (session, how) in [
         (Some(FIRST), "--merge"),
