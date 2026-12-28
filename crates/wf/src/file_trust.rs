@@ -13,6 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::factories_here::KeptHere;
+use crate::logging::GitTooOld;
 
 mod shown;
 
@@ -88,7 +89,12 @@ fn clone_of(top: &Path) -> anyhow::Result<PathBuf> {
         top,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
-    Ok(PathBuf::from(common).canonicalize()?)
+    PathBuf::from(common)
+        .canonicalize()
+        .map_err(|error| match GitTooOld::in_checkout(top) {
+            Some(old) => old.into(),
+            None => error.into(),
+        })
 }
 
 fn record_of(clone: &Path) -> anyhow::Result<PathBuf> {

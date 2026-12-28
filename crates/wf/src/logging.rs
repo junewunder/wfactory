@@ -192,6 +192,42 @@ pub enum NoMainCheckout {
         store.display()
     )]
     Unrecorded { store: PathBuf },
+    #[error("{0}")]
+    GitTooOld(GitTooOld),
+}
+
+const OLDEST_GIT: (u32, u32) = (2, 36);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "this machine's git is {found}, and wf needs git {}.{} or newer: install a newer git, then run this again",
+    OLDEST_GIT.0,
+    OLDEST_GIT.1
+)]
+pub struct GitTooOld {
+    found: String,
+}
+
+impl GitTooOld {
+    pub(crate) fn in_checkout(dir: &Path) -> Option<GitTooOld> {
+        git_lines(dir, &["rev-parse", "--git-dir"])?;
+        GitTooOld::said_by(git_lines(dir, &["--version"])?.first()?)
+    }
+
+    fn said_by(answer: &str) -> Option<GitTooOld> {
+        let found = answer.strip_prefix("git version ")?.split(' ').next()?;
+        let mut numbers = found.split('.').map_while(|part| part.parse::<u32>().ok());
+        let version = (numbers.next()?, numbers.next()?);
+        (version < OLDEST_GIT).then(|| GitTooOld {
+            found: found.to_owned(),
+        })
+    }
+}
+
+impl NoMainCheckout {
+    fn unless_git_is_too_old(self, dir: &Path) -> NoMainCheckout {
+        GitTooOld::in_checkout(dir).map_or(self, NoMainCheckout::GitTooOld)
+    }
 }
 
 pub fn main_checkout() -> Result<PathBuf, NoMainCheckout> {
@@ -199,6 +235,7 @@ pub fn main_checkout() -> Result<PathBuf, NoMainCheckout> {
 }
 
 pub fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
+    let outside = || NoMainCheckout::NotInCheckout.unless_git_is_too_old(dir);
     let asked = git_lines(
         dir,
         &[
@@ -209,9 +246,9 @@ pub fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
             "--show-toplevel",
         ],
     )
-    .ok_or(NoMainCheckout::NotInCheckout)?;
+    .ok_or_else(outside)?;
     let [own, common, top] = asked.as_slice() else {
-        return Err(NoMainCheckout::NotInCheckout);
+        return Err(outside());
     };
     if own == common {
         return Ok(PathBuf::from(top));
@@ -220,7 +257,7 @@ pub fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
     listed_worktrees(dir)
         .and_then(|listed| first_worktree(&listed))
         .filter(|main| *main != store && holds_its_files(main))
-        .ok_or(NoMainCheckout::Unrecorded { store })
+        .ok_or_else(|| NoMainCheckout::Unrecorded { store }.unless_git_is_too_old(dir))
 }
 
 fn holds_its_files(checkout: &Path) -> bool {
@@ -304,7 +341,8 @@ pub struct Worktrees {
 
 pub fn worktrees_of(checkout: &Path) -> Result<Worktrees, NoMainCheckout> {
     let main = main_checkout_of(checkout);
-    let listed = listed_worktrees(checkout).ok_or(NoMainCheckout::NotInCheckout)?;
+    let listed = listed_worktrees(checkout)
+        .ok_or_else(|| NoMainCheckout::NotInCheckout.unless_git_is_too_old(checkout))?;
     let bare = listed.first().is_some_and(|first| first.bare);
     let linked: Vec<PathBuf> = listed.into_iter().skip(1).map(|tree| tree.path).collect();
     let main = match main {
@@ -603,6 +641,26 @@ fn install_subscriber(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_git_before_the_oldest_that_works_is_named_with_the_version_to_install() {
+        for old in ["2.20.1", "2.35.8", "1.9"] {
+            let why = super::GitTooOld::said_by(&format!("git version {old}"))
+                .unwrap()
+                .to_string();
+            assert!(why.contains(old) && why.contains("2.36 or newer"), "{why}");
+        }
+        for enough in [
+            "2.36.0",
+            "2.39.5 (Apple Git-154)",
+            "2.54.GIT",
+            "3.0.1",
+            "odd",
+        ] {
+            let said = super::GitTooOld::said_by(&format!("git version {enough}"));
+            assert_eq!(said, None, "{enough}");
+        }
+    }
+
     use std::io::Write;
     use std::sync::Mutex;
 
