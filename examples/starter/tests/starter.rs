@@ -316,6 +316,20 @@ fn the_tool_answers_from_the_checkout_before_and_after_its_first_commit() {
 }
 
 #[test]
+fn the_repositorys_own_command_says_what_the_tool_says_and_help_lists_it_beside_wfs() {
+    let world = World::new();
+    std::fs::write(world.repo.join("draft.txt"), "draft\n").unwrap();
+    let help = world.starter(&["--help"]);
+    for command in ["where-work-stands", "run-check"] {
+        assert!(help.contains(&format!("\n  {command} ")), "{help}");
+    }
+    let shown = world.starter(&["where-work-stands"]);
+    assert!(shown.contains("?? draft.txt\n"), "{shown}");
+    let told = world.owners_session().call("where_work_stands", json!({}));
+    assert_eq!(shown.trim_end(), told.trim_end());
+}
+
+#[test]
 fn the_job_runs_in_the_checkout() {
     let world = World::new();
     std::fs::write(world.repo.join("loose.txt"), "in no commit\n").unwrap();

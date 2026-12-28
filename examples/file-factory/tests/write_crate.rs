@@ -295,6 +295,7 @@ fn write_crate_explains_which_file_controls_guards_and_guides() {
             "wf.toml",
             "checks, jobs, tools and guards",
             "guides = true above the tables",
+            "Factory::command",
         ] {
             assert!(
                 told.contains(words),
