@@ -14,7 +14,7 @@ use crate::output::Render;
 const READS_THE_FILE: ExampleCrate = ExampleCrate {
     name: "file-factory",
     source: include_str!("../../../../examples/file-factory/src/main.rs"),
-    dependencies: &["wf"],
+    dependencies: &["guides", "wf"],
 };
 const REPOSITORY: &str = "https://github.com/junewunder/wfactory";
 const PLAIN_WF: &str = "wf";
@@ -157,7 +157,7 @@ impl Render for CrateWritten {
             .collect();
         let [install, mcp_install] = &self.run_next;
         format!(
-            "wrote {}, and {} starts the crate now: commit them\nthe crate takes wf from commit {}, and reads the checks, jobs and tools of {FILE} each time it starts\nprograms, tools and lanes go into harness/src/main.rs, after .reads_wf_toml()\nrun next, in {}:\n  {install}\n  {mcp_install}\n",
+            "wrote {}, and {} starts the crate now: commit them\nthe crate takes wf and guides from commit {} and reads the checks, jobs, tools and guards of {FILE} each time it starts\nguides = true above the tables in {FILE} enables the repository's guides\nprograms, tools and lanes go into harness/src/main.rs, after .reads_wf_toml()\nrun next, in {}:\n  {install}\n  {mcp_install}\n",
             wrote.join(", "),
             self.mcp_json.display(),
             self.wf_revision,
