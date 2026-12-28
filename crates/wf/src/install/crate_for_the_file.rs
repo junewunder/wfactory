@@ -60,6 +60,7 @@ pub(crate) fn write_crate_for_the_file(asked: &WriteCrateAsked) -> anyhow::Resul
     let mut wrote = new.files().to_vec();
     wrote.push(new.install.launcher_path());
     Ok(CrateWritten {
+        name: new.install.name.clone(),
         top,
         wrote,
         mcp_json: entry.path,
@@ -141,6 +142,7 @@ fn mark_that_hides_changes(listed: &[u8]) -> Option<&'static str> {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct CrateWritten {
+    name: String,
     top: PathBuf,
     wrote: Vec<PathBuf>,
     mcp_json: PathBuf,
@@ -156,8 +158,9 @@ impl Render for CrateWritten {
             .map(|file| file.display().to_string())
             .collect();
         let [install, mcp_install] = &self.run_next;
+        let name = &self.name;
         format!(
-            "wrote {}, and {} starts the crate now: commit them\nthe crate takes wf and guides from commit {} and reads the checks, jobs, tools and guards of {FILE} each time it starts\nguides = true above the tables in {FILE} enables the repository's guides\nprograms, tools and lanes go into harness/src/main.rs, after .reads_wf_toml()\nrun next, in {}:\n  {install}\n  {mcp_install}\n",
+            "wrote {}, and {} starts the crate now: commit them\nthe crate takes wf and guides from commit {} and reads the checks, jobs, tools and guards of {FILE} each time it starts\nguides = true above the tables in {FILE} enables the repository's guides\n{name} is this repository's own command: give each script that people or agents run by hand a command of it, such as {name} render, with Factory::command\ncommands, programs, tools and lanes go into harness/src/main.rs, after .reads_wf_toml()\nrun next, in {}:\n  {install}\n  {mcp_install}\n",
             wrote.join(", "),
             self.mcp_json.display(),
             self.wf_revision,

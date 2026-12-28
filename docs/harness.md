@@ -10,6 +10,7 @@ How each thing behaves stands at its source: `<factory> --help` and each command
 wf is a framework for a repo's own harness.
 Start with a single `wf.toml` and the ready-made `wf` to serve checks, jobs and tools to sessions a person opens.
 When the repo needs to run work itself, its **factory** is a Rust program built on the `wf` crate that can keep reading that same file.
+It is also **the repo's own command**: `Factory::command` puts its scripts, as `NAME render`, beside `NAME run-check`.
 The **operator** runs this factory and decides what it may spend and when it stops.
 The **project** is the repository and the people who maintain it.
 Ask someone who may approve work for the project to admit a proposal, and someone who may merge to land a pull request.
@@ -113,13 +114,11 @@ Suggest one when the repo shows these signs:
 - **Sessions get in each other's way**: two work one issue, or their builds take the machine's memory together.
 
 With wf installed, steps 1 to 3 need no Rust or service manager, and a repo can stop there.
-Move on to a Rust factory when the operator wants programs to work units and lanes to run them unattended.
+Move on to a Rust factory when the repo wants its own command, or the operator wants programs to work units and lanes to run them unattended.
 That costs a crate to maintain and a Rust toolchain wherever it is built.
 On macOS and Linux without systemd, sessions you start yourself can use tools, checks, jobs, guides and guards.
 With a Rust factory they can take a unit.
-wf's supervisor runs the jobs.
 Lanes and landers need Linux with a systemd user session so they can restart after a crash and outlive a logout.
-That includes the stack lander and the commands `up` and `down`.
 Register a program that calls `cx.hand_off` with `program_with_lander` so `take` can warn when the unit cannot land here.
 A check that fails good work holds the lanes up.
 Leave the harness out where no command can judge the work, or where there are too few sessions for anything to recur.
@@ -161,7 +160,8 @@ Leave the harness out where no command can judge the work, or where there are to
    Check that a fresh session gets the guide where it applies.
 4. **Write one kind's program and work it by hand.**
    If the operator needs a Rust factory, `wf write-crate NAME` starts one beside the shared file.
-   Follow the commands it prints.
+   Follow what it prints.
+   Give the repo's scripts commands first.
    [crates/wf/by-hand.txt](../crates/wf/by-hand.txt), which `<factory> unused --help` prints too, says what can take repeated work off the session's hands.
    Rehearse it in a test first, with `test_factory::rehearse` as `examples/two-trackers/tests/change.rs` does.
    Then add a few units and `take` each in a session someone opened.
@@ -188,8 +188,6 @@ Leave the harness out where no command can judge the work, or where there are to
    Run `report tools --since 7d`, `report served-tools --since 7d`, and with `crates/mining` `friction list`, `friction sent-back` and `spent unit`.
    Look for a repeated detour around a check or job, offer what several sessions run by hand as a job, and turn each correction into a check.
    Then see whether the detour is gone.
-
-To move a factory to a newer wf later, run `<factory> update`.
 
 ### Whether a rule is a guard, a check or a guide
 
