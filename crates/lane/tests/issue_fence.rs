@@ -242,13 +242,20 @@ fn a_lane_that_lists_its_own_issues_records_the_opener_without_guessing_an_appro
     )
     .unwrap();
     let machine = Machine::first(&harness);
-    machine.work(&harness, &fake.gh(), &[number], &just_works(), Mode::Once);
+    let hand_back = Programs::new().with(ISSUE_KIND, looks_then_hands_back);
+    machine.work(&harness, &fake.gh(), &[number], &hand_back, Mode::Once);
     let unit = machine.unit_under(number).unwrap();
     let people = tracker::issue_people_at(&harness.sql(), unit.id, Some(unit.attempt))
         .unwrap()
         .expect("Issues::take_first must keep the opener from the fresh issue view");
     assert_eq!(people.asked_by, "reporter");
     assert_eq!(people.approved_by, "unknown");
+    machine.work(&harness, &fake.gh(), &[], &just_works(), Mode::Once);
+    assert_eq!(
+        tracker::issue_people_at(&harness.sql(), unit.id, Some(2)).unwrap(),
+        Some(people),
+        "Take::queued must keep the opener without guessing an approver"
+    );
 }
 
 fn remote_tip(harness: &Harness, branch: &str) -> Option<String> {
@@ -5190,6 +5197,33 @@ fn a_session_taking_its_own_wish_records_who_last_applied_the_label() {
         people.approved_by, "mai",
         "a label on a wish takes precedence over the session's login"
     );
+}
+
+#[test]
+fn a_queue_lane_reclaiming_fenced_issues_keeps_each_issues_own_reporter_and_approver() {
+    let mut held = operators_queue(LabelsFrom::Anyone, ["mai", "tri", "mai"], &[]);
+    written_by_others(&mut held, WordsFrom::Everyone);
+    let harness = &held.harness;
+    for number in [61, 62] {
+        let claim = take_by_key(&held, number);
+        Tracker::new(&mut harness.store())
+            .let_go(claim.unit.id, claim.attempt, "retry", harness.clock.now())
+            .unwrap();
+    }
+    held.kind = LaneKind::queue();
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.work_once(), 1);
+    for (number, reporter, approver) in [(61, "keeper", "mai"), (62, "stranger", "tri")] {
+        let unit = Machine::first(harness).unit_under(number).unwrap();
+        assert_eq!(unit.attempt, 2);
+        for attempt in [1, 2] {
+            let people = tracker::issue_people_at(&harness.sql(), unit.id, Some(attempt))
+                .unwrap()
+                .expect("record the issue's reporter and approver on each claim");
+            assert_eq!(people.asked_by, reporter);
+            assert_eq!(people.approved_by, approver);
+        }
+    }
 }
 
 #[test]

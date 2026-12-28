@@ -349,6 +349,19 @@ enum Keeps {
     Value(EndValue),
 }
 
+impl Keeps {
+    fn claim(holder: &str, until: Timestamp, people: Option<IssuePeople>) -> Self {
+        let hold = Hold {
+            holder: holder.to_owned(),
+            until,
+        };
+        match people {
+            Some(people) => Self::Issue(hold, people),
+            None => Self::Lease(hold),
+        }
+    }
+}
+
 impl<'store> Tracker<'store> {
     pub fn new(store: &'store mut Store) -> Tracker<'store> {
         Tracker {
@@ -592,14 +605,14 @@ impl<'store> Tracker<'store> {
             return Ok(Err(moves));
         }
         let held = held_by_level.units_held(change.sql())?;
-        let next: Option<i64> = change
+        let next: Option<(UnitId, u32)> = change
             .sql()
             .query_row(
                 &format!(
-                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND {NOT_HELD_BY_LEVEL} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
+                    "SELECT id, attempt FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND {NOT_HELD_BY_LEVEL} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
                 ),
                 named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced, ":kinds": kinds, ":units": units, ":held_by_level": held},
-                |row| row.get(0),
+                |row| Ok((UnitId(row.get(0)?), row.get(1)?)),
             )
             .optional()?;
         let wont_fit: i64 = if next.is_none() && fit_rule_applies {
@@ -625,19 +638,19 @@ impl<'store> Tracker<'store> {
             Some(_) if waiting.held_by.fills(queue_cap) => {
                 Err(queue_full(change.sql(), &waiting, queue_cap, now)?)
             }
-            Some(id) => {
-                let hold = Hold {
-                    holder: holder.to_owned(),
-                    until,
+            Some((id, previous_attempt)) => {
+                let people = match previous_attempt {
+                    0 => None,
+                    attempt => issue_people_at(change.sql(), id, Some(attempt))?,
                 };
                 let unit = apply(
                     &mut change,
-                    UnitId(id),
+                    id,
                     Event::Claim,
                     holder,
                     "",
                     now,
-                    Keeps::Lease(hold),
+                    Keeps::claim(holder, until, people),
                 )?;
                 Ok(Claim {
                     attempt: unit.attempt,
