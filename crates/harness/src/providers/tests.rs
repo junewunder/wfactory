@@ -895,6 +895,34 @@ fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_say
     }
 }
 
+#[test]
+fn a_fix_codex_asked_for_goes_to_the_gate_and_never_back_to_codex() {
+    for (percent, held, asked) in [
+        (100, Some(Plan::Claude), ["codex", "codex", "codex"]),
+        (0, None, ["claude", "codex", "claude"]),
+    ] {
+        let factory = Factory::new(&[], codex_writes(percent));
+        if let Some(held) = held {
+            factory.hold(held);
+        }
+        factory
+            .session(wrote())
+            .session(finds())
+            .session(SessionPlan::done("hello, world!"))
+            .work_until_it_opens();
+        assert_eq!(
+            factory.asked(),
+            asked,
+            "Ask Codex for one review an attempt: it refuses nearly every fix it asked for, and the change grows each round"
+        );
+        let body = factory.body();
+        assert!(
+            body.contains("The gate alone judged that fix, because codex reviews an attempt once."),
+            "Say in the pull request that no reviewer read the fix: {body}"
+        );
+    }
+}
+
 const FAILING: &str = "failing.txt";
 
 fn compare() -> RedBase {

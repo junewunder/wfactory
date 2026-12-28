@@ -16,7 +16,7 @@ use crate::intake::{Assignment, news};
 use crate::judge_changes::{self, JudgeChanges};
 use crate::no_change::{self, Trees};
 use crate::observed::Observed;
-use crate::providers::{Attempt, CodexShare};
+use crate::providers::{Attempt, CodexShare, Judge};
 use crate::splitting::finish_as_split;
 use crate::tell_owner;
 use crate::three_plans::{Asked, Planned, Plans};
@@ -383,11 +383,22 @@ fn one_try(
             learned.chosen.is_some(),
         )?;
         let guides = review_guides::told_to_the_reviewer(cx, workspace, &candidate)?;
+        let judge = attempt.next_judge(cx, workspace)?;
         let mut reviewer = ReviewAsk {
-            worker: attempt.next_reviewer(cx, workspace)?,
             ..test_proofs::shown_to_the_reviewer(review(at, given, &judge_changes), base_tests)
         };
         approach.tell_the_reviewer(&mut reviewer);
+        if let Judge::Reviewer {
+            worker,
+            is_asked_once,
+        } = &judge
+        {
+            reviewer.worker = worker.clone();
+            if *is_asked_once {
+                reviewer.asks_what_else = false;
+                reviewer.another_approach = None;
+            }
+        }
         reviewer.read_first.extend(since_review);
         if let Some(shown) = shown {
             gate_shown::tell_the_reviewer(&mut reviewer, shown);
@@ -399,13 +410,22 @@ fn one_try(
         if let Some(chosen) = &learned.chosen {
             asked.prompt = format!("{} {}", asked.prompt, chosen.told_to_the_reviewer());
         }
-        let reviewed = cx.review(workspace, &candidate, &asked)?;
-        observed.review(candidate.commit(), &reviewed);
+        let reviewed = match judge {
+            Judge::Reviewer { .. } => {
+                let reviewed = cx.review(workspace, &candidate, &asked)?;
+                observed.review(candidate.commit(), &reviewed);
+                reviewed
+            }
+            Judge::TheGateAlone => Reviewed::Pass {
+                report: String::new(),
+            },
+        };
         match reviewed {
             Reviewed::Pass { .. } => {}
             Reviewed::Fix { findings } => {
                 ended = Ended::Review;
                 fixes += 1;
+                attempt.sent_back();
                 if rounds_left == 0 && fixes == approach::FIXES_BEFORE_A_REVIEW_CHOOSES + 1 {
                     rounds_left = 1;
                 }

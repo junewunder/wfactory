@@ -211,11 +211,21 @@ impl Pick {
     }
 }
 
+pub enum Judge {
+    Reviewer {
+        worker: Option<WorkerChoice>,
+        is_asked_once: bool,
+    },
+    TheGateAlone,
+}
+
 pub struct Attempt {
     writer: Option<Provider>,
     codex_reviews: bool,
     reviews: u32,
-    stand_ins: Vec<String>,
+    asked_last: Option<Provider>,
+    sent_back_by: Option<Provider>,
+    about_reviews: Vec<String>,
 }
 
 impl Attempt {
@@ -237,7 +247,9 @@ impl Attempt {
             writer,
             codex_reviews,
             reviews: 0,
-            stand_ins: Vec::new(),
+            asked_last: None,
+            sent_back_by: None,
+            about_reviews: Vec::new(),
         })
     }
 
@@ -245,34 +257,58 @@ impl Attempt {
         self.writer.and_then(Provider::worker)
     }
 
-    pub fn next_reviewer(
-        &mut self,
-        cx: &mut Cx<'_>,
-        workspace: &Workspace,
-    ) -> Result<Option<WorkerChoice>, Stop> {
-        self.reviews += 1;
+    pub fn next_judge(&mut self, cx: &mut Cx<'_>, workspace: &Workspace) -> Result<Judge, Stop> {
         let Some(writer) = self.writer else {
-            return Ok(None);
+            return Ok(Judge::Reviewer {
+                worker: None,
+                is_asked_once: false,
+            });
         };
         let other = writer.other();
-        if other == Provider::Codex && !self.codex_reviews {
-            return Ok(writer.worker());
-        }
-        let Some(pause) = other.held(cx, workspace)? else {
-            return Ok(other.worker());
+        let never_asked = other == Provider::Codex && !self.codex_reviews;
+        let pause = if never_asked {
+            None
+        } else {
+            other.held(cx, workspace)?
         };
-        self.stand_ins.push(format!(
-            "Review {} was by {}, which also wrote the change, because the plan of {} was held ({pause}).",
-            self.reviews,
-            writer.name(),
-            other.name()
-        ));
-        Ok(writer.worker())
+        let reviewer = if never_asked || pause.is_some() {
+            writer
+        } else {
+            other
+        };
+        let is_asked_once = reviewer == Provider::Codex;
+        if is_asked_once && self.sent_back_by == Some(reviewer) {
+            self.about_reviews.push(format!(
+                "Review {} was by {} and asked for a fix. The gate alone judged that fix, because {} reviews an attempt once.",
+                self.reviews,
+                reviewer.name(),
+                reviewer.name()
+            ));
+            return Ok(Judge::TheGateAlone);
+        }
+        self.reviews += 1;
+        self.asked_last = Some(reviewer);
+        if let Some(pause) = pause {
+            self.about_reviews.push(format!(
+                "Review {} was by {}, which also wrote the change, because the plan of {} was held ({pause}).",
+                self.reviews,
+                writer.name(),
+                other.name()
+            ));
+        }
+        Ok(Judge::Reviewer {
+            worker: reviewer.worker(),
+            is_asked_once,
+        })
+    }
+
+    pub fn sent_back(&mut self) {
+        self.sent_back_by = self.asked_last;
     }
 
     pub fn body(&self, report: String) -> String {
         std::iter::once(report)
-            .chain(self.stand_ins.iter().cloned())
+            .chain(self.about_reviews.iter().cloned())
             .collect::<Vec<_>>()
             .join("\n\n")
     }
