@@ -126,7 +126,7 @@ Leave the harness out where no command can judge the work, or where there are to
 ## Starting a harness
 
 1. **Survey the repo with the operator.**
-   Look for an existing `wf.toml` and start with the [ready-made wf](../README.md#start-a-harness).
+   Look for an existing `wf.toml` and start with the [ready-made wf](../README.md#set-it-up).
    Use `~/.local/bin/wf` for `wf` below if that folder is outside your PATH.
    Read the contributor guide, CI and scripts, then compare them with `wf repo-checks`.
    Ask what catches mistakes and which slow commands sessions compete to run.

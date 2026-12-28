@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="830" height="550" viewBox="0 0 830 550" role="img" aria-labelledby="title desc">
+  <title id="title">The parts of a factory</title>
+  <desc id="desc">Lanes claim issues from a tracker. In each lane an agent works on one issue in its own Git work tree. The lander tests finished changes together and merges them into your main branch. One overseer agent watches all lanes and exchanges questions with you. You can replace the defaults for the tracker, lanes, lander and overseer. All agents, including those you start yourself, get room in memory, caching, checks, guards, your tools and guides for your repo.</desc>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">
+    <rect x="10" y="12" width="170" height="76" rx="9" fill="#f6f8fa" stroke="#8a97a5" stroke-width="1.6"/>
+    <path transform="translate(54 38) scale(1)" d="M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2" fill="none" stroke="#374452" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="107" y="57" font-size="20" fill="#1f2328" font-weight="600">You</text>
+    <path d="M190 50H262" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(271 50) rotate(0)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <path transform="translate(181 50) rotate(180)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <text x="226" y="38" font-size="17" fill="#374452">questions</text>
+    <rect x="272" y="12" width="286" height="76" rx="9" fill="#f0f7ff" stroke="#2774cf" stroke-width="2"/>
+    <path transform="translate(346 26) scale(1)" d="M1.5 12Q12-4 22.5 12Q12 28 1.5 12ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z" fill="none" stroke="#0958b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="431" y="45" font-size="20" fill="#1f2328" font-weight="600">Overseer</text>
+    <text x="415" y="70" font-size="18" fill="#374452">One agent for the whole run</text>
+    <path d="M415 89V134" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 6"/>
+    <path transform="translate(415 143) rotate(90)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <text x="427" y="121" font-size="17" fill="#374452" text-anchor="start">watches</text>
+    <rect x="582" y="41" width="18" height="18" rx="4" fill="#f0f7ff" stroke="#2774cf" stroke-width="2"/>
+    <text x="612" y="56" font-size="18" fill="#374452" text-anchor="start">Default you can replace</text>
+    <rect x="10" y="144" width="170" height="134" rx="9" fill="#f0f7ff" stroke="#2774cf" stroke-width="2"/>
+    <path transform="translate(82 159) scale(1.0833)" d="M3 5h1m-1 7h1m-1 7h1M9 5h12M9 12h12M9 19h12" fill="none" stroke="#0958b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="95" y="210" font-size="20" fill="#1f2328" font-weight="600">Tracker</text>
+    <text x="95" y="238" font-size="18" fill="#374452">GitHub issues</text>
+    <text x="95" y="261" font-size="18" fill="#374452">or your own list</text>
+    <path d="M181 211H262" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(271 211) rotate(0)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <text x="226" y="199" font-size="17" fill="#374452">claim</text>
+    <rect x="272" y="144" width="286" height="225" rx="9" fill="#f0f7ff" stroke="#2774cf" stroke-width="2"/>
+    <text x="415" y="182" font-size="20" fill="#1f2328" font-weight="600">Lanes</text>
+    <text x="415" y="215" font-size="18" fill="#374452">Each agent works on one</text>
+    <text x="415" y="240" font-size="18" fill="#374452">issue in its own Git work tree.</text>
+    <rect x="292" y="263" width="74" height="84" rx="6" fill="#ffffff" stroke="#cbd4df" stroke-width="1.4"/>
+    <path transform="translate(316 276) scale(1.0833)" d="M8 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM8 19a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM21 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM5.5 7.5v9M18.5 7.5Q18.5 13 12 13T5.5 17" fill="none" stroke="#0958b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="329" y="331" font-size="18" fill="#1f2328" font-weight="600">#12</text>
+    <rect x="378" y="263" width="74" height="84" rx="6" fill="#ffffff" stroke="#cbd4df" stroke-width="1.4"/>
+    <path transform="translate(402 276) scale(1.0833)" d="M8 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM8 19a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM21 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM5.5 7.5v9M18.5 7.5Q18.5 13 12 13T5.5 17" fill="none" stroke="#0958b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="415" y="331" font-size="18" fill="#1f2328" font-weight="600">#15</text>
+    <rect x="464" y="263" width="74" height="84" rx="6" fill="#ffffff" stroke="#cbd4df" stroke-width="1.4"/>
+    <path transform="translate(488 276) scale(1.0833)" d="M8 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM8 19a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM21 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM5.5 7.5v9M18.5 7.5Q18.5 13 12 13T5.5 17" fill="none" stroke="#0958b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="501" y="331" font-size="18" fill="#1f2328" font-weight="600">#18</text>
+    <path d="M559 211H640" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(649 211) rotate(0)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <text x="604" y="199" font-size="17" fill="#374452">finished</text>
+    <rect x="650" y="144" width="170" height="134" rx="9" fill="#f0f7ff" stroke="#2774cf" stroke-width="2"/>
+    <path transform="translate(722 159) scale(1.0833)" d="M8 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM8 19a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM21 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM5.5 7.5v9M18.5 15.5v-1A5.5 5.5 0 0 0 13 9H11Q8 9 7 7" fill="none" stroke="#0958b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="735" y="210" font-size="20" fill="#1f2328" font-weight="600">Lander</text>
+    <text x="735" y="238" font-size="18" fill="#374452">Tests changes</text>
+    <text x="735" y="261" font-size="18" fill="#374452">together</text>
+    <path d="M735 279V311" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(735 320) rotate(90)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <text x="747" y="304" font-size="17" fill="#374452" text-anchor="start">merges</text>
+    <rect x="650" y="321" width="170" height="48" rx="9" fill="#f6f8fa" stroke="#8a97a5" stroke-width="1.6"/>
+    <text x="735" y="351" font-size="18" fill="#1f2328" font-weight="600">Main branch</text>
+    <rect x="10" y="397" width="810" height="142" rx="9" fill="#f6f8fa" stroke="#cbd4df" stroke-width="1.5"/>
+    <text x="415" y="429" font-size="19" fill="#1f2328" font-weight="600">For every agent, including the ones you start yourself</text>
+    <path d="M11 447H819" fill="none" stroke="#cbd4df" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(83 463) scale(1.25)" d="M2 5h20v12h-9l-1 2-1-2H2ZM5 9v4m4-4v4m6-4v4m4-4v4M5 17v2m3-2v2m8-2v2m3-2v2" fill="none" stroke="#374452" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="98" y="519" font-size="18" fill="#1f2328">Room in memory</text>
+    <path transform="translate(214 463) scale(1.25)" d="M3.5 6a8.5 3.5 0 1 0 17 0 8.5 3.5 0 1 0-17 0ZM3.5 6v12a8.5 3.5 0 0 0 17 0V6M3.5 12a8.5 3.5 0 0 0 17 0" fill="none" stroke="#374452" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="229" y="519" font-size="18" fill="#1f2328">Caching</text>
+    <path transform="translate(323 463) scale(1.25)" d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12l3 3 6-6" fill="none" stroke="#374452" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="338" y="519" font-size="18" fill="#1f2328">Checks</text>
+    <path transform="translate(429 463) scale(1.25)" d="M12 2 3.5 5.5V11q0 7 8.5 11 8.5-4 8.5-11V5.5Z" fill="none" stroke="#374452" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="444" y="519" font-size="18" fill="#1f2328">Guards</text>
+    <path transform="translate(545 463) scale(1.25)" d="M21.4 5.8a6.5 6.5 0 0 1-8.1 8.6l-6.6 6.5a2.6 2.6 0 0 1-3.6-3.7l6.5-6.5a6.5 6.5 0 0 1 8.6-8.1l-4.1 4.1 3.2 3.2Z" fill="none" stroke="#374452" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="560" y="519" font-size="18" fill="#1f2328">Your tools</text>
+    <path transform="translate(700 463) scale(1.25)" d="M12 6Q7 3 2 4.5v15Q7 18 12 21q5-3 10-1.5v-15Q17 3 12 6v15" fill="none" stroke="#374452" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="715" y="519" font-size="18" fill="#1f2328">Guides for your repo</text>
+  </g>
+</svg>

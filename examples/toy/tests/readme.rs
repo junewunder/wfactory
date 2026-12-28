@@ -27,6 +27,8 @@ const RUN_ONLY_BY_WF: [(&str, &str); 2] = [
     ),
 ];
 
+const RUN_BY_ITS_OWN_PACKAGE: &str = "wfactory ";
+
 type Offline = fn(&mut Stranger, &[&str]) -> Result<(), String>;
 
 struct Entry {
@@ -116,7 +118,12 @@ fn command_lines(readme: &str) -> Vec<Line> {
             };
             continue;
         }
-        if starting || fence != Some(true) || text.is_empty() || text.starts_with('#') {
+        if starting
+            || fence != Some(true)
+            || text.is_empty()
+            || text.starts_with('#')
+            || text.starts_with(RUN_BY_ITS_OWN_PACKAGE)
+        {
             continue;
         }
         let (command, says) = text.split_once(" #").unwrap_or((text, ""));
