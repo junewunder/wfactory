@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="830" height="352" viewBox="0 0 830 352" role="img" aria-labelledby="title desc">
+  <title id="title">What one lane does</title>
+  <desc id="desc">A lane claims one issue. An agent writes the change and can ask you a question. Your tests run, then a fresh agent reviews the change. Failed tests or a problem in review send the change back to Write. The lane hands the change to the lander and claims the next issue. Only Write and Review use agents. The other steps are code and spend no tokens.</desc>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">
+    <path transform="translate(136 17) scale(1)" d="M5 3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-9l-6 4v-4a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3ZM9.5 8a2.5 2.2 0 1 1 3.7 2Q12 10.5 12 11.5M12 14.5v.1" fill="none" stroke="#374452" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="171" y="35" font-size="18" fill="#1f2328" font-weight="600" text-anchor="start">Ask you a question</text>
+    <path d="M233 91V55" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 6"/>
+    <path transform="translate(233 47) rotate(-90)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <rect x="406" y="20" width="18" height="18" rx="4" fill="#fff5eb" stroke="#c15a12" stroke-width="2"/>
+    <text x="435" y="35" font-size="18" fill="#374452" text-anchor="start">Uses an agent</text>
+    <rect x="581" y="20" width="18" height="18" rx="4" fill="#f6f8fa" stroke="#8a97a5" stroke-width="1.6"/>
+    <text x="610" y="35" font-size="18" fill="#374452" text-anchor="start">Plain code, no tokens</text>
+    <rect x="10" y="92" width="116" height="108" rx="9" fill="#f6f8fa" stroke="#8a97a5" stroke-width="1.6"/>
+    <path transform="translate(56 105) scale(1)" d="M14 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-9M21 3l-11 11m0-7v7h7" fill="none" stroke="#374452" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="68.0" y="157" font-size="20" fill="#1f2328" font-weight="600">Claim</text>
+    <text x="68.0" y="183" font-size="17" fill="#374452">one issue</text>
+    <path d="M127 146H165" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(174 146) rotate(0)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <rect x="175" y="92" width="116" height="108" rx="9" fill="#fff5eb" stroke="#c15a12" stroke-width="2"/>
+    <path transform="translate(221 105) scale(1)" d="M4 15 16 3a2.2 2.2 0 0 1 3 0l2 2a2.2 2.2 0 0 1 0 3L9 20l-7 2ZM14 5l5 5" fill="none" stroke="#9c4000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="233.0" y="157" font-size="20" fill="#1f2328" font-weight="600">Write</text>
+    <text x="233.0" y="183" font-size="17" fill="#374452">an agent</text>
+    <path d="M292 146H330" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(339 146) rotate(0)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <rect x="340" y="92" width="116" height="108" rx="9" fill="#f6f8fa" stroke="#8a97a5" stroke-width="1.6"/>
+    <path transform="translate(386 105) scale(1)" d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12l3 3 6-6" fill="none" stroke="#374452" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="398.0" y="157" font-size="20" fill="#1f2328" font-weight="600">Check</text>
+    <text x="398.0" y="183" font-size="17" fill="#374452">your tests</text>
+    <path d="M457 146H495" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(504 146) rotate(0)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <text x="480" y="134" font-size="17" fill="#374452">pass</text>
+    <rect x="505" y="92" width="134" height="108" rx="9" fill="#fff5eb" stroke="#c15a12" stroke-width="2"/>
+    <path transform="translate(560 105) scale(1)" d="M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM15.5 15.5l6 6" fill="none" stroke="#9c4000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="572.0" y="157" font-size="20" fill="#1f2328" font-weight="600">Review</text>
+    <text x="572.0" y="183" font-size="17" fill="#374452">a fresh agent</text>
+    <path d="M640 146H678" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(687 146) rotate(0)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <text x="663" y="134" font-size="17" fill="#374452">pass</text>
+    <rect x="688" y="92" width="132" height="108" rx="9" fill="#f6f8fa" stroke="#8a97a5" stroke-width="1.6"/>
+    <path transform="translate(742 105) scale(1)" d="M3 12h13m-5-5 5 5-5 5M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3" fill="none" stroke="#374452" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="754.0" y="157" font-size="20" fill="#1f2328" font-weight="600">Hand off</text>
+    <text x="754.0" y="183" font-size="17" fill="#374452">to the lander</text>
+    <path d="M398 201V235q0 9-9 9H259q-9 0-9-9V210" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(250 201) rotate(-90)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <text x="324" y="233" font-size="18" fill="#374452">tests fail</text>
+    <path d="M572 201V278q0 9-9 9H225q-9 0-9-9V210" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(216 201) rotate(-90)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <text x="394" y="276" font-size="18" fill="#374452">review finds a problem</text>
+    <path d="M754 201V321q0 9-9 9H77q-9 0-9-9V210" fill="none" stroke="#596878" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(68 201) rotate(-90)" d="M0 0-10-5.5V5.5Z" fill="#596878"/>
+    <text x="411" y="319" font-size="18" fill="#374452">next issue</text>
+  </g>
+</svg>

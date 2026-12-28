@@ -27,7 +27,7 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         files: &["README.md"],
         by: &[
             whole("-p toy --test readme"),
-            whole("-p tool-factory --test readme"),
+            whole("-p wfactory --test readme"),
         ],
     },
     Judged {
@@ -755,7 +755,7 @@ mod tests {
             brought(&["README.md", "docs/harness.md"]),
             [
                 "-p toy --test readme",
-                "-p tool-factory --test readme",
+                "-p wfactory --test readme",
                 "-p wf --lib page_names::",
             ]
         );

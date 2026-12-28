@@ -9,7 +9,7 @@ use test_services::command_in_world;
 
 use super::{README, Stranger, git, printed};
 
-pub(super) const HEADING: &str = "## Start a harness";
+pub(super) const HEADING: &str = "## Set it up";
 const RELEASE: &str = "https://github.com/junewunder/wfactory/releases/latest/download";
 const MAKEFILE: &str = "test:\n\t@test -f Makefile\n";
 const PRIVATE_FILE: &str = ".wf/private/wf.toml";
@@ -18,7 +18,7 @@ const CHECK_TOOL: &str = "run_check";
 fn section() -> &'static str {
     README
         .split_once(HEADING)
-        .expect("put the Start a harness section back in README.md")
+        .expect("put the Set it up section back in README.md")
         .1
         .split("\n## ")
         .next()
@@ -45,15 +45,11 @@ fn scripts() -> [&'static str; 4] {
         .split("```")
         .skip(1)
         .step_by(2)
-        .map(|block| {
-            block
-                .strip_prefix("bash\n")
-                .expect("put each command to start a harness in a bash block")
-        })
+        .filter_map(|block| block.strip_prefix("bash\n"))
         .collect();
     blocks
         .try_into()
-        .expect("run every block in Start a harness here, through removal")
+        .expect("run every bash block in Set it up here, through removal")
 }
 
 fn release(folder: &Path) {
