@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -32,11 +33,24 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
 }
 
 fn has_the_standard_library(root: &Path) -> anyhow::Result<bool> {
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let mut asked = Command::new(rustc);
+    let mut asked = Command::new(rustc());
     asked.args(["--print", "target-libdir", "--target", TARGET]);
     let folder = said_by(root, &mut asked)?;
     Ok(Path::new(folder.trim_end()).is_dir())
+}
+
+pub fn compiler_that_says_it_runs_on_a_mac() -> anyhow::Result<[(&'static str, OsString); 4]> {
+    let stand_in = crate::workspace_root()?.join(STAND_INS).join("rustc");
+    Ok([
+        ("RUSTC", stand_in.into_os_string()),
+        ("RUSTC_BEHIND_THE_STAND_IN", rustc()),
+        ("MAC_TARGET", TARGET.into()),
+        ("CARGO_CACHE_RUSTC_INFO", "0".into()),
+    ])
+}
+
+fn rustc() -> OsString {
+    std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into())
 }
 
 fn stand_ins_for_what_only_a_mac_has(root: &Path) -> [(&'static str, PathBuf); 4] {

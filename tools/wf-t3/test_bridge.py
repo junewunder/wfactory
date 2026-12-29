@@ -11,7 +11,10 @@ faulthandler.dump_traceback_later(9*60)
 HERE = pathlib.Path(__file__).resolve().parent
 GUIDE = HERE/'overseer.md' if (HERE/'overseer.md').exists() else HERE.parent.parent/'docs'/'overseer.md'
 
+# The echo of macOS's /bin/sh turns a backslash and an n into a line break, which breaks JSON. This fake asks for that echo
+# on every machine, so that text passed through echo instead of cat or printf fails on Linux too.
 FACTORY = """#!/bin/sh
+shopt -s xpg_echo 2>/dev/null
 me=$(basename "$(pwd)")
 case "$1" in
 status|news|attend|spent|goals) ;;
@@ -37,7 +40,7 @@ status) if test -f slow; then echo looked >> slow-looks; exec sleep 60; fi
   if test -f needs; then needs=$(cat needs); else needs='{}'; fi
   if test -f goal-lanes; then goal_lanes=$(cat goal-lanes); else goal_lanes='[]'; fi
   if test -f waiting; then waiting=$(cat waiting); else waiting='[]'; fi
-  echo '{"run":'"$run"',"attended":'"$attended"',"faults":'"$faults"',"needs_the_owner":'"$needs"',"waits":{"waiting":'"$waiting"'},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"goal_lanes":'"$goal_lanes"',"counts":{"claimed":1}'"$partial"'}';;
+  printf '%s\\n' '{"run":'"$run"',"attended":'"$attended"',"faults":'"$faults"',"needs_the_owner":'"$needs"',"waits":{"waiting":'"$waiting"'},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"goal_lanes":'"$goal_lanes"',"counts":{"claimed":1}'"$partial"'}';;
 goals) test "$*" = "goals digest" || exit 1
   if test -f digest-hangs; then sleep 60; fi
   if test -e digest; then cat digest; else
@@ -396,7 +399,7 @@ def overseen(case):
         def told():
             return json.loads(next(root.glob('wf-oversee-*/faults.json')).read_text())
 
-        module = 'import sys, bridge; bridge.setup(*sys.argv[1:3]); '
+        module = 'import sys, bridge; bridge.setup(*sys.argv[1:3])\n'
 
         def inside(code):
             return subprocess.run([sys.executable, '-c', module + code, str(root), str(root/'factory')], cwd=root, check=True, capture_output=True, text=True, timeout=100).stdout
@@ -405,10 +408,28 @@ def overseen(case):
 
         too_long = 'status took too long: no answer within 1 seconds'
 
+        # Only the machine made slow gets the short limit: another that is merely busy must still answer.
+        slow_after_a_second = ('bridge.STATUS_LIMIT, run = 1, bridge.run\n'
+                               'def run_in_time(*args, timeout=45, **others):\n'
+                               '    folder = "other" if "fakehost" in args else "third" if "thirdhost" in args else "."\n'
+                               '    slow = args[-2:] == ("status", "--json") and bridge.Path(folder, "slow").exists()\n'
+                               '    return run(*args, timeout=timeout if slow else 60, **others)\n'
+                               'bridge.run = run_in_time\n')
+
         def wait_on_slow(mode):
             for folder in (root, root/'other'):
                 (folder/'mode').write_text(mode)
-            return before_guide(inside('bridge.STATUS_LIMIT = 1; bridge.FAULTS_EVERY = .5; bridge.wait(1)'))
+            return before_guide(inside(slow_after_a_second + 'bridge.FAULTS_EVERY = .5; bridge.wait(1)'))
+
+        # On macOS killpg says EPERM, not ESRCH, of a group whose processes have all ended but not been waited for.
+        as_on_a_mac = ('import errno, os\n'
+                       'ended, killpg = set(), os.killpg\n'
+                       'def killpg_of_a_mac(group, by):\n'
+                       '    if group in ended:\n'
+                       '        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))\n'
+                       '    ended.add(group)\n'
+                       '    killpg(group, by)\n'
+                       'os.killpg = killpg_of_a_mac\n')
 
         def begin(**args):
             started = call('start', **args)
@@ -620,7 +641,6 @@ def overseen(case):
 
         def tells_trends_and_how_a_wait_ended():
             begin()
-            command = bridge + ['wait', str(root), str(root/'factory'), '--minutes', '1']
             def trends(here, there):
                 for folder, trend in ((root, here), (root/'other', there)):
                     (folder/'trend').write_text(trend)
@@ -651,7 +671,8 @@ def overseen(case):
             for folder in (root, root/'other'):
                 (folder/'mode').write_text('sleep')
             asked = (root/'news-args').read_text().count('--wait')
-            waiting = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+            waiting = subprocess.Popen([sys.executable, '-c', f'{module}{as_on_a_mac}bridge.wait(1)', str(root), str(root/'factory')],
+                                       cwd=root, stdout=subprocess.PIPE, text=True)
             until_it_asks(waiting, asked)
             waiting.send_signal(signal.SIGTERM)
             assert waiting.communicate(timeout=60)[0] == '' and waiting.returncode == 0
@@ -754,7 +775,7 @@ def overseen(case):
             (root/'other'/'slow').touch()
             (root/'mode').write_text('quiet')
             (root/'other'/'mode').write_text('quiet')
-            out = before_guide(inside('bridge.STATUS_LIMIT = 1; bridge.wait(1)'))
+            out = before_guide(inside(slow_after_a_second + 'bridge.wait(1)'))
             assert f'  standing faults not read: {too_long}\n' in out and out.endswith('woke: time\n'), 'one slow status is told and wakes nobody: ' + out
             assert 'unreachable' not in out and 'cleared' not in out and told()['other'] == ['low_disk', 'left_down:lane-2'], out
             out = wait_on_slow('sleep')
@@ -772,10 +793,10 @@ def overseen(case):
             wait_on_slow('sleep')
             (root/'mode').write_text('sleep')
             (root/'other'/'mode').write_text('drop')
-            out = before_guide(inside('bridge.STATUS_LIMIT = 1; bridge.FAULTS_EVERY = .5; bridge.wait(1)'))
+            out = before_guide(inside(slow_after_a_second + 'bridge.FAULTS_EVERY = .5; bridge.wait(1)'))
             assert 'fault unreachable:other · ssh: connection lost' in out and out.endswith('woke: news\n'), 'a slow machine that is lost wakes at once: ' + out
             assert wakes()[-1]['ended_by'] == 'fault' and told()['other'] == ['low_disk', 'left_down:lane-2', 'status_slow:other', 'unreachable:other'], out
-            out = inside('bridge.STATUS_LIMIT = 1; bridge.report()')
+            out = inside(slow_after_a_second + 'bridge.report()')
             assert f'other (fakehost): {too_long}\n' in out and 'cannot be reached' not in out, out
             (root/'other'/'slow').unlink()
             faults(low, down)
@@ -930,8 +951,8 @@ def overseen(case):
             (root/'other'/'mode').write_text('disconnect')
             known = dict(other=['unreachable:other'], far=['unreachable:far'])
             state('faults.json').write_text(json.dumps(known))
-            out = before_guide(inside('\n'
-                         'import os, signal\n'
+            out = before_guide(inside('\n' + as_on_a_mac +
+                         'import signal\n'
                          'judge, lost = bridge.machine_fault_news, set()\n'
                          'def stop_once_both_are_lost(name, told, outcome, view, *slow):\n'
                          '    if outcome[0] == "unreachable" or view.get("unreachable"):\n'
@@ -1124,7 +1145,7 @@ def overseen(case):
             (root/'attended').unlink()
             (root/'running').unlink()
             (root/'other'/'slow').touch()
-            out = before_guide(inside(f'bridge.STATUS_LIMIT = 1; bridge.wait(1, "{name}")'))
+            out = before_guide(inside(f'{slow_after_a_second}bridge.wait(1, "{name}")'))
             assert not (third/'attended').exists() and 'a machine that may name a later overseer could not be read' in out, 'who is current must be known before attending: ' + out
 
         def is_replaced_from_any_machine():
@@ -1150,7 +1171,7 @@ def overseen(case):
             (third/'attended-at').write_text('2026-12-19T03:00:00Z')
             assert wait_check(name).startswith('superseded:')
             (root/'slow').touch()
-            assert inside(f'bridge.STATUS_LIMIT = 1; print(bridge.superseded_now("{name}"))') == 'None\n', 'a slow local machine may have a run that names this overseer'
+            assert inside(f'{slow_after_a_second}print(bridge.superseded_now("{name}"))') == 'None\n', 'a slow local machine may have a run that names this overseer'
 
         def starts_a_run_on_a_named_machine():
             third = with_a_third()

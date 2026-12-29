@@ -1529,10 +1529,12 @@ name = "same-features"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "bitflags",
  "clap",
  "hashbrown",
  "indexmap",
  "libc",
+ "libproc",
  "log",
  "memchr",
  "once_cell",

@@ -1057,9 +1057,11 @@ def report():
 
 
 def kill(p, by=signal.SIGTERM):
+    """Signal a process this bridge started and all in its group. One that has ended is no error: until it is waited for,
+    Linux signals it all the same and macOS says EPERM."""
     try:
         os.killpg(p.pid, by)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 
