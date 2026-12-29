@@ -64,7 +64,10 @@ pub(crate) fn write_crate_for_the_file(asked: &WriteCrateAsked) -> anyhow::Resul
         top,
         wrote,
         mcp_json: entry.path,
+        wf_repository: REPOSITORY,
         wf_revision: revision,
+        check_before_commit: check_with_an_empty_cache(&new.install.manifest),
+        if_the_commit_is_missing: how_to_mend_the_pin(&new.install.manifest),
         run_next: [
             format!("{} install", new.install.cargo_run()),
             new.install.says_to_install(),
@@ -74,6 +77,18 @@ pub(crate) fn write_crate_for_the_file(asked: &WriteCrateAsked) -> anyhow::Resul
 
 fn is_a_commit(revision: &str) -> bool {
     matches!(revision.len(), 40 | 64) && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn check_with_an_empty_cache(manifest: &str) -> String {
+    format!(
+        "cache=\"$(mktemp -d)\" && CARGO_HOME=\"$cache\" cargo generate-lockfile --manifest-path {manifest}"
+    )
+}
+
+fn how_to_mend_the_pin(manifest: &str) -> String {
+    format!(
+        "commit none of it yet, and keep harness/ with all you changed in it. Either have that commit pushed to a branch of {REPOSITORY} that stays, which leaves the pin as it is, or choose a commit that is there and write its whole id as the rev of both guides and wf in {manifest}: `git ls-remote {REPOSITORY}` lists where its branches and tags are. A commit you choose lacks what only your build of wf has. Then run the check again"
+    )
 }
 
 fn refuse_what_is_not_committed(top: &Path) -> anyhow::Result<()> {
@@ -146,7 +161,10 @@ pub(crate) struct CrateWritten {
     top: PathBuf,
     wrote: Vec<PathBuf>,
     mcp_json: PathBuf,
+    wf_repository: &'static str,
     wf_revision: &'static str,
+    check_before_commit: String,
+    if_the_commit_is_missing: String,
     run_next: [String; 2],
 }
 
@@ -159,12 +177,15 @@ impl Render for CrateWritten {
             .collect();
         let [install, mcp_install] = &self.run_next;
         let name = &self.name;
+        let top = self.top.display();
         format!(
-            "wrote {}, and {} starts the crate now: commit them\nthe crate takes wf and guides from commit {} and reads the checks, jobs, tools and guards of {FILE} each time it starts\nguides = true above the tables in {FILE} enables the repository's guides\n{name} is this repository's own command: give each script that people or agents run by hand a command of it, such as {name} render, with Factory::command\ncommands, programs, tools and lanes go into harness/src/main.rs, after .reads_wf_toml()\nrun next, in {}:\n  {install}\n  {mcp_install}\n",
+            "wrote {}, and {} starts the crate now: commit them once the check below passes\nthe crate takes wf and guides from commit {} of {}, the commit this wf was built from\na wf built in a checkout can pin a commit that only this machine has, and then nobody else can build the crate. Nothing was fetched to find out. Check it in {top}, with an empty cargo cache that no earlier fetch has filled:\n  {}\nthe cache stays in a temporary folder. If cargo cannot find the commit, {}\nthe crate reads the checks, jobs, tools and guards of {FILE} each time it starts\nguides = true above the tables in {FILE} enables the repository's guides\n{name} is this repository's own command: give each script that people or agents run by hand a command of it, such as {name} render, with Factory::command\ncommands, programs, tools and lanes go into harness/src/main.rs, after .reads_wf_toml()\nrun next, in {top}:\n  {install}\n  {mcp_install}\n",
             wrote.join(", "),
             self.mcp_json.display(),
             self.wf_revision,
-            self.top.display(),
+            self.wf_repository,
+            self.check_before_commit,
+            self.if_the_commit_is_missing,
         )
     }
 }
