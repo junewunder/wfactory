@@ -67,6 +67,7 @@ pub struct Install {
     pub codex_homes: Vec<PathBuf>,
     pub own_app_folders: Vec<PathBuf>,
     pub job_variables: Vec<String>,
+    pub personal_variables: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -125,6 +126,7 @@ impl Install {
             codex_homes: Vec::new(),
             own_app_folders: Vec::new(),
             job_variables: Vec::new(),
+            personal_variables: Vec::new(),
         })
     }
 

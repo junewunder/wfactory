@@ -24,7 +24,7 @@ const PROGRAMS_WF_STARTS_READ: [&str; 4] = [
 
 const CODEX_ALWAYS_PASSES: [&str; 6] = ["HOME", "PATH", "SHELL", "USER", "LANG", "LOGNAME"];
 
-pub(super) fn passed_on(of_jobs: &[String]) -> Vec<&str> {
+pub(super) fn passed_on(of_the_factory: &[String]) -> Vec<&str> {
     let mut names: Vec<&str> = lane::CODEX_SERVER_ENV
         .into_iter()
         .chain([lane::T3_THREAD_VAR, lane::T3_HOME_VAR])
@@ -32,8 +32,12 @@ pub(super) fn passed_on(of_jobs: &[String]) -> Vec<&str> {
         .chain(lane::SIGN_IN_ENV)
         .chain(PROGRAMS_WF_STARTS_READ)
         .collect();
-    let of_jobs = of_jobs.iter().map(String::as_str);
-    for name in crate::job::PASSED_THROUGH.iter().copied().chain(of_jobs) {
+    let of_the_factory = of_the_factory.iter().map(String::as_str);
+    for name in crate::job::PASSED_THROUGH
+        .iter()
+        .copied()
+        .chain(of_the_factory)
+    {
         if !names.contains(&name) && !CODEX_ALWAYS_PASSES.contains(&name) {
             names.push(name);
         }
@@ -65,10 +69,11 @@ pub(super) fn longer_than_any_wait() -> jiff::SignedDuration {
 
 impl Install {
     fn codex_entry(&self, start: &Value) -> Vec<(&'static str, Value)> {
+        let of_the_factory = [&self.job_variables[..], &self.personal_variables].concat();
         vec![
             (COMMAND, start["command"].clone()),
             ("args", start["args"].clone()),
-            (ENV_VARS, json!(passed_on(&self.job_variables))),
+            (ENV_VARS, json!(passed_on(&of_the_factory))),
             ("tool_timeout_sec", json!(longer_than_any_wait().as_secs())),
         ]
     }

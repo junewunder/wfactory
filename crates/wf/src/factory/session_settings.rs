@@ -10,6 +10,7 @@ use tracker::{
 };
 
 use super::Factory;
+use super::personal::ReadFrom;
 use crate::cli::{SettingsCommand, SettingsOf};
 use crate::commands::open_store;
 use crate::output::Output;
@@ -52,7 +53,7 @@ impl Factory {
         let now = clock();
         let changed = match command {
             SettingsCommand::Personal => {
-                out.show(&self.personal_settings(false)?)?;
+                out.show(&self.personal_settings(ReadFrom::Shell)?)?;
                 return Ok(ExitCode::SUCCESS);
             }
             SettingsCommand::List => {

@@ -253,13 +253,22 @@ fn a_planned_up_accepts_a_removed_setting_but_still_checks_the_rest_of_the_shell
     let planned = ("WF_PLANNED_VARIABLES", "PATH WF_PERSONAL_SHOW_TITLE HOME");
     let removed = ("WF_PERSONAL_SHOW_TITLE", "true");
     let up = checkout.previews_up(&[planned, removed]);
-    assert!(up.status.success(), "accept the timer's old settings: {up:?}");
+    assert!(
+        up.status.success(),
+        "accept the timer's old settings: {up:?}"
+    );
 
     let typo = ("WF_PERSONAL_SHOW_TITL", "true");
     let error = refusal(&checkout.previews_up(&[planned, removed, typo]));
-    assert!(error.contains(typo.0) && error.contains("show_pr_usage"), "{error}");
+    assert!(
+        error.contains(typo.0) && error.contains("show_pr_usage"),
+        "{error}"
+    );
     let error = refusal(&checkout.previews_up(&[planned, removed, (SHOW_USAGE, "no")]));
-    assert!(error.contains(SHOW_USAGE) && error.contains("true or false"), "{error}");
+    assert!(
+        error.contains(SHOW_USAGE) && error.contains("true or false"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -267,9 +276,16 @@ fn keeping_a_removed_personal_setting_names_the_change_that_lets_up_proceed() {
     let checkout = Checkout::new();
     let state = checkout.at().join(".wf");
     std::fs::create_dir_all(&state).unwrap();
-    let mut store = store::Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::from_u128(1)).unwrap();
+    let mut store =
+        store::Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::from_u128(1)).unwrap();
     tracker::Runs::new(&mut store)
-        .up(&tracker::Up { lanes: Some(1), ..Default::default() }, jiff::Timestamp::UNIX_EPOCH)
+        .up(
+            &tracker::Up {
+                lanes: Some(1),
+                ..Default::default()
+            },
+            jiff::Timestamp::UNIX_EPOCH,
+        )
         .unwrap();
     drop(store);
     let removed = "WF_PERSONAL_SHOW_TITLE";
@@ -285,8 +301,15 @@ fn keeping_a_removed_personal_setting_names_the_change_that_lets_up_proceed() {
         error.contains(&format!("--change-setting {removed}")),
         "let up explain how to drop the removed setting: {error}"
     );
+    let dropped = [&up[..], &["--change-setting", removed]].concat();
+    let said = checkout.says(&dropped, &[service_dir]);
+    let said = String::from_utf8_lossy(&said.stderr);
+    assert!(!said.contains(removed), "take the advice: {said}");
     let error = refusal(&checkout.says(&up, &[service_dir, (removed, "true")]));
-    assert!(error.contains(&format!("unknown personal setting {removed}")), "{error}");
+    assert!(
+        error.contains(&format!("unknown personal setting {removed}")),
+        "{error}"
+    );
 }
 
 #[test]
