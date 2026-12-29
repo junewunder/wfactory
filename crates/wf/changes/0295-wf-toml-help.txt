@@ -1,0 +1,2 @@
+What changed: The new command wf-toml, in plain wf and in every factory, prints how to write each entry of a wf.toml with an example to copy. That text left the end of plain wf --help.
+What to do: If your factory has a command of its own named wf-toml, give it another name: a name that wf has is refused at start.

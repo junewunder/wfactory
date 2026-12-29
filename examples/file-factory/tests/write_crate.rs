@@ -443,6 +443,90 @@ fn write_crate_says_what_it_pins_how_to_check_it_and_how_to_mend_it_before_a_com
 }
 
 #[test]
+fn how_to_write_the_file_is_told_the_same_before_and_after_there_is_one_and_leaves_nothing() {
+    let would_run = "format = 1\nguides = true\n\n[check.lint]\ncommand = \"touch ran\"\ntime = \"1m\"\nready = { command = \"touch ran\", remedy = \"touch ran\" }\n\n[tool.say]\ndescription = \"Say it\"\ncommand = \"touch ran\"\ntime = \"1s\"\n";
+    let empty = World::holding(&[]);
+    let private = World::holding(&[]);
+    std::fs::create_dir_all(private.repo.join(".wf/private")).unwrap();
+    private.put(".wf/private/wf.toml", would_run);
+    let awaiting_trust = World::holding(&[("wf.toml", would_run)]);
+    let of_a_crate = World::holding(&[("wf.toml", would_run)]);
+    let mut told = Vec::new();
+    for (state, world, program, is_a_harness) in [
+        ("empty", &empty, PLAIN_WF, false),
+        ("private file", &private, PLAIN_WF, true),
+        ("awaiting trust", &awaiting_trust, PLAIN_WF, true),
+        ("Rust factory", &of_a_crate, THE_CRATE, true),
+    ] {
+        let before = files_under(world.dir.path());
+        let ran = |args: &[&str]| {
+            let ran = world.run(program, args);
+            assert!(ran.status.success(), "{state}, {args:?}: {}", said(&ran));
+            String::from_utf8(ran.stdout).unwrap()
+        };
+        let first = ran(&["--help"]);
+        assert_eq!(
+            first.contains("run-check "),
+            is_a_harness,
+            "{state}: {first}"
+        );
+        assert!(
+            first.contains("  wf-toml  ") && first.contains("how to write each entry"),
+            "{state}: name wf-toml in the first help: {first}"
+        );
+        let help = ran(&["wf-toml", "--help"]);
+        let printed = ran(&["wf-toml"]);
+        assert!(help.contains(printed.trim_end()), "{state}: {help}");
+        assert_eq!(
+            files_under(world.dir.path()),
+            before,
+            "{state}: asking for help ran a command, granted trust or left state"
+        );
+        told.push(printed);
+    }
+    assert!(
+        told[0].contains("[tool.find_word.input.word]"),
+        "{}",
+        told[0]
+    );
+    assert!(told.iter().all(|it| *it == told[0]), "{told:?}");
+}
+
+#[test]
+fn the_example_that_wf_toml_prints_serves_an_entry_of_each_kind_and_its_tool_finds_the_word() {
+    let world = World::holding(&[]);
+    let printed = world.json(PLAIN_WF, &["wf-toml"]);
+    world.put("wf.toml", printed["example"].as_str().unwrap());
+    for folder in ["docs", "web", "guides"] {
+        std::fs::create_dir(world.repo.join(folder)).unwrap();
+    }
+    world.put("docs/room.md", "a lamp\na chair\n");
+    world.put("web/page.ts", "");
+    world.git(&["add", "."]);
+    world.a_person_accepts_the_file();
+    world.json(PLAIN_WF, &["tracker", "add", "Hang the lamp"]);
+    let status = world.json(PLAIN_WF, &["status"]);
+    let wrong = status["wrong_in_wf_toml"].as_array();
+    assert!(wrong.is_none_or(Vec::is_empty), "{wrong:?}");
+    for program in [PLAIN_WF, THE_CRATE] {
+        let tried = world.run(program, &["try-tools", "--require-examples"]);
+        assert!(tried.status.success(), "{program}: {}", said(&tried));
+        let mut session = world.session(world.command(program, &["mcp"]));
+        let tools = session.tools();
+        assert_eq!(choices(&tools, "run_check", "check"), ["lint", "needed"]);
+        assert_eq!(choices(&tools, "start_job", "name"), ["build"]);
+        let mut finds = |word: &str| session.call("find_word", &json!({ "word": word }));
+        assert_eq!(finds("chair"), "docs/room.md:2:a chair\n");
+        assert!(!finds("moth").contains("room.md"));
+        let guards = world.json(program, &["guards", "list"]);
+        let mut guards = guards["guards"].as_array().unwrap().iter();
+        assert!(guards.any(|guard| guard["guard"] == "no-pkill-by-pattern"));
+        let guides = world.run(program, &["guides", "list"]);
+        assert!(guides.status.success(), "{program}: {}", said(&guides));
+    }
+}
+
+#[test]
 fn the_check_fails_for_a_pin_only_this_machine_has_and_passes_once_others_can_fetch_it() {
     let library = |name| format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n");
     let development = World::holding(&[]);

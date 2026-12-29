@@ -96,6 +96,7 @@ mod usage;
 mod verified;
 mod way_back;
 mod wf_source;
+mod wf_toml;
 mod why;
 mod wish;
 
@@ -306,6 +307,10 @@ fn run_command(
     }
     if let Command::RepoChecks(asked) = command {
         Output::of(global.json).show(&asked.listing(global.state_dir.as_deref())?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::WfToml = command {
+        Output::of(global.json).show(&wf_toml::HowToWriteIt::shown())?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::WriteLauncher(asked) = command {
