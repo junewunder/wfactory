@@ -422,6 +422,23 @@ fn options_to_only_parse(program: &str) -> &'static [&'static str] {
     row_for(ONLY_PARSE_A_FILE, program).unwrap_or_default()
 }
 
+pub fn file_run_by(words: &[String]) -> Option<&str> {
+    let (first, rest) = words.split_first()?;
+    let program = paths::unversioned(paths::file_name(first));
+    let reads_a_file = [SHELLS, PYTHONS, RUN_A_FILE]
+        .iter()
+        .any(|programs| programs.contains(&program));
+    if !reads_a_file {
+        return first.contains(['/', '.']).then_some(first);
+    }
+    let (options, _) = arguments::leading(rest, Takes::by(program));
+    if options.has(options_to_only_parse(program)) {
+        return None;
+    }
+    let named = Arguments::of(program, rest).words();
+    named.into_iter().find(|word| *word != "run")
+}
+
 fn says_dry_run(words: &[String]) -> bool {
     let said = words.iter().enumerate().rev().find_map(|(at, word)| {
         let after = word.strip_prefix(DRY_RUN)?;

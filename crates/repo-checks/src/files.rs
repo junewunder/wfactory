@@ -21,6 +21,10 @@ pub struct Files {
 pub struct ListedFiles(Files);
 
 impl ListedFiles {
+    pub(crate) fn all(&self) -> &Files {
+        &self.0
+    }
+
     pub fn own(&self) -> &BTreeSet<String> {
         &self.0.names
     }

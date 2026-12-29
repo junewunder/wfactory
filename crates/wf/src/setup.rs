@@ -1,6 +1,7 @@
 mod areas;
 mod guides;
 mod proposals;
+mod scripts;
 #[cfg(test)]
 mod tests;
 mod written;
@@ -15,12 +16,13 @@ use repo_checks::NotRead;
 use serde::Serialize;
 
 use self::proposals::{As, InTheFile, LeftOut, Proposal, Sorted, place};
+use self::scripts::ToInspect;
 use crate::cli::{Accepted, SetupAsked};
 use crate::output::{Output, Render};
 
 pub static HELP: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Without --private or --share it reads what repo-checks lists and runs none of it, needs no factory and leaves no state directory behind. Without --accept it writes nothing.\n\nEach check or job is a table as it would stand in {FILE} at the top of the checkout, with a number, the file the command was found in, and why it is a check or a job. A check judges a change. A job is asked for by name and waits for room on the machine: every build is proposed as one. At most six checks and six jobs are shown and the rest are counted, until --all is given. Each time limit is a guess and says so in the file. A command that deploys, publishes, installs, starts a server, watches files, rewrites them, only prints them formatted or takes arguments is named as left out, and so is one that calls a command that deploys, publishes, installs, starts a server, watches files or rewrites them, and one that a contributor guide discourages or only a guide names. All this is read from the text of the command alone, so look at a script before you accept it. Where a pull request workflow runs a tool with other arguments than setup would guess, its command is proposed, unless it only lists what there is to check, as pytest --collect-only does. A command the repository declares stays, and the proposal says what the workflow runs instead. A build that the workflow runs before a check is named with it.\n\nSetup also looks for documents paired with areas in Markdown tables and lists. In the first paragraph of a document, a folder must be in code, in a link or written with a slash. Paths are tried beside the document first, then at the top of the checkout. A row such as | apps/web | [Layout](docs/web.md#layout) | proposes a guide for apps/web/** and shows how many tracked files it covers. Each folder gets its own proposal. A name alone must name a single tracked folder. Without --all, setup shows up to six guide proposals and six reasons for leaving guides out and counts the rest. A guide that would cover more than a third of the tracked files is left out. Accepting a guide writes a new file in guides/ that refers to the document. It leaves the document and the table alone. To give sessions the repository's guides with plain wf, set guides = true above the tables in {FILE} and see wf trust --help.\n\nAn agent may run this, and asks the person whose repository it is which numbers to accept. --accept 1,3,4 writes the chosen guides and puts the chosen checks and jobs at the end of {FILE}, or into a new one, and leaves the rest of the file as it is. A proposal that was shown and not accepted is kept in the list `declined` under [setup] in the same file, so that it is not proposed again: take its line out to see it again. One that was only counted is not declined. Numbers seen with --all are accepted with --all.\n\nA command that a check or job in the file runs already is not proposed, also when the file runs it with others or with more arguments.\n\n{}",
+        "Without --private or --share it reads what repo-checks lists and runs none of it, needs no factory and leaves no state directory behind. Without --accept it writes nothing.\n\nEach check or job is a table as it would stand in {FILE} at the top of the checkout, with a number, the file the command was found in, and why it is a check or a job. A check judges a change. A job is asked for by name and waits for room on the machine: every build is proposed as one. At most six checks and six jobs are shown and the rest are counted, until --all is given. Each time limit is a guess and says so in the file. A command that deploys, publishes, installs, starts a server, watches files, rewrites them, only prints them formatted or takes arguments is named as left out, and so is one that calls a command that deploys, publishes, installs, starts a server, watches files or rewrites them, and one that a contributor guide discourages or only a guide names. All this is read from the text of the command alone, so look at a script before you accept it. Where a pull request workflow runs a tool with other arguments than setup would guess, its command is proposed, unless it only lists what there is to check, as pytest --collect-only does. A command the repository declares stays, and the proposal says what the workflow runs instead. A build that the workflow runs before a check is named with it.\n\nSetup also looks for documents paired with areas in Markdown tables and lists. In the first paragraph of a document, a folder must be in code, in a link or written with a slash. Paths are tried beside the document first, then at the top of the checkout. A row such as | apps/web | [Layout](docs/web.md#layout) | proposes a guide for apps/web/** and shows how many tracked files it covers. Each folder gets its own proposal. A name alone must name a single tracked folder. Without --all, setup shows up to six guide proposals and six reasons for leaving guides out and counts the rest. A guide that would cover more than a third of the tracked files is left out. Accepting a guide writes a new file in guides/ that refers to the document. It leaves the document and the table alone. To give sessions the repository's guides with plain wf, set guides = true above the tables in {FILE} and see wf trust --help.\n\nAn agent may run this, and asks the person whose repository it is which numbers to accept. --accept 1,3,4 writes the chosen guides and puts the chosen checks and jobs at the end of {FILE}, or into a new one, and leaves the rest of the file as it is. A proposal that was shown and not accepted is kept in the list `declined` under [setup] in the same file, so that it is not proposed again: take its line out to see it again. One that was only counted is not declined. Numbers seen with --all are accepted with --all.\n\nScripts to inspect are files of the repository that no recipe found here and no command in {FILE} runs: those that start with #! and those with an entry point, such as if __name__ == \"__main__\" in Python. Each is named with that evidence and has no number, since nothing here says what it does. Setup never runs, proposes or declines one. The first six are shown and the rest are counted, until --all is given. With --json they are in scripts_to_inspect, and scripts_to_inspect_not_shown counts the rest.\n\nA command that a check or job in the file runs already is not proposed, also when the file runs it with others or with more arguments.\n\n{}",
         crate::own_harness::HELP
     )
 });
@@ -72,6 +74,8 @@ struct Proposed {
     guides_left_out_not_shown: usize,
     left_out: Vec<LeftOut>,
     guides_left_out: Vec<guides::LeftOut>,
+    #[serde(flatten)]
+    to_inspect: ToInspect,
     in_the_file: usize,
     declined: usize,
     not_read: Vec<NotRead>,
@@ -90,21 +94,26 @@ struct Wrote {
 }
 
 pub fn execute(asked: &SetupAsked, out: Output) -> anyhow::Result<()> {
-    let (listing, files) = repo_checks::list_with_files(Path::new("."))?;
+    let survey = repo_checks::survey(Path::new("."))?;
+    let listing = &survey.listing;
     let file = Path::new(&listing.top).join(FILE);
     let text = written::read(&file)?;
     let there = in_the_file(Path::new(&listing.top), text.as_deref())?;
-    let sorted = proposals::sorted(&listing, &there);
-    let guides = guides::find(Path::new(&listing.top), &files, &there.declined)?;
+    let sorted = proposals::sorted(listing, &there);
+    let guides = guides::find(Path::new(&listing.top), &survey.files, &there.declined)?;
     let holds_something =
         !there.names.is_empty() || !there.declined.is_empty() || guides.existing > 0;
+    let standalone = survey.standalone_scripts(&there.all_commands);
+    let not_read = [&listing.not_read[..], &standalone.not_read].concat();
+    let to_inspect = ToInspect::of(standalone.scripts, Path::new(&listing.top));
     let proposed = proposed(
         asked.all,
         holds_something,
         sorted,
         guides,
+        to_inspect,
         file,
-        listing.not_read,
+        not_read,
     );
     match &asked.accept {
         Some(accepted) => out.show(&accept(accepted, proposed, text.as_deref())?),
@@ -118,6 +127,8 @@ fn in_the_file(top: &Path, text: Option<&str>) -> anyhow::Result<InTheFile> {
     };
     let read = HarnessFile::parse(text)
         .with_context(|| format!("mend {FILE} first, since nothing can be added to it as it is"))?;
+    let all_commands = read.references.commands.iter();
+    let all_commands = all_commands.map(|at| at.command.words()).collect();
     let checks = read
         .checks
         .into_iter()
@@ -131,6 +142,7 @@ fn in_the_file(top: &Path, text: Option<&str>) -> anyhow::Result<InTheFile> {
     Ok(InTheFile {
         names,
         commands,
+        all_commands,
         called: called
             .into_iter()
             .map(|called| (called.command, called.directory))
@@ -144,6 +156,7 @@ fn proposed(
     holds_something: bool,
     sorted: Sorted,
     mut guides: guides::Found,
+    to_inspect: ToInspect,
     file: PathBuf,
     not_read: Vec<NotRead>,
 ) -> Proposed {
@@ -183,6 +196,7 @@ fn proposed(
         proposals,
         left_out: sorted.left_out,
         guides_left_out: guides.left_out,
+        to_inspect: to_inspect.at_most(limit),
         in_the_file: sorted.in_the_file + guides.existing,
         declined: sorted.declined + guides.declined,
         not_read,
@@ -316,6 +330,7 @@ impl Render for Proposed {
             counted(self.jobs_not_shown, "job"),
             counted(self.guides_not_shown, "guide"),
             counted(self.guides_left_out_not_shown, "guide").map(|more| format!("{more} left out")),
+            counted(self.to_inspect.not_shown(), "script").map(|more| format!("{more} to inspect")),
         ]
         .into_iter()
         .flatten()
@@ -346,6 +361,7 @@ impl Render for Proposed {
                 .collect();
             parts.push(format!("Guides left out:\n{}", lines.join("\n")));
         }
+        parts.extend(self.to_inspect.human());
         if !self.not_read.is_empty() {
             let not_read = self.not_read.iter();
             let lines: Vec<String> = not_read

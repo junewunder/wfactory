@@ -21,6 +21,7 @@ toml.workspace = true
 yaml_serde.workspace = true
 
 [dev-dependencies]
+os.workspace = true
 same-features.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

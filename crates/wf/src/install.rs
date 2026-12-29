@@ -58,6 +58,18 @@ pub const HOOK_LAUNCHER_MARK: &str =
 const BUILD_LOCK: &str = "wf-build/lock";
 pub(crate) const BUILD_AGAIN_TOOL: &str = "build_harness";
 
+pub(crate) fn is_a_launcher_wf_wrote(text: &str) -> bool {
+    text.lines().nth(1).is_some_and(|line| {
+        [
+            LAUNCHER_MARK,
+            HOOK_LAUNCHER_MARK,
+            pinned::PINNED_LAUNCHER_MARK,
+        ]
+        .iter()
+        .any(|mark| line.starts_with(mark))
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
     pub name: String,

@@ -9,6 +9,7 @@ const OPENS_A_CONDITION: &[&str] = &["ifeq", "ifneq", "ifdef", "ifndef"];
 const BEFORE_AN_ASSIGNMENT: &[&str] = &["export", "unexport", "override", "private"];
 const INCLUDES: &str = "include";
 const INCLUDES_IF_THERE: &[&str] = &["-include", "sinclude"];
+const THE_FOLDER_MAKE_RUNS_IN: &str = "CURDIR";
 const DEFAULT_GOAL: &str = ".DEFAULT_GOAL";
 const TAKES_NO_SEPARATOR: &[&str] = &["vpath", "undefine", "load", "-load"];
 
@@ -173,7 +174,11 @@ impl Makefile {
     }
 
     fn value_of(&self, name: &str) -> Option<&str> {
-        self.variables.get(name).map(String::as_str)
+        let its_own_folder = (name == THE_FOLDER_MAKE_RUNS_IN).then_some(".");
+        self.variables
+            .get(name)
+            .map(String::as_str)
+            .or(its_own_folder)
     }
 
     fn expand(&self, text: &str) -> String {
