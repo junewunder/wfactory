@@ -190,6 +190,44 @@ fn earlier_runs_decide_whatever_the_factory_lists() {
 }
 
 #[test]
+fn while_the_store_is_upgraded_the_list_alone_decides_and_earlier_runs_count_again_after_it() {
+    let light = "cargo test one_small_test";
+    for last in ["run_environment", "opened_session"] {
+        let world = World::new();
+        world.ran_as_a_job(&["simulate", "all"], 5 * GIB);
+        world.ran_as_a_job(&["cargo", "test", "one_small_test"], GIB);
+        let database = world.at("state/state.db");
+        let id = store::identify(&database).unwrap().id;
+        store::rewrite_as_of(&database, last).unwrap();
+
+        let mut offered = None;
+        store::Store::open_to_move_the_run(&database, id, &mut |_| {
+            assert_eq!(world.refusal("simulate all"), None, "{last}");
+            offered = world.refusal(light);
+            Ok(())
+        })
+        .unwrap();
+        let offered = offered.unwrap();
+        assert!(
+            offered.contains("the factory lists it as heavy"),
+            "{offered}"
+        );
+
+        let refused = world.refusal("simulate all").unwrap();
+        assert!(refused.contains("it held 5.0 GiB"), "{refused}");
+        assert_eq!(world.refusal(light), None, "{last}");
+        typed(&world, line_offered(&offered));
+        let built = std::fs::read_to_string(world.at("built")).unwrap();
+        assert_eq!(
+            built.matches("with test one_small_test\n").count(),
+            2,
+            "{built}"
+        );
+        world.nothing_broke();
+    }
+}
+
+#[test]
 fn where_a_server_follows_in_the_background_the_job_line_goes_before_the_heavy_part_alone() {
     let world = World::new();
     let refused = world
