@@ -48,6 +48,8 @@ pub const PASSED_BEFORE: &str = "     Passed before, at ";
 const BUILT_FROM: &str = "     Built from ";
 const RUNS_EVERY_TIME: &str = "     Runs every time: ";
 const CHANGED_WHILE_BUILDING: &str = "a file of the checkout changed while the tests were built, so what passes now is no pass for the files as they are\n";
+const NO_PASS_TO_RELY_ON: &str = "every test runs, and no pass is kept for the next run: ";
+const NO_PASS_WAS_KEPT: &str = "     No earlier pass counted, and the next run starts every test again, since no pass could be kept: ";
 const PACKAGE: &str = "-p";
 const NAME_TARGETS: &str = "name each target as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME, and after it at most one word, to run only the tests with that word in their name. The form cargo test takes works too: every -p PACKAGE first, then every --lib, --test NAME and --bin NAME, and --no-fail-fast, which changes nothing here";
 
@@ -342,7 +344,7 @@ fn run_them(
         .before_the_build
         .as_ref()
         .map_or_else(Digests::default, Checkout::digests);
-    let keys = kept.keys(root, &executables, &mut digests, say);
+    let (keys, told_of_no_pass_kept) = kept.keys(root, &executables, &mut digests, say);
     let (passed_before, to_run) = kept.passed_before(root, executables, &keys, say);
     let times = Times::of_the_last_run(root, &kept.folder);
     let words = |executable: &Executable| kept.words_for(executable);
@@ -360,6 +362,7 @@ fn run_them(
         ));
     }
     let settled = settle(root, (ran, docs), kept, shape, say);
+    say(&told_of_no_pass_kept);
     say(&told_of_the_left_out);
     settled
 }
@@ -420,22 +423,21 @@ impl Kept {
         executables: &[Executable],
         digests: &mut Digests,
         say: &mut dyn FnMut(&str),
-    ) -> BTreeMap<PathBuf, Keys> {
-        let mut keys = self
-            .keys_of(root, executables, digests)
-            .unwrap_or_else(|error| {
-                say(&format!(
-                    "every test runs, and no pass is kept for the next run: {error}\n"
-                ));
-                BTreeMap::new()
-            });
+    ) -> (BTreeMap<PathBuf, Keys>, String) {
+        let mut keys = match self.keys_of(root, executables, digests) {
+            Ok(keys) => keys,
+            Err(error) => {
+                say(&format!("{NO_PASS_TO_RELY_ON}{error}\n"));
+                return (BTreeMap::new(), format!("{NO_PASS_WAS_KEPT}{error}\n"));
+            }
+        };
         if !keys.is_empty() && !self.built_from_the_files_as_they_are(root, digests) {
             say(CHANGED_WHILE_BUILDING);
             for keys in keys.values_mut() {
                 keys.on_these_files = None;
             }
         }
-        keys
+        (keys, String::new())
     }
 
     fn built_from_the_files_as_they_are(&self, root: &Path, digests: &mut Digests) -> bool {
@@ -1664,6 +1666,98 @@ mod tests {
         assert_eq!(copy.passed_before_at(NOON), ["tests/other.rs"]);
         assert_eq!(copy.passed_before_at(NOON), both);
         assert!(copy.passed_before_at(six_hours_after(NOON)).is_empty());
+    }
+
+    const TOLD_BEFORE_THE_TESTS: &str = "every test runs, and no pass is kept for the next run: ";
+    const TOLD_AT_THE_END: &str = "     No earlier pass counted, and the next run starts every test again, since no pass could be kept: ";
+    const FAILS_ONCE_WHAT_IS_LINKED_IS_BROKEN: &str = "! grep -q broken linked/guide.md\n";
+
+    #[test]
+    fn a_link_to_a_file_keeps_passes_until_what_it_links_to_changes() {
+        let programs = Programs::new().with("one", FAILS_ONCE_WHAT_IS_LINKED_IS_BROKEN);
+        let root = programs.root.path();
+        let link = root.join("one/linked/guide.md");
+        std::fs::create_dir(root.join("one/linked")).unwrap();
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/guide.md"), "whole\n").unwrap();
+        std::fs::write(root.join("docs/other.md"), "broken\n").unwrap();
+        std::os::unix::fs::symlink("../../docs/guide.md", &link).unwrap();
+        let check = || programs.judged_while(false, NOON, &TWO_AT_ONCE, &NO_DOCS);
+        let passes_and_then_counts = || {
+            check().0.unwrap();
+            let (_, said) = check();
+            assert_eq!(passed_before(&said), ["tests/one.rs"], "{said}");
+            assert!(!said.contains(TOLD_AT_THE_END), "{said}");
+            programs.judged_as_targets(&TWO_AT_ONCE).unwrap();
+        };
+
+        passes_and_then_counts();
+        std::fs::write(root.join("docs/guide.md"), "broken\n").unwrap();
+        check().0.unwrap_err();
+        std::fs::write(root.join("docs/guide.md"), "whole\n").unwrap();
+        passes_and_then_counts();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("../../docs/other.md", &link).unwrap();
+        programs.judged_as_targets(&TWO_AT_ONCE).unwrap_err();
+    }
+
+    #[test]
+    fn a_link_to_a_directory_costs_every_pass_and_is_named_with_a_remedy_before_and_after_the_tests()
+     {
+        let programs = Programs::new()
+            .with("one", FAILS_ONCE_WHAT_IS_LINKED_IS_BROKEN)
+            .with("other", "true\n");
+        let root = programs.root.path();
+        let link = root.join("one/linked");
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/guide.md"), "whole\n").unwrap();
+        std::os::unix::fs::symlink("../docs", &link).unwrap();
+        let check = || programs.judged_while(false, NOON, &TWO_AT_ONCE, &NO_DOCS);
+        for round in 1..=2 {
+            let (judged, said) = check();
+            judged.unwrap();
+            assert!(passed_before(&said).is_empty(), "round {round}: {said}");
+            let why = "one/linked is a link to a directory, ";
+            let first_test = said.find(pool::TOOK).unwrap();
+            let before = said.find(&format!("{TOLD_BEFORE_THE_TESTS}{why}")).unwrap();
+            assert!(before < first_test, "{said}");
+            let last = said.lines().last().unwrap();
+            assert!(
+                last.starts_with(&format!("{TOLD_AT_THE_END}{why}"))
+                    && last.ends_with("link to each file you need instead"),
+                "{said}"
+            );
+        }
+        std::fs::write(root.join("docs/guide.md"), "broken\n").unwrap();
+        let (judged, said) = check();
+        judged.unwrap_err();
+        assert!(
+            said.lines().last().unwrap().starts_with(TOLD_AT_THE_END),
+            "a slow check that failed says so too: {said}"
+        );
+
+        std::fs::remove_file(&link).unwrap();
+        assert!(programs.passed_before_at(NOON).is_empty());
+        assert_eq!(
+            programs.passed_before_at(NOON),
+            ["tests/one.rs", "tests/other.rs"]
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_told_with_its_error_and_beside_every_link_to_a_directory() {
+        let programs = Programs::new().with("one", "true\n");
+        let root = programs.root.path();
+        for (to, link) in [("one", "first"), ("loops", "loops"), ("one", "second")] {
+            std::os::unix::fs::symlink(to, root.join(link)).unwrap();
+        }
+        let (_, said) = programs.judged(&TWO_AT_ONCE);
+        let last = said.lines().last().unwrap();
+        for named in ["first", "second"] {
+            let named = format!("{named} is a link to a directory, ");
+            assert!(last.contains(&named), "{said}");
+        }
+        assert!(last.contains("; cannot read loops: "), "{said}");
     }
 
     #[test]
