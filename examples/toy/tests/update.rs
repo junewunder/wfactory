@@ -255,6 +255,17 @@ fn unused_since_a_revision_lists_only_the_calls_added_after_it() {
     let no_listing = holds("crates/wf/Cargo.toml", "");
     let every = toy_calls(&world, &["unused"]);
     assert!(every.len() > 1, "{every:?}");
+    let declared: String = every[1..]
+        .iter()
+        .map(|method| format!("    pub fn {method}(mut self) -> Factory {{\n    }}\n"))
+        .collect();
+    let last = &every[0];
+    let only_in_source = holds(
+        "crates/wf/src/factory.rs",
+        &format!(
+            "impl Factory {{\n{declared}}}\n\nimpl Lamp {{\n    pub fn {last}(self) {{\n    }}\n}}\n"
+        ),
+    );
     let listed = |methods: &[String]| -> String {
         let lines = methods.iter();
         lines
@@ -269,6 +280,7 @@ fn unused_since_a_revision_lists_only_the_calls_added_after_it() {
     assert_eq!(since(&before_the_last), every[..1]);
     assert_eq!(since(&before_the_last[..9]), every[..1]);
     assert_eq!(since(&no_listing), every);
+    assert_eq!(since(&only_in_source), every[..1]);
     assert!(since("trunk").is_empty());
     let said = world.says(&["unused", "--since", "trunk"]);
     assert!(said.contains(&with_the_last[..12]), "{said}");

@@ -8,10 +8,11 @@ use crate::wf_source::{Manifests, Source};
 
 const WF: &str = "crates/wf";
 const API_LISTING: &str = "crates/wf/api.txt";
+const FACTORY_SOURCE: &str = "crates/wf/src/factory.rs";
 
 pub struct Earlier {
     pub commit: String,
-    pub api_listing: Option<String>,
+    pub api_listing: String,
 }
 
 impl Earlier {
@@ -51,12 +52,36 @@ impl Earlier {
                 short(&commit)
             );
         }
-        let api_listing = holds(API_LISTING)?
-            .then(|| git.run(repository, &["show", &format!("{commit}:{API_LISTING}")]))
-            .transpose()?;
+        let shown = |path: &str| git.run(repository, &["show", &format!("{commit}:{path}")]);
+        let api_listing = if holds(API_LISTING)? {
+            shown(API_LISTING)?
+        } else if holds(FACTORY_SOURCE)? {
+            methods_listed_from(&shown(FACTORY_SOURCE)?)
+        } else {
+            String::new()
+        };
         Ok(Earlier {
             commit,
             api_listing,
         })
     }
+}
+
+fn methods_listed_from(factory_source: &str) -> String {
+    let mut in_factory = false;
+    let mut listing = String::new();
+    for line in factory_source.lines() {
+        match line {
+            "impl Factory {" => in_factory = true,
+            "}" => in_factory = false,
+            _ => {
+                if in_factory && let Some(method) = line.strip_prefix("    pub fn ") {
+                    listing.push_str("fn Factory::");
+                    listing.push_str(method);
+                    listing.push('\n');
+                }
+            }
+        }
+    }
+    listing
 }
