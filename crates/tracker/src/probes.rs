@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use store::Store;
 
 use crate::ahead::ahead_of;
-use crate::news::REMIND_AFTER;
+use crate::news::{REMIND_AFTER, SETTLED_AFTER};
 use crate::wait_input::{WaitRow, open_waits};
 use crate::{Error, On, Probed, UnitId};
 
@@ -235,9 +235,40 @@ struct Requests {
     by_person: BTreeMap<String, Timestamp>,
     you: Option<Timestamp>,
     others: Option<Timestamp>,
+    #[serde(default)]
+    others_until: Option<Timestamp>,
+    #[serde(default)]
+    others_reminded: bool,
 }
 
 impl RequestedSince {
+    fn kept(conn: &Connection, name: &str, arg: &str) -> Result<Option<Self>, Error> {
+        let kept: Option<String> = conn
+            .query_row(
+                "SELECT requested_since FROM probe WHERE name = ?1 AND arg = ?2",
+                params![name, arg],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(kept.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    fn nobody_is_asked(
+        conn: &Connection,
+        name: &str,
+        arg: &str,
+        now: Timestamp,
+    ) -> Result<Option<String>, Error> {
+        let Some(mut history) = Self::kept(conn, name, arg)? else {
+            return Ok(None);
+        };
+        for requests in history.by_action.values_mut() {
+            requests.others_until.get_or_insert(now);
+        }
+        Ok(Some(serde_json::to_string(&history)?))
+    }
+
     fn update(
         conn: &Connection,
         name: &str,
@@ -247,23 +278,16 @@ impl RequestedSince {
         you: bool,
         now: Timestamp,
     ) -> Result<String, Error> {
-        let previous: Option<String> = conn
-            .query_row(
-                "SELECT requested_since FROM probe WHERE name = ?1 AND arg = ?2",
-                params![name, arg],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        let mut history: Self = previous
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?
-            .unwrap_or_else(|| Self {
-                action,
-                by_action: BTreeMap::new(),
-            });
+        let mut history = Self::kept(conn, name, arg)?.unwrap_or_else(|| Self {
+            action,
+            by_action: BTreeMap::new(),
+        });
         history.action = action;
+        for (asked, requests) in &mut history.by_action {
+            if *asked != action {
+                requests.others_until.get_or_insert(now);
+            }
+        }
         history
             .by_action
             .entry(action)
@@ -288,16 +312,27 @@ impl Requests {
             .collect();
         if you {
             self.you.get_or_insert(now);
+            self.others_until.get_or_insert(now);
+            return;
         }
-        let already_due = self
-            .others
-            .is_some_and(|since| now.duration_since(since) >= REMIND_AFTER);
-        if !already_due {
-            self.others = (!you).then(|| {
-                let first = self.by_person.values().copied().min().unwrap_or(now);
-                first.max(now.checked_sub(REMIND_AFTER).unwrap_or(Timestamp::MIN))
-            });
+        self.others_reminded |= self.others_could_be_reminded(now);
+        self.others_until = None;
+        if !self.others_reminded {
+            let first = self.by_person.values().copied().min().unwrap_or(now);
+            let already_due = now.checked_sub(REMIND_AFTER).unwrap_or(Timestamp::MIN);
+            self.others = Some(first.max(already_due));
         }
+    }
+
+    fn others_could_be_reminded(&self, now: Timestamp) -> bool {
+        let Some(since) = self.others else {
+            return false;
+        };
+        let stood_long_enough = match self.others_until {
+            Some(until) => until.duration_since(since) >= REMIND_AFTER + SETTLED_AFTER,
+            None => now.duration_since(since) >= REMIND_AFTER,
+        };
+        stood_long_enough && self.by_person.values().any(|asked| *asked <= since)
     }
 }
 
@@ -475,7 +510,12 @@ fn record(
                 conn, name, arg, *action, people, *you, now,
             )?),
         ),
-        _ => (None, None, None),
+        Ok(_) => (
+            None,
+            None,
+            RequestedSince::nobody_is_asked(conn, name, arg, now)?,
+        ),
+        Err(_) => (None, None, None),
     };
     let needs_a_person = people.is_some() || matches!(said, Ok(Probing::NeedsAPerson { .. }));
     let nothing_reported = matches!(said, Ok(Probing::NothingReported { .. }));
