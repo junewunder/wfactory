@@ -245,6 +245,7 @@ CASES = (
     'reads_the_owner_digest_beside_status',
     'waits_and_records',
     'tells_trends_and_how_a_wait_ended',
+    'waits_for_no_command_it_may_not_kill',
     'reports',
     'tells_each_fault_once',
     'tells_a_slow_machine_once',
@@ -426,6 +427,10 @@ def overseen(case):
                        'ended, killpg = set(), os.killpg\n'
                        'def killpg_of_a_mac(group, by):\n'
                        '    if group in ended:\n'
+                       '        try:\n'
+                       '            if hasattr(os, "waitid"): os.waitid(os.P_PID, group, os.WEXITED | os.WNOWAIT)\n'
+                       '        except ChildProcessError:\n'
+                       '            pass\n'
                        '        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))\n'
                        '    ended.add(group)\n'
                        '    killpg(group, by)\n'
@@ -700,6 +705,26 @@ def overseen(case):
             assert f'last wait on record ended {shown(alive["ended"])}, 0h ' in told and '(by failed, as no name)' in told, \
                 'a replaced overseer\'s wait must not pass for the current one\'s: ' + told
             assert told.startswith('All is well.\n') and cursors() == before and wakes()[-1] == late, 'the report changes nothing'
+
+        def waits_for_no_command_it_may_not_kill():
+            for file in (root/'other'/'hangs', root/'other'/'digest-hangs'):
+                file.touch()
+            began = time.monotonic()
+            seen = json.loads(inside('import json, os, signal\n'
+                                     'killpg, denied = os.killpg, []\n'
+                                     'def deny(group, by):\n'
+                                     '    denied.append(group)\n'
+                                     '    raise PermissionError(1, "Operation not permitted")\n'
+                                     'os.killpg, bridge.TREND_LIMIT, bridge.KILL_GRACE = deny, 1, .5\n'
+                                     'try:\n'
+                                     '    seen = bridge.views_with_trends()["other"]\n'
+                                     'finally:\n'
+                                     '    for group in denied: killpg(group, signal.SIGKILL)\n'
+                                     'print(json.dumps(seen | dict(denied=len(denied))))'))
+            assert time.monotonic() - began < 30, 'a command that may not be killed is not waited for'
+            not_stopped = 'no answer within 1 seconds, and it could not be stopped: Operation not permitted'
+            assert seen['denied'] == 2 and seen['trend_error'] == seen['owner_digest_error'] == not_stopped, seen
+            assert seen['run']['id'] == 7, 'the status is told all the same: ' + str(seen)
 
         def reports():
             begin()
@@ -1262,7 +1287,7 @@ def overseen(case):
 
         cases = {found.__name__: found for found in (
             starts_and_acts, reads_the_owner_digest_beside_status, waits_and_records, tells_trends_and_how_a_wait_ended,
-            reports, tells_each_fault_once, tells_a_slow_machine_once, tells_a_slow_machine_that_is_lost,
+            waits_for_no_command_it_may_not_kill, reports, tells_each_fault_once, tells_a_slow_machine_once, tells_a_slow_machine_that_is_lost,
             clears_no_fault_it_could_not_judge, tells_a_late_pull_request_once, tells_faults_during_a_wait,
             backs_off_and_tells_a_machine_that_is_down, prints_a_default_wait_before_it_is_killed,
             tells_what_a_stopped_wait_could_not_reach, tells_a_moved_factory, hands_over_to_another_copy,
