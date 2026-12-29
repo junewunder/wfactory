@@ -854,7 +854,7 @@ fn the_public_commands_a_factory_registers_are_shown_whether_or_not_a_tool_share
     let shown = json!([
         {"command": "press", "says": "Press a map.", "nested_commands_listed_by": null},
         {"command": "scraps", "says": "Sweep the scraps.", "nested_commands_listed_by": null},
-        {"command": "maps", "says": "The maps in the drawer", "nested_commands_listed_by": "f maps --help"},
+        {"command": "maps", "says": "The maps in the drawer", "nested_commands_listed_by": "f help maps"},
     ]);
     assert_eq!(json_of(&factory)["commands"], shown);
     let alone = factory.describe(Some(Group::Commands));
@@ -864,12 +864,60 @@ fn the_public_commands_a_factory_registers_are_shown_whether_or_not_a_tool_share
     );
     assert_eq!(
         alone.human(),
-        "Commands of the factory:\n  press   Press a map.\n  scraps  Sweep the scraps.\n  maps    The maps in the drawer; `f maps --help` lists its nested commands\n"
+        "Commands of the factory:\n  press   Press a map.\n  scraps  Sweep the scraps.\n  maps    The maps in the drawer; `f help maps` lists its nested commands\n"
     );
     assert_eq!(
         Factory::new("f").describe(Some(Group::Commands)).human(),
         "Commands of the factory: none\n"
     );
+}
+
+#[test]
+fn the_command_shown_for_nested_commands_lists_them_even_when_help_is_disabled_below() {
+    use clap::CommandFactory;
+
+    use crate::cli::FactoryCli;
+    fn never_answers(
+        _: &clap::ArgMatches,
+        _: &crate::Hand<'_, ()>,
+    ) -> anyhow::Result<std::process::ExitCode> {
+        panic!("asking for help ran the handler of a nested command")
+    }
+    let maps = || own_command("maps", "Manage maps");
+    for command in [
+        maps(),
+        maps().disable_help_flag(true),
+        maps().disable_help_subcommand(true),
+        maps().disable_help_flag(true).disable_help_subcommand(true),
+    ] {
+        let factory = Factory::new("f").subcommands(
+            command,
+            2,
+            [(
+                own_command("list", "List them."),
+                crate::Handler::WithoutStore(never_answers),
+            )],
+        );
+        let shown = json_of(&factory)["commands"][0]["nested_commands_listed_by"].clone();
+        let shown = shown.as_str().unwrap();
+        assert!(human_of(&factory).contains(&format!("`{shown}`")));
+        let answer = factory
+            .asked(
+                FactoryCli::command(),
+                FactoryCli::command,
+                shown.split(' ').map(std::ffi::OsString::from),
+            )
+            .unwrap_err();
+        assert_eq!(
+            answer.kind(),
+            clap::error::ErrorKind::DisplayHelp,
+            "{shown}: {answer}"
+        );
+        assert!(
+            answer.to_string().contains("\n  list  List them."),
+            "{shown}: {answer}"
+        );
+    }
 }
 
 #[test]
@@ -1198,7 +1246,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
             "out/$RELEASE/**",
             "gate $RELEASE",
             "kind $SENDS_AS",
-            "command $SENDS_AS --help",
+            "help command $SENDS_AS",
             "hook $SENDS_AS",
             "guard $SENDS_AS",
             "settings",

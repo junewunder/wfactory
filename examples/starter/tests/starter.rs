@@ -365,9 +365,9 @@ fn describe_lists_the_commands_of_the_starter_and_its_libraries_beside_the_tools
     assert_eq!(commands[0]["nested_commands_listed_by"], Value::Null);
     assert_eq!(
         commands[1]["nested_commands_listed_by"],
-        "starter kept --help"
+        "starter help kept"
     );
-    let nested = world.starter(&["kept", "--help"]);
+    let nested = world.starter(&["help", "kept"]);
     assert!(nested.contains("\n  restore "), "{nested}");
     let help = world.starter(&["--help"]);
     for command in commands {

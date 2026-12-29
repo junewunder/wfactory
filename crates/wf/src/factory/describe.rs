@@ -123,7 +123,7 @@ impl Factory {
                     nested_commands_listed_by: command
                         .get_subcommands()
                         .any(is_public)
-                        .then(|| unprinted.prose(&format!("{} {name} --help", self.name))),
+                        .then(|| unprinted.prose(&format!("{} help {name}", self.name))),
                 }
             })
             .collect()
