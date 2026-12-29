@@ -1,0 +1,3 @@
+What it gives: A session names what a job runs on, such as one test file, and your function turns that into arguments. The job then always needs a target.
+Worth it for: test jobs that run everything when one file would do. crates/test-targets has functions for Cargo, pytest, Vitest, Jest and go test.
+Shortest call: .job_target(test_targets::cargo("test"))

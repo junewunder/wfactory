@@ -1,0 +1,3 @@
+What it gives: A function of your own that sessions call as a tool, with the inputs you describe.
+Worth it for: lookups sessions do by hand. For people to get the same answer, let a command share the function, as in examples/starter.
+Shortest call: .tool(SessionTool { name, description, input_schema, call: ToolFn::Anywhere(look_up) })
