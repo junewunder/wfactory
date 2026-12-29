@@ -1,16 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../crates/wf/tests/terminal/mod.rs"]
-mod terminal;
-
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use terminal::in_a_terminal;
-use test_services::command_in_world;
+use test_services::{command_in_world, in_a_terminal};
 
 const PLAIN_WF: &str = env!("CARGO_BIN_EXE_plain-wf");
 const THE_CRATE: &str = env!("CARGO_BIN_EXE_file-factory");
@@ -64,7 +60,7 @@ impl World {
     }
 
     fn a_person_accepts_the_file(&self) {
-        let trusted = in_a_terminal(self.command(PLAIN_WF, &["trust"]), "yes");
+        let trusted = in_a_terminal(self.command(PLAIN_WF, &["trust"]), "yes").unwrap();
         assert_eq!(trusted.code, Some(0), "{}", trusted.shown);
     }
 

@@ -1,15 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeSet;
-use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use rustix::pty::{grantpt, ptsname, unlockpt};
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{command_in_world, in_a_terminal};
 
 const MINE: &str = "format = 1\n\n[check.mine]\ncommand = \"true\"\ntime = \"1m\"\n\n[job.sweep]\ncommand = \"true\"\ntime = \"1m\"\n\n[tool.say]\ncommand = \"true\"\ndescription = \"Say it\"\ntime = \"1m\"\n";
 const THEIRS: &str = "format = 1 # ours\n\n[check.theirs]\ncommand = \"true\"\ntime = \"1m\"\n";
@@ -136,26 +134,10 @@ impl World {
     }
 
     fn accepts_the_repositorys_file(&self) {
-        let master = test_services::terminal_master().unwrap();
-        grantpt(&master).unwrap();
-        unlockpt(&master).unwrap();
-        let name = ptsname(&master, Vec::new()).unwrap();
-        let screen = || {
-            let mut options = File::options();
-            options.read(true).write(true);
-            options.open(name.to_str().unwrap()).unwrap()
-        };
-        let mut person = File::from(master);
         let mut command = self.command(env!("CARGO_BIN_EXE_wf-without-guides"), &self.repo());
         command.arg("trust");
-        command.stdin(screen()).stdout(screen()).stderr(screen());
-        let mut child = command.spawn().unwrap();
-        drop(command);
-        writeln!(person, "yes").unwrap();
-        let mut shown = Vec::new();
-        let _fails_once_the_last_screen_closed = person.read_to_end(&mut shown);
-        let ended = child.wait().unwrap();
-        assert!(ended.success(), "{}", String::from_utf8_lossy(&shown));
+        let trusted = in_a_terminal(command, "yes").unwrap();
+        assert_eq!(trusted.code, Some(0), "{}", trusted.shown);
     }
 
     fn set_up_with(&self, file: &str) {

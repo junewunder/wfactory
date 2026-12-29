@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 use os::EarlierPeak;
-use store::Store;
+use store::{Moved, Store};
 use wf::report::shell::{Ran, everything_ran_from, only_reads, program_named, told_by_exit};
 
 use super::job_line::{SHELLS_OF_A_SESSION, is_a_job_line, is_plain};
@@ -109,12 +109,16 @@ struct RunIn {
     exit_zero_means_it_passed: bool,
 }
 
+fn is_made_or_upgraded_first(store: Moved) -> bool {
+    (STILL_BEING_MADE..store.understood).contains(&store.found)
+}
+
 impl Known {
     pub fn in_state(state_dir: &Path, memory: Option<u64>) -> anyhow::Result<Known> {
         let database = state_dir.join(wf::DATABASE_FILE);
         let store = if database.exists() {
             match Store::open_to_read(&database) {
-                Err(store::Error::Moved(moved)) if moved.found == STILL_BEING_MADE => None,
+                Err(store::Error::Moved(moved)) if is_made_or_upgraded_first(moved) => None,
                 opened => Some(opened?),
             }
         } else {

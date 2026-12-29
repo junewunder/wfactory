@@ -10,14 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::{Value, json};
 use test_services::{command_in_world, until};
 
-#[cfg(target_os = "linux")]
-const KEPT_FROM_CHILDREN: OpenptFlags = OpenptFlags::CLOEXEC;
-#[cfg(not(target_os = "linux"))]
-const KEPT_FROM_CHILDREN: OpenptFlags = OpenptFlags::empty();
 #[cfg(target_os = "linux")]
 const IN_THE_TERMINAL: &[&str] = &["setsid", "--ctty", "--wait"];
 #[cfg(not(target_os = "linux"))]
@@ -123,28 +118,18 @@ impl Checkout {
     }
 
     fn terminal(&self, line: &str) -> Terminal {
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | KEPT_FROM_CHILDREN).unwrap();
-        grantpt(&master).unwrap();
-        unlockpt(&master).unwrap();
-        let name = ptsname(&master, Vec::new()).unwrap();
-        let screen = || {
-            File::options()
-                .read(true)
-                .write(true)
-                .open(name.to_str().unwrap())
-                .unwrap()
-        };
+        let screens = test_services::Terminal::open().unwrap();
         let child = self
             .command(IN_THE_TERMINAL[0])
             .args(&IN_THE_TERMINAL[1..])
             .args(["sh", "-c", line])
-            .stdin(screen())
-            .stdout(screen())
-            .stderr(screen())
+            .stdin(screens.screen().unwrap())
+            .stdout(screens.screen().unwrap())
+            .stderr(screens.screen().unwrap())
             .spawn()
             .unwrap();
         let shown = Arc::new(Mutex::new(String::new()));
-        let person = File::from(master);
+        let person = screens.person;
         let mut reads = person.try_clone().unwrap();
         let on_screen = shown.clone();
         let closing = Arc::new(AtomicBool::new(false));

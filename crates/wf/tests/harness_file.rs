@@ -1,7 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod terminal;
-
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -11,8 +9,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use terminal::{Shown, in_a_terminal};
-use test_services::{command_in_world, until_the_digest_of_can_be_kept};
+use test_services::{Shown, command_in_world, in_a_terminal, until_the_digest_of_can_be_kept};
 use wait_timeout::ChildExt;
 
 const CHECKS_AND_JOBS: &str = r#"format = 1
@@ -141,7 +138,7 @@ impl Checkout {
     ) -> Shown {
         let mut command = self.command_in(folder, args);
         command.envs(set.iter().copied());
-        in_a_terminal(command, typed)
+        in_a_terminal(command, typed).unwrap()
     }
 
     fn accepts_in(&self, folder: &Path) -> String {
