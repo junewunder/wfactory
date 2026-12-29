@@ -6,7 +6,7 @@ use wf::{Ask, ClaudeCode, Effort, Factory, Gathered, Hand, Run, SignedDuration, 
 use crate::arm::change::{all_but_models, listed};
 use crate::arm::differences::Differences;
 use crate::arm::{Arm, Built, CURRENT, Catalog, Session, THEN, Task, bases, how_to_name, named};
-use crate::guide::{HeldOut, Moment, OWN_CUE};
+use crate::guide::{Moment, OWN_CUE};
 use crate::issue_work::ASSIGNMENT;
 use crate::second_arm::compare::{self, Compare};
 use crate::three_plans::Plans;
@@ -213,8 +213,6 @@ struct ShownInputs {
 struct ShownGuide {
     name: &'static str,
     moment: Moment,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    held_out: Option<HeldOut>,
     bytes: usize,
 }
 
@@ -350,7 +348,6 @@ impl Shown {
                 .map(|placed| ShownGuide {
                     name: &placed.guide.name,
                     moment: placed.moment,
-                    held_out: placed.held_out,
                     bytes: match placed.moment {
                         Moment::Never => 0,
                         Moment::UpFront | Moment::Cue | Moment::Edit | Moment::OwnCue => {
@@ -483,14 +480,7 @@ impl ShownRun {
 impl ShownGuide {
     fn human(&self) -> String {
         let moment = match self.moment {
-            Moment::Never => {
-                let why = self.held_out.map(
-                    |HeldOut {
-                         why, until_closed, ..
-                     }| { format!(" until {until_closed} is closed: {why}") },
-                );
-                return format!("{}  never given{}", self.name, why.unwrap_or_default());
-            }
+            Moment::Never => return format!("{}  never given", self.name),
             Moment::UpFront => "up front, in the prompt",
             Moment::Cue => "behind a cue, when the issue calls for it",
             Moment::Edit => "at the first edit under its paths",

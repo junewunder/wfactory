@@ -14,7 +14,7 @@ use wf::{
 
 use crate::arm::change::{Change, FORMS};
 use crate::chosen_tests::{self, CheckedBy};
-use crate::guide::{CalledFor, Guides, HELD_OUT};
+use crate::guide::{CalledFor, Guides};
 use crate::issue_work::ASSIGNMENT;
 use crate::plan_first::PlanFirst;
 use crate::retired::{RETIRED, Retired};
@@ -164,7 +164,7 @@ impl Catalog {
         Catalog {
             jobs: cargo_jobs(),
             rules: Rules::all(),
-            guides: Guides::at_their_own_cues_but(HELD_OUT),
+            guides: Guides::at_their_own_cues(),
             retired: RETIRED,
         }
     }
