@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::collections::BTreeSet;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -502,6 +504,18 @@ fn logged(factory: &Factory, name: &str) -> Vec<Value> {
         .collect()
 }
 
+fn job_commands_ran_for(factory: &Factory) -> Vec<Value> {
+    let log = Connection::open(factory.state_dir().join("log.db")).unwrap();
+    let mut statement = log
+        .prepare("SELECT fields FROM span WHERE name = 'job_command' ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|fields| serde_json::from_str(&fields.unwrap()).unwrap())
+        .collect()
+}
+
 fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     for _ in 0..300 {
         if let Some(seen) = look() {
@@ -763,8 +777,9 @@ impl StandInMachine {
     }
 
     fn program(&self, program: &Path, world: &Path, factory: &Factory) -> Command {
-        let mut command = command_in_world(program, world);
+        let mut command = support::apart_from_a_surrounding_factory(program, world);
         command
+            .current_dir(factory.state_dir())
             .env("WF_STATE_DIR", factory.state_dir())
             .env("XDG_RUNTIME_DIR", self.runtime.path())
             .env("XDG_CONFIG_HOME", self.config.path());
@@ -1728,10 +1743,17 @@ exit 0
 fn a_release_without_an_id_ends_the_one_hold_of_the_agent_app_that_runs_the_shell() {
     let machine = StandInMachine::with_one_place();
     let factory = Factory::new();
-    let programs = tempfile::tempdir().unwrap();
+    let programs = tempfile::Builder::new()
+        .prefix("agent apps ")
+        .tempdir()
+        .unwrap();
     let services = StandIn::install(programs.path().join("services")).unwrap();
     let path = std::env::var("PATH").unwrap();
-    let path = format!("{}:{path}", services.dir().display());
+    let path = format!(
+        "{}:{}:{path}",
+        programs.path().display(),
+        services.dir().display()
+    );
     let wf = Path::new(env!("CARGO_BIN_EXE_wf-without-guides"));
     let runs = |program: &Path| {
         let mut command = machine.program(program, factory.state_dir(), &factory);
@@ -1756,10 +1778,8 @@ fn a_release_without_an_id_ends_the_one_hold_of_the_agent_app_that_runs_the_shel
         let case = format!("{app} started by {surroundings}");
         let said = tempfile::tempdir().unwrap();
         let read = |name: &str| std::fs::read_to_string(said.path().join(name)).unwrap();
-        let outer = programs.path().join(surroundings);
-        let ran = runs(&outer)
-            .args(["-c", RUNS_AN_APP])
-            .args([&outer, &programs.path().join(app)])
+        let ran = runs(&programs.path().join(surroundings))
+            .args(["-c", RUNS_AN_APP, surroundings, app])
             .arg(HOLDS_AND_RELEASES)
             .arg(wf)
             .arg(&machine.slot)
@@ -1788,6 +1808,14 @@ fn a_release_without_an_id_ends_the_one_hold_of_the_agent_app_that_runs_the_shel
         assert_eq!(room["slots"], slot_left_free, "{case}: {room}");
     }
     assert_eq!(services.started().len(), 4, "each hold is a service");
+    let ran_for = job_commands_ran_for(&factory);
+    assert!(!ran_for.is_empty());
+    for tagged in ["unit", "session", "thread"] {
+        assert!(
+            ran_for.iter().all(|ran_for| ran_for[tagged].is_null()),
+            "the {tagged} of the session that runs this test was passed on: {ran_for:?}"
+        );
+    }
 }
 
 const TOKEN: (&str, &str) = ("WF_TEST_TOKEN", "a-made-up-value");

@@ -1,0 +1,24 @@
+use std::path::Path;
+use std::process::Command;
+
+use test_services::command_in_world;
+
+const SET_BY_A_SURROUNDING_FACTORY: &[&str] = &[
+    lane::WF_STATE_DIR,
+    lane::WF_UNIT,
+    lane::WF_ATTEMPT,
+    lane::WF_EFFECT,
+    lane::WF_PROMPT_FILE,
+    lane::WF_SUBMIT,
+    lane::WF_STARTED_OUTSIDE_A_UNIT,
+    lane::CLAUDE_SESSION_VAR,
+    lane::T3_THREAD_VAR,
+];
+
+pub fn apart_from_a_surrounding_factory(program: &Path, world: &Path) -> Command {
+    let mut command = command_in_world(program, world);
+    for name in SET_BY_A_SURROUNDING_FACTORY {
+        command.env_remove(name);
+    }
+    command
+}
