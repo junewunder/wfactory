@@ -8,6 +8,8 @@ mod workflow;
 use serde::Serialize;
 use serde_json::Value;
 
+pub use self::expression::{OPENS, filled};
+pub use self::step::is_like_sh;
 use crate::files::Files;
 use crate::followed::Followed;
 use crate::judge::Index;
@@ -219,6 +221,8 @@ pub struct NotFollowed {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Job {
+    #[serde(skip)]
+    pub id: String,
     pub name: String,
     pub workflow: String,
     pub file: String,

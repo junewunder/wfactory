@@ -8,6 +8,7 @@ mod files;
 mod followed;
 mod git;
 mod guides;
+mod in_ci;
 mod judge;
 mod lints;
 mod names;
@@ -36,6 +37,7 @@ pub use crate::covered::{
 };
 pub use crate::effects::{Command, Effect};
 pub use crate::files::ListedFiles;
+pub use crate::in_ci::{AsInCi, InCi, Taken};
 pub use crate::lints::Lints;
 pub use crate::names::{build_word_in, says_it_checks};
 pub use crate::references::References;
@@ -116,6 +118,8 @@ pub struct Script {
     pub advice: Option<Advice>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Said>,
+    #[serde(skip)]
+    pub in_ci: AsInCi,
 }
 
 impl Script {
@@ -230,10 +234,13 @@ fn listed(tracked: &files::Files, here: System) -> (Listing, Vec<String>) {
     found.entries.extend(usual.entries);
     let index = judge::Index::of(&found.entries);
     let mut ci = ci::read(tracked, &index, here);
+    let in_ci = in_ci::read(&index, tracked, &ci.jobs);
+    in_ci::take(&mut found.entries, &in_ci);
+    let index = judge::Index::of(&found.entries);
     let guides = guides::read(tracked, &index, &mut ci.jobs);
     found.entries.extend(guides.entries);
     let index = judge::Index::of(&found.entries);
-    let (checks, not_checks) = judge::sorted(&index, &guides.said_of);
+    let (checks, not_checks) = judge::sorted(&index, &guides.said_of, &in_ci);
     let mut not_read = found.not_read;
     not_read.extend(usual.not_read);
     not_read.extend(ci.not_read);

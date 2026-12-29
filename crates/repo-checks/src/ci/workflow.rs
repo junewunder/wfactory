@@ -280,6 +280,7 @@ impl<'a> Reader<'a> {
         conditions.extend(condition.filter(|words| !is_settled_as(words, within.on, true)));
         let runners = Runners::of(job.get("runs-on"), &within.inputs, &matrices);
         let mut listed = Job {
+            id: id.to_owned(),
             name: names.join(" / "),
             workflow: within.workflow.clone(),
             file: file.to_owned(),

@@ -122,6 +122,8 @@ pub trait Known {
 
 #[derive(Debug)]
 pub struct Ran {
+    pub given: Vec<String>,
+    pub given_in: Option<String>,
     pub words: Vec<String>,
     pub around: Vec<String>,
     pub directory: Option<String>,
@@ -180,11 +182,14 @@ impl Known for WhateverSaysItChecks {
     }
 }
 
+pub fn only_tells(words: &[String]) -> bool {
+    let mut its_own = words.iter().take_while(|word| *word != "--");
+    its_own.any(|word| ONLY_TELL.contains(&word.as_str()))
+        || words.iter().any(|word| word == LISTS_ITS_TESTS)
+}
+
 pub fn kind_of_check_run_by(words: &[String]) -> Option<Kind> {
-    let its_own = || words.iter().take_while(|word| *word != "--");
-    let only_tells = its_own().any(|word| ONLY_TELL.contains(&word.as_str()))
-        || words.iter().any(|word| word == LISTS_ITS_TESTS);
-    if only_tells {
+    if only_tells(words) {
         return None;
     }
     let mut reader = Reader::of(&WhateverSaysItChecks);
@@ -212,6 +217,8 @@ struct Reader<'a> {
     fails_the_text: bool,
     asserts: bool,
     around: Vec<String>,
+    given: Vec<String>,
+    given_in: Option<String>,
 }
 
 const MAY_PICK_SOME: &[char] = &['*', '[', '{', '!', '^'];
@@ -512,6 +519,8 @@ impl<'a> Reader<'a> {
             fails_the_text: true,
             asserts: false,
             around: Vec::new(),
+            given: Vec::new(),
+            given_in: None,
         }
     }
 
@@ -519,6 +528,8 @@ impl<'a> Reader<'a> {
         if depth > DEEPEST {
             self.reading.ran_unknown = true;
             self.reading.ran.push(Ran {
+                given: vec![text.to_owned()],
+                given_in: None,
                 words: vec![text.to_owned()],
                 around: Vec::new(),
                 directory: None,
@@ -535,6 +546,8 @@ impl<'a> Reader<'a> {
         let fails_the_text = self.fails_the_text;
         let asserts = self.asserts;
         let around = self.around.len();
+        let given = std::mem::take(&mut self.given);
+        let given_in = self.given_in.take();
         for ran in shell::commands(text, directory) {
             if !ran.asserts {
                 self.fails_the_text = false;
@@ -555,6 +568,8 @@ impl<'a> Reader<'a> {
         self.around.truncate(around);
         self.fails_the_text = fails_the_text;
         self.asserts = asserts;
+        self.given = given;
+        self.given_in = given_in;
     }
 
     fn exports(&mut self, words: &[String]) {
@@ -584,6 +599,17 @@ impl<'a> Reader<'a> {
     }
 
     fn command(&mut self, given: &[String], directory: Option<&str>, depth: usize) {
+        if !self.given.is_empty() {
+            return self.within_the_given(given, directory, depth);
+        }
+        self.given = given.to_vec();
+        self.given_in = directory.map(str::to_owned);
+        self.within_the_given(given, directory, depth);
+        self.given.clear();
+        self.given_in = None;
+    }
+
+    fn within_the_given(&mut self, given: &[String], directory: Option<&str>, depth: usize) {
         let (wrapped, directories) = wrappers::unwrapped(given);
         let mut directory = directory.map(std::borrow::Cow::Borrowed);
         for to in directories {
@@ -631,6 +657,8 @@ impl<'a> Reader<'a> {
             let mut around = self.around.clone();
             settings_first(&mut around);
             self.reading.ran.push(Ran {
+                given: self.given.clone(),
+                given_in: self.given_in.clone(),
                 words: words.to_vec(),
                 around,
                 directory: directory.map(str::to_owned),
