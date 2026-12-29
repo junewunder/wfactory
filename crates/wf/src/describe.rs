@@ -18,6 +18,10 @@ const NONE: &str = "none";
 pub enum Group {
     #[value(help = "The kinds of unit, and which lanes take them")]
     Kinds,
+    #[value(
+        help = "The factory's own commands, each with what it is for and where its nested commands are listed"
+    )]
+    Commands,
     #[value(help = "The checks, each with its command and time limit")]
     Checks,
     #[value(
@@ -65,6 +69,8 @@ pub struct Description {
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Kinds>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<CommandShown>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub checks: Option<Vec<CheckShown>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs: Option<Vec<JobShown>>,
@@ -109,6 +115,13 @@ pub struct LaneShown {
     pub lane: Printable,
     pub takes: Printable,
     pub chosen_by: ChosenBy,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommandShown {
+    pub command: Printable,
+    pub says: Printable,
+    pub nested_commands_listed_by: Option<Printable>,
 }
 
 #[derive(Debug, Serialize)]
@@ -514,6 +527,23 @@ impl Kinds {
             .collect();
         group("Kinds of unit", &kinds) + &group("Kinds of lane", &lanes)
     }
+}
+
+fn commands_human(commands: &[CommandShown]) -> String {
+    let rows: Vec<_> = commands
+        .iter()
+        .map(|command| {
+            let nested = command
+                .nested_commands_listed_by
+                .as_ref()
+                .map(|help| format!("; `{help}` lists its nested commands"));
+            fact(
+                &command.command,
+                format!("{}{}", command.says, nested.unwrap_or_default()),
+            )
+        })
+        .collect();
+    group("Commands of the factory", &rows)
 }
 
 fn checks_human(checks: &[CheckShown]) -> String {
@@ -1126,6 +1156,7 @@ impl Render for Description {
     fn human(&self) -> String {
         let groups = [
             self.kinds.as_ref().map(Kinds::human),
+            self.commands.as_deref().map(commands_human),
             self.checks.as_deref().map(checks_human),
             self.jobs.as_deref().map(jobs_human),
             self.dev_servers.as_deref().map(dev_servers_human),
