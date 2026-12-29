@@ -106,6 +106,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
         Factory::refuses_commits_left_unchecked,
     ),
     ("starts_without_a_draft", Factory::starts_without_a_draft),
+    ("commands", |f| {
+        f.command(own_command("fold", "Fold a map."), never_runs)
+    }),
     ("job_targets", |f| f.job_target(target("fold"))),
     ("job_variables", |f| {
         f.operator_job(lane::Run::from(&check("fold")))
@@ -244,10 +247,6 @@ const NOT_SHOWN: &[(&str, &str)] = &[
         "it holds what a session has running, and nothing the factory's code declares",
     ),
     (
-        "commands",
-        "--help lists each of the factory's commands with its about",
-    ),
-    (
         "scoped",
         "main makes it from scopes and scope_of, which are shown",
     ),
@@ -347,6 +346,14 @@ fn tool(name: &str, description: &str) -> SessionTool {
         input_schema: json!({ "type": "object" }),
         call: ToolFn::Anywhere(answers),
     }
+}
+
+fn own_command(name: &'static str, about: &'static str) -> clap::Command {
+    clap::Command::new(name).about(about)
+}
+
+fn never_runs(_: &clap::ArgMatches, _: &mut crate::Hand<'_>) -> anyhow::Result<()> {
+    panic!("describe ran the handler of a command")
 }
 
 fn target(job: &str) -> JobTarget {
@@ -816,6 +823,56 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
 }
 
 #[test]
+fn the_public_commands_a_factory_registers_are_shown_whether_or_not_a_tool_shares_the_name() {
+    fn never_answers(
+        _: &clap::ArgMatches,
+        _: &crate::Hand<'_, ()>,
+    ) -> anyhow::Result<std::process::ExitCode> {
+        panic!("describe ran the handler of a nested command")
+    }
+    let factory = Factory::new("f")
+        .command(
+            own_command("press", "Press a map. Use it when it is dry."),
+            never_runs,
+        )
+        .tool(tool("fold_map", "Fold a map."))
+        .command(own_command("unseen", "Answers wf.").hide(true), never_runs)
+        .command(
+            own_command("scraps", "Sweep the scraps.")
+                .subcommand(own_command("unseen", "Answers wf.").hide(true)),
+            never_runs,
+        )
+        .subcommands(
+            own_command("maps", "The maps in the drawer"),
+            2,
+            [(
+                own_command("list", "List them."),
+                crate::Handler::WithoutStore(never_answers),
+            )],
+        )
+        .dev_server(lane::DevServer::new("fold", ["fold"], 1 << 30));
+    let shown = json!([
+        {"command": "press", "says": "Press a map.", "nested_commands_listed_by": null},
+        {"command": "scraps", "says": "Sweep the scraps.", "nested_commands_listed_by": null},
+        {"command": "maps", "says": "The maps in the drawer", "nested_commands_listed_by": "f maps --help"},
+    ]);
+    assert_eq!(json_of(&factory)["commands"], shown);
+    let alone = factory.describe(Some(Group::Commands));
+    assert_eq!(
+        serde_json::to_value(&alone).unwrap(),
+        json!({"factory": "f", "commands": shown})
+    );
+    assert_eq!(
+        alone.human(),
+        "Commands of the factory:\n  press   Press a map.\n  scraps  Sweep the scraps.\n  maps    The maps in the drawer; `f maps --help` lists its nested commands\n"
+    );
+    assert_eq!(
+        Factory::new("f").describe(Some(Group::Commands)).human(),
+        "Commands of the factory: none\n"
+    );
+}
+
+#[test]
 fn a_target_that_new_tests_needs_is_shown_with_its_check_and_not_as_a_job() {
     let factory = Factory::new("f")
         .operator_check(check("folded"))
@@ -1110,6 +1167,12 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
                 .check(holds("scope")),
         )
         .tool(tool("send", &sentence))
+        .command(
+            clap::Command::new(format!("command {value}"))
+                .about(sentence.clone())
+                .subcommand(own_command("now", "Send now.")),
+            never_runs,
+        )
         .job_target(JobTarget {
             description: sentence.clone(),
             ..target("job")
@@ -1135,6 +1198,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
             "out/$RELEASE/**",
             "gate $RELEASE",
             "kind $SENDS_AS",
+            "command $SENDS_AS --help",
             "hook $SENDS_AS",
             "guard $SENDS_AS",
             "settings",

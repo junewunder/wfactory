@@ -4,11 +4,11 @@ use jiff::SignedDuration;
 
 use super::{Chosen, ChosenBy, Factory};
 use crate::describe::{
-    Amount, AskedPortShown, BuiltFrom, CheckShown, Description, DevServerShown, FixShown,
-    FunctionShown, Functions, Group, JobShown, KindShown, Kinds, Landing, LaneShown, LeftToCiShown,
-    LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE, Printable, ReadinessShown,
-    ResolverShown, ScopeShown, Setup, StackLanderShown, TellsReadyShown, Time, ToolShown, Tools,
-    Unprinted, WorkerShown, names_a_secret, wf_tools,
+    Amount, AskedPortShown, BuiltFrom, CheckShown, CommandShown, Description, DevServerShown,
+    FixShown, FunctionShown, Functions, Group, JobShown, KindShown, Kinds, Landing, LaneShown,
+    LeftToCiShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE, Printable,
+    ReadinessShown, ResolverShown, ScopeShown, Setup, StackLanderShown, TellsReadyShown, Time,
+    ToolShown, Tools, Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
 use crate::guard::Answer;
 use crate::guard::packs::{InForce, Way};
@@ -25,6 +25,7 @@ impl Factory {
         Description {
             factory: unprinted.prose(&self.name),
             kinds: wants(Group::Kinds).then(|| self.kinds_shown(&unprinted)),
+            commands: wants(Group::Commands).then(|| self.commands_shown(&unprinted)),
             checks: wants(Group::Checks).then(|| self.checks_shown(&unprinted)),
             jobs: wants(Group::Jobs).then(|| self.jobs_shown(&unprinted)),
             dev_servers: (wants(Group::Jobs) && !self.dev_servers.is_empty())
@@ -105,6 +106,27 @@ impl Factory {
                 })
                 .collect(),
         }
+    }
+
+    fn commands_shown(&self, unprinted: &Unprinted) -> Vec<CommandShown> {
+        let is_public = |command: &clap::Command| !command.is_hide_set();
+        self.commands
+            .iter()
+            .map(|own| &own.command)
+            .filter(|command| is_public(command))
+            .map(|command| {
+                let name = command.get_name();
+                let about = command.get_about().map(ToString::to_string);
+                CommandShown {
+                    command: unprinted.prose(name),
+                    says: unprinted.first_sentence(&about.unwrap_or_default()),
+                    nested_commands_listed_by: command
+                        .get_subcommands()
+                        .any(is_public)
+                        .then(|| unprinted.prose(&format!("{} {name} --help", self.name))),
+                }
+            })
+            .collect()
     }
 
     fn checks_shown(&self, unprinted: &Unprinted) -> Vec<CheckShown> {

@@ -330,6 +330,56 @@ fn the_repositorys_own_command_says_what_the_tool_says_and_help_lists_it_beside_
 }
 
 #[test]
+fn describe_lists_the_commands_of_the_starter_and_its_libraries_beside_the_tools() {
+    let world = World::new();
+    let files = |dir: &Path| {
+        let found = Command::new("find").arg(dir).output().unwrap();
+        assert!(found.status.success(), "{found:?}");
+        String::from_utf8(found.stdout).unwrap()
+    };
+    let before = files(world.dir.path());
+    let described =
+        |args: &[&str]| -> Value { serde_json::from_str(&world.starter(args)).unwrap() };
+    let whole = described(&["--json", "describe"]);
+    let alone = described(&["--json", "describe", "commands"]);
+    let human = world.starter(&["describe", "commands"]);
+    assert_eq!(
+        files(world.dir.path()),
+        before,
+        "describe left files behind"
+    );
+
+    assert_eq!(whole["commands"], alone["commands"]);
+    let commands = alone["commands"].as_array().unwrap();
+    let names: Vec<&str> = commands
+        .iter()
+        .map(|command| command["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["where-work-stands", "kept"]);
+    let tools = whole["tools"]["list"].as_array().unwrap();
+    let tool = tools
+        .iter()
+        .find(|tool| tool["tool"] == "where_work_stands")
+        .unwrap();
+    assert_eq!(commands[0]["says"], tool["says"]);
+    assert_eq!(commands[0]["nested_commands_listed_by"], Value::Null);
+    assert_eq!(
+        commands[1]["nested_commands_listed_by"],
+        "starter kept --help"
+    );
+    let nested = world.starter(&["kept", "--help"]);
+    assert!(nested.contains("\n  restore "), "{nested}");
+    let help = world.starter(&["--help"]);
+    for command in commands {
+        let (name, says) = (&command["command"], command["says"].as_str().unwrap());
+        let name = name.as_str().unwrap();
+        assert!(help.contains(&format!("\n  {name} ")), "{help}");
+        assert!(human.contains(&format!("\n  {name} ")), "{human}");
+        assert!(human.contains(says), "{human}");
+    }
+}
+
+#[test]
 fn the_job_runs_in_the_checkout() {
     let world = World::new();
     std::fs::write(world.repo.join("loose.txt"), "in no commit\n").unwrap();
