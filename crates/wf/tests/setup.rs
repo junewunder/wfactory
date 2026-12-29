@@ -1028,3 +1028,121 @@ fn guides_and_missing_documents_past_six_are_counted_until_all_is_given() {
     repo.says(&["--accept", "none"]);
     assert_eq!(repo.json(&[])["proposals"].as_array().unwrap().len(), 2);
 }
+
+const RENDER: &str = "#!/bin/sh\nset -e\necho rendered > marker\n";
+const PUBLISHES: &str = "#!/bin/sh\necho published > marker\nnpm publish\n";
+const COMPARE: &str =
+    "def main():\n    open('marker', 'w')\n\nif __name__ == \"__main__\":\n    main()\n";
+
+impl Repo {
+    fn track_programs(&self, files: &[(&str, &str)]) {
+        for (file, text) in files {
+            let path = self.root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            os::write_program(&path, text).unwrap();
+        }
+        self.track(&[]);
+    }
+
+    fn to_inspect(&self, args: &[&str]) -> Vec<String> {
+        let said = self.json(args);
+        let scripts = said["scripts_to_inspect"].as_array().unwrap().iter();
+        scripts
+            .map(|script| script["file"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+#[test]
+fn scripts_no_recipe_runs_are_named_with_their_evidence_and_never_run_or_proposed() {
+    let repo = Repo::new();
+    repo.track_programs(&[
+        ("tools/render-preview", RENDER),
+        ("scripts/check-release", PUBLISHES),
+    ]);
+    repo.track(&[("scripts/compare.py", COMPARE)]);
+    let said = repo.says(&[]);
+    for expected in [
+        "\nscripts/check-release: executable, starts with #!/bin/sh\n",
+        "\ntools/render-preview: executable, starts with #!/bin/sh\n",
+        "\nscripts/compare.py: entry point on line 4: if __name__ == \"__main__\":",
+    ] {
+        assert!(said.contains(expected), "{expected}\nis not in\n{said}");
+    }
+    let json = repo.json(&["--all"]);
+    assert_eq!(
+        json["scripts_to_inspect"],
+        serde_json::json!([
+            {
+                "file": "scripts/check-release",
+                "executable": true,
+                "shebang": "#!/bin/sh",
+                "entry_point": null,
+            },
+            {
+                "file": "tools/render-preview",
+                "executable": true,
+                "shebang": "#!/bin/sh",
+                "entry_point": null,
+            },
+            {
+                "file": "scripts/compare.py",
+                "executable": false,
+                "shebang": null,
+                "entry_point": { "line": 4, "text": "if __name__ == \"__main__\":" },
+            },
+        ])
+    );
+    assert_eq!(repo.proposed(), []);
+    assert_eq!(json["left_out"], serde_json::json!([]));
+
+    repo.track(&[("package.json", &package(&FOUR))]);
+    assert_eq!(repo.proposed().len(), 3);
+    let wrote = repo.says(&["--accept", "1"]);
+    let file = repo.file().unwrap();
+    for name in ["render-preview", "check-release", "compare"] {
+        assert!(!wrote.contains(name) && !file.contains(name), "{name}");
+    }
+    assert_eq!(repo.to_inspect(&[]).len(), 3);
+    assert!(!repo.root.join("marker").exists(), "a script was run");
+}
+
+#[test]
+fn scripts_to_inspect_past_the_sixth_are_counted_until_all_is_given() {
+    let repo = Repo::new();
+    let names: Vec<String> = (1..=8).map(|nth| format!("tools/render-{nth}")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), RENDER)).collect();
+    repo.track_programs(&files);
+    assert_eq!(repo.to_inspect(&[]), names[..6]);
+    assert_eq!(repo.json(&[])["scripts_to_inspect_not_shown"], 2);
+    let said = repo.says(&[]);
+    assert!(
+        said.contains("Not shown: 2 more scripts to inspect. --all shows them."),
+        "{said}"
+    );
+    assert_eq!(repo.to_inspect(&["--all"]), names);
+    assert_eq!(repo.json(&["--all"])["scripts_to_inspect_not_shown"], 0);
+}
+
+#[test]
+fn a_script_the_harness_runs_or_wf_wrote_is_not_one_to_inspect() {
+    let repo = Repo::new();
+    repo.track_programs(&[
+        ("tools/render-preview", RENDER),
+        ("tools/seed", RENDER),
+        ("tools/left", RENDER),
+        (
+            "nested/wf.sh",
+            "#!/bin/sh\n# wf's launcher for this repository, written by wf write-launcher\n",
+        ),
+        (
+            "harness/mcp.sh",
+            "#!/bin/sh\n# a wf factory's MCP launcher, written by its mcp --install: f\n",
+        ),
+    ]);
+    repo.write(
+        "wf.toml",
+        "format = 1\n[job.render]\ncommand = \"cd tools && ./render-preview\"\ntime = \"1m\"\n[tool.seed]\ndescription = \"Seeds the data\"\ncommand = [\"sh\", \"tools/seed\"]\n",
+    );
+    assert_eq!(repo.to_inspect(&[]), ["tools/left"]);
+}

@@ -1457,6 +1457,7 @@ dependencies = [
  "anyhow",
  "globset",
  "instructions",
+ "os",
  "proof",
  "regex",
  "rustix",

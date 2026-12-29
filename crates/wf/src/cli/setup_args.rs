@@ -37,7 +37,7 @@ pub struct SetupAsked {
     #[arg(
         long,
         conflicts_with = "form",
-        help = "Show every proposal, also those that are only counted without it"
+        help = "Show every proposal and script to inspect, also those that are only counted without it"
     )]
     pub all: bool,
     #[arg(

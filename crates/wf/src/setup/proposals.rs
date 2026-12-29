@@ -55,6 +55,7 @@ pub struct LeftOut {
 pub struct InTheFile {
     pub names: BTreeSet<String>,
     pub commands: Vec<Vec<String>>,
+    pub all_commands: Vec<Vec<String>>,
     pub called: BTreeSet<(String, String)>,
     pub declined: BTreeSet<String>,
 }
