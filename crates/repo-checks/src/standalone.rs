@@ -194,7 +194,9 @@ fn run_in(files: &Files, reading: &commands::Reading) -> Vec<String> {
     ran.filter_map(|ran| {
         let file = commands::file_run_by(&ran.words)?;
         let below = below_a_variable(file);
+        let from_the_top = paths::is_from_the_top(file).then_some(file);
         [
+            (Some(paths::TOP), from_the_top),
             (ran.directory.as_deref(), Some(file)),
             (ran.directory.as_deref(), below),
             (Some(paths::TOP), below),
@@ -208,10 +210,10 @@ fn run_in(files: &Files, reading: &commands::Reading) -> Vec<String> {
 }
 
 fn below_a_variable(file: &str) -> Option<&str> {
-    let left_when_a_substitution_is_cut_off = file.starts_with('/').then_some(0);
-    let at = file
-        .rfind(['$', '}', ')'])
-        .or(left_when_a_substitution_is_cut_off)?;
+    if file.starts_with(['/', '~']) {
+        return None;
+    }
+    let at = file.rfind(['$', '}', ')'])?;
     let (_, below) = file[at..].split_once('/')?;
     Some(below)
 }

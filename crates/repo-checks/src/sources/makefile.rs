@@ -10,6 +10,7 @@ const BEFORE_AN_ASSIGNMENT: &[&str] = &["export", "unexport", "override", "priva
 const INCLUDES: &str = "include";
 const INCLUDES_IF_THERE: &[&str] = &["-include", "sinclude"];
 const THE_FOLDER_MAKE_RUNS_IN: &str = "CURDIR";
+const IN_A_RECIPE: &str = concat!("$", "${CURDIR}");
 const DEFAULT_GOAL: &str = ".DEFAULT_GOAL";
 const TAKES_NO_SEPARATOR: &[&str] = &["vpath", "undefine", "load", "-load"];
 
@@ -190,6 +191,12 @@ impl Makefile {
         let value_of = |name: &str| {
             if name == "@" && !target.is_empty() {
                 return Some(target);
+            }
+            if name == THE_FOLDER_MAKE_RUNS_IN
+                && !target.is_empty()
+                && !self.variables.contains_key(name)
+            {
+                return Some(IN_A_RECIPE);
             }
             if self.set_on_a_condition.contains(name) {
                 is_set_on_a_condition.set(true);

@@ -134,3 +134,108 @@ fn a_script_is_counted_once_when_a_recipe_runs_it_or_a_link_names_it() {
         ["tools/only-parsed", "scripts/linted.py"]
     );
 }
+
+#[test]
+fn the_folder_make_runs_in_stays_the_same_after_a_change_of_folder() {
+    for recipe in [
+        "cd web && $(CURDIR)/tools/a",
+        "cd web && bash \"$(CURDIR)/tools/a\" --fast",
+        "cd web && bash -c 'cd app && $(CURDIR)/tools/a'",
+        "cd web && echo \"$$(cd app && $(CURDIR)/tools/a)\"",
+        "cd /tmp && $(CURDIR)/tools/a",
+        "env -C web $(CURDIR)/tools/a",
+        "cd web && cd $(CURDIR)/tools && ./a",
+    ] {
+        for folder in ["", "sub/"] {
+            let makefile = format!("{folder}Makefile");
+            let script = format!("{folder}tools/a");
+            let below_web = format!("{folder}web/tools/a");
+            let below_app = format!("{folder}web/app/tools/a");
+            let repo = Repo::of(&[
+                (&makefile, &format!("a:\n\t{recipe}\n")),
+                (&script, PROGRAM),
+                (&below_web, PROGRAM),
+                (&below_app, PROGRAM),
+                ("other/tools/a", PROGRAM),
+            ]);
+            let mut left = vec![String::from("other/tools/a"), below_web, below_app];
+            left.sort_by_key(|file| (file.matches('/').count(), file.clone()));
+            assert_eq!(repo.standalone(), left, "{makefile}: {recipe}");
+        }
+    }
+    let repo = Repo::of(&[
+        ("Makefile", "a:\n\tcd web && ./tools/a\n"),
+        ("tools/a", PROGRAM),
+        ("web/tools/a", PROGRAM),
+    ]);
+    assert_eq!(repo.standalone(), ["tools/a"]);
+}
+
+#[test]
+fn a_command_below_the_folder_make_runs_in_is_listed_as_it_can_be_typed() {
+    let repo = Repo::of(&[(
+        "Makefile",
+        "test:\n\tcd web && $(CURDIR)/tools/test.sh\n\t$(CURDIR)/tools/other.sh\n\tcd web && lint --in=$(CURDIR)/a\n\tgit diff :/\n",
+    )]);
+    let listing = survey(repo.0.path()).unwrap().listing;
+    let commands = &listing.checks[0].script.commands;
+    let words: Vec<&[String]> = commands.iter().map(|it| it.words.as_slice()).collect();
+    let expected: [&[&str]; 4] = [
+        &["../tools/test.sh"],
+        &["./tools/other.sh"],
+        &["lint", "--in=../a"],
+        &["git", "diff", ":/"],
+    ];
+    assert_eq!(words, expected);
+}
+
+#[test]
+fn a_script_named_run_is_what_an_interpreter_runs_and_what_follows_is_its_argument() {
+    for (recipe, left) in [
+        ("cd tools && bash run preview", "tools/preview"),
+        ("cd tools && python3 run preview", "tools/preview"),
+        ("cd tools && node run preview", "tools/preview"),
+        ("cd tools && deno run -A preview", "tools/run"),
+        ("cd tools && deno run run preview", "tools/preview"),
+        ("cd tools && bun run ./preview", "tools/run"),
+    ] {
+        let package = format!(r#"{{"scripts": {{"a": "{recipe}"}}}}"#);
+        let repo = Repo::of(&[
+            ("package.json", &package),
+            ("tools/run", PROGRAM),
+            ("tools/preview", PROGRAM),
+        ]);
+        assert_eq!(repo.standalone(), [left], "{recipe}");
+    }
+}
+
+#[test]
+fn a_path_outside_the_checkout_does_not_stand_for_a_script_of_the_same_name() {
+    let runs_another = [
+        "/bin/echo hello",
+        "bash /bin/echo",
+        "(cd web; ls) && /bin/echo hello",
+        "echo `/bin/echo hello`",
+        "/opt/$$VERSION/bin/echo",
+        "/opt/$$(cat version)/bin/echo",
+        "\"/opt/$$(cat version)/bin/echo\"",
+        "~/bin/echo",
+    ];
+    let runs_it = [
+        "$$(git rev-parse --show-toplevel)/bin/echo hello",
+        "`git rev-parse --show-toplevel`/bin/echo hello",
+        "bash $$(git rev-parse --show-toplevel)/bin/echo hello",
+        "\"$$(git rev-parse --show-toplevel)/bin/echo\" hello",
+        "$${TOP}/bin/echo hello",
+    ];
+    let left_by = |recipe: &str| {
+        let makefile = format!("a:\n\t{recipe}\n");
+        Repo::of(&[("Makefile", &makefile), ("bin/echo", PROGRAM)]).standalone()
+    };
+    for recipe in runs_another {
+        assert_eq!(left_by(recipe), ["bin/echo"], "{recipe}");
+    }
+    for recipe in runs_it {
+        assert!(left_by(recipe).is_empty(), "{recipe}");
+    }
+}

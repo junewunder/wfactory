@@ -34,6 +34,7 @@ const TURBO_COMMANDS: &[&str] = &[
     "telemetry",
     "unlink",
 ];
+const RUN_A_FILE_BY_A_SUBCOMMAND: &[&str] = &["bun", "deno"];
 const ONLY_PARSE_A_FILE: &[(&[&str], &[&str])] = &[
     (SHELLS, &["-n"]),
     (&["node"], &["-c", "--check"]),
@@ -411,6 +412,25 @@ fn has_more_than_the_names(
     false
 }
 
+fn as_typed_in(directory: Option<&str>, words: &[String]) -> Vec<String> {
+    let typed = |word: &String| paths::as_typed_in(directory?, word);
+    words
+        .iter()
+        .map(|word| typed(word).unwrap_or_else(|| word.clone()))
+        .collect()
+}
+
+fn typed_throughout(directory: Option<&str>, words: &[String]) -> Vec<String> {
+    let words = as_typed_in(directory, words);
+    match directory {
+        Some(directory) => words
+            .iter()
+            .map(|word| paths::typed_throughout(directory, word))
+            .collect(),
+        None => words,
+    }
+}
+
 fn settings_first(around: &mut [String]) {
     around.sort_by_key(|word| {
         let is_a_setting = is_assignment(word);
@@ -420,6 +440,12 @@ fn settings_first(around: &mut [String]) {
 
 fn options_to_only_parse(program: &str) -> &'static [&'static str] {
     row_for(ONLY_PARSE_A_FILE, program).unwrap_or_default()
+}
+
+fn file_among<'a>(program: &str, named: &[&'a str]) -> Option<&'a str> {
+    let has_a_subcommand =
+        RUN_A_FILE_BY_A_SUBCOMMAND.contains(&program) && named.first() == Some(&"run");
+    named.get(usize::from(has_a_subcommand)).copied()
 }
 
 pub fn file_run_by(words: &[String]) -> Option<&str> {
@@ -435,8 +461,7 @@ pub fn file_run_by(words: &[String]) -> Option<&str> {
     if options.has(options_to_only_parse(program)) {
         return None;
     }
-    let named = Arguments::of(program, rest).words();
-    named.into_iter().find(|word| *word != "run")
+    file_among(program, &Arguments::of(program, rest).words())
 }
 
 fn says_dry_run(words: &[String]) -> bool {
@@ -619,7 +644,7 @@ impl<'a> Reader<'a> {
         if !self.given.is_empty() {
             return self.within_the_given(given, directory, depth);
         }
-        self.given = given.to_vec();
+        self.given = typed_throughout(directory, given);
         self.given_in = directory.map(str::to_owned);
         self.within_the_given(given, directory, depth);
         self.given.clear();
@@ -644,7 +669,7 @@ impl<'a> Reader<'a> {
                 self.around.truncate(settings);
                 return;
             }
-            Wrapped::Command(words) => words,
+            Wrapped::Command(words) => as_typed_in(directory, words),
         };
         let Some((first, rest)) = words.split_first() else {
             return;
@@ -671,12 +696,12 @@ impl<'a> Reader<'a> {
         if self.reading.ran.len() == ran {
             let calls = self.reading.calls[calls..].to_vec();
             let acts = &self.reading.acts[acts..];
-            let mut around = self.around.clone();
+            let mut around = typed_throughout(directory, &self.around);
             settings_first(&mut around);
             self.reading.ran.push(Ran {
                 given: self.given.clone(),
                 given_in: self.given_in.clone(),
-                words: words.to_vec(),
+                words: typed_throughout(directory, &words),
                 around,
                 directory: directory.map(str::to_owned),
                 has_more: is_a_dry_run
@@ -1127,7 +1152,7 @@ impl<'a> Reader<'a> {
                 return;
             }
             let named = Arguments::of(name, rest).words();
-            let Some(file) = named.iter().find(|word| **word != "run") else {
+            let Some(file) = file_among(name, &named) else {
                 self.reading.ran_unknown = true;
                 return;
             };
