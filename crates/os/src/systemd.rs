@@ -14,7 +14,7 @@ use crate::held::{
 use crate::jobs_slice::{JOBS_SLICE, JobsSlice};
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits, Placed};
 use crate::line::{line_beside, read_line};
-use crate::locks::read_job_like_services_of_process;
+use crate::locks::{JobLikeService, read_job_like_services_of_process};
 use crate::manager_calls::ManagerCalls;
 use crate::memory::{read_meminfo, read_total, read_within};
 use crate::memory_limit::{AllowedOrNot, OF_THE_MOUNT_ALONE, allowed_in, no_more_than};
@@ -27,8 +27,8 @@ use crate::reservation::{read_reservations, reservations_beside};
 use crate::run::{BEFORE_THE_JOBS_COMMAND, Ran, RunError, call_began, call_ended, run};
 use crate::services::{SERVICE_PROPERTIES, parse_services};
 use crate::show::{
-    CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
-    parse_held, parse_show, parse_stop_timeout,
+    CONTROL_GROUP_PROPERTY, CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES,
+    STOP_TIMEOUT_PROPERTY, parse_cpu_used, parse_held, parse_show, parse_stop_timeout,
 };
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
@@ -56,7 +56,8 @@ pub const STOP_TIMED_OUT_KILLS: &str = "WatchdogSignal=SIGKILL";
 
 const STAYS_ONCE_ENDED: &str = "RemainAfterExit=yes";
 
-const TELLS_WHO_STARTED_IT: &str = "Transient,RemainAfterExit,OOMScoreAdjust,WatchdogSignal";
+const TELLS_WHO_STARTED_IT: &str =
+    "Transient,RemainAfterExit,OOMScoreAdjust,WatchdogSignal,ControlGroup";
 
 const SHOWN_OF_EVERY_JOB: [&str; 4] = [
     "Transient=yes",
@@ -424,9 +425,14 @@ impl Systemd {
             .is_some_and(|answer| answer == "=yes"))
     }
 
-    fn started(&self, name: &JobName) -> bool {
-        self.systemctl_reads(&["show", "-p", TELLS_WHO_STARTED_IT], &name.systemd_unit())
-            .is_ok_and(|ran| ran.succeeded() && is_shown_as_a_job(&ran.stdout))
+    fn started(&self, service: &JobLikeService) -> bool {
+        let unit = service.name.systemd_unit();
+        self.systemctl_reads(&["show", "-p", TELLS_WHO_STARTED_IT], &unit)
+            .is_ok_and(|ran| {
+                ran.succeeded()
+                    && is_shown_as_a_job(&ran.stdout)
+                    && is_shown_in(&service.control_group, &ran.stdout)
+            })
     }
 
     fn until_unloaded(&self, name: &JobName) -> Result<(), ForgetError> {
@@ -471,6 +477,13 @@ fn is_shown_as_a_job(shown: &str) -> bool {
     SHOWN_OF_EVERY_JOB
         .iter()
         .all(|wanted| shown.lines().any(|line| line == *wanted))
+}
+
+fn is_shown_in(control_group: &Path, shown: &str) -> bool {
+    shown
+        .lines()
+        .filter_map(|line| line.strip_prefix(CONTROL_GROUP_PROPERTY)?.strip_prefix('='))
+        .any(|group| Path::new(group) == control_group)
 }
 
 fn user_args(args: &[&str], unit: &str) -> Vec<OsString> {
@@ -628,7 +641,8 @@ impl Os for Systemd {
     fn job_of_process(&self, pid: u32) -> Option<JobName> {
         read_job_like_services_of_process(pid)
             .into_iter()
-            .find(|name| self.started(name))
+            .find(|service| self.started(service))
+            .map(|service| service.name)
     }
 
     fn admits(&self) -> &Admits {

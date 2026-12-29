@@ -4,6 +4,7 @@ mod support;
 
 use jobs::Request;
 use os::{Observed, Os, Systemd};
+use test_services::command_in_world;
 
 use support::{GIB, Machine, until_there};
 
@@ -55,9 +56,47 @@ sh -c 'echo $$ > "$1/cgroup.procs" && echo $$ > inside.partial && mv inside.part
 wait
 "#;
 
+struct UnrelatedService {
+    unit: String,
+    dir: tempfile::TempDir,
+}
+
+impl UnrelatedService {
+    fn with_a_group_named_as(service: &str) -> UnrelatedService {
+        let unrelated = UnrelatedService {
+            unit: format!("sample-agent-{}.service", std::process::id()),
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let script = MOVES_TO_A_SERVICE_INSIDE_ITS_OWN.replace('$', "$$");
+        let ran = command_in_world("systemd-run", unrelated.dir.path())
+            .args(["--user", "--quiet", "--collect", "--slice=app.slice"])
+            .args(["-p", "Delegate=yes", "-p", "RuntimeMaxSec=60"])
+            .args(["--unit", &unrelated.unit, "--working-directory"])
+            .arg(unrelated.dir.path())
+            .args(["sh", "-c", &script, "sh", service])
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        unrelated
+    }
+
+    fn process_in_the_group(&self) -> u32 {
+        let inside = until_there(&self.dir.path().join("inside"));
+        inside.trim().parse().unwrap()
+    }
+}
+
+impl Drop for UnrelatedService {
+    fn drop(&mut self) {
+        let _ = command_in_world("systemctl", self.dir.path())
+            .args(["--user", "stop", &self.unit])
+            .output();
+    }
+}
+
 #[test]
 #[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
-fn a_process_of_a_service_inside_a_job_is_in_that_job_and_its_service_is_the_inner_one() {
+fn a_service_inside_a_job_is_in_that_job_and_a_group_named_as_the_job_outside_it_is_in_none() {
     let mut machine = Machine::<Systemd>::with_available(64 * GIB);
     let mut store = machine.store("nested");
     let keeper = "wf-keeper-12345678";
@@ -87,4 +126,18 @@ fn a_process_of_a_service_inside_a_job_is_in_that_job_and_its_service_is_the_inn
             "the killing guard spares a service by its own name, whatever job it runs in"
         );
     }
+    let unrelated = UnrelatedService::with_a_group_named_as(job.name.as_str());
+    let outside = unrelated.process_in_the_group();
+    assert_eq!(
+        jobs::service_of_process_under_any_runner(outside).as_ref(),
+        Some(&job.name),
+        "the group {outside} runs in has the name of the job"
+    );
+    assert_eq!(
+        jobs::job_of_process_under_any_runner(outside),
+        None,
+        "{outside} runs in {}, so the room of {} is not its own",
+        unrelated.unit,
+        job.name
+    );
 }

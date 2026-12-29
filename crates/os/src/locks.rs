@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::io::Error;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -16,6 +16,7 @@ pub(crate) const READINGS_OF_LOCKS: usize = 4;
 pub(crate) const HOLDS_A_LOCK: &str = "lock:";
 const BLOCKED_MARK: &str = "->";
 const SERVICE_SUFFIX: &str = ".service";
+const CGROUP_FIELDS: usize = 3;
 const LSOF_FOUND_NONE: Option<i32> = Some(1);
 
 const _: () = assert!(
@@ -215,12 +216,25 @@ fn parse_service_of_cgroup(cgroup: &str) -> Option<JobName> {
     })
 }
 
-fn parse_job_like_services_of_cgroup(cgroup: &str) -> Vec<JobName> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct JobLikeService {
+    pub(crate) name: JobName,
+    pub(crate) control_group: PathBuf,
+}
+
+fn parse_job_like_services_of_cgroup(cgroup: &str) -> Vec<JobLikeService> {
     cgroup
         .lines()
-        .flat_map(|line| line.rsplit('/'))
-        .filter_map(|part| JobName::new(part.strip_suffix(SERVICE_SUFFIX)?).ok())
-        .filter(|name| name.as_str().starts_with(JOB_PREFIX))
+        .filter_map(|line| line.splitn(CGROUP_FIELDS, ':').nth(CGROUP_FIELDS - 1))
+        .flat_map(|group| Path::new(group).ancestors())
+        .filter_map(|group| {
+            let service = group.file_name()?.to_str()?.strip_suffix(SERVICE_SUFFIX)?;
+            Some(JobLikeService {
+                name: JobName::new(service).ok()?,
+                control_group: group.to_path_buf(),
+            })
+        })
+        .filter(|service| service.name.as_str().starts_with(JOB_PREFIX))
         .collect()
 }
 
@@ -232,7 +246,7 @@ pub fn read_service_of_process(pid: u32) -> Option<JobName> {
     parse_service_of_cgroup(&read_cgroup(pid)?)
 }
 
-pub(crate) fn read_job_like_services_of_process(pid: u32) -> Vec<JobName> {
+pub(crate) fn read_job_like_services_of_process(pid: u32) -> Vec<JobLikeService> {
     read_cgroup(pid).map_or_else(Vec::new, |cgroup| {
         parse_job_like_services_of_cgroup(&cgroup)
     })
@@ -412,41 +426,60 @@ mod tests {
         );
     }
 
-    const OF_THE_PERSON: &str = "0::/user.slice/user-1000.slice/user@1000.service";
+    const OF_THE_PERSON: &str = "/user.slice/user-1000.slice/user@1000.service";
 
     fn service_in(group: &str) -> Option<String> {
-        parse_service_of_cgroup(&format!("{OF_THE_PERSON}/{group}\n")).map(String::from)
+        parse_service_of_cgroup(&format!("0::{OF_THE_PERSON}/{group}\n")).map(String::from)
     }
 
-    fn may_be_jobs_in(group: &str) -> Vec<String> {
-        parse_job_like_services_of_cgroup(&format!("{OF_THE_PERSON}/{group}\n"))
+    fn may_be_jobs_in(group: &str) -> Vec<(String, String)> {
+        parse_job_like_services_of_cgroup(&format!("0::{OF_THE_PERSON}/{group}\n"))
             .into_iter()
-            .map(String::from)
+            .map(|service| {
+                let within = service.control_group.strip_prefix(OF_THE_PERSON).unwrap();
+                (service.name.into(), within.display().to_string())
+            })
             .collect()
     }
 
     #[test]
     fn the_service_of_a_process_is_the_innermost_and_every_one_named_as_a_job_may_be_its_job() {
+        const JOB: &str = "wf-0a1b2c3d-7";
+        const KEEPER: &str = "wf-keeper-12345678";
         for (group, service, may_be_jobs) in [
             (
                 "wf.slice/wf-0a1b2c3d-7.service",
-                Some("wf-0a1b2c3d-7"),
-                &["wf-0a1b2c3d-7"][..],
+                Some(JOB),
+                &[(JOB, "wf.slice/wf-0a1b2c3d-7.service")][..],
             ),
             (
                 "app.slice/wf-0a1b2c3d-7.service/tests",
-                Some("wf-0a1b2c3d-7"),
-                &["wf-0a1b2c3d-7"],
+                Some(JOB),
+                &[(JOB, "app.slice/wf-0a1b2c3d-7.service")],
             ),
             (
                 "wf.slice/wf-0a1b2c3d-7.service/app.slice/wf-keeper-12345678.service",
-                Some("wf-keeper-12345678"),
-                &["wf-keeper-12345678", "wf-0a1b2c3d-7"],
+                Some(KEEPER),
+                &[
+                    (
+                        KEEPER,
+                        "wf.slice/wf-0a1b2c3d-7.service/app.slice/wf-keeper-12345678.service",
+                    ),
+                    (JOB, "wf.slice/wf-0a1b2c3d-7.service"),
+                ],
             ),
             (
                 "wf.slice/wf-0a1b2c3d-7.service/app.slice/sample-agent.service",
                 Some("sample-agent"),
-                &["wf-0a1b2c3d-7"],
+                &[(JOB, "wf.slice/wf-0a1b2c3d-7.service")],
+            ),
+            (
+                "app.slice/sample-agent.service/app.slice/wf-0a1b2c3d-7.service",
+                Some(JOB),
+                &[(
+                    JOB,
+                    "app.slice/sample-agent.service/app.slice/wf-0a1b2c3d-7.service",
+                )],
             ),
             ("app.slice/sample-agent.service", Some("sample-agent"), &[]),
             ("wf.slice/sample-agent.service", Some("sample-agent"), &[]),
@@ -454,6 +487,10 @@ mod tests {
             ("app.slice/term.scope", None, &[]),
         ] {
             assert_eq!(service_in(group).as_deref(), service, "{group}");
+            let may_be_jobs: Vec<(String, String)> = may_be_jobs
+                .iter()
+                .map(|(name, within)| (String::from(*name), String::from(*within)))
+                .collect();
             assert_eq!(may_be_jobs_in(group), may_be_jobs, "{group}");
         }
     }
