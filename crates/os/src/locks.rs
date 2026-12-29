@@ -1,13 +1,14 @@
 use std::ffi::OsString;
 use std::io::Error;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::job_processes::{LSOF, LSOF_ANSWERS_WITHIN, LSOF_TELLS_PIDS_AND_NAMES, parse_lsof};
 use crate::machine_folder::System;
 use crate::name::JobName;
+use crate::promised::JOB_PREFIX;
 use crate::run::ask;
 
 pub const PROC_LOCKS: &str = "/proc/locks";
@@ -15,6 +16,7 @@ pub(crate) const READINGS_OF_LOCKS: usize = 4;
 pub(crate) const HOLDS_A_LOCK: &str = "lock:";
 const BLOCKED_MARK: &str = "->";
 const SERVICE_SUFFIX: &str = ".service";
+const CGROUP_FIELDS: usize = 3;
 const LSOF_FOUND_NONE: Option<i32> = Some(1);
 
 const _: () = assert!(
@@ -206,7 +208,7 @@ fn has_open(pid: u32, path: &Path) -> bool {
     opened_as(pid, path).next().is_some()
 }
 
-fn parse_job_of_cgroup(cgroup: &str) -> Option<JobName> {
+fn parse_service_of_cgroup(cgroup: &str) -> Option<JobName> {
     cgroup.lines().find_map(|line| {
         line.rsplit('/')
             .find_map(|part| part.strip_suffix(SERVICE_SUFFIX))
@@ -214,8 +216,40 @@ fn parse_job_of_cgroup(cgroup: &str) -> Option<JobName> {
     })
 }
 
-pub(crate) fn read_job_of_process(pid: u32) -> Option<JobName> {
-    parse_job_of_cgroup(&std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct JobLikeService {
+    pub(crate) name: JobName,
+    pub(crate) control_group: PathBuf,
+}
+
+fn parse_job_like_services_of_cgroup(cgroup: &str) -> Vec<JobLikeService> {
+    cgroup
+        .lines()
+        .filter_map(|line| line.splitn(CGROUP_FIELDS, ':').nth(CGROUP_FIELDS - 1))
+        .flat_map(|group| Path::new(group).ancestors())
+        .filter_map(|group| {
+            let service = group.file_name()?.to_str()?.strip_suffix(SERVICE_SUFFIX)?;
+            Some(JobLikeService {
+                name: JobName::new(service).ok()?,
+                control_group: group.to_path_buf(),
+            })
+        })
+        .filter(|service| service.name.as_str().starts_with(JOB_PREFIX))
+        .collect()
+}
+
+fn read_cgroup(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()
+}
+
+pub fn read_service_of_process(pid: u32) -> Option<JobName> {
+    parse_service_of_cgroup(&read_cgroup(pid)?)
+}
+
+pub(crate) fn read_job_like_services_of_process(pid: u32) -> Vec<JobLikeService> {
+    read_cgroup(pid).map_or_else(Vec::new, |cgroup| {
+        parse_job_like_services_of_cgroup(&cgroup)
+    })
 }
 
 #[cfg(test)]
@@ -225,7 +259,8 @@ mod tests {
 
     use super::{
         FlockHolders, flock_holders, named_in_any_of, openers_told_by_lsof, parse_flock_holders,
-        parse_flock_openers, parse_job_of_cgroup, read_flock_holders,
+        parse_flock_openers, parse_job_like_services_of_cgroup, parse_service_of_cgroup,
+        read_flock_holders,
     };
 
     #[test]
@@ -391,20 +426,72 @@ mod tests {
         );
     }
 
+    const OF_THE_PERSON: &str = "/user.slice/user-1000.slice/user@1000.service";
+
+    fn service_in(group: &str) -> Option<String> {
+        parse_service_of_cgroup(&format!("0::{OF_THE_PERSON}/{group}\n")).map(String::from)
+    }
+
+    fn may_be_jobs_in(group: &str) -> Vec<(String, String)> {
+        parse_job_like_services_of_cgroup(&format!("0::{OF_THE_PERSON}/{group}\n"))
+            .into_iter()
+            .map(|service| {
+                let within = service.control_group.strip_prefix(OF_THE_PERSON).unwrap();
+                (service.name.into(), within.display().to_string())
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_process_in_a_jobs_service_names_the_job_and_one_outside_names_none() {
-        assert_eq!(
-            parse_job_of_cgroup(
-                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/wf-0a1b2c3d-7.service\n"
-            )
-            .map(|name| name.to_string()),
-            Some(String::from("wf-0a1b2c3d-7"))
-        );
-        assert_eq!(
-            parse_job_of_cgroup(
-                "0::/user.slice/user-1000.slice/user@1000.service/session.slice/term.scope\n"
+    fn the_service_of_a_process_is_the_innermost_and_every_one_named_as_a_job_may_be_its_job() {
+        const JOB: &str = "wf-0a1b2c3d-7";
+        const KEEPER: &str = "wf-keeper-12345678";
+        for (group, service, may_be_jobs) in [
+            (
+                "wf.slice/wf-0a1b2c3d-7.service",
+                Some(JOB),
+                &[(JOB, "wf.slice/wf-0a1b2c3d-7.service")][..],
             ),
-            None
-        );
+            (
+                "app.slice/wf-0a1b2c3d-7.service/tests",
+                Some(JOB),
+                &[(JOB, "app.slice/wf-0a1b2c3d-7.service")],
+            ),
+            (
+                "wf.slice/wf-0a1b2c3d-7.service/app.slice/wf-keeper-12345678.service",
+                Some(KEEPER),
+                &[
+                    (
+                        KEEPER,
+                        "wf.slice/wf-0a1b2c3d-7.service/app.slice/wf-keeper-12345678.service",
+                    ),
+                    (JOB, "wf.slice/wf-0a1b2c3d-7.service"),
+                ],
+            ),
+            (
+                "wf.slice/wf-0a1b2c3d-7.service/app.slice/sample-agent.service",
+                Some("sample-agent"),
+                &[(JOB, "wf.slice/wf-0a1b2c3d-7.service")],
+            ),
+            (
+                "app.slice/sample-agent.service/app.slice/wf-0a1b2c3d-7.service",
+                Some(JOB),
+                &[(
+                    JOB,
+                    "app.slice/sample-agent.service/app.slice/wf-0a1b2c3d-7.service",
+                )],
+            ),
+            ("app.slice/sample-agent.service", Some("sample-agent"), &[]),
+            ("wf.slice/sample-agent.service", Some("sample-agent"), &[]),
+            ("session.slice/term.scope", None, &[]),
+            ("app.slice/term.scope", None, &[]),
+        ] {
+            assert_eq!(service_in(group).as_deref(), service, "{group}");
+            let may_be_jobs: Vec<(String, String)> = may_be_jobs
+                .iter()
+                .map(|(name, within)| (String::from(*name), String::from(*within)))
+                .collect();
+            assert_eq!(may_be_jobs_in(group), may_be_jobs, "{group}");
+        }
     }
 }

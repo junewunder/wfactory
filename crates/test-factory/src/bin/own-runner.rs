@@ -16,6 +16,7 @@ const PROCESS_OF_A_JOB_ENV: &str = "WF_TEST_PROCESS_OF_A_JOB";
 const JOBS_ENDED_ENV: &str = "WF_TEST_JOBS_ENDED";
 const SUPERVISES_ENV: &str = "WF_TEST_SUPERVISES_ITS_JOBS";
 const HAS_NO_MANAGER_ENV: &str = "WF_TEST_HAS_NO_MANAGER";
+const ASKS_THE_SERVICE_MANAGER_ENV: &str = "WF_TEST_ASKS_THE_SERVICE_MANAGER";
 const ROOM_ONCE_THERE_IS_ENV: &str = "WF_TEST_ROOM_ONCE_THERE_IS";
 const GUARD_THAT_ASKS_THE_RUNNER: &str = "killing";
 const BUILD_FOLDER: &str = "the-build-folder";
@@ -161,6 +162,7 @@ fn main() -> ExitCode {
     if let Ok(address) = std::env::var(LISTENS_ENV) {
         return listens_until_stopped(&address);
     }
+    let asks_the_service_manager = std::env::var_os(ASKS_THE_SERVICE_MANAGER_ENV).is_some();
     let runner = if std::env::var_os(SUPERVISES_ENV).is_some() {
         Arc::new(os::Supervised::new())
     } else if std::env::var_os(HAS_NO_MANAGER_ENV).is_some() {
@@ -170,7 +172,7 @@ fn main() -> ExitCode {
     } else {
         scripted()
     };
-    if os::stand_in_for_the_job_runner(runner).is_err() {
+    if !asks_the_service_manager && os::stand_in_for_the_job_runner(runner).is_err() {
         return ExitCode::FAILURE;
     }
     let limit = SignedDuration::from_mins(1);

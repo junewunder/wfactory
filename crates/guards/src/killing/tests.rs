@@ -53,7 +53,7 @@ impl Machine for Seen<'_> {
         self.machine.folders(processes)
     }
 
-    fn job_of(&self, process: u32) -> Option<JobName> {
+    fn service_of(&self, process: u32) -> Option<JobName> {
         self.jobs
             .get(&process)
             .map(|name| JobName::new(*name).unwrap())
@@ -301,6 +301,24 @@ fn an_id_is_judged_as_a_match_is() {
 }
 
 #[test]
+fn a_service_inside_the_askers_own_job_is_spared_and_the_job_itself_is_not() {
+    let mut fixture = Fixture::new();
+    let target = fixture.starts_in("mine");
+    let own = "wf-0a1b2c3d-7";
+    let session = fixture.session(&format!("kill {target}"));
+    let judged = |service| {
+        let services = BTreeMap::from([(session.asker, own), (target, service)]);
+        fixture.judges_with_jobs(&session, services)
+    };
+    assert_eq!(judged(own), None);
+    let refused = judged("wf-keeper-12345678").unwrap();
+    assert!(
+        refused.reason.contains(&format!("- {target} ")),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn an_inverted_selection_hits_what_does_not_match() {
     let mut fixture = Fixture::new();
     let app = fixture.starts_in("mine");
@@ -394,7 +412,7 @@ impl Machine for MacWhereOnlyTheAskerRuns {
         BTreeMap::new()
     }
 
-    fn job_of(&self, _: u32) -> Option<JobName> {
+    fn service_of(&self, _: u32) -> Option<JobName> {
         None
     }
 }
