@@ -641,6 +641,7 @@ fn in_full(ran: &Ran<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     use super::*;
@@ -1751,9 +1752,17 @@ mod tests {
         for (to, link) in [("one", "first"), ("loops", "loops"), ("one", "second")] {
             std::os::unix::fs::symlink(to, root.join(link)).unwrap();
         }
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("guide.md"), "whole\n").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("unlistable")).unwrap();
+        let allow = |mode| {
+            std::fs::set_permissions(outside.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        allow(0o111);
         let (_, said) = programs.judged(&TWO_AT_ONCE);
+        allow(0o755);
         let last = said.lines().last().unwrap();
-        for named in ["first", "second"] {
+        for named in ["first", "second", "unlistable"] {
             let named = format!("{named} is a link to a directory, ");
             assert!(last.contains(&named), "{said}");
         }

@@ -270,7 +270,7 @@ fn begun(root: &Path, executable: &Executable, digests: &Digests) -> Option<Sha2
 
 fn why_it_has_no_digest(root: &Path, path: &Path, error: &std::io::Error) -> String {
     let shown = path.strip_prefix(root).unwrap_or(path).display();
-    if error.kind() == ErrorKind::IsADirectory && path.is_symlink() {
+    if path.is_symlink() && path.is_dir() {
         format!(
             "{shown} is a link to a directory, and a change to what is in there would go unseen, so link to each file you need instead"
         )
