@@ -88,12 +88,28 @@ fn passed(value: &Value) -> String {
         .map_or_else(|| value.to_string(), str::to_owned)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadFrom {
+    Run,
+    Shell,
+    ShellWithTheRunsSettings,
+}
+
 pub(super) struct Declaration {
     name: &'static str,
     help: &'static str,
     pub(super) variable: String,
     default: Value,
     parse: fn(&str) -> Option<Value>,
+}
+
+impl ReadFrom {
+    fn for_a_member_of(run: Option<i64>) -> ReadFrom {
+        match run {
+            Some(_) => ReadFrom::Run,
+            None => ReadFrom::Shell,
+        }
+    }
 }
 
 impl Declaration {
@@ -180,28 +196,34 @@ impl Factory {
     }
 
     pub(super) fn pass_personal(&mut self, command: &FactoryCommand) -> anyhow::Result<()> {
-        let inherited = match command {
-            FactoryCommand::Keep => true,
-            FactoryCommand::Lane(args) => args.run.is_some(),
-            FactoryCommand::Lander(args) => args.run.is_some(),
-            FactoryCommand::StackLander(args) => args.run.is_some(),
-            FactoryCommand::Up(args) if !args.back => false,
+        let from = match command {
+            FactoryCommand::Keep => ReadFrom::Run,
+            FactoryCommand::Lane(args) => ReadFrom::for_a_member_of(args.run),
+            FactoryCommand::Lander(args) => ReadFrom::for_a_member_of(args.run),
+            FactoryCommand::StackLander(args) => ReadFrom::for_a_member_of(args.run),
+            FactoryCommand::Up(args) if args.back => return Ok(()),
+            FactoryCommand::Up(args) if super::up::kept_before(args).is_some() => {
+                ReadFrom::ShellWithTheRunsSettings
+            }
+            FactoryCommand::Up(_) => ReadFrom::Shell,
             _ => return Ok(()),
         };
-        let listed = self.personal_settings(inherited)?;
+        let listed = self.personal_settings(from)?;
         self.env.extend(listed.variables());
         Ok(())
     }
 
-    pub(super) fn personal_settings(&self, inherited: bool) -> anyhow::Result<Listed> {
+    pub(super) fn personal_settings(&self, from: ReadFrom) -> anyhow::Result<Listed> {
         let path = jobs::machine_file().with_file_name("personal.toml");
         let env = std::env::vars_os()
             .filter(|(name, _)| {
-                if inherited {
-                    self.personal.iter().any(|s| name == s.variable.as_str())
-                } else {
-                    name.as_encoded_bytes().starts_with(b"WF_PERSONAL_")
-                }
+                self.personal.iter().any(|s| name == s.variable.as_str())
+                    || (from == ReadFrom::Shell
+                        && name.as_encoded_bytes().starts_with(b"WF_PERSONAL_")
+                        && !self
+                            .planned_env
+                            .keys()
+                            .any(|planned| name == planned.as_str()))
             })
             .map(|(name, value)| {
                 let name = name
@@ -215,7 +237,7 @@ impl Factory {
                 Ok((name, value))
             })
             .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
-        self.resolve_personal((!inherited).then_some(path.as_path()), &env)
+        self.resolve_personal((from != ReadFrom::Run).then_some(path.as_path()), &env)
     }
 
     fn resolve_personal(

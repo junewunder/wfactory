@@ -442,6 +442,7 @@ field Install::job_variables: Vec<String>
 field Install::manifest: String
 field Install::name: String
 field Install::own_app_folders: Vec<std::path::PathBuf>
+field Install::personal_variables: Vec<String>
 field Install::remote: String
 field Issue::assignees: Vec<lane::issues::Assignee>
 field Issue::body: String

@@ -1,0 +1,2 @@
+What changed: Install::personal_variables lists the environment variables for the factory's personal settings. The Codex server entry now passes them on. When a build drops a setting, a planned up accepts the old variable and up --keep-settings explains how to drop it.
+What to do: Run mcp --install again and commit .codex/config.toml for new Codex sessions. Factory::personal supplies the names. If you construct Install with a struct literal, add personal_variables or use Install::new.
