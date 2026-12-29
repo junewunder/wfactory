@@ -325,6 +325,12 @@ fn a_job_in_the_slice_and_one_begun_outside_it_are_found_again_after_a_restart_a
         unit.start(&["sleep", "60"]);
         let group = shown_of(unit, "ControlGroup");
         assert_eq!(group.contains(os::JOBS_SLICE), in_slice, "{group}");
+        let Observed::Running { pid, .. } =
+            unit.until(|seen| matches!(seen, Observed::Running { .. }))
+        else {
+            panic!("{} does not run", unit.name);
+        };
+        assert_eq!(unit.os.job_of_process(pid).as_ref(), Some(&unit.name));
         let restarted = Systemd::new().admitting_apart_in(unit.dir.path());
         until(&restarted, &unit.name, |seen| {
             matches!(seen, Observed::Running { .. })

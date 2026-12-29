@@ -64,11 +64,18 @@ pub fn job_of_process_under_any_runner(process: u32) -> Option<JobName> {
 }
 
 pub fn service_of_process_under_any_runner(process: u32) -> Option<JobName> {
-    job_of_process_under_any_runner(process).or_else(|| {
-        os::what_stands_in_for_the_job_runner()
-            .is_none()
-            .then(|| os::read_service_of_process(process))?
-    })
+    match os::what_stands_in_for_the_job_runner() {
+        Some(runner) => runner.job_of_process(process),
+        None => A_JOB_INSIDE_A_JOB_IS_FOUND_FIRST
+            .into_iter()
+            .filter(|kind| kind.runs_on(System::HERE))
+            .find_map(|kind| match kind {
+                RunnerKind::Systemd => os::read_service_of_process(process),
+                RunnerKind::Supervisor => {
+                    os::runner_of_kind(kind, READ_LIMITS).job_of_process(process)
+                }
+            }),
+    }
 }
 
 struct PickedAtEachUse {

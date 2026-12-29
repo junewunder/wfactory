@@ -5,6 +5,7 @@
 "crates/harness/tests/trial_resumed.rs" = "tests trials under the systemd runner"
 "crates/jobs/tests/every_runner.rs" = "counts the files its own process holds open"
 "crates/jobs/tests/jobs.rs" = "tests jobs under the systemd runner with programs that stand for systemd's"
+"crates/jobs/tests/systemd.rs" = "puts a process of a job in a service inside its own"
 "crates/lane/src/codex.rs" = "passes on the variable by which the tool server finds the systemd user manager"
 "crates/lane/src/failing_keepers.rs" = "tells how to end a keeper of up, which is a systemd service"
 "crates/lane/src/slow_manager.rs" = "tells how to clear what slows systemd down"

@@ -3,9 +3,9 @@
 mod support;
 
 use jobs::Request;
-use os::Systemd;
+use os::{Observed, Os, Systemd};
 
-use support::{GIB, Machine};
+use support::{GIB, Machine, until_there};
 
 #[test]
 #[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
@@ -44,6 +44,47 @@ fn only_a_program_that_was_never_found_or_executed_is_named_missing() {
             missing.then_some(program),
             "{:?}",
             ended.ending
+        );
+    }
+}
+
+const MOVES_TO_A_SERVICE_INSIDE_ITS_OWN: &str = r#"
+inside=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/app.slice/$1.service
+mkdir -p "$inside"
+sh -c 'echo $$ > "$1/cgroup.procs" && echo $$ > inside.partial && mv inside.partial inside && exec sleep 60' sh "$inside" &
+wait
+"#;
+
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
+fn a_process_of_a_service_inside_a_job_is_in_that_job_and_its_service_is_the_inner_one() {
+    let mut machine = Machine::<Systemd>::with_available(64 * GIB);
+    let mut store = machine.store("nested");
+    let keeper = "wf-keeper-12345678";
+    let request = Request {
+        command: ["sh", "-c", MOVES_TO_A_SERVICE_INSIDE_ITS_OWN, "sh", keeper]
+            .map(String::from)
+            .to_vec(),
+        memory_needed: None,
+        ..machine.sleeper(0)
+    };
+    let job = machine.launch(&mut store, &request).unwrap();
+    let inside = until_there(&machine.dir.path().join("inside"));
+    let inside: u32 = inside.trim().parse().unwrap();
+    let Observed::Running { pid: outer, .. } = machine.os.observe(&job.name) else {
+        panic!("{} does not run", job.name);
+    };
+    for (process, service) in [(outer, job.name.as_str()), (inside, keeper)] {
+        assert_eq!(
+            jobs::job_of_process_under_any_runner(process),
+            Some(job.name.clone()),
+            "{service} runs in the room of the job"
+        );
+        let found = jobs::service_of_process_under_any_runner(process).map(String::from);
+        assert_eq!(
+            found.as_deref(),
+            Some(service),
+            "the killing guard spares a service by its own name, whatever job it runs in"
         );
     }
 }

@@ -1,7 +1,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::locks::{HOLDS_A_LOCK, READINGS_OF_LOCKS, flocks, read_job_of_process};
+use crate::locks::{HOLDS_A_LOCK, READINGS_OF_LOCKS, flocks, read_service_of_process};
 use crate::{JobName, PROC_LOCKS, read_flock_holders};
 
 pub const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
@@ -86,13 +86,17 @@ fn has_a_cargo_lock_open_that_it_does_not_hold(pid: u32) -> bool {
 pub(crate) fn read_held_folder(
     job: &JobName,
     processes: Option<&[u32]>,
+    job_of: &dyn Fn(u32) -> Option<JobName>,
 ) -> Result<Option<HeldFolder>, String> {
-    held_folder(job, processes, || std::fs::read_to_string(PROC_LOCKS))
+    held_folder(job, processes, job_of, || {
+        std::fs::read_to_string(PROC_LOCKS)
+    })
 }
 
 fn held_folder(
     job: &JobName,
     processes: Option<&[u32]>,
+    job_of: &dyn Fn(u32) -> Option<JobName>,
     read_every_lock_of_the_machine: impl FnMut() -> std::io::Result<String>,
 ) -> Result<Option<HeldFolder>, String> {
     if processes.is_some_and(|pids| {
@@ -106,7 +110,7 @@ fn held_folder(
     let blocked = blocked_in_any_of(readings.take(READINGS_OF_LOCKS))
         .map_err(|error| format!("cannot read {PROC_LOCKS}: {error}"))?;
     for blocked in blocked {
-        if read_job_of_process(blocked.pid).as_ref() != Some(job) {
+        if read_service_of_process(blocked.pid).as_ref() != Some(job) {
             continue;
         }
         let Some(lock) = cargo_lock_opened_by(&blocked) else {
@@ -116,7 +120,9 @@ fn held_folder(
             .map_err(|error| format!("cannot read who holds {}: {error}", lock.display()))?;
         let holders = holders.holding.into_iter().map(|pid| FolderHolder {
             pid,
-            job: read_job_of_process(pid),
+            job: read_service_of_process(pid)
+                .filter(|service| service == job)
+                .or_else(|| job_of(pid)),
         });
         if let Some(holder) = held_by_others(job, holders) {
             return Ok(Some(HeldFolder {
@@ -161,7 +167,7 @@ mod tests {
         let readings_in = |looks: usize, processes: Option<&[u32]>| {
             let mut readings = 0;
             for _ in 0..looks {
-                let seen = held_folder(&job, processes, || {
+                let seen = held_folder(&job, processes, &|_| None, || {
                     readings += 1;
                     Ok(String::new())
                 });
