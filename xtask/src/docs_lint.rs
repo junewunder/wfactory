@@ -12,6 +12,7 @@ pub const ALLOWED: &[&str] = &[
     "CLAUDE.md",
     "README.md",
     HARNESS_ANYTHING,
+    ".claude/skills/harness-anything/SKILL.md",
     HARNESS_PAGE,
     "docs/overseer.md",
 ];
@@ -269,6 +270,7 @@ mod tests {
             "/w/docs/overseer.md",
             "/w/README.md",
             "/w/.agents/skills/harness-anything/SKILL.md",
+            "/w/.claude/skills/harness-anything/SKILL.md",
             "/w/.agents/skills/harness-anything/README.md",
             "/w/.agents/skills/another/SKILL.md",
             "/w/crates/wf/AGENTS.md",

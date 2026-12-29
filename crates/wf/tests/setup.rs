@@ -124,10 +124,14 @@ fn harness_anything_is_one_skill_for_codex_and_claude_code() {
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let skill = top.join(".agents/skills/harness-anything/SKILL.md");
     let claude = top.join(".claude/skills/harness-anything/SKILL.md");
+    assert!(
+        claude.is_symlink(),
+        "link SKILL.md itself, since linking its directory prevents cargo xtask check from reusing any test result"
+    );
     assert_eq!(
         claude.canonicalize().ok(),
         Some(skill.canonicalize().unwrap()),
-        "link .claude/skills/harness-anything to ../../.agents/skills/harness-anything"
+        "link .claude/skills/harness-anything/SKILL.md to ../../../.agents/skills/harness-anything/SKILL.md"
     );
     let text = std::fs::read_to_string(skill).unwrap();
     let (front, body) = instructions::split_front_matter(&text);

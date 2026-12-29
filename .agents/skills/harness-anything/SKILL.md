@@ -17,8 +17,12 @@ If the goal goes beyond the first example, track what remains against the origin
 
 `wf` below is the ready-made program.
 `<factory>` is the project's command, which can itself be `wf` with a file.
-If wf is missing, follow [wfactory's setup instructions](https://github.com/junewunder/wfactory#set-it-up).
 Inspect unfamiliar code and launchers before running them.
+Check `command -v wf`, `wf --version` and `wf --help` outside the project and inside it.
+The installed program can be old, and a project can pin a different version.
+If wf is missing, follow [wfactory's setup instructions](https://github.com/junewunder/wfactory#set-it-up).
+To try a newer build without replacing anyone's installation, run `cargo build --locked -p plain-wf` in a trusted wfactory checkout.
+Use the resulting `target/debug/wf` by absolute path in the target repo and check its version there.
 
 ## Find the work before designing the harness
 
@@ -147,6 +151,7 @@ An attractive image from yesterday's build is a failed rehearsal.
   Use `<factory> run-check NAME --restart` to force a fresh run, especially when a prerequisite or output is ignored by Git.
   Verify which build, input, worktree and artifact each answer belongs to.
   Inspect `<factory> needed-checks` and `<factory> verified` on the final files.
+  If the change touched what judges the work, review that change and replay the defect against the new check.
 
 ## When work should run unattended
 

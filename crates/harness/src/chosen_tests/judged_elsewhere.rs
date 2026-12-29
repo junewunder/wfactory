@@ -43,7 +43,7 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         files: &[
             "crates/wf/by-hand.txt",
             ".agents/skills/harness-anything/SKILL.md",
-            ".claude/skills/harness-anything",
+            ".claude/skills/harness-anything/SKILL.md",
         ],
         by: &[only("-p wf --test setup", "harness_anything")],
     },
