@@ -306,6 +306,16 @@ pub fn all_in(text: &str) -> Vec<&str> {
     found
 }
 
+pub fn each_as_written(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some((at, _)) = next(rest) {
+        found.push(&rest[at.clone()]);
+        rest = &rest[at.end..];
+    }
+    found
+}
+
 pub fn filled(text: &str, value_of: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut rest = text;

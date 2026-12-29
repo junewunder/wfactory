@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::arguments::{self, Arguments};
-use crate::ci::{Job, OPENS, RunsHere, Step, What};
+use crate::ci::{self, Job, OPENS, RunsHere, Step, What};
 use crate::commands::only_tells;
 use crate::covered;
 use crate::effects::{Command, Effect};
@@ -20,6 +20,26 @@ const MEAN_MORE_WITHOUT_QUOTES: &[char] = &[
     '*', '?', '[', ']', '{', '}', '~', '$', '`', '<', '>', '\\', '\n',
 ];
 const PICK_PACKAGES: &[&str] = &["--filter", "-F", "--scope", "--projects", "--workspace"];
+const DO_NOT_RUN_THE_CHECK: &[(&str, &[&str])] = &[
+    (
+        "pytest",
+        &[
+            "--collect-only",
+            "--collectonly",
+            "--co",
+            "--fixtures",
+            "--fixtures-per-test",
+            "--markers",
+            "--setup-only",
+            "--setup-plan",
+            "-V",
+            "-h",
+        ],
+    ),
+    ("mypy", &["-V", "-h"]),
+    ("ruff check", &["--show-files", "--show-settings", "-h"]),
+    ("go test", &["-list", "-c", "-n"]),
+];
 const ACTIONS_THAT_BRING_A_BUILD: &[&str] = &["actions/download-artifact", "actions/cache/restore"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +75,7 @@ pub struct Taken {
 pub struct AsInCi {
     pub taken: Option<Taken>,
     pub otherwise: Vec<InCi>,
+    pub without_checking: Vec<InCi>,
     pub builds_first: Vec<InCi>,
 }
 
@@ -97,7 +118,7 @@ struct InTheWorkflows<'a> {
     by_directory: BTreeMap<&'a str, Vec<usize>>,
 }
 
-fn tool(words: &[String]) -> Option<String> {
+fn meaning(words: &[String]) -> Option<(Meaning, String)> {
     let (first, rest) = words.split_first()?;
     let program = paths::unversioned(paths::file_name(first));
     let flags: Vec<&str> = rest
@@ -106,10 +127,37 @@ fn tool(words: &[String]) -> Option<String> {
         .map(|flag| flag.split('=').next().unwrap_or(flag))
         .collect();
     let given = Arguments::of(program, rest);
-    match tools::meaning(program, &given.positionals, &flags)? {
+    tools::meaning(program, &given.positionals, &flags)
+}
+
+fn tool(words: &[String]) -> Option<String> {
+    match meaning(words)? {
         (Meaning::Is(_), tool) => Some(tool),
         (Meaning::Acts(_), _) => None,
     }
+}
+
+fn acts(words: &[String]) -> bool {
+    let is_told_to_act = words
+        .get(1)
+        .filter(|word| !word.contains(['/', '.']))
+        .is_some_and(|word| names::act(word).is_some());
+    is_told_to_act || matches!(meaning(words), Some((Meaning::Acts(_), _)))
+}
+
+fn does_not_run_the_check(part: &Part<'_>, tool_of_the_check: Option<&String>) -> bool {
+    let Some(tool) = part.tool.as_ref().or(tool_of_the_check) else {
+        return false;
+    };
+    let row = DO_NOT_RUN_THE_CHECK.iter().find(|(name, _)| name == tool);
+    let Some((_, flags)) = row else {
+        return false;
+    };
+    let set = settings(part.ran)
+        .filter_map(|setting| setting.split_once('='))
+        .flat_map(|(_, value)| value.split_whitespace());
+    let mut given = part.words.iter().map(String::as_str).chain(set);
+    given.any(|word| flags.contains(&word.split('=').next().unwrap_or(word)))
 }
 
 fn is_a_guess(entry: &Entry) -> bool {
@@ -163,6 +211,26 @@ fn as_typed(ran: &Followed) -> Option<String> {
     let env = env.then(|| String::from("env"));
     let quoted = words.into_iter().map(|word| shell::quoted(word));
     Some(env.into_iter().chain(quoted).collect::<Vec<_>>().join(" "))
+}
+
+fn as_shown(word: &str) -> String {
+    let around_expressions = ci::filled(word, |_| Some(String::from("_")));
+    let needs_quotes = around_expressions.is_empty()
+        || around_expressions.contains(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'));
+    if !needs_quotes {
+        word.to_owned()
+    } else if word.contains(['$', '`']) {
+        format!("\"{}\"", word.replace('\\', r"\\").replace('"', r#"\""#))
+    } else {
+        shell::quoted(word)
+    }
+}
+
+fn first_line(text: &str) -> String {
+    match text.trim().split_once('\n') {
+        Some((first, _)) => format!("{} …", first.trim_end()),
+        None => text.trim().to_owned(),
+    }
 }
 
 fn judges(words: &[String]) -> bool {
@@ -248,6 +316,11 @@ impl<'a> InTheWorkflows<'a> {
     fn in_ci(&self, event: &Event<'_>, ran: Option<&Followed>) -> InCi {
         let command = match (&event.step.what, ran) {
             (What::Action { action }, _) => format!("uses {action}"),
+            (What::Command { command, shell, .. }, _)
+                if !shell.as_deref().is_none_or(ci::is_like_sh) =>
+            {
+                first_line(command)
+            }
             (What::Command { command, runs, .. }, Some(ran)) => {
                 let written = (!command.contains('\n')).then(|| command.clone());
                 let is_one_of_several = command.contains(OPENS) && runs.followed.len() > 1;
@@ -257,9 +330,12 @@ impl<'a> InTheWorkflows<'a> {
                 } else {
                     typed.or(written)
                 };
-                command.unwrap_or_else(|| ran.given.join(" "))
+                command.unwrap_or_else(|| {
+                    let words: Vec<String> = ran.given.iter().map(|word| as_shown(word)).collect();
+                    words.join(" ")
+                })
             }
-            (What::Command { command, .. }, None) => command.clone(),
+            (What::Command { command, .. }, None) => first_line(command),
         };
         let job = &self.jobs[event.job];
         InCi {
@@ -270,29 +346,51 @@ impl<'a> InTheWorkflows<'a> {
         }
     }
 
-    fn builds(&self, ran: &Followed) -> bool {
+    fn is_a_build(&self, ran: &Followed) -> Option<bool> {
         let named = ran
             .scripts
             .iter()
             .find_map(|at| is_named_a_build(&self.scripts.entry(*at).declared.name));
-        if let Some(is_a_build) = named {
-            return is_a_build;
+        if named.is_some() {
+            return named;
         }
         if !ran.kinds.is_empty() {
-            return ran.kinds.contains(&Kind::Build);
+            return Some(ran.kinds.contains(&Kind::Build));
         }
-        ran.within.iter().flatten().any(|ran| self.builds(ran))
+        let within = ran.within.iter().flatten();
+        within
+            .filter_map(|ran| self.is_a_build(ran))
+            .reduce(|one, other| one || other)
+    }
+
+    fn may_build(&self, ran: &Followed) -> bool {
+        let is_a_check = ran
+            .scripts
+            .iter()
+            .any(|at| names::says_it_checks(&self.scripts.entry(*at).declared.name));
+        let words = arguments::without_redirections(&ran.words);
+        let program = words.first().map_or("", |first| paths::file_name(first));
+        !ran.only_sets_up
+            && !ran.asserts
+            && !is_a_check
+            && !only_tells(&words)
+            && !covered::RUN_NOTHING_OF_THE_REPOSITORY.contains(&program)
+            && !acts(&words)
     }
 
     fn build_in(&self, event: &Event<'_>) -> Option<InCi> {
+        let name = event.step.name.as_deref().unwrap_or_default();
+        let says_it_builds = names::is_a_step_that_builds(name);
         match event.does {
-            Does::Runs(ran) => self.builds(ran).then(|| self.in_ci(event, Some(ran))),
+            Does::Runs(ran) => {
+                let is_a_build = self
+                    .is_a_build(ran)
+                    .unwrap_or_else(|| says_it_builds && self.may_build(ran));
+                is_a_build.then(|| self.in_ci(event, Some(ran)))
+            }
             Does::Uses(uses) => {
-                let name = event.step.name.as_deref().unwrap_or_default();
                 let is_a_build = !covered::only_sets_up(uses)
-                    && [name, action(uses)]
-                        .iter()
-                        .any(|name| is_named_a_build(name) == Some(true));
+                    && (says_it_builds || is_named_a_build(action(uses)) == Some(true));
                 is_a_build.then(|| self.in_ci(event, None))
             }
         }
@@ -365,6 +463,55 @@ fn own(ran: &[Followed]) -> Option<Own> {
     })
 }
 
+#[derive(Default)]
+struct Met {
+    events: Vec<usize>,
+    events_without_checking: Vec<usize>,
+    is_run_as_written: bool,
+    otherwise: Vec<Otherwise>,
+    without_checking: Vec<InCi>,
+}
+
+impl Met {
+    fn add(&mut self, workflows: &InTheWorkflows<'_>, part: &Part<'_>, own: Option<&Own>) {
+        let found = workflows.otherwise(part);
+        if does_not_run_the_check(part, own.and_then(|own| own.tool.as_ref())) {
+            self.events_without_checking.push(part.event);
+            add(&mut self.without_checking, found.in_ci);
+            return;
+        }
+        self.events.push(part.event);
+        let same = self
+            .otherwise
+            .iter_mut()
+            .find(|other| other.in_ci.command == found.in_ci.command);
+        match same {
+            Some(same) => same.can_be_taken |= found.can_be_taken,
+            None => self.otherwise.push(found),
+        }
+    }
+
+    fn add_as_written(&mut self, part: &Part<'_>) {
+        self.events.push(part.event);
+        self.is_run_as_written = true;
+    }
+
+    fn builds_before(&self, workflows: &InTheWorkflows<'_>) -> Vec<InCi> {
+        let events = if self.events.is_empty() {
+            &self.events_without_checking
+        } else {
+            &self.events
+        };
+        let events: BTreeSet<usize> = events.iter().copied().collect();
+        let mut each = events.iter().map(|at| workflows.builds_before(*at));
+        let first = each.next().unwrap_or_default();
+        if each.any(|builds| builds.is_empty()) {
+            return Vec::new();
+        }
+        first
+    }
+}
+
 struct Reader<'a> {
     workflows: &'a InTheWorkflows<'a>,
     owns: &'a [Option<Own>],
@@ -407,22 +554,13 @@ impl<'a> Reader<'a> {
     fn read(&self, at: usize, builds_itself: bool) -> AsInCi {
         let entry = self.workflows.scripts.entry(at);
         let is_a_guess = is_a_guess(entry);
-        let mut is_run_as_written = false;
-        let mut events = Vec::new();
-        let mut otherwise: Vec<Otherwise> = Vec::new();
+        let own = self.owns[at].as_ref();
+        let mut met = Met::default();
         let mut meets = |part: &Part<'_>, is_as_written: bool| {
-            events.push(part.event);
             if is_as_written {
-                is_run_as_written = true;
-                return;
-            }
-            let found = self.workflows.otherwise(part);
-            let same = otherwise
-                .iter_mut()
-                .find(|other| other.in_ci.command == found.in_ci.command);
-            match same {
-                Some(same) => same.can_be_taken |= found.can_be_taken,
-                None => otherwise.push(found),
+                met.add_as_written(part);
+            } else {
+                met.add(self.workflows, part, own);
             }
         };
         let parts = |found: Option<&'a Vec<usize>>| {
@@ -432,7 +570,6 @@ impl<'a> Reader<'a> {
         for part in parts(self.workflows.by_script.get(&at)) {
             meets(part, !part.ran.has_more);
         }
-        let own = self.owns[at].as_ref();
         if let Some(own) = own {
             let directory = own.directory.as_str();
             for part in parts(self.workflows.by_directory.get(directory)) {
@@ -449,7 +586,8 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        if is_run_as_written {
+        let mut otherwise = std::mem::take(&mut met.otherwise);
+        if met.is_run_as_written {
             otherwise.clear();
         }
         let taken = match (own, otherwise.as_slice()) {
@@ -469,19 +607,15 @@ impl<'a> Reader<'a> {
         if taken.is_some() {
             otherwise.clear();
         }
-        let mut builds_first = Vec::new();
-        if !builds_itself {
-            events.sort_unstable();
-            events.dedup();
-            let mut each = events.iter().map(|at| self.workflows.builds_before(*at));
-            builds_first = each.next().unwrap_or_default();
-            if each.any(|builds| builds.is_empty()) {
-                builds_first.clear();
-            }
-        }
+        let builds_first = if builds_itself {
+            Vec::new()
+        } else {
+            met.builds_before(self.workflows)
+        };
         AsInCi {
             taken,
             otherwise: otherwise.into_iter().map(|other| other.in_ci).collect(),
+            without_checking: met.without_checking,
             builds_first,
         }
     }
@@ -497,7 +631,9 @@ pub fn read(scripts: &Index<'_>, files: &Files, jobs: &[Job]) -> Vec<AsInCi> {
         .map(|at| {
             let ran = Follower::new(scripts, files).run_by(at);
             let builds = is_named_a_build(&entries[at].declared.name) == Some(true)
-                || ran.iter().any(|ran| workflows.builds(ran));
+                || ran
+                    .iter()
+                    .any(|ran| workflows.is_a_build(ran) == Some(true));
             (own(&ran), builds)
         })
         .unzip();

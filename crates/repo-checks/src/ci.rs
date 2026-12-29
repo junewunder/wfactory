@@ -8,7 +8,8 @@ mod workflow;
 use serde::Serialize;
 use serde_json::Value;
 
-pub use self::expression::OPENS;
+pub use self::expression::{OPENS, filled};
+pub use self::step::is_like_sh;
 use crate::files::Files;
 use crate::followed::Followed;
 use crate::judge::Index;

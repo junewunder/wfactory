@@ -166,6 +166,72 @@ fn a_guess_stays_and_the_workflows_command_is_told_where_it_cannot_be_taken_as_i
 }
 
 #[test]
+fn a_run_that_checks_nothing_is_told_apart_and_never_taken() {
+    let pytest = "[tool.pytest.ini_options]\n";
+    let table = [
+        (pytest, "pytest", "pytest --collect-only"),
+        (pytest, "pytest", "pytest --co"),
+        (pytest, "pytest", "python -m pytest -q --co tests"),
+        (pytest, "pytest", "env PYTEST_ADDOPTS=--collect-only pytest"),
+        (MYPY, "mypy .", "mypy -V"),
+    ];
+    for (project, guess, runs) in table {
+        let files = [("pyproject.toml", project)];
+        let step = format!("      - run: {runs}\n");
+        let listing = with_steps(&files, &step);
+        assert_eq!(commands(&listing), [guess], "{runs}");
+        let in_ci = &script(&listing, guess).in_ci;
+        assert_eq!(in_ci.taken, None, "{runs}");
+        assert_eq!(in_ci.otherwise, [], "{runs}");
+        assert_eq!(of(&in_ci.without_checking), [runs], "{runs}");
+    }
+
+    let both = "      - run: pytest --co\n      - run: docker build .\n      - run: pytest tests\n";
+    let listing = with_steps(&[("pyproject.toml", pytest)], both);
+    let in_ci = &script(&listing, "pytest tests").in_ci;
+    assert_eq!(of(&in_ci.without_checking), ["pytest --co"]);
+    assert_eq!(of(&in_ci.builds_first), ["docker build ."]);
+
+    let package = r#"{"scripts": {"test": "pytest"}}"#;
+    let listing = with_steps(
+        &[("package.json", package)],
+        "      - run: npm run test -- --co\n",
+    );
+    let in_ci = &script(&listing, "npm run test").in_ci;
+    assert_eq!(in_ci.otherwise, []);
+    assert_eq!(of(&in_ci.without_checking), ["npm run test -- --co"]);
+}
+
+#[test]
+fn a_command_among_the_lines_of_a_step_keeps_the_expressions_it_is_written_with() {
+    let table = [
+        (
+            "mypy ${{ github.workspace }}/src",
+            "mypy ${{ github.workspace }}/src",
+        ),
+        (
+            "mypy ${{ github.workspace }}/src ${{ github.event.number }}",
+            "mypy ${{ github.workspace }}/src ${{ github.event.number }}",
+        ),
+        (
+            "mypy --python-version '3.12' \"${{ github.workspace }}/my src\"",
+            "mypy --python-version 3.12 \"${{ github.workspace }}/my src\"",
+        ),
+        (
+            "bash -c 'mypy ${{ github.workspace }}/src'",
+            "mypy ${{ github.workspace }}/src",
+        ),
+    ];
+    for (runs, told) in table {
+        let steps = format!("      - run: |\n          echo checking\n          {runs}\n");
+        let listing = with_steps(&[("pyproject.toml", MYPY)], &steps);
+        let in_ci = &script(&listing, "mypy .").in_ci;
+        assert_eq!(in_ci.taken, None, "{runs}");
+        assert_eq!(of(&in_ci.otherwise), [told], "{runs}");
+    }
+}
+
+#[test]
 fn a_declared_script_stays_and_is_told_what_the_workflow_runs_instead() {
     let package = r#"{"scripts": {"lint": "eslint .", "test": "jest unit", "e2e": "jest e2e"}}"#;
     let table: [(&str, &str, &[&str]); 5] = [
@@ -233,6 +299,51 @@ fn a_build_that_every_run_of_a_check_comes_after_is_named_with_its_step() {
         let in_ci = &script(&listing, "npm run verify-packed").in_ci;
         assert_eq!(of(&in_ci.builds_first), builds, "{steps}");
     }
+}
+
+#[test]
+fn a_command_that_says_no_kind_is_a_build_where_its_step_is_named_one() {
+    let package = r#"{"scripts": {"lint": "eslint .", "prepack": "node pack.js", "verify-packed": "node verify.js"}}"#;
+    let files = [("package.json", package)];
+    let table: [(&str, &str, &[&str]); 9] = [
+        (
+            "Build the packages",
+            "node scripts/prepare.js",
+            &["node scripts/prepare.js"],
+        ),
+        (
+            "Build the packages",
+            "npm ci && mkdir -p dist && node prepare.js --all",
+            &["node prepare.js --all"],
+        ),
+        (
+            "Build the packages",
+            "npm run prepack",
+            &["npm run prepack"],
+        ),
+        ("Build the packages", "npm run lint", &[]),
+        ("Build the packages", "node --version", &[]),
+        ("Build the packages", "git push && npm publish", &[]),
+        ("Prepare", "node scripts/prepare.js", &[]),
+        ("Install build tools", "node scripts/prepare.js", &[]),
+        ("Build and test", "node scripts/prepare.js", &[]),
+    ];
+    for (name, runs, builds) in table {
+        let steps = format!(
+            "      - name: {name}\n        run: {runs}\n      - run: npm run verify-packed\n"
+        );
+        let listing = with_steps(&files, &steps);
+        let in_ci = &script(&listing, "npm run verify-packed").in_ci;
+        assert_eq!(of(&in_ci.builds_first), builds, "{name}: {runs}");
+        for build in &in_ci.builds_first {
+            assert_eq!(build.step.as_deref(), Some(name), "{runs}");
+        }
+    }
+
+    let by_python = "      - name: Build the packages\n        shell: python\n        run: |\n          import prepare\n          prepare.all()\n      - run: npm run verify-packed\n";
+    let listing = with_steps(&files, by_python);
+    let in_ci = &script(&listing, "npm run verify-packed").in_ci;
+    assert_eq!(of(&in_ci.builds_first), ["import prepare …"]);
 }
 
 #[test]

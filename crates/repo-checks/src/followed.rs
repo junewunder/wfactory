@@ -49,6 +49,16 @@ impl Followed {
         }
     }
 
+    pub fn change_each_text(&mut self, change: &impl Fn(&mut String)) {
+        let words = [&mut self.given, &mut self.words, &mut self.around];
+        words.into_iter().flatten().for_each(change);
+        let directories = [&mut self.given_in, &mut self.directory];
+        directories.into_iter().flatten().for_each(change);
+        for within in self.within.iter_mut().flatten() {
+            within.change_each_text(change);
+        }
+    }
+
     pub fn each<'a>(&'a self, is_altered: bool, all: &mut Vec<(&'a Followed, bool)>) {
         all.push((self, is_altered));
         for within in self.within.iter().flatten() {

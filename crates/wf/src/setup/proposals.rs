@@ -164,6 +164,12 @@ fn told_by_ci(script: &Script) -> String {
             listed(&in_ci.otherwise)
         ));
     }
+    if !in_ci.without_checking.is_empty() {
+        told.push_str(&format!(
+            ". CI runs {} too, which does not run the check itself",
+            listed(&in_ci.without_checking)
+        ));
+    }
     if !in_ci.builds_first.is_empty() {
         told.push_str(&format!(
             ". CI first builds with {}, and without that build it may fail",

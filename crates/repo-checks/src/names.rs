@@ -64,6 +64,25 @@ const ACTS_AS_THE_FIRST_WORD: &[(&str, Does)] = &[
     ("preview", Does::StartsAServer),
 ];
 
+const DO_NOT_BUILD_AS_THE_FIRST_WORD: &[&str] = &[
+    "cache",
+    "check",
+    "clean",
+    "configure",
+    "deploy",
+    "download",
+    "install",
+    "prepare",
+    "publish",
+    "push",
+    "restore",
+    "set",
+    "setup",
+    "upload",
+    "validate",
+    "verify",
+];
+
 pub fn words(name: &str) -> Vec<String> {
     let mut words = vec![String::new()];
     let mut after_lowercase = false;
@@ -116,6 +135,13 @@ pub fn build_word_in(name: &str) -> Option<String> {
     words(name).into_iter().find(is_one)
 }
 
+pub fn is_a_step_that_builds(name: &str) -> bool {
+    let does_another_thing = words(name)
+        .first()
+        .is_some_and(|first| DO_NOT_BUILD_AS_THE_FIRST_WORD.contains(&first.as_str()));
+    !does_another_thing && kind(name).is_some_and(|(kind, _)| kind == Kind::Build)
+}
+
 pub fn the_one_kind(said: Vec<(Kind, String)>) -> Option<(Kind, Vec<String>)> {
     let first = said.first()?.0;
     if said.iter().any(|(kind, _)| *kind != first) {
@@ -147,7 +173,7 @@ pub fn act(name: &str) -> Option<(Does, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{act, kind};
+    use super::{act, is_a_step_that_builds, kind};
     use crate::{Does, Kind};
 
     #[test]
@@ -164,6 +190,22 @@ mod tests {
         ];
         for (name, said) in table {
             assert_eq!(kind(name).map(|(kind, _)| kind), said, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_step_builds_by_its_name_unless_the_name_starts_with_another_act() {
+        let table = [
+            ("Build the packages", true),
+            ("Release build", true),
+            ("Install build tools", false),
+            ("Set up the build", false),
+            ("Verify build", false),
+            ("Build and test", false),
+            ("Prepare", false),
+        ];
+        for (name, builds) in table {
+            assert_eq!(is_a_step_that_builds(name), builds, "{name}");
         }
     }
 
