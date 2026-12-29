@@ -582,8 +582,15 @@ impl Cx<'_> {
         self.gate_never_launched = None;
         let mut passed = Vec::new();
         let mut red_at_base = Vec::new();
+        let mut fetched = judging == Judging::Landing;
         for check in checks {
-            self.refuse_to_check_what_would_come_back(candidate.commit())?;
+            if self.next_check_is_fresh()? {
+                if !fetched {
+                    self.fetch_unless_the_remote_is_away();
+                    fetched = true;
+                }
+                self.refuse_to_check_what_would_come_back(candidate.commit())?;
+            }
             let record = match check {
                 Check::Run(run) => self.check_until_it_runs(workspace, candidate, run)?,
                 Check::MayChange(may_change) => {

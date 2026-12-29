@@ -7,11 +7,11 @@ use lane::{
 };
 use machines::unit::State;
 use support::{
-    DROPPED, GREETING, Harness, KEEPS_ITS_OWN, LETS_THROUGH, SessionPlan, exited, fix_and_hand_off,
-    fix_and_land, lands_what_will_be_dropped, moves_the_branch_back, outcome_of_land,
-    owner_runs_and_requeues, remote_file, remote_holds, stuck_for,
+    Capture, DROPPED, GREETING, Harness, KEEPS_ITS_OWN, LETS_THROUGH, SessionPlan, captured,
+    exited, fix_and_hand_off, fix_and_land, lands_what_will_be_dropped, moves_the_branch_back,
+    outcome_of_land, owner_runs_and_requeues, remote_file, remote_holds, stuck_for,
 };
-use tracker::{NewUnit, Tracker, Unit, UnitId};
+use tracker::{Claim, NewUnit, Tracker, Unit, UnitId};
 
 fn add(harness: &Harness, starts_from: Option<&str>) -> UnitId {
     harness.check_ends("suite", vec![exited(0)]);
@@ -31,7 +31,11 @@ fn add(harness: &Harness, starts_from: Option<&str>) -> UnitId {
 }
 
 fn works(harness: &Harness, program: Program) {
-    harness.plan(SessionPlan::done("hello, world"));
+    works_as_planned(harness, program, SessionPlan::done("hello, world"));
+}
+
+fn works_as_planned(harness: &Harness, program: Program, plan: SessionPlan) {
+    harness.plan(plan);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     lane::work(
@@ -99,21 +103,28 @@ fn the_lander_stops_a_candidate_that_would_bring_a_commit_back_and_lands_the_cle
 
 const ROUNDS: u32 = 3;
 
-fn moved_back_during_its_session(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
+fn within_greeting(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
+    moved_back_during_its_session(cx, &support::gate_within_greeting())
+}
+
+fn with_the_greeting_check_alone(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
+    moved_back_during_its_session(cx, &support::greeting_checks())
+}
+
+fn moved_back_during_its_session(cx: &mut Cx<'_>, gate: &[Check]) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    let mut gate = vec![Check::may_change([GREETING])?];
-    gate.extend(support::greeting_checks());
-    if cx.attempt() == 1 {
-        let origin = support::git(&workspace.path, &["remote", "get-url", "origin"]);
-        moves_the_branch_back(origin.as_ref());
-        support::git(&workspace.path, &["fetch", "-q", "origin"]);
-    }
     for _ in 0..ROUNDS {
         let said = cx.session(&workspace, &support::ask("fix the greeting"))?;
         let Err(Said::Done { candidate, .. }) = support::outcome_of(said) else {
             panic!("the session did not finish");
         };
-        if let Verdict::Pass(checked) = cx.check(&workspace, &candidate, &gate)? {
+        if cx.attempt() == 1 {
+            let as_last_fetched = support::git(&workspace.path, &["rev-parse", "origin/main"]);
+            assert_eq!(as_last_fetched, workspace.base, "something else fetched");
+        }
+        let verdict = cx.check(&workspace, &candidate, gate)?;
+        assert_ne!(cx.attempt(), 1, "the first check answered: {verdict:?}");
+        if let Verdict::Pass(checked) = verdict {
             let checks = support::landing_checks();
             return Ok(outcome_of_land(cx.land(&workspace, checked, &checks)?));
         }
@@ -123,23 +134,26 @@ fn moved_back_during_its_session(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, S
     })
 }
 
-fn stopped_at_its_first_check(harness: &Harness) -> (UnitId, String) {
+fn steps_begun(harness: &Harness, kind: &str) -> usize {
+    support::effects(harness)
+        .iter()
+        .filter(|(_, _, step, _)| step == kind)
+        .count()
+}
+
+fn stopped_at_its_first_check(harness: &Harness, program: Program) -> (UnitId, String) {
     let dropped = lands_what_will_be_dropped(harness);
     let id = add(harness, None);
-    for _ in 1..ROUNDS {
-        harness.plan(SessionPlan::done("hello, world"));
-    }
-    works(harness, moved_back_during_its_session);
-    let sessions: u32 = harness
-        .sql()
-        .query_row(
-            "SELECT count(*) FROM effect WHERE kind = 'session'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let origin = harness.origin.display().to_string();
+    let moves_back = ["-C", &origin, "update-ref", "refs/heads/main", "main~1"];
+    let plan = SessionPlan {
+        git_first: vec![moves_back.map(String::from).to_vec()],
+        ..SessionPlan::done("hello, world")
+    };
+    works_as_planned(harness, program, plan);
     let why = stuck_for(harness, id, &dropped);
-    assert_eq!(sessions, 1, "{why}");
+    assert_eq!(steps_begun(harness, "session"), 1, "{why}");
+    assert_eq!(steps_begun(harness, "check"), 0, "{why}");
     let store = harness.store();
     let stuck = tracker::stuck_units(store.sql().unwrap()).unwrap();
     assert_eq!(stuck[0].cause, tracker::Cause::brings_back());
@@ -148,20 +162,85 @@ fn stopped_at_its_first_check(harness: &Harness) -> (UnitId, String) {
 
 #[test]
 fn a_unit_whose_branch_moved_back_during_its_session_stops_at_its_first_check() {
-    let harness = Harness::new();
-    let (id, why) = stopped_at_its_first_check(&harness);
-    owner_runs_and_requeues(&harness, id, &why, KEEPS_ITS_OWN);
-    works(&harness, moved_back_during_its_session);
-    done(&harness, id, false);
+    for program in [within_greeting, with_the_greeting_check_alone] {
+        let harness = Harness::new();
+        let (id, why) = stopped_at_its_first_check(&harness, program);
+        owner_runs_and_requeues(&harness, id, &why, KEEPS_ITS_OWN);
+        works(&harness, program);
+        done(&harness, id, false);
+    }
 }
 
 #[test]
 fn files_of_a_dropped_commit_let_through_are_not_counted_as_the_units_own_changes() {
     let harness = Harness::new();
-    let (id, why) = stopped_at_its_first_check(&harness);
+    let (id, why) = stopped_at_its_first_check(&harness, within_greeting);
     owner_runs_and_requeues(&harness, id, &why, LETS_THROUGH);
-    works(&harness, moved_back_during_its_session);
+    works(&harness, within_greeting);
     done(&harness, id, true);
+}
+
+fn checked_by_a_new_lane(
+    harness: &Harness,
+    claim: &Claim,
+    gate: &[Check],
+) -> (Result<Verdict, Stop>, Capture) {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, claim);
+    let workspace = cx.workspace().unwrap();
+    let said = cx.session(&workspace, &support::ask("fix the greeting"));
+    let Err(Said::Done { candidate, .. }) = support::outcome_of(said.unwrap()) else {
+        panic!("the session did not finish");
+    };
+    captured(|| cx.check(&workspace, &candidate, gate))
+}
+
+fn fetches(capture: &Capture) -> usize {
+    let ran = capture.named("git.run");
+    ran.iter()
+        .filter(|fields| fields["args"].starts_with("fetch "))
+        .count()
+}
+
+#[test]
+fn a_recorded_check_is_replayed_without_a_fetch_and_the_next_one_finds_the_branch_moved_back() {
+    let harness = Harness::new();
+    let dropped = lands_what_will_be_dropped(&harness);
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let recorded = [support::greeting_only()];
+    let (verdict, capture) = checked_by_a_new_lane(&harness, &claim, &recorded);
+    assert!(matches!(verdict, Ok(Verdict::Pass(_))), "{verdict:?}");
+    assert_eq!(fetches(&capture), 1);
+    moves_the_branch_back(&harness.origin);
+    let (verdict, capture) = checked_by_a_new_lane(&harness, &claim, &recorded);
+    assert!(matches!(verdict, Ok(Verdict::Pass(_))), "{verdict:?}");
+    assert_eq!(fetches(&capture), 0);
+    let gate = support::gate_within_greeting();
+    let (verdict, _) = checked_by_a_new_lane(&harness, &claim, &gate);
+    let stop = verdict.unwrap_err();
+    assert!(stop.to_string().contains(&dropped), "{stop}");
+    assert_eq!(steps_begun(&harness, "check"), 1);
+}
+
+#[test]
+fn checks_run_on_the_branch_as_last_fetched_while_the_remote_is_away() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let origin = harness.origin.display().to_string();
+    harness.plan(SessionPlan {
+        git_first: vec![
+            ["remote", "set-url", "origin", &format!("{origin}-away")]
+                .map(String::from)
+                .to_vec(),
+        ],
+        ..SessionPlan::done("hello, world")
+    });
+    let gate = support::gate_within_greeting();
+    let (verdict, capture) = checked_by_a_new_lane(&harness, &claim, &gate);
+    assert!(matches!(verdict, Ok(Verdict::Pass(_))), "{verdict:?}");
+    assert_eq!(capture.named("check.fetch_failed").len(), 1);
 }
 
 const SECOND_ATTEMPT: &str = "second-attempt.txt";

@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::git::{Git, ToolError};
 use crate::needed_checks::changed_files;
 use crate::old_spelling::shell_word;
-use crate::{Cx, Error, Repo, STACK_LANDER_STATUS, Stop, unit_branch};
+use crate::{Cx, Error, Repo, STACK_LANDER_STATUS, unit_branch};
 
 pub const LET_THROUGH_REFS: &str = "refs/wf/let-through/";
 pub const OWN_WORK_DIR: &str = "own-work";
@@ -230,10 +230,24 @@ fn let_through(
 }
 
 impl Cx<'_> {
-    pub(crate) fn refuse_to_check_what_would_come_back(&self, commit: &str) -> Result<(), Stop> {
-        if self.previewing || self.next_step_is_over()? {
-            return Ok(());
+    pub(crate) fn next_check_is_fresh(&self) -> Result<bool, Error> {
+        Ok(!self.previewing && !self.next_step_is_over()?)
+    }
+
+    pub(crate) fn fetch_unless_the_remote_is_away(&self) {
+        let fetch = ["fetch", "-q", &self.repo.remote];
+        if let Err(error) = self.git().run(&self.repo.root, &fetch) {
+            tracing::warn!(
+                name: "check.fetch_failed",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                why = %error,
+                "check.fetch_failed: the checks go on with the default branch as last fetched, and landing fetches it again"
+            );
         }
+    }
+
+    pub(crate) fn refuse_to_check_what_would_come_back(&self, commit: &str) -> Result<(), Error> {
         if self.dropped_from_the_tip()?.is_some() {
             self.refuse_to_bring_back(&self.repo.root, commit)?;
         }
@@ -366,7 +380,7 @@ impl Cx<'_> {
             ", except what the merges named next hold"
         };
         let fix_kept = unpushed_fix
-            .map(|fix| format!(" The unit's last fix, {fix}, was never pushed, because a review refused it or a check failed on it. These commands keep it and push it with the rest{except}."))
+            .map(|fix| format!(" The unit's last fix, {fix}, was never pushed. These commands keep it and push it with the rest{except}."))
             .unwrap_or_default();
         let left_out = if kept.left_out.is_empty() {
             String::from(" ")
