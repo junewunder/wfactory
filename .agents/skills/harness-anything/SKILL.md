@@ -10,7 +10,9 @@ Put the project's knowledge in its tools and checks.
 Use wf to coordinate work and record evidence, and leave room for judgment where a command cannot decide.
 
 Start from the requested outcome.
-For an audit, return findings with reproductions and stop before editing.
+For an audit, return findings with reproductions and leave the project as it is.
+Edit, build and run in a disposable copy. If the checkout has uncommitted work, copy that too, leave out its `.wf`, and say whether each finding is in the committed code.
+An audit needs the next two sections and the check trials in "Prove a fresh session can use it". Read the others when a finding calls for them.
 For a build or upgrade, implement and exercise the useful parts within the authority given.
 For a run, agree on the finish line, budget, stopping conditions and what may land.
 If the goal goes beyond the first example, track what remains against the original request.
@@ -36,11 +38,15 @@ Use the resulting `target/debug/wf` by absolute path in the target repo and chec
    Read around the calls to recover the intent.
    Use `wf report instructions --checkout .` to see what different apps load.
    With Claude Code history also use `wf report tools --checkout .` and `wf report heavy-commands --checkout .`.
+   These two reports leave out Codex. Read its sessions under `~/.codex/sessions`, choosing the ones whose recorded `cwd` is this project.
    With other apps use available chats, logs and CI failures.
    Keep transcripts, secrets, machine details and raw logs private.
    Without history, observe a trial and label guesses.
-3. Take a few past bugs and ask which of today's checks would catch them.
+3. List the corrections from the whole history and group them by what the agent could not see or got wrong.
+   Work on a group that recurs or cost the most. The latest complaint is one entry in the list, and may already be fixed.
+   Take a few bugs from that group and ask which of today's checks would catch them.
    Replay a failing input or reintroduce the mistake in a disposable copy.
+   If the bad version was never committed, rebuild it from the edits in the session's log.
    Which single missing observation or check would have prevented the most rework?
    A frequent search may be ordinary exploration, while one silent false pass can justify a tool.
 
@@ -151,8 +157,8 @@ Choose by what went wrong.
 | Observation | What to build and test |
 | --- | --- |
 | The agent cannot see or operate the target | Expose inspect, act, capture, reset or replay through `Factory::command` and where useful `Factory::tool` with a narrow schema. Choose who gets the tool with `ToolFn`. Say when to call it in its description. Give a bounded answer, the first difference and a path to full evidence. |
-| A mistake survives to the result | Use a check that names the mistake and remedy. Scope it with `for` and `not_for`, include shared inputs, and use `ready` to point to missing prerequisites. Give a quick focused test alongside the full gate. |
-| Tests pass while the defect remains | Run the new test against the old behavior. See `Factory::proves_new_tests` for doing this in a session. Check that the test fails for the right reason. |
+| A mistake survives to the result | Use a check that names the mistake and remedy. Scope it with `for` and `not_for`, include shared inputs, and use `ready` to point to missing prerequisites. In Rust these are `covers`, `does_not_cover` and `only_when_ready` on `OperatorCheck`. A check with no scope counts for every file, so `needed-checks` can report all passed on a file no check opens. Give a quick focused test alongside the full gate. |
+| Tests pass while the defect remains | Run the new test against the old behavior. See `Factory::proves_new_tests` for doing this in a session. Check that the test fails for the right reason. A test written with the fix can share its misunderstanding, so take the expected result from the person's request and compare everything the action could change, not only the field it was meant to change. |
 | Work gets handed back unchecked | Inspect `Factory::tells_a_session_what_it_left_unchecked`, `Factory::deciding_files` and `Factory::left_to_ci`. Test a change to the checks themselves. Make the policy for blocking commits explicit before installing any Git hook. |
 | A command can do damage immediately | Use a guard that names the safe alternative. Test both harmful and legitimate calls. Warn on ambiguous cases. Use a scoped guide for judgment and context, and keep always-loaded rules short. |
 | Builds, analyses or renders compete | Measure a job with `job show` and inspect `job room`. A named slot needs a capacity to limit work. Consider `Factory::job_target`, `Factory::checkout_job`, `Factory::dev_server` and `Factory::job_variables`. Check readiness, cancellation and cleanup. |
@@ -189,6 +195,7 @@ An attractive image from yesterday's build is a failed rehearsal.
   Use `<factory> run-check NAME --restart` to force a fresh run, especially when a prerequisite or output is ignored by Git.
   Verify which build, input, worktree and artifact each answer belongs to.
   Inspect `<factory> needed-checks` and `<factory> verified` on the final files.
+  For each changed file, name the check that would fail if that file were wrong.
   If the change touched what judges the work, review that change and replay the defect against the new check.
 
 ## When work should run unattended
@@ -230,6 +237,7 @@ Keep the useful tools available without a unit.
 
 Repeat the task with the harness and try a comparable fresh case without coaching.
 For a reusable harness, compare agents with and without it on similar tasks, with the same budget and an independent way to judge the result.
+Judge the harness by what those runs did and produced. An agent's account of what helped it, or of what it would have done otherwise, is not evidence.
 Compare correct results, missed defects, manual calls, time and resource use against the original workflow.
 Use `report tools --since 7d` and `report served-tools --since 7d` on recorded runs.
 Where the project has registered `friction offered`, compare `--sessions lanes` with `--sessions opened` for permitted Claude Code history.
