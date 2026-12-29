@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use test_services::{command_in_world, in_a_terminal};
+use test_services::{RUNTIME_DIR_ENV, StandIn, command_in_world, in_a_terminal};
 
 const PLAIN_WF: &str = env!("CARGO_BIN_EXE_plain-wf");
 const THE_CRATE: &str = env!("CARGO_BIN_EXE_file-factory");
@@ -490,6 +490,63 @@ fn how_to_write_the_file_is_told_the_same_before_and_after_there_is_one_and_leav
         told[0]
     );
     assert!(told.iter().all(|it| *it == told[0]), "{told:?}");
+    let promised = "It runs no command of the project, grants no trust and leaves no state.\n";
+    let first = told[0].lines().next().unwrap();
+    assert!(
+        format!("{first}\n").ends_with(promised),
+        "promise what this test sees, and not that nothing is read: {first}"
+    );
+}
+
+#[test]
+fn with_no_hook_a_guide_about_a_failure_comes_with_the_answer_as_the_help_of_wf_toml_says() {
+    let about_the_check = "failed = { check = \"lint\" }";
+    let guide = |calls_for_it: &str, body: &str| {
+        format!("+++\ncue = \"When it applies.\"\n{calls_for_it}\n+++\n{body}\n")
+    };
+    let world = World::holding(&[(
+        "wf.toml",
+        "format = 1\nguides = true\n\n[check.lint]\ncommand = \"exit 1\"\ntime = \"1m\"\n\n[job.build]\ncommand = \"exit 1\"\ntime = \"1m\"\n",
+    )]);
+    std::fs::create_dir(world.repo.join("guides")).unwrap();
+    world.put("guides/lint.md", &guide(about_the_check, "Dust it."));
+    let about_the_job = "failed = { check = \"build\" }";
+    world.put("guides/build.md", &guide(about_the_job, "Prop it up."));
+    let about_a_file = "paths = [\"wf.toml\"]";
+    world.put("guides/file.md", &guide(about_a_file, "Keep it short."));
+    world.a_person_accepts_the_file();
+
+    let printed = world.run(PLAIN_WF, &["wf-toml"]);
+    let help = String::from_utf8(printed.stdout).unwrap();
+    let paragraph_with = |words: &str| {
+        let found = help.lines().find(|line| line.contains(words));
+        found.unwrap_or_else(|| panic!("say {words:?} in the help of wf-toml: {help}"))
+    };
+    assert!(paragraph_with("need no hook").contains(about_the_check));
+    let through_hooks = paragraph_with("- Hooks of the agent app.");
+    assert!(
+        through_hooks.contains("guides given that wait for an edit")
+            && !through_hooks.contains("failure"),
+        "name only the guides that need a hook: {through_hooks}"
+    );
+
+    let services = StandIn::install(world.dir.path().join("services")).unwrap();
+    let programs = std::env::var_os("PATH").unwrap();
+    let first = std::iter::once(services.dir().to_path_buf());
+    let path = std::env::join_paths(first.chain(std::env::split_paths(&programs))).unwrap();
+    for program in [PLAIN_WF, THE_CRATE] {
+        let mut server = world.command(program, &["mcp"]);
+        server
+            .env("PATH", &path)
+            .env(RUNTIME_DIR_ENV, services.runtime_dir());
+        let mut session = world.session(server);
+        let checked = session.call("run_check", &json!({"check": "lint"}));
+        assert!(checked.contains("Dust it."), "{program}: {checked}");
+        session.call("start_job", &json!({"name": "build"}));
+        let ended = session.call("job", &json!({"name": "build"}));
+        assert!(ended.contains("Prop it up."), "{program}: {ended}");
+        assert!(!format!("{checked}{ended}").contains("Keep it short."));
+    }
 }
 
 #[test]
