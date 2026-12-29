@@ -162,10 +162,14 @@ pub(crate) fn program_from_any_folder(program: PathBuf) -> PathBuf {
     }
 }
 
-pub(crate) fn this_program_from_any_folder() -> Option<String> {
+pub(crate) fn this_program_as_one_word() -> Option<String> {
     let started_as = std::env::args_os().next().map(PathBuf::from)?;
     let program = program_from_any_folder(started_as);
-    Some(shell_join(&[program.to_string_lossy().into_owned()]))
+    Some(program.to_string_lossy().into_owned())
+}
+
+pub(crate) fn this_program_from_any_folder() -> Option<String> {
+    this_program_as_one_word().map(|program| shell_join(&[program]))
 }
 
 fn line_to_type(owner: &OwnerSession, state_dir: &Path, request: i64) -> String {

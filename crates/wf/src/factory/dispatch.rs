@@ -248,7 +248,7 @@ impl Factory {
                 .show(&self.describe(*group))
                 .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Verify => self.verify(Output::of(cli.global.json)),
-            FactoryCommand::Doctor => self.doctor(&cli.global),
+            FactoryCommand::Doctor(asked) => self.doctor(&cli.global, asked),
             FactoryCommand::TryTools(args) => crate::run(&cli.global, "try-tools", |_, _, out| {
                 self.try_tools(args, out)
             }),
