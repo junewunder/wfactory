@@ -7,7 +7,10 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use machines::Machine;
 use machines::unit::{Event, State};
-use rusqlite::{Connection, OptionalExtension, named_params, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, named_params,
+    params,
+};
 use serde::{Serialize, Serializer};
 use store::Store;
 use strum::EnumCount;
@@ -27,6 +30,7 @@ use crate::lane_waits::{
 use crate::manager_watch::manager_still_slow;
 use crate::over_budget::told_over_budget;
 use crate::planned_commands::went_wrong;
+use crate::probes::Reminder;
 use crate::questions::load_question;
 use crate::requeues::{RequeueEnds, Requeued, StuckAgain, requeue_ends};
 use crate::runs::{LANE_HOLDER_PREFIX, RunId};
@@ -677,6 +681,38 @@ pub struct News {
     pub cursor: Cursor,
     pub items: Vec<NewsItem>,
     pub not_as_of: Vec<NotAsOf>,
+    reminders: Vec<Reminder>,
+}
+
+impl News {
+    pub fn keep_told(&self, conn: &Connection) -> Result<(), Error> {
+        let keep = || {
+            let mut untold = Vec::new();
+            for reminder in &self.reminders {
+                if !reminder.was_told(conn)? {
+                    untold.push(reminder);
+                }
+            }
+            if untold.is_empty() {
+                return Ok(());
+            }
+            let change = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            for reminder in untold {
+                reminder.keep_told(&change)?;
+            }
+            Ok(change.commit()?)
+        };
+        match keep() {
+            Err(Error::Sqlite(refused))
+                if store::is_a_refused_write(&refused)
+                    || refused.sqlite_error_code() == Some(ErrorCode::ReadOnly) =>
+            {
+                tracing::warn!(name: "news.reminder_not_kept", why = %refused, "news.reminder_not_kept");
+                Ok(())
+            }
+            kept => kept,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1072,11 +1108,13 @@ pub fn news(
     now: Timestamp,
     usage_limit_ended: &str,
 ) -> Result<News, Error> {
-    NewsReader {
+    let news = NewsReader {
         usage_limit_ended,
         posts_questions: false,
     }
-    .read(conn, after, now)
+    .read(conn, after, now)?;
+    news.keep_told(conn)?;
+    Ok(news)
 }
 
 pub fn news_up_to(
@@ -1086,11 +1124,13 @@ pub fn news_up_to(
     now: Timestamp,
     usage_limit_ended: &str,
 ) -> Result<News, Error> {
-    NewsReader {
+    let news = NewsReader {
         usage_limit_ended,
         posts_questions: false,
     }
-    .up_to(store, after, upto, now)
+    .up_to(store, after, upto, now)?;
+    news.keep_told(store.sql()?)?;
+    Ok(news)
 }
 
 pub struct NewsReader<'a> {
@@ -1466,7 +1506,11 @@ fn read(
             .filter_map(|incident| incident_in_window(incident, &requeues, after, cursor)),
     );
     items.extend(long_waits(conn, after, cursor, &mut not_as_of)?);
-    items.extend(waiting_on_people(conn, after, cursor, now)?);
+    let mut reminders = Vec::new();
+    for wait in waiting_on_people(conn, after, cursor, now)? {
+        items.push(wait.item);
+        reminders.extend(wait.reminders);
+    }
     let left_down: Vec<(i64, u32, String, i64, Option<String>)> = conn
         .prepare_cached(
             "SELECT run, lane, why, at, (SELECT scope FROM scope_seat WHERE seat = lane_left_down.lane)
@@ -1589,6 +1633,7 @@ fn read(
         cursor,
         items,
         not_as_of,
+        reminders,
     })
 }
 
@@ -2043,13 +2088,31 @@ fn probe_in_news(thing: &crate::Standing, at: Timestamp, you: bool) -> Option<St
     }
 }
 
+struct WaitOnPeople {
+    item: NewsItem,
+    reminders: Vec<Reminder>,
+}
+
+fn reminder_of(conn: &Connection, thing: &crate::Standing) -> Result<Option<Reminder>, Error> {
+    match (&thing.on, &thing.stands) {
+        (On::Probe { name, arg }, Stands::WaitsFor { you: false, .. }) => {
+            Reminder::now_due(conn, name, arg)
+        }
+        _ => Ok(None),
+    }
+}
+
 fn waiting_on_people(
     conn: &Connection,
     after: Cursor,
     cursor: Cursor,
     now: Timestamp,
-) -> Result<Vec<NewsItem>, Error> {
-    let mut items = Vec::new();
+) -> Result<Vec<WaitOnPeople>, Error> {
+    let _snapshot = match conn.is_autocommit() {
+        true => Some(conn.unchecked_transaction()?),
+        false => None,
+    };
+    let mut waits = Vec::new();
     for suspended in waiting_since(conn)? {
         let unit = suspended.unit;
         let Some(waiting) = wait_of(conn, unit, now)? else {
@@ -2066,19 +2129,28 @@ fn waiting_on_people(
         } else {
             "has waited three days on others"
         };
-        let on = waiting
-            .things
-            .iter()
-            .filter_map(|thing| probe_in_news(thing, at, you))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let mut on = Vec::new();
+        let mut reminders = Vec::new();
+        for thing in &waiting.things {
+            if let Some(says) = probe_in_news(thing, at, you) {
+                on.push(says);
+                reminders.extend(reminder_of(conn, thing)?);
+            }
+        }
         if on.is_empty() {
             continue;
         }
-        let item = NewsItem::new(NewsKind::WaitingOnPeople, at, format!("{who}: {on}"));
-        items.push(item.of_unit(unit, crate::load(conn, unit)?.title));
+        let item = NewsItem::new(
+            NewsKind::WaitingOnPeople,
+            at,
+            format!("{who}: {}", on.join("; ")),
+        );
+        waits.push(WaitOnPeople {
+            item: item.of_unit(unit, crate::load(conn, unit)?.title),
+            reminders,
+        });
     }
-    Ok(items)
+    Ok(waits)
 }
 
 fn last_unit_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {

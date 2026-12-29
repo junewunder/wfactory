@@ -1489,6 +1489,42 @@ fn a_usage_pause_moved_to_wake_ends_the_wait_without_repeating_a_resolved_questi
 }
 
 #[test]
+fn a_reminder_that_a_wait_passes_over_is_not_counted_as_told() {
+    const THREE_DAYS: i64 = 3 * 24 * 60 * 60;
+    let db = Db::new();
+    let mut store = db.store();
+    let probe = lane::OWNER_PR_PROBE;
+    let review_by = |name: &str| tracker::Probing::WaitsFor {
+        action: tracker::RequestedAction::Review,
+        why: String::from("pull request #7 needs a review"),
+        people: vec![name.to_owned()],
+        you: false,
+    };
+    passes_and_waits(&mut store, "Merge the parser", probe, 1);
+    github_answers(&mut store, probe, review_by("ada"), 2);
+    let starts = 60 + THREE_DAYS;
+    let clock = VirtualClock::new(at(starts));
+    let replaces_ada = std::cell::RefCell::new(Some(db.store()));
+    let tiers = BTreeMap::from([(NewsKind::WaitingOnPeople, Tier::Summary)]);
+    let shown = wait_for_news(&store, Cursor::START, WAIT, &clock, &tiers, &|| {
+        if let Some(mut store) = replaces_ada.take() {
+            github_answers(&mut store, probe, review_by("bo"), starts + 1);
+        }
+    })
+    .unwrap();
+    let reminders = |shown: &super::NewsShown| {
+        let kind = NewsKind::WaitingOnPeople;
+        let told = shown.items.iter().filter(|told| told.item.kind == kind);
+        told.map(|told| told.item.says.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(reminders(&shown), Vec::<String>::new(), "ada is not asked");
+    let bo_is_due = at(starts + 10 + THREE_DAYS);
+    let later = reminders(&read_news(&store, shown.cursor, bo_is_due, &tiers).unwrap());
+    assert_eq!(later.len(), 1, "{later:?}");
+    assert!(later[0].contains("bo"), "{later:?}");
+}
+
+#[test]
 fn an_effect_already_in_flight_can_wake_news_on_its_own() {
     let db = Db::new();
     let mut store = db.store();

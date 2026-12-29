@@ -270,7 +270,7 @@ impl<'a> Courier<'a> {
             },
         };
         super::settle_planned_or_warn(self.os, &mut self.store, now);
-        let news = crate::status::read_news(&self.store, after, now, self.settings)?;
+        let news = crate::status::read_news_for_wakes(&self.store, after, now, self.settings)?;
         let wakes: Vec<_> = news
             .items
             .into_iter()
