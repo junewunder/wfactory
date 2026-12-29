@@ -4,6 +4,7 @@ mod files;
 mod fix;
 mod github;
 mod jobs_start;
+mod private;
 mod program;
 mod programs;
 mod server;
@@ -22,7 +23,8 @@ use serde::Serialize;
 
 use self::fix::{Command, Fix, OwnCommand};
 use super::Factory;
-use crate::cli::Global;
+use crate::cli::{DoctorArgs, Global};
+use crate::install::OwnApp;
 use crate::no_state::{ChosenBy, StateDirFound};
 use crate::output::{Output, Render};
 
@@ -35,6 +37,8 @@ const FINDINGS: &[&dyn Finding] = &[
     &agent_apps::AgentApps,
     &github::GitHub,
     &session::Session,
+    &private::Entry,
+    &private::Session,
 ];
 
 trait Finding: Sync {
@@ -50,6 +54,7 @@ struct Here<'a> {
     runner: Result<JobRunner, BadMachineFile>,
     machine_file: PathBuf,
     path: Option<String>,
+    apps: Vec<OwnApp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -61,6 +66,14 @@ enum Stands {
 }
 
 impl Stands {
+    fn told_of(mut self, app: &str) -> Stands {
+        let (Stands::Working { evidence }
+        | Stands::Broken { evidence, .. }
+        | Stands::Unknown { evidence }) = &mut self;
+        *evidence = format!("{app}: {evidence}");
+        self
+    }
+
     fn working(evidence: impl Into<String>) -> Stands {
         Stands::Working {
             evidence: evidence.into(),
@@ -144,7 +157,7 @@ impl Render for Diagnosis {
                 .findings
                 .iter()
                 .map(|shown| {
-                    if shown.about == session::ABOUT
+                    if [session::ABOUT, private::ABOUT_THE_SESSION].contains(&shown.about)
                         && let Stands::Working { evidence } = &shown.stands
                     {
                         format!("{} ({evidence})", shown.about)
@@ -204,8 +217,18 @@ impl Here<'_> {
     }
 }
 
+fn each_app_once(named: &[OwnApp]) -> Vec<OwnApp> {
+    let mut apps = Vec::new();
+    for app in named {
+        if !apps.contains(app) {
+            apps.push(*app);
+        }
+    }
+    apps
+}
+
 impl Factory {
-    pub(super) fn doctor(&self, global: &Global) -> anyhow::Result<ExitCode> {
+    pub(super) fn doctor(&self, global: &Global, asked: &DoctorArgs) -> anyhow::Result<ExitCode> {
         let here = Here {
             factory: self,
             folder: std::env::current_dir()?,
@@ -215,6 +238,7 @@ impl Factory {
             runner: jobs::job_runner(),
             machine_file: jobs::machine_file(),
             path: std::env::var(os::PATH).ok(),
+            apps: each_app_once(&asked.apps),
         };
         anyhow::ensure!(
             std::env::var_os(os::DOCTOR_STATE_DIR).is_none(),

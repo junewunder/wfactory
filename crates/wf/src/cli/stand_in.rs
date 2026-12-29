@@ -110,7 +110,7 @@ impl FactoryCommand {
             | FactoryCommand::Describe { .. }
             | FactoryCommand::DescribeForUp
             | FactoryCommand::Verify
-            | FactoryCommand::Doctor
+            | FactoryCommand::Doctor(_)
             | FactoryCommand::TryTools(_)
             | FactoryCommand::Unused { .. }
             | FactoryCommand::Up(_)

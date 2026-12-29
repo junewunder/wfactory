@@ -10,9 +10,10 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::fix::Fix;
 use super::program::{is_variable_name, needed_by};
 use super::{Finding, Here, Stands};
-use crate::install::{BUILD_AGAIN_TOOL, MCP_JSON, MCP_SERVER, session_entry};
+use crate::install::{BUILD_AGAIN_TOOL, MCP_JSON, MCP_SERVER, PinnedServer, session_entry};
 use crate::mcp::{PROTOCOL_VERSIONS, Served, Server, send};
 
 pub(super) const ABOUT: &str = "session";
@@ -25,8 +26,25 @@ const FIX_LAUNCHER: &str =
 
 pub(super) struct Session;
 
+pub(super) enum Remedy {
+    Shared,
+    Private(Fix),
+}
+
+impl Remedy {
+    fn breaks(&self, evidence: String, of_a_shared_one: &str) -> Stands {
+        match self {
+            Remedy::Shared => Stands::mended_by_hand(evidence, of_a_shared_one),
+            Remedy::Private(fix) => Stands::Broken {
+                evidence,
+                fix: fix.clone(),
+            },
+        }
+    }
+}
+
 #[derive(Deserialize)]
-struct Entry {
+pub(super) struct Entry {
     command: String,
     #[serde(default)]
     args: Vec<String>,
@@ -80,6 +98,8 @@ struct Checks {
     names: Vec<String>,
     broken: Vec<(String, String)>,
     unknown: Vec<String>,
+    #[serde(default)]
+    serves: Option<String>,
 }
 
 impl Checks {
@@ -160,12 +180,16 @@ impl Server<'_> {
             && std::env::var_os(os::DOCTOR_STATE_DIR).is_some()
             && let Served::Owner(owner) = &self.session
         {
-            result["_meta"][CHECK_PROGRAMS] = json!(Checks::look_up(
+            let found = Checks::look_up(
                 &owner.scope.may_run,
                 &owner.scope.checkout,
                 Some(self.os),
                 &self.passed_env,
-            ));
+            );
+            result["_meta"][CHECK_PROGRAMS] = json!(Checks {
+                serves: owner.scope.checkout.to_str().map(str::to_owned),
+                ..found
+            });
         }
     }
 }
@@ -185,6 +209,19 @@ impl Finding for Session {
             return vec![Stands::unknown(
                 "the harness file cannot be used, so its server was not started",
             )];
+        }
+        if super::private::is_all_that_was_asked_for(here, top) {
+            return Vec::new();
+        }
+        if PinnedServer::in_checkout(top) == PinnedServer::NoEntry {
+            return vec![Stands::unknown(format!(
+                "{MCP_JSON} names no {MCP_SERVER} server, so none was started"
+            ))];
+        }
+        if !here.apps.is_empty() {
+            return vec![Stands::unknown(format!(
+                "the server of {MCP_JSON} was not started, since --app starts the private one alone: doctor without --app starts it"
+            ))];
         }
         let entry = match session_entry(top) {
             Ok(Some(entry)) => entry,
@@ -211,11 +248,15 @@ impl Finding for Session {
                 )];
             }
         };
-        vec![probe(here, top, entry)]
+        vec![probe(here, top, entry, &Remedy::Shared)]
     }
 }
 
-fn probe(here: &Here<'_>, top: &Path, mut entry: Entry) -> Stands {
+fn is_the_checkout(serves: &str, top: &Path) -> bool {
+    os::where_it_is_or_would_be(Path::new(serves)) == os::where_it_is_or_would_be(top)
+}
+
+pub(super) fn probe(here: &Here<'_>, top: &Path, mut entry: Entry, remedy: &Remedy) -> Stands {
     let limit = std::env::var("MCP_TIMEOUT")
         .ok()
         .and_then(|ms| ms.parse().ok())
@@ -227,7 +268,9 @@ fn probe(here: &Here<'_>, top: &Path, mut entry: Entry) -> Stands {
         .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
         .collect();
     env.insert(os::PATH.to_owned(), BARE_PATH.to_owned());
-    if let Err(why) = entry.expand(&env) {
+    if matches!(remedy, Remedy::Shared)
+        && let Err(why) = entry.expand(&env)
+    {
         return Stands::unknown(why);
     }
     env.extend(entry.env);
@@ -245,7 +288,7 @@ fn probe(here: &Here<'_>, top: &Path, mut entry: Entry) -> Stands {
     let time = format!("{} ms (client limit {limit:?})", took.as_millis());
     let answer = match answer {
         Err(error) => {
-            return Stands::mended_by_hand(
+            return remedy.breaks(
                 format!(
                     "{} from {} after {time}: {error:#}",
                     entry.command,
@@ -255,7 +298,7 @@ fn probe(here: &Here<'_>, top: &Path, mut entry: Entry) -> Stands {
             );
         }
         Ok((_, None)) => {
-            return Stands::mended_by_hand(
+            return remedy.breaks(
                 format!("{} was too slow for the client after {time}", entry.command),
                 "build the harness before starting the app, or raise its startup timeout",
             );
@@ -287,19 +330,42 @@ fn probe(here: &Here<'_>, top: &Path, mut entry: Entry) -> Stands {
         );
     }
     if answer.names.is_empty() || answer.stand_in.is_some() {
-        return Stands::mended_by_hand(
-            evidence,
-            answer
-                .stand_in
-                .unwrap_or_else(|| String::from("start a harness that offers tools here")),
-        );
+        return match answer.stand_in.filter(|text| !text.is_empty()) {
+            Some(text) => Stands::mended_by_hand(evidence, text),
+            None => remedy.breaks(evidence, "start a harness that offers tools here"),
+        };
+    }
+    let serves = answer
+        .checks
+        .as_ref()
+        .and_then(|checks| checks.serves.clone());
+    let is_private = matches!(remedy, Remedy::Private(_));
+    if let Remedy::Private(fix) = remedy
+        && let Some(serves) = &serves
+        && !is_the_checkout(serves, top)
+    {
+        return Stands::Broken {
+            evidence: format!(
+                "{evidence}. The launcher serves {serves}, and this checkout is {}",
+                top.display()
+            ),
+            fix: fix.clone(),
+        };
     }
     let checks = answer.checks.unwrap_or_else(|| {
         env.extend(here.factory.env.iter().cloned());
         env.extend(here.factory.planned_env.clone());
         Checks::look_up(&here.factory.owner_checks, top, here.os(), &env)
     });
-    checks.report(here, evidence)
+    match checks.report(here, evidence) {
+        Stands::Working { evidence } if is_private && serves.is_none() => Stands::unknown(format!(
+            "{evidence}. The wf it starts is older than this one and does not say which checkout it serves"
+        )),
+        Stands::Working { evidence } if is_private => {
+            Stands::working(format!("{evidence}, for {}", top.display()))
+        }
+        stands => stands,
+    }
 }
 
 struct Answer {

@@ -93,6 +93,7 @@ impl World {
             runner: Ok(runner),
             machine_file: self.dir.path().join("machine.toml"),
             path: Some(self.bin().display().to_string()),
+            apps: Vec::new(),
         }
     }
 

@@ -39,6 +39,13 @@ impl OwnApp {
             OwnApp::Codex => "Codex",
         }
     }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            OwnApp::ClaudeCode => "claude-code",
+            OwnApp::Codex => "codex",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +105,30 @@ impl Edit {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum PrivateServer {
+    Stands { entry: Value, evidence: String },
+    SetUpAgainWritesIt { evidence: String },
+    ChangedByHand { evidence: String, first: String },
+}
+
+impl PrivateServer {
+    fn is_missing(evidence: String) -> PrivateServer {
+        PrivateServer::SetUpAgainWritesIt { evidence }
+    }
+
+    fn is_another(settings: &Path, starts: &Path) -> PrivateServer {
+        PrivateServer::ChangedByHand {
+            evidence: format!(
+                "the {MCP_SERVER} server in {} does not start {} as setup --private writes it, so it may serve another checkout",
+                settings.display(),
+                starts.display()
+            ),
+            first: format!("rename or remove that server in {}", settings.display()),
+        }
+    }
+}
+
 fn each_once(first: Option<PathBuf>, second: Option<PathBuf>) -> Vec<PathBuf> {
     let second = second.filter(|second| first.as_ref() != Some(second));
     first.into_iter().chain(second).collect()
@@ -136,6 +167,14 @@ fn cannot_edit(path: &Path) -> String {
         "{} cannot be edited in place: mend it, then run this again",
         path.display()
     )
+}
+
+fn cannot_read(path: &Path) -> String {
+    format!("the servers in {} cannot be read", path.display())
+}
+
+fn codex_start(script: &Path) -> anyhow::Result<Value> {
+    Ok(json!({ "command": "sh", "args": [in_words(script)?] }))
 }
 
 fn claude_entry(folder: &Path) -> anyhow::Result<Value> {
@@ -284,7 +323,7 @@ impl OwnSettings {
         }
         let now = text_of(&settings)?;
         let text = now.clone().unwrap_or_default();
-        let start = json!({ "command": "sh", "args": [in_words(&script)?] });
+        let start = codex_start(&script)?;
         let held =
             toml_in_place::value_at(&text, &CODEX_ENTRY).with_context(|| cannot_edit(&settings))?;
         let becomes = match held {
@@ -317,6 +356,108 @@ impl OwnSettings {
                 becomes: Some(becomes),
             },
         ])
+    }
+
+    pub(crate) fn private_server(
+        &self,
+        app: OwnApp,
+        main: &Path,
+        folder: &Path,
+    ) -> anyhow::Result<PrivateServer> {
+        let found = match app {
+            OwnApp::ClaudeCode => self.server_of_claude(main, folder)?,
+            OwnApp::Codex => self.server_of_codex(folder)?,
+        };
+        let launcher = folder.join(PINNED_LAUNCHER);
+        Ok(match found {
+            PrivateServer::Stands { .. } if !launcher.is_file() => PrivateServer::is_missing(
+                format!("there is no {}, which it starts", launcher.display()),
+            ),
+            found => found,
+        })
+    }
+
+    fn server_of_claude(&self, main: &Path, folder: &Path) -> anyhow::Result<PrivateServer> {
+        let path = self.claude_records.first().context("HOME is not set")?;
+        let text = text_of(path)?.unwrap_or_default();
+        let at = ["projects", in_words(main)?, "mcpServers", MCP_SERVER];
+        let held = Form::Json
+            .value_at(&text, &at)
+            .with_context(|| cannot_read(path))?;
+        let launcher = folder.join(PINNED_LAUNCHER);
+        Ok(match held {
+            None => PrivateServer::is_missing(format!(
+                "{} has no {MCP_SERVER} server for {}",
+                path.display(),
+                main.display()
+            )),
+            Some(held) if !is_the_same_start(&held, &claude_entry(folder)?) => {
+                PrivateServer::is_another(path, &launcher)
+            }
+            Some(entry) => PrivateServer::Stands {
+                entry,
+                evidence: format!("{} starts {}", path.display(), launcher.display()),
+            },
+        })
+    }
+
+    fn server_of_codex(&self, folder: &Path) -> anyhow::Result<PrivateServer> {
+        let home = self.codex_homes.first().context("HOME is not set")?;
+        let (settings, script) = (home.join(CODEX_SETTINGS), home.join(CODEX_SCRIPT));
+        let text = text_of(&settings)?.unwrap_or_default();
+        let held =
+            toml_in_place::value_at(&text, &CODEX_ENTRY).with_context(|| cannot_read(&settings))?;
+        let Some(entry) = held else {
+            return Ok(PrivateServer::is_missing(format!(
+                "{} has no {MCP_SERVER} server",
+                settings.display()
+            )));
+        };
+        if !is_the_same_start(&entry, &codex_start(&script)?) {
+            return Ok(PrivateServer::is_another(&settings, &script));
+        }
+        let hinders = [
+            (entry["enabled"] == false, "enabled", "turns it off"),
+            (!entry["cwd"].is_null(), "cwd", "starts it in one folder"),
+        ];
+        if let Some((_, key, does)) = hinders.into_iter().find(|(is_set, ..)| *is_set) {
+            return Ok(PrivateServer::ChangedByHand {
+                evidence: format!(
+                    "{key} in the {MCP_SERVER} server of {} {does}, whichever checkout a session is in",
+                    settings.display()
+                ),
+                first: format!("take that {key} out"),
+            });
+        }
+        let Some(held) = text_of(&script)? else {
+            return Ok(PrivateServer::is_missing(format!(
+                "{} starts {}, which is missing",
+                settings.display(),
+                script.display()
+            )));
+        };
+        if held.lines().nth(1) != Some(CODEX_SCRIPT_MARK) {
+            return Ok(PrivateServer::ChangedByHand {
+                evidence: format!("wf did not write {}", script.display()),
+                first: format!("move {} away", script.display()),
+            });
+        }
+        if !served_in(&held).contains(&serves_line(folder)?) {
+            return Ok(PrivateServer::is_missing(format!(
+                "{} does not list {}, so it offers nothing here",
+                script.display(),
+                folder.display()
+            )));
+        }
+        Ok(PrivateServer::Stands {
+            entry,
+            evidence: format!(
+                "{} starts {}, which lists {}",
+                settings.display(),
+                script.display(),
+                folder.display()
+            ),
+        })
     }
 
     pub(crate) fn without_private_servers(&self, only: Option<&Path>) -> anyhow::Result<Vec<Edit>> {
@@ -391,7 +532,7 @@ fn taken_from_codex(home: &Path, folder: Option<&Path>) -> anyhow::Result<Vec<Ed
     if serves.is_empty()
         && let Some(text) = text_of(&settings)?
     {
-        let start = json!({ "command": "sh", "args": [in_words(&script)?] });
+        let start = codex_start(&script)?;
         let entry =
             toml_in_place::value_at(&text, &CODEX_ENTRY).with_context(|| cannot_edit(&settings))?;
         if entry.is_some_and(|held| is_the_same_start(&held, &start)) {
