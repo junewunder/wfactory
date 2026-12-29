@@ -37,6 +37,10 @@ pub(crate) const BASE_WORKSPACE_STEP: &str = "base_workspace";
 pub(crate) const REBASE_STEP: &str = "rebase_onto_tip";
 pub(crate) const KEPT_WHEN_TAKEN: &str = "kept when attempt";
 
+const LOCK_ON_A_TREE: &str = "locked";
+const LOCKED_WHILE_GIT_ADDS_IT: &str = "initializing";
+const WRITTEN_AFTER_THE_FILES: &str = "index";
+
 #[derive(Serialize, Deserialize)]
 struct RebaseStart {
     from: String,
@@ -459,6 +463,10 @@ impl Cx<'_> {
         let branch = unit_branch(self.store, self.unit.id)?;
         let path = work_tree(self.state_dir, self.unit.id, self.attempt);
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
+        if resuming {
+            let trees = hold_trees(self.state_dir)?;
+            remove_half_made(&trees, &git, root, &path)?;
+        }
         if resuming && on_branch(&git, &path, &branch) {
             return Ok(Workspace {
                 base: git.run(root, &["rev-parse", &upstream])?,
@@ -496,6 +504,9 @@ impl Cx<'_> {
         for holder in held {
             let holder = Path::new(&holder);
             if holder.starts_with(&own_trees) {
+                if remove_half_made(&trees, &git, root, holder)? {
+                    continue;
+                }
                 self.keep_work_left_in(&trees, &git, holder)?;
                 git.run(
                     root,
@@ -590,7 +601,74 @@ pub(crate) fn prepare_with(
     })
 }
 
+pub(crate) fn is_half_made(tree: &Path) -> bool {
+    std::fs::read_to_string(tree.join(".git")).is_ok_and(|link| {
+        link.strip_prefix("gitdir:")
+            .is_some_and(|record| git_never_finished(&tree.join(record.trim())))
+    })
+}
+
+fn git_never_finished(record: &Path) -> bool {
+    std::fs::read_to_string(record.join(LOCK_ON_A_TREE)).is_ok_and(|why| {
+        why.trim_end() == LOCKED_WHILE_GIT_ADDS_IT || !record.join(WRITTEN_AFTER_THE_FILES).exists()
+    })
+}
+
+fn half_made_records(git: &Git, root: &Path, tree: &Path) -> Result<Vec<PathBuf>, Error> {
+    let common = root.join(git.run(root, &["rev-parse", "--git-common-dir"])?);
+    let Ok(records) = std::fs::read_dir(common.join("worktrees")) else {
+        return Ok(Vec::new());
+    };
+    Ok(records
+        .filter_map(|record| Some(record.ok()?.path()))
+        .filter(|record| git_never_finished(record) && is_record_of(record, tree))
+        .collect())
+}
+
+fn is_record_of(record: &Path, tree: &Path) -> bool {
+    std::fs::read_to_string(record.join("gitdir")).is_ok_and(|link| {
+        record
+            .join(link.trim_end())
+            .parent()
+            .is_some_and(|made| os::is_same_folder(made, tree))
+    })
+}
+
+fn remove_half_made(
+    _trees: &TreesHeld,
+    git: &Git,
+    root: &Path,
+    tree: &Path,
+) -> Result<bool, Error> {
+    let records = half_made_records(git, root, tree)?;
+    if records.is_empty() {
+        return Ok(false);
+    }
+    let failed = |path: &Path, source| Error::Io {
+        what: "remove",
+        path: path.to_path_buf(),
+        source,
+    };
+    if tree.exists() {
+        std::fs::remove_dir_all(tree).map_err(|source| failed(tree, source))?;
+    }
+    for record in records {
+        let lock = record.join(LOCK_ON_A_TREE);
+        std::fs::remove_file(&lock).map_err(|source| failed(&lock, source))?;
+    }
+    git.run(root, &["worktree", "prune"])?;
+    tracing::warn!(
+        name: "workspace.half_made_removed",
+        path = %tree.display(),
+        "workspace.half_made_removed"
+    );
+    Ok(true)
+}
+
 pub(crate) fn is_work_tree_root(git: &Git, path: &Path) -> bool {
+    if is_half_made(path) {
+        return false;
+    }
     let (Ok(top), Ok(path)) = (
         git.run(path, &["rev-parse", "--show-toplevel"]),
         std::fs::canonicalize(path),
@@ -675,12 +753,12 @@ pub fn hold_trees(state_dir: &Path) -> Result<TreesHeld, Error> {
 }
 
 pub(crate) fn remove_work_tree(
-    _trees: &TreesHeld,
+    trees: &TreesHeld,
     git: &Git,
     root: &Path,
     path: &Path,
 ) -> Result<(), Error> {
-    if !path.exists() {
+    if remove_half_made(trees, git, root, path)? || !path.exists() {
         return Ok(());
     }
     let shown = path.to_string_lossy().into_owned();

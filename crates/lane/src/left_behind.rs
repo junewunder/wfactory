@@ -19,7 +19,7 @@ use crate::tools::session_place_of;
 use crate::work::{
     CheckRunTag, attempt_of_job, being_landed, live, step_may_come_back, work_tree_of,
 };
-use crate::workspace::{TreesHeld, is_work_tree_root, remove_work_tree};
+use crate::workspace::{TreesHeld, is_half_made, is_work_tree_root, remove_work_tree};
 use crate::{BASE_DIR, Error, LANDING_DIR, WORK_DIR};
 
 pub(crate) struct Look {
@@ -83,7 +83,10 @@ impl Look {
         git: &Git<'_>,
         left: &LeftTree,
     ) -> Option<Error> {
-        if !self.still_needs_the_work_in(left) || !left.path.join(".git").exists() {
+        if !self.still_needs_the_work_in(left)
+            || !left.path.join(".git").exists()
+            || is_half_made(&left.path)
+        {
             return None;
         }
         if !is_work_tree_root(git, &left.path) {
