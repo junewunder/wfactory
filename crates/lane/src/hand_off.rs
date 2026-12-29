@@ -49,6 +49,7 @@ impl Cx<'_> {
         let scope = match (self.scopes, self.scope()?) {
             (Some(scopes), Some(scope)) => {
                 let candidate = Candidate::of(checked.commit().to_owned());
+                self.refuse_to_check_what_would_come_back(candidate.commit())?;
                 let record = self.check_what_changed(workspace, &candidate, scope.may_change())?;
                 if record.judged != Judged::Pass {
                     let outside: Vec<&str> = record.outside.iter().map(String::as_str).collect();

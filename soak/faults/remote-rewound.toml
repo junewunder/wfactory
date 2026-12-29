@@ -2,7 +2,7 @@ fault = "The remote's default branch is forced back by one landing"
 promises = ["no-dropped-commit-comes-back", "only-checked-work-lands"]
 recovers = "needs-a-person"
 never_paired_with = ["remote-away"]
-why = "No later landing may bring the removed commit back. A unit whose branch still holds it stops stuck and names the commit so a person can keep only the unit's own work and requeue it. Other units can still land."
+why = "No later landing may bring the removed commit back. A unit whose branch still holds it stops stuck and names the commit so a person can keep only the unit's own work and requeue it. If the branch moves back during a session, the unit stops at its first check after the lane's checkout has fetched the move, without another round. If it moves later, the unit stops before it lands. Other units can still land."
 rig_fault = "remote-rewound"
 
 [[tests]]
@@ -16,3 +16,7 @@ function = "remote_rewound_refuses_when_nothing_has_landed"
 [[tests]]
 file = "crates/lane/tests/brings_back.rs"
 function = "the_lander_stops_a_candidate_that_would_bring_a_commit_back_and_lands_the_cleaned_one"
+
+[[tests]]
+file = "crates/lane/tests/brings_back.rs"
+function = "a_unit_whose_branch_moved_back_during_its_session_stops_at_its_first_check"

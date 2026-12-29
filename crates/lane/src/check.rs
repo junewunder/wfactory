@@ -20,7 +20,6 @@ use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed};
 use crate::missing_check_program::MissingCheckProgram;
 use crate::name_pattern::{BadNamePattern, NamePattern};
-use crate::needed_checks::changed_files;
 use crate::session::{Candidate, WF_ATTEMPT, WF_BASE_OF, WF_STATE_DIR, WF_UNIT};
 use crate::shown_output::shown_at_the_end;
 use crate::tests_ran::{MustRunTests, TestsRan};
@@ -584,6 +583,7 @@ impl Cx<'_> {
         let mut passed = Vec::new();
         let mut red_at_base = Vec::new();
         for check in checks {
+            self.refuse_to_check_what_would_come_back(candidate.commit())?;
             let record = match check {
                 Check::Run(run) => self.check_until_it_runs(workspace, candidate, run)?,
                 Check::MayChange(may_change) => {
@@ -795,8 +795,7 @@ impl Cx<'_> {
         };
         self.step(CHECK_STEP, &input, |cx, _| {
             let diffed_from = cx.own_changes_start(&workspace.base, candidate.commit())?;
-            let changed =
-                changed_files(&cx.git(), &cx.repo.root, &diffed_from, candidate.commit())?;
+            let changed = cx.changed_by_the_unit(&diffed_from, candidate.commit())?;
             let record = CheckRecord {
                 check: String::from(MAY_CHANGE_CHECK),
                 tree: Some(cx.tree_of(candidate.commit())?),

@@ -2,7 +2,9 @@
 
 mod support;
 
-use lane::{Clock, Cx, LanderOf, Mode, Outcome, Program, Programs, Rebase, Said, Stop, Verdict};
+use lane::{
+    Check, Clock, Cx, LanderOf, Mode, Outcome, Program, Programs, Rebase, Said, Stop, Verdict,
+};
 use machines::unit::State;
 use support::{
     DROPPED, GREETING, Harness, KEEPS_ITS_OWN, LETS_THROUGH, SessionPlan, exited, fix_and_hand_off,
@@ -93,6 +95,73 @@ fn the_lander_stops_a_candidate_that_would_bring_a_commit_back_and_lands_the_cle
     works(&harness, fix_and_hand_off);
     assert_eq!(lander_lands(&harness), "landed");
     done(&harness, id, false);
+}
+
+const ROUNDS: u32 = 3;
+
+fn moved_back_during_its_session(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let mut gate = vec![Check::may_change([GREETING])?];
+    gate.extend(support::greeting_checks());
+    if cx.attempt() == 1 {
+        let origin = support::git(&workspace.path, &["remote", "get-url", "origin"]);
+        moves_the_branch_back(origin.as_ref());
+        support::git(&workspace.path, &["fetch", "-q", "origin"]);
+    }
+    for _ in 0..ROUNDS {
+        let said = cx.session(&workspace, &support::ask("fix the greeting"))?;
+        let Err(Said::Done { candidate, .. }) = support::outcome_of(said) else {
+            panic!("the session did not finish");
+        };
+        if let Verdict::Pass(checked) = cx.check(&workspace, &candidate, &gate)? {
+            let checks = support::landing_checks();
+            return Ok(outcome_of_land(cx.land(&workspace, checked, &checks)?));
+        }
+    }
+    Ok(Outcome::Needs {
+        question: format!("{ROUNDS} rounds did not pass the checks"),
+    })
+}
+
+fn stopped_at_its_first_check(harness: &Harness) -> (UnitId, String) {
+    let dropped = lands_what_will_be_dropped(harness);
+    let id = add(harness, None);
+    for _ in 1..ROUNDS {
+        harness.plan(SessionPlan::done("hello, world"));
+    }
+    works(harness, moved_back_during_its_session);
+    let sessions: u32 = harness
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM effect WHERE kind = 'session'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let why = stuck_for(harness, id, &dropped);
+    assert_eq!(sessions, 1, "{why}");
+    let store = harness.store();
+    let stuck = tracker::stuck_units(store.sql().unwrap()).unwrap();
+    assert_eq!(stuck[0].cause, tracker::Cause::brings_back());
+    (id, why)
+}
+
+#[test]
+fn a_unit_whose_branch_moved_back_during_its_session_stops_at_its_first_check() {
+    let harness = Harness::new();
+    let (id, why) = stopped_at_its_first_check(&harness);
+    owner_runs_and_requeues(&harness, id, &why, KEEPS_ITS_OWN);
+    works(&harness, moved_back_during_its_session);
+    done(&harness, id, false);
+}
+
+#[test]
+fn files_of_a_dropped_commit_let_through_are_not_counted_as_the_units_own_changes() {
+    let harness = Harness::new();
+    let (id, why) = stopped_at_its_first_check(&harness);
+    owner_runs_and_requeues(&harness, id, &why, LETS_THROUGH);
+    works(&harness, moved_back_during_its_session);
+    done(&harness, id, true);
 }
 
 const SECOND_ATTEMPT: &str = "second-attempt.txt";
@@ -200,7 +269,6 @@ fn letting_a_dropped_commit_through_covers_no_commit_dropped_later() {
     moves_the_branch_back(&harness.origin);
     let id = add(&harness, Some(&second));
     works(&harness, fix_and_hand_off);
-    assert_eq!(lander_lands(&harness), "brings_back");
     let (_, events) = Tracker::new(&mut harness.store()).show(id).unwrap();
     let why = events.last().unwrap().note.clone();
     assert!(why.contains(&second) && !why.contains(&format!("{first} ")));
