@@ -1013,6 +1013,7 @@ name = "logdb"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "machines",
  "os",
  "rusqlite",
  "same-features",

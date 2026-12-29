@@ -196,6 +196,11 @@ const LOG: &[Line] = &[
         columns: "id parent invocation name target fields opened_at:us closed_at:us busy_ns idle_ns",
     },
     Line {
+        name: "state_compared",
+        row: "the last state change up to which the log is known to miss none, by its row in state.transition",
+        columns: "id row saved_at:ms last_event",
+    },
+    Line {
         name: "transition",
         row: "one state change of a machine as logged; subject is the id of what changed, such as a unit",
         columns: "id at:us invocation machine subject from_state event to_state actor note detail attempt",

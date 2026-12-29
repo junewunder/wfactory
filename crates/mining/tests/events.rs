@@ -279,6 +279,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "lane.take_failed",
     "lane.take_waits_out_github",
     "lane.waits_out_an_outage",
+    "log.not_compared",
     "look.moved",
     "look.not_kept",
     "mcp.answer_not_kept",

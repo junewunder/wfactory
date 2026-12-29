@@ -56,6 +56,15 @@ CREATE VIEW command AS
 PRAGMA user_version = 1;
 ";
 
+const COMPARED: &str = "
+CREATE TABLE IF NOT EXISTS state_compared (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  row INTEGER NOT NULL,
+  saved_at INTEGER NOT NULL,
+  last_event INTEGER NOT NULL
+) STRICT;
+";
+
 pub fn open(path: &Path) -> Result<Connection, Error> {
     let tries = OPEN_RETRIED_FOR.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -100,6 +109,7 @@ fn migrate(conn: &mut Connection) -> Result<(), Error> {
         }
         found => return Err(Error::SchemaUnknown { found }),
     }
+    tx.execute_batch(COMPARED)?;
     tx.commit()?;
     Ok(())
 }

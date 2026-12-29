@@ -303,6 +303,11 @@ fn a_committed_transition_is_one_row_and_one_log_event_after_the_commit() {
     assert_eq!(fields["actor"], "jobs");
     assert_eq!(fields["note"], "running as pid 9");
     assert_eq!(fields["detail"], r#"{"pid":9}"#);
+    assert_eq!(
+        fields["row"],
+        db.count("SELECT id FROM transition").to_string()
+    );
+    assert_eq!(fields["saved_at"], at(1).as_millisecond().to_string());
 }
 
 #[test]

@@ -323,6 +323,8 @@ pub struct Transition {
 }
 
 struct Recorded {
+    row: i64,
+    saved_at: i64,
     machine: &'static str,
     subject: i64,
     from: String,
@@ -670,6 +672,8 @@ impl Change<'_> {
             ],
         )?;
         self.recorded.push(Recorded {
+            row: self.tx.last_insert_rowid(),
+            saved_at: now.as_millisecond(),
             machine: M::NAME,
             subject,
             from: from.to_string(),
@@ -701,6 +705,8 @@ impl Change<'_> {
                 actor = recorded.actor,
                 note = recorded.note,
                 detail = recorded.detail.to_string(),
+                row = recorded.row,
+                saved_at = recorded.saved_at,
                 "transition"
             );
         }

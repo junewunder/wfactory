@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 use rusqlite::Connection;
 use serde_json::Value;
-use test_services::command_in_world;
+use test_services::{command_in_world, until};
 
 fn wf(state_dir: &Path, args: &[&str]) -> Output {
     command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), state_dir)
@@ -364,5 +364,69 @@ fn a_command_that_reads_answers_where_the_ignore_file_cannot_be_written_and_says
     assert!(
         warned.contains("warning: git may add or clean away the state directory"),
         "{warned}"
+    );
+}
+
+fn holds_back_writers_of(database: &Path) -> Connection {
+    let mut held = Connection::open(database).unwrap();
+    held.busy_handler(Some(os::retry_while_busy)).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    held
+}
+
+#[test]
+fn a_change_saved_by_a_process_killed_before_it_logged_it_is_logged_once_by_the_next_to_open_the_store()
+ {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    assert!(wf(state_dir, &["tracker", "add", "one"]).status.success());
+    let [state, log] = ["state.db", "log.db"].map(|name| state_dir.join(name));
+    let count = |database: &Path, sql: &str| -> i64 {
+        Connection::open(database)
+            .unwrap()
+            .query_row(sql, [], |row| row.get(0))
+            .unwrap()
+    };
+    let dropped = "SELECT count(*) FROM transition WHERE event = 'drop'";
+
+    let no_change_is_saved = holds_back_writers_of(&state);
+    let mut killed = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), state_dir)
+        .args(["tracker", "drop", "1"])
+        .env("WF_STATE_DIR", state_dir)
+        .spawn()
+        .unwrap();
+    until("the command opens the log", || {
+        count(
+            &log,
+            "SELECT count(*) FROM command WHERE command = 'tracker drop'",
+        ) == 1
+    });
+    let no_line_is_logged = holds_back_writers_of(&log);
+    drop(no_change_is_saved);
+    until("the command saves its change", || {
+        count(&state, dropped) == 1
+    });
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    drop(no_line_is_logged);
+    assert_eq!(count(&log, dropped), 0);
+
+    let a_minute_passes = "UPDATE transition SET at = at - 60000";
+    Connection::open(&state)
+        .unwrap()
+        .execute(a_minute_passes, [])
+        .unwrap();
+    for _ in 0..2 {
+        assert!(wf(state_dir, &["tracker", "list"]).status.success());
+        assert_eq!(count(&log, dropped), 1);
+    }
+    let added = "SELECT count(*) FROM event WHERE name = 'transition' AND json_extract(fields, '$.added_later')";
+    assert_eq!(count(&log, added), 1);
+    assert_eq!(
+        count(&log, "SELECT at FROM transition WHERE event = 'drop'"),
+        count(
+            &state,
+            "SELECT at * 1000 FROM transition WHERE event = 'drop'"
+        )
     );
 }
