@@ -1,0 +1,24 @@
+name: Install wf with the next Rust
+
+on:
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  RUSTUP_TOOLCHAIN: beta
+
+jobs:
+  install:
+    if: github.event.repository.fork == false
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Install the current beta
+        run: rustup toolchain install beta --profile minimal --no-self-update
+      - name: Install wf as a Mac does
+        run: cargo install --git https://github.com/junewunder/wfactory --rev "$GITHUB_SHA" plain-wf
+      - name: Start it
+        run: wf --version

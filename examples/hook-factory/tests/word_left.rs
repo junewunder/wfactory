@@ -4,9 +4,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{Terminal, command_in_world};
 
 const TEXT: &str = "the zinnia parser is yours";
 const TELLS_TWO: &str = "hook-factory sessions tell two 'some text'";
@@ -83,16 +82,8 @@ impl World {
     }
 
     fn typed_in_a_terminal(&self, set: &[(&str, &str)], args: &[&str]) -> Output {
-        let terminal = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-        grantpt(&terminal).unwrap();
-        unlockpt(&terminal).unwrap();
-        let name = ptsname(&terminal, Vec::new()).unwrap();
-        let typed_in = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .open(name.to_str().unwrap())
-            .unwrap();
-        self.below_nobody((&["-c"], set), typed_in.into(), args)
+        let terminal = Terminal::open().unwrap();
+        self.below_nobody((&["-c"], set), terminal.screen().unwrap().into(), args)
     }
 
     fn below_nobody(

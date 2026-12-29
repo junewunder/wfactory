@@ -6,7 +6,7 @@ use serde_json::json;
 use store::Store;
 use tracker::{
     Above, Acting, BeforeAttempt, Blocker, Cause, Claim, Cursor, Error, HandOff, LanderTakes,
-    LandingWatch, NewQuestion, NewUnit, NewsKind, OWNER_ACTOR, On, QuestionRef, Runs,
+    LandingWatch, NewQuestion, NewUnit, NewsItem, NewsKind, OWNER_ACTOR, On, QuestionRef, Runs,
     StalledLanding, Stands, StuckUnit, Tier, Tracker, Tried, UnitId, Up, WaitGraph, WaitInput,
     WaitsBy, before_attempt, news, news_up_to, stalled_landing, stuck_units,
 };
@@ -1673,6 +1673,249 @@ fn replacing_the_last_reviewer_before_three_days_moves_the_reminder() {
             .is_empty(),
         "only one reminder per review wait"
     );
+}
+
+fn told_while_polled(
+    store: &mut Store,
+    mut after: Cursor,
+    seconds: std::ops::Range<i64>,
+    names: &[&str],
+) -> (Vec<(i64, String)>, Cursor) {
+    let mut told = Vec::new();
+    for second in seconds.step_by(3600) {
+        requested(
+            store,
+            second,
+            tracker::RequestedAction::Review,
+            names,
+            false,
+        );
+        let read = wake_items(store, after, second);
+        after = read.cursor;
+        told.extend(read.items.into_iter().map(|item| (second, item.says)));
+    }
+    (told, after)
+}
+
+#[test]
+fn a_reminder_that_falls_due_during_a_check_rerun_is_told_once_when_the_wait_shows_again() {
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    let rerun = 10 + THREE_DAYS - 3600;
+    let shown_again = 10 + THREE_DAYS + 3600;
+    let (early, after) = told_while_polled(&mut store, Cursor::START, 10..rerun, &["ada"]);
+    assert_eq!(early, []);
+    let (hidden, after) = told_while_polled(&mut store, after, rerun..shown_again, &[]);
+    assert_eq!(hidden, [], "nobody is asked while the checks run");
+    let end = shown_again + 2 * THREE_DAYS;
+    let (told, _) = told_while_polled(&mut store, after, shown_again..end, &["ada"]);
+    assert_eq!(told.len(), 1, "tell the overdue wait once: {told:?}");
+    assert_eq!(told[0].0, shown_again);
+    assert!(told[0].1.contains("ada"), "{told:?}");
+}
+
+#[test]
+fn a_reviewer_replaced_across_the_reminder_with_no_news_read_gets_a_reminder_of_their_own() {
+    use tracker::RequestedAction::Review;
+
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    requested(&mut store, 10, Review, &["ada"], false);
+    let back = 10 + THREE_DAYS + 24 * 3600;
+    let due = back + THREE_DAYS;
+    let (early, after) = told_while_polled(&mut store, Cursor::START, back..due, &["bo"]);
+    assert_eq!(early, [], "bo has not waited three days yet");
+    let end = due + 2 * THREE_DAYS;
+    let (told, _) = told_while_polled(&mut store, after, due..end, &["bo"]);
+    assert_eq!(told.len(), 1, "tell bo's own wait once: {told:?}");
+    assert_eq!(told[0].0, due);
+    assert!(
+        told[0].1.contains("bo") && !told[0].1.contains("ada"),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_reminder_missed_by_a_replaced_reviewer_moves_to_the_earliest_of_those_still_asked() {
+    use tracker::RequestedAction::Review;
+
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    requested(&mut store, 10, Review, &["ada"], false);
+    let joined = 10 + 24 * 3600;
+    requested(&mut store, joined, Review, &["ada", "bo"], false);
+    requested(&mut store, 20 + THREE_DAYS, Review, &["bo", "cy"], false);
+    let early = wake_items(&store, Cursor::START, joined + THREE_DAYS - 1);
+    assert_eq!(early.items, []);
+    let reminder = wake_items(&store, early.cursor, joined + THREE_DAYS);
+    assert_eq!(reminder.items.len(), 1, "{:?}", reminder.items);
+    let says = &reminder.items[0].says;
+    assert!(says.contains("bo") && !says.contains("cy"), "{says}");
+}
+
+#[test]
+fn a_reminder_told_before_a_check_rerun_is_not_told_again_after_it() {
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    let rerun = 10 + THREE_DAYS + 60;
+    let (early, after) =
+        told_while_polled(&mut store, Cursor::START, 10..10 + THREE_DAYS, &["ada"]);
+    assert_eq!(early, []);
+    let reminder = wake_items(&store, after, rerun - 1);
+    assert_eq!(reminder.items.len(), 1, "{:?}", reminder.items);
+    let shown_again = rerun + 2 * 3600;
+    let (hidden, after) = told_while_polled(&mut store, reminder.cursor, rerun..shown_again, &[]);
+    assert_eq!(hidden, []);
+    let end = shown_again + 2 * THREE_DAYS;
+    let (again, _) = told_while_polled(&mut store, after, shown_again..end, &["ada"]);
+    assert_eq!(again, [], "ada's reminder was already told");
+}
+
+#[test]
+fn a_reminder_that_checks_hide_before_anyone_reads_it_is_told_once_when_the_wait_shows_again() {
+    use tracker::RequestedAction::Review;
+
+    for shown_for in [3, 120] {
+        let db = Db::new();
+        let mut store = db.store();
+        wait_for_pull_request(&mut store);
+        requested(&mut store, 10, Review, &["ada"], false);
+        let mut after = Cursor::START;
+        let due = 10 + THREE_DAYS;
+        for shows in [due, due + 3600] {
+            requested(&mut store, shows + 1, Review, &["ada"], false);
+            requested(&mut store, shows + shown_for, Review, &[], false);
+            let hidden = wake_items(&store, after, shows + 1800);
+            assert_eq!(hidden.items, [], "nobody is asked while the checks run");
+            after = hidden.cursor;
+        }
+        let shown_again = due + 2 * 3600;
+        let end = shown_again + 2 * THREE_DAYS;
+        let (told, _) = told_while_polled(&mut store, after, shown_again..end, &["ada"]);
+        assert_eq!(told.len(), 1, "shown for {shown_for} s: {told:?}");
+        assert_eq!(told[0].0, shown_again);
+        assert!(told[0].1.contains("ada"), "{told:?}");
+    }
+}
+
+fn bo_replaces_ada_after(
+    tells_of_ada: impl FnOnce(&mut Store, Timestamp) -> Vec<NewsItem>,
+) -> usize {
+    use tracker::RequestedAction::Review;
+
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    requested(&mut store, 10, Review, &["ada"], false);
+    let due = 10 + THREE_DAYS;
+    let read = tells_of_ada(&mut store, at(due) + tracker::SETTLED_AFTER);
+    let of_ada =
+        |item: &NewsItem| item.kind == NewsKind::WaitingOnPeople && item.says.contains("ada");
+    assert!(read.iter().any(of_ada), "{read:?}");
+    requested(&mut store, due + 60, Review, &["bo"], false);
+    let after = Cursor::now(store.sql().unwrap(), Cursor::START, at(due + 60)).unwrap();
+    wake_items(&store, after, due + 60 + THREE_DAYS).items.len()
+}
+
+const READER: tracker::NewsReader<'static> = tracker::NewsReader {
+    usage_limit_ended: USAGE,
+    posts_questions: false,
+};
+
+#[test]
+fn only_a_reminder_that_news_told_uses_up_the_one_of_its_wait() {
+    let looked_at = bo_replaces_ada_after(|store, now| {
+        let sql = store.sql().unwrap();
+        READER.read(sql, Cursor::START, now).unwrap().items
+    });
+    assert_eq!(looked_at, 1, "a look tells nobody");
+    let told = bo_replaces_ada_after(|store, now| {
+        news(store.sql().unwrap(), Cursor::START, now, USAGE)
+            .unwrap()
+            .items
+    });
+    assert_eq!(told, 0, "only one reminder per review wait");
+    let told_as_of_then = bo_replaces_ada_after(|store, now| {
+        let settled = now + tracker::SETTLED_AFTER;
+        news_up_to(store, Cursor::START, now, settled, USAGE)
+            .unwrap()
+            .items
+    });
+    assert_eq!(told_as_of_then, 0, "news up to a time tells it too");
+}
+
+#[test]
+fn a_reminder_counts_as_told_though_its_reviewer_was_replaced_while_news_was_read() {
+    use tracker::RequestedAction::Review;
+
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    requested(&mut store, 10, Review, &["ada"], false);
+    let now = at(10 + THREE_DAYS) + tracker::SETTLED_AFTER;
+    let read = READER
+        .read(store.sql().unwrap(), Cursor::START, now)
+        .unwrap();
+    requested(&mut store, 20 + THREE_DAYS, Review, &["bo"], false);
+    read.keep_told(store.sql().unwrap()).unwrap();
+    let later = wake_items(&store, read.cursor, 30 + 2 * THREE_DAYS);
+    assert_eq!(later.items, [], "only one reminder per review wait");
+}
+
+#[test]
+fn a_reminder_can_be_told_though_its_wait_ended_while_news_was_read() {
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    let review = tracker::RequestedAction::Review;
+    requested(&mut store, 10, review, &["ada"], false);
+    let now = at(10 + THREE_DAYS) + tracker::SETTLED_AFTER;
+    let read = READER
+        .read(store.sql().unwrap(), Cursor::START, now)
+        .unwrap();
+    let merged = tracker::Probe::new("owner-pr", SignedDuration::ZERO, |_| {
+        Ok(tracker::Probing::Met {
+            detail: String::from("merged"),
+        })
+    });
+    let ran = tracker::Probes::new(&mut store).run_due(&[merged], &|| now);
+    assert_eq!(ran.unwrap().len(), 1);
+    read.keep_told(store.sql().unwrap()).unwrap();
+}
+
+#[test]
+fn a_reminder_is_told_from_a_store_that_takes_no_writes() {
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    let review = tracker::RequestedAction::Review;
+    requested(&mut store, 10, review, &["ada"], false);
+    let read_only = Store::open_to_read(&db.path).unwrap();
+    let told = wake_items(&read_only, Cursor::START, 10 + THREE_DAYS);
+    assert_eq!(told.items.len(), 1, "{:?}", told.items);
+}
+
+#[test]
+fn a_reminder_that_falls_due_while_you_are_asked_too_is_told_once_you_have_approved() {
+    use tracker::RequestedAction::Review;
+
+    let db = Db::new();
+    let mut store = db.store();
+    wait_for_pull_request(&mut store);
+    requested(&mut store, 10, Review, &["ada"], false);
+    requested(&mut store, THREE_DAYS, Review, &["ada", "operator"], true);
+    let mine = wake_items(&store, Cursor::START, 20 + THREE_DAYS);
+    assert_eq!(mine.items.len(), 1);
+    assert!(mine.items[0].says.contains("waits on you"));
+    let approved = 30 + THREE_DAYS;
+    let end = approved + 2 * THREE_DAYS;
+    let (told, _) = told_while_polled(&mut store, mine.cursor, approved..end, &["ada"]);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, approved);
 }
 
 #[test]

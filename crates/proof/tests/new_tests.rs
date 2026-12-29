@@ -321,6 +321,28 @@ fn a_test_with_no_clear_pass_on_the_candidate_or_a_shared_name_cannot_be_told() 
 }
 
 #[test]
+fn a_name_that_goes_on_in_a_character_of_the_newest_unicode_is_a_name_of_its_own() {
+    let old = "#[test]\nfn check() {}\n";
+    let longer = "#[test]\nfn check\u{323B0}() {}\n";
+    for candidate in [longer.to_owned(), format!("{old}{longer}")] {
+        let fixture = Fixture::new(
+            &[("src/lib.rs", &in_a_module(old))],
+            &[("src/lib.rs", &in_a_module(&candidate))],
+        );
+        let found = asked(
+            &fixture,
+            "echo 'test tests::check ... FAILED'; echo 'test tests::check\u{323B0} ... ok'",
+        )
+        .unwrap();
+        assert_eq!(
+            readings(&found),
+            [("tests::check\u{323B0}", Reading::PassesEitherWay)],
+            "{candidate}"
+        );
+    }
+}
+
+#[test]
 fn a_test_is_looked_for_under_its_files_module_path() {
     let base = [("src/lib.rs", OLD)];
     for (file, printed) in [

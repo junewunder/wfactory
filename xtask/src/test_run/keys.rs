@@ -46,7 +46,7 @@ impl Stamp {
 }
 
 impl Digests {
-    fn read(&mut self, paths: BTreeSet<PathBuf>) {
+    fn read(&mut self, paths: BTreeSet<PathBuf>) -> BTreeMap<PathBuf, std::io::Error> {
         let mut kept = std::mem::take(&mut self.0);
         kept.retain(|path, digested| {
             std::fs::metadata(path).is_ok_and(|now| Stamp::of(&now) == digested.of)
@@ -55,12 +55,19 @@ impl Digests {
             .into_iter()
             .filter(|path| !kept.contains_key(path))
             .collect();
-        let read = in_parallel(unread, |path| digest(path));
-        kept.extend(
-            read.into_iter()
-                .filter_map(|(path, digested)| Some((path, digested.ok()?))),
-        );
+        let mut unreadable = BTreeMap::new();
+        for (path, digested) in in_parallel(unread, |path| digest(path)) {
+            match digested {
+                Ok(digested) => {
+                    kept.insert(path, digested);
+                }
+                Err(error) => {
+                    unreadable.insert(path, error);
+                }
+            }
+        }
         self.0 = kept;
+        unreadable
     }
 
     fn of(&self, path: &Path) -> Option<&str> {
@@ -71,7 +78,14 @@ impl Digests {
 impl Checkout {
     pub fn read(root: &Path, digests: &mut Digests) -> anyhow::Result<Checkout> {
         let files = files_of_the_checkout(root)?;
-        digests.read(files.iter().cloned().collect());
+        let unreadable = digests.read(files.iter().cloned().collect());
+        if !unreadable.is_empty() {
+            let why: Vec<String> = unreadable
+                .iter()
+                .map(|(path, error)| why_it_has_no_digest(root, path, error))
+                .collect();
+            bail!(why.join("; "));
+        }
         let digested = files.into_iter().map(|file| match digests.0.get(&file) {
             Some(digested) => Ok((file, digested.clone())),
             None => bail!("cannot read {}", file.display()),
@@ -252,6 +266,17 @@ fn begun(root: &Path, executable: &Executable, digests: &Digests) -> Option<Sha2
         add("program", Path::new(name), digests.of(path)?);
     }
     Some(sees)
+}
+
+fn why_it_has_no_digest(root: &Path, path: &Path, error: &std::io::Error) -> String {
+    let shown = path.strip_prefix(root).unwrap_or(path).display();
+    if path.is_symlink() && path.is_dir() {
+        format!(
+            "{shown} is a link to a directory, and a change to what is in there would go unseen, so link to each file you need instead"
+        )
+    } else {
+        format!("cannot read {shown}: {error}")
+    }
 }
 
 fn digest(path: &Path) -> std::io::Result<Digested> {
