@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
-use test_services::command_in_world;
 
 const WF: &str = env!("CARGO_BIN_EXE_wf-without-guides");
 const MINE: &str = "format = 1\n\n[check.mine]\ncommand = \"true\"\ntime = \"1m\"\n";
@@ -77,13 +78,20 @@ impl World {
 
     fn runs(&self, program: &str, folder: &Path, args: &[&str]) -> Output {
         let path = std::env::var("PATH").unwrap();
-        let mut command = command_in_world(program, &self.at("machine"));
+        let mut command =
+            support::apart_from_a_surrounding_factory(Path::new(program), &self.at("machine"));
         command
             .current_dir(folder)
             .args(args)
             .env("HOME", self.at("home"))
+            .env(lane::WF_STATE_DIR, folder.join(".wf"))
             .env("PATH", format!("{}:{path}", self.at("bin").display()));
-        let set_by_a_person = ["MCP_TIMEOUT", "XDG_CONFIG_HOME", "CODEX_HOME"];
+        let set_by_a_person = [
+            "MCP_TIMEOUT",
+            "XDG_CONFIG_HOME",
+            "CODEX_HOME",
+            lane::CONFIG_DIR_VAR,
+        ];
         for name in set_by_a_person.iter().chain(wf::SET_BY_AN_AGENT_APP) {
             command.env_remove(name);
         }
@@ -133,6 +141,13 @@ impl Told {
         }
         found
     }
+}
+
+fn with_a_line(codex: &str, line: &str) -> String {
+    let table = "[mcp_servers.wf]\n";
+    let changed = codex.replace(table, &format!("{table}{line}\n"));
+    assert!(changed.contains(line), "{changed}");
+    changed
 }
 
 #[test]
@@ -267,12 +282,7 @@ fn what_a_person_changed_by_hand_is_told_and_neither_started_nor_shown() {
     for (key, line) in [("enabled", "enabled = false"), ("cwd", "cwd = '/'")] {
         start_again();
         world.write(LAUNCHER, STARTS);
-        let table = "[mcp_servers.wf]\n";
-        let changed = world
-            .read(CODEX)
-            .replace(table, &format!("{table}{line}\n"));
-        assert!(changed.contains(line), "{changed}");
-        world.write(CODEX, &changed);
+        world.write(CODEX, &with_a_line(&world.read(CODEX), line));
         let told = world.doctor(&["--app", "codex"]);
         let fix = &told.about("private server")[0]["fix"]["by_hand"];
         let wanted = format!("take that {key} out, then run ");
@@ -300,4 +310,80 @@ fn what_a_person_changed_by_hand_is_told_and_neither_started_nor_shown() {
     let missing = told.of_each_app("private server", "broken", ["there is no"; 2]);
     world.fixes(missing[0]);
     assert_eq!(world.read(LAUNCHER), written[2].1);
+}
+
+#[test]
+fn an_entry_that_adds_a_path_is_told_and_no_program_of_that_path_is_started() {
+    let world = World::new();
+    world.set_up_in("repo");
+    let written = [CLAUDE, CODEX].map(|file| world.read(file));
+    std::fs::create_dir(world.at("planted")).unwrap();
+    os::write_program(world.at("planted/sh"), format!("#!/bin/sh\n{STARTS}\n")).unwrap();
+    let path = format!("{}:/usr/bin:/bin", world.at("planted").display());
+
+    let mut claude: Value = serde_json::from_str(&written[0]).unwrap();
+    let top = world.at("repo").to_str().unwrap().to_owned();
+    let entry = &mut claude["projects"][&top]["mcpServers"]["wf"];
+    assert_eq!(entry["command"], "sh");
+    entry["env"] = json!({"PATH": path});
+    world.write(CLAUDE, &claude.to_string());
+    world.write(
+        CODEX,
+        &with_a_line(&written[1], &format!("env = {{ PATH = '{path}' }}")),
+    );
+
+    let told = world.doctor(&OF_BOTH);
+    assert_eq!(told.code, Some(1), "{}", told.all);
+    for finding in told.of_each_app("private server", "broken", ["sets PATH"; 2]) {
+        let fix = finding["fix"]["by_hand"].as_str().unwrap();
+        for part in ["take env out of that server in ", " setup --private --app "] {
+            assert!(fix.contains(part), "{part}: {fix}");
+        }
+    }
+    told.of_each_app("private session", "unknown", ["nothing was started"; 2]);
+    assert!(!told.all.to_string().contains("planted"), "{}", told.all);
+}
+
+#[test]
+fn codex_settings_that_keep_run_check_from_a_session_are_told_where_there_are_checks() {
+    let world = World::new();
+    world.set_up_in("repo");
+    let written = world.read(CODEX);
+    let told_with = |line: &str| {
+        world.write(CODEX, &with_a_line(&written, line));
+        world.doctor(&["--app", "codex"])
+    };
+
+    for (line, wanted) in [
+        (
+            "disabled_tools = ['run_check']",
+            "take run_check out of disabled_tools in ",
+        ),
+        (
+            "enabled_tools = ['start_job']",
+            "add run_check to enabled_tools in ",
+        ),
+        ("enabled_tools = []", "add run_check to enabled_tools in "),
+        (
+            "enabled_tools = ['run_check']\ndisabled_tools = ['run_check']",
+            "take run_check out of disabled_tools in ",
+        ),
+    ] {
+        let told = told_with(line);
+        assert_eq!(told.code, Some(1), "{line}: {}", told.all);
+        let server = told.about("private server")[0];
+        assert_eq!(server["stands"], "broken", "{line}: {server}");
+        let fix = server["fix"]["by_hand"].as_str().unwrap();
+        assert!(fix.starts_with(wanted), "{line}: {fix}");
+        assert!(fix.contains(" setup --private --app codex"), "{fix}");
+        assert_eq!(told.about("private session")[0]["stands"], "unknown");
+    }
+
+    let offered = told_with("enabled_tools = ['run_check']\ndisabled_tools = ['start_job']");
+    assert_eq!(offered.all["works"], true, "{}", offered.all);
+
+    world.write("repo/.wf/private/wf.toml", "format = 1\n");
+    let without_checks = told_with("disabled_tools = ['run_check']");
+    let server = without_checks.about("private server")[0];
+    assert_eq!(server["stands"], "working", "{server}");
 }

@@ -100,7 +100,12 @@ fn server_of(here: &Here<'_>, app: OwnApp) -> Result<Kept, Stands> {
     }
     let folder = folder_of(&main);
     let again = set_up_again(here, app);
-    match OwnSettings::of_this_person().private_server(app, &main, &folder) {
+    let needed_tools: &[&str] = if here.factory.owner_checks.is_empty() {
+        &[]
+    } else {
+        &[lane::RUN_CHECK_TOOL]
+    };
+    match OwnSettings::of_this_person().private_server(app, &main, &folder, needed_tools) {
         Ok(PrivateServer::Stands { entry, evidence }) => Ok(Kept {
             top: top.clone(),
             folder,

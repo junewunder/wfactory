@@ -18,6 +18,8 @@ const CLAUDE_FOLDER: &str = ".claude";
 const CODEX_SETTINGS: &str = "config.toml";
 const CODEX_SCRIPT: &str = "wf-private.sh";
 const CODEX_SCRIPT_MARK: &str = "# wf's private harnesses for Codex, written by wf setup --private";
+const ENABLED_TOOLS: &str = "enabled_tools";
+const DISABLED_TOOLS: &str = "disabled_tools";
 const CODEX_ENTRY: [&str; 2] = ["mcp_servers", MCP_SERVER];
 const PATH_LAUNCHER_MARK: &str =
     "# wf's launcher of a private harness, written by wf setup --private";
@@ -126,6 +128,52 @@ impl PrivateServer {
             ),
             first: format!("rename or remove that server in {}", settings.display()),
         }
+    }
+
+    fn sets_variables(settings: &Path, entry: &Value) -> Option<PrivateServer> {
+        let names = match &entry["env"] {
+            Value::Null => return None,
+            Value::Object(set) if set.is_empty() => return None,
+            Value::Object(set) => set
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => String::from("something that is no table"),
+        };
+        Some(PrivateServer::ChangedByHand {
+            evidence: format!(
+                "env in the {MCP_SERVER} server of {} sets {names}, which setup --private does not write and which can change what the server starts",
+                settings.display()
+            ),
+            first: format!("take env out of that server in {}", settings.display()),
+        })
+    }
+
+    fn withholds(settings: &Path, entry: &Value, tool: &str) -> Option<PrivateServer> {
+        let names_it = |key: &str| {
+            entry[key]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name == tool))
+        };
+        let of_the_server = format!("in the {MCP_SERVER} server of {}", settings.display());
+        let (evidence, first) = if names_it(DISABLED_TOOLS) {
+            (
+                format!("{DISABLED_TOOLS} {of_the_server} names {tool}"),
+                format!("take {tool} out of {DISABLED_TOOLS}"),
+            )
+        } else if !entry[ENABLED_TOOLS].is_null() && !names_it(ENABLED_TOOLS) {
+            (
+                format!("{ENABLED_TOOLS} {of_the_server} does not name {tool}"),
+                format!("add {tool} to {ENABLED_TOOLS}"),
+            )
+        } else {
+            return None;
+        };
+        Some(PrivateServer::ChangedByHand {
+            evidence: format!("{evidence}, so a session cannot call it"),
+            first: format!("{first} {of_the_server}"),
+        })
     }
 }
 
@@ -363,10 +411,11 @@ impl OwnSettings {
         app: OwnApp,
         main: &Path,
         folder: &Path,
+        needed_tools: &[&str],
     ) -> anyhow::Result<PrivateServer> {
         let found = match app {
             OwnApp::ClaudeCode => self.server_of_claude(main, folder)?,
-            OwnApp::Codex => self.server_of_codex(folder)?,
+            OwnApp::Codex => self.server_of_codex(folder, needed_tools)?,
         };
         let launcher = folder.join(PINNED_LAUNCHER);
         Ok(match found {
@@ -394,14 +443,20 @@ impl OwnSettings {
             Some(held) if !is_the_same_start(&held, &claude_entry(folder)?) => {
                 PrivateServer::is_another(path, &launcher)
             }
-            Some(entry) => PrivateServer::Stands {
-                entry,
-                evidence: format!("{} starts {}", path.display(), launcher.display()),
-            },
+            Some(entry) => {
+                PrivateServer::sets_variables(path, &entry).unwrap_or(PrivateServer::Stands {
+                    entry,
+                    evidence: format!("{} starts {}", path.display(), launcher.display()),
+                })
+            }
         })
     }
 
-    fn server_of_codex(&self, folder: &Path) -> anyhow::Result<PrivateServer> {
+    fn server_of_codex(
+        &self,
+        folder: &Path,
+        needed_tools: &[&str],
+    ) -> anyhow::Result<PrivateServer> {
         let home = self.codex_homes.first().context("HOME is not set")?;
         let (settings, script) = (home.join(CODEX_SETTINGS), home.join(CODEX_SCRIPT));
         let text = text_of(&settings)?.unwrap_or_default();
@@ -428,6 +483,14 @@ impl OwnSettings {
                 ),
                 first: format!("take that {key} out"),
             });
+        }
+        let withheld = || {
+            needed_tools
+                .iter()
+                .find_map(|tool| PrivateServer::withholds(&settings, &entry, tool))
+        };
+        if let Some(changed) = PrivateServer::sets_variables(&settings, &entry).or_else(withheld) {
+            return Ok(changed);
         }
         let Some(held) = text_of(&script)? else {
             return Ok(PrivateServer::is_missing(format!(
