@@ -87,6 +87,7 @@ FAULTS_EVERY = 5*60
 STATUS_LIMIT = 40
 SLOW_LOOKS_TO_WAKE = 2
 TREND_LIMIT = 20
+KILL_GRACE = 2
 MINUTE = 60
 NEWS_GRACE = 2*60
 WAIT_MINUTES = (20, 40, 80, 110)
@@ -246,17 +247,33 @@ def unreachable_reason(name, error):
     return str(error).strip()[-400:]
 
 
+def answer_of(*args):
+    """The exit code, output and errors of a command that has TREND_LIMIT seconds to answer. One that hangs is killed with all
+    it started. One that cannot be killed is left behind and told of: nothing here waits for it without a limit."""
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=TREND_LIMIT)
+        return p.returncode, out, err
+    except subprocess.TimeoutExpired:
+        late = f'no answer within {TREND_LIMIT} seconds'
+        try:
+            kill(p, signal.SIGKILL)
+            p.wait(timeout=KILL_GRACE)
+        except PermissionError as e:
+            late += f', and it could not be stopped: {e.strerror}'
+        except subprocess.TimeoutExpired:
+            late += ', and it has not ended since it was killed'
+        raise TimeoutError(late) from None
+    finally:
+        p.stdout.close()
+        p.stderr.close()
+
+
 def machine_view(name, command, local=None):
     def owner_digest():
-        with subprocess.Popen([*command, 'goals', 'digest'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, start_new_session=True) as p:
-            try:
-                out, err = p.communicate(timeout=TREND_LIMIT)
-            except subprocess.TimeoutExpired:
-                kill(p, signal.SIGKILL)
-                return dict(owner_digest=None, owner_digest_error=f'no answer within {TREND_LIMIT} seconds')
-        if p.returncode or not out.strip():
-            reason = brief(last_error(err) or out) or f'it printed nothing (exit {p.returncode})'
+        code, out, err = answer_of(*command, 'goals', 'digest')
+        if code or not out.strip():
+            reason = brief(last_error(err) or out) or f'it printed nothing (exit {code})'
             return dict(owner_digest=None, owner_digest_error=reason)
         return dict(owner_digest=out.rstrip())
 
@@ -308,21 +325,13 @@ def views(local=None, every=None):
 
 
 def trend_of(name, command):
-    """What spent trend prints on one machine, or why it was not read. A factory that hangs is killed with all it started,
-    since a child left alive would hold the pipe open past the limit."""
+    """What spent trend prints on one machine, or why it was not read."""
     try:
-        p = subprocess.Popen([*command, 'spent', 'trend'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, start_new_session=True)
+        code, out, err = answer_of(*command, 'spent', 'trend')
     except OSError as e:
         return dict(trend_error=unreachable_reason(name, e))
-    try:
-        out, err = p.communicate(timeout=TREND_LIMIT)
-    except subprocess.TimeoutExpired:
-        kill(p, signal.SIGKILL)
-        p.communicate()
-        return dict(trend_error=f'no answer within {TREND_LIMIT} seconds')
-    if p.returncode or not out.strip():
-        return dict(trend_error=brief(last_error(err) or out) or f'it printed nothing (exit {p.returncode})')
+    if code or not out.strip():
+        return dict(trend_error=brief(last_error(err) or out) or f'it printed nothing (exit {code})')
     return dict(trend=out.rstrip())
 
 
@@ -1057,10 +1066,17 @@ def report():
 
 
 def kill(p, by=signal.SIGTERM):
+    """Signal a process this bridge started and all in its group. One that has ended is no error: until it is waited for,
+    Linux signals it all the same and macOS says EPERM. EPERM for one that still runs is a denial, and is raised."""
     try:
         os.killpg(p.pid, by)
     except ProcessLookupError:
         pass
+    except PermissionError as denied:
+        try:
+            p.wait(timeout=KILL_GRACE)
+        except subprocess.TimeoutExpired:
+            raise denied from None
 
 
 def ignore_stops():

@@ -1,0 +1,5 @@
+#!/bin/sh
+case " $* " in
+*" -vV "*) "$RUSTC_BEHIND_THE_STAND_IN" "$@" | sed "s/^host: .*/host: $MAC_TARGET/" ;;
+*) exec "$RUSTC_BEHIND_THE_STAND_IN" "$@" --target "$MAC_TARGET" ;;
+esac
