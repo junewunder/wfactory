@@ -19,7 +19,9 @@ use crate::tools::session_place_of;
 use crate::work::{
     CheckRunTag, attempt_of_job, being_landed, live, step_may_come_back, work_tree_of,
 };
-use crate::workspace::{TreesHeld, is_work_tree_root, remove_work_tree};
+use crate::workspace::{
+    TreesHeld, is_half_made, is_whole_work_tree, is_work_tree_root, remove_work_tree,
+};
 use crate::{BASE_DIR, Error, LANDING_DIR, WORK_DIR};
 
 pub(crate) struct Look {
@@ -81,10 +83,16 @@ impl Look {
         &self,
         store: &Store,
         git: &Git<'_>,
+        root: &Path,
         left: &LeftTree,
     ) -> Option<Error> {
         if !self.still_needs_the_work_in(left) || !left.path.join(".git").exists() {
             return None;
+        }
+        match is_half_made(git, root, &left.path) {
+            Ok(false) => {}
+            Ok(true) => return None,
+            Err(error) => return Some(error),
         }
         if !is_work_tree_root(git, &left.path) {
             return Some(Error::WorkOutOfReach {
@@ -264,11 +272,11 @@ fn remove_left_tree(
     if look.unfinished.contains(&(left.unit, left.attempt)) {
         return Err(Because::JobRuns);
     }
-    if let Some(out_of_reach) = look.work_out_of_reach(store, git, left) {
+    if let Some(out_of_reach) = look.work_out_of_reach(store, git, root, left) {
         return Err(Because::ForNow(out_of_reach));
     }
     if look.still_needs_the_work_in(left)
-        && is_work_tree_root(git, &left.path)
+        && is_whole_work_tree(git, root, &left.path).map_err(Because::ForNow)?
         && let Some(unit) = look.unit(left.unit)
     {
         commit_left_work(store, git, unit, left)?;
