@@ -25,11 +25,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 
 impl Guides {
     pub fn of(guides: &'static [Guide], moment: Moment) -> Guides {
-        let placed = guides.iter().map(|guide| Placed {
-            guide,
-            moment,
-            held_out: None,
-        });
+        let placed = guides.iter().map(|guide| Placed { guide, moment });
         Guides {
             placed: placed.collect(),
             others: Moment::Never,
@@ -122,40 +118,19 @@ fn the_guide_on_a_units_program_is_about_each_file_of_the_lane_that_runs_a_step(
 }
 
 #[test]
-fn a_guide_is_held_out_by_the_name_of_one_there_is_and_until_a_named_issue_closes() {
-    for held in HELD_OUT {
-        assert!(
-            names().any(|name| name == held.guide),
-            "HELD_OUT in crates/harness/src/guide.rs holds out {:?}, which is no guide of this repo: take the entry out, or spell it as the guide's file",
-            held.guide
-        );
-        let (_, number) = held.until_closed.split_once('#').unwrap();
-        assert!(number.parse::<u64>().is_ok(), "{held:?}");
-        assert!(!held.why.is_empty(), "{held:?}");
-    }
-}
-
-#[test]
-fn a_moment_named_for_one_guide_holds_over_its_own_cue_and_over_being_held_out() {
+fn a_moment_named_for_one_guide_holds_over_its_own_cue() {
     let name = GUIDES[0].name.as_str();
-    let held = [HeldOut {
-        guide: "machine-first",
-        why: "made up",
-        until_closed: "o/r#1",
-    }];
-    for list in [&[][..], &held] {
-        for moment in [Moment::UpFront, Moment::Cue, Moment::Edit] {
-            let mut guides = Guides::at_their_own_cues_but(list);
-            guides.place(name, moment).unwrap();
-            assert_eq!(guides.moment_of(name), moment);
-            assert_eq!(guides.moment_of("another"), Moment::OwnCue);
-            assert!(guides.place(name, Moment::Edit).is_err());
-            let not_by_the_hook = match moment {
-                Moment::Edit => BTreeSet::new(),
-                _ => BTreeSet::from([name.to_owned()]),
-            };
-            assert_eq!(guides.given_by_the_hook(), Given::AllBut(not_by_the_hook));
-        }
+    for moment in [Moment::UpFront, Moment::Cue, Moment::Edit] {
+        let mut guides = Guides::at_their_own_cues();
+        guides.place(name, moment).unwrap();
+        assert_eq!(guides.moment_of(name), moment);
+        assert_eq!(guides.moment_of("another"), Moment::OwnCue);
+        assert!(guides.place(name, Moment::Edit).is_err());
+        let not_by_the_hook = match moment {
+            Moment::Edit => BTreeSet::new(),
+            _ => BTreeSet::from([name.to_owned()]),
+        };
+        assert_eq!(guides.given_by_the_hook(), Given::AllBut(not_by_the_hook));
     }
 }
 

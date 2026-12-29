@@ -184,20 +184,24 @@ const BOW: (&str, &str) = (
     "apps/a/guides/bow.md",
     "+++\ncue = \"This may bow.\"\nwords = [\"state machine\"]\n+++\nBow once.",
 );
-const HELD_OUT: (&str, &str) = (
+const MACHINE_FIRST: (&str, &str) = (
     "guides/machine-first.md",
     include_str!("../../../../../guides/machine-first.md"),
 );
 
 #[test]
-fn the_current_arm_points_to_each_guide_of_the_checkout_whose_words_are_said_but_the_one_held_out()
-{
+fn the_current_arm_points_to_each_guide_of_the_checkout_whose_words_are_said() {
     let under = |arm: &str, body: &str| {
         let arm = arm::named(Some(arm.to_owned())).unwrap();
-        worked_in_a_checkout_with(&[HELD_OUT, WAVE, BOW], body, arm, Until::TheFirstSession)
+        worked_in_a_checkout_with(
+            &[MACHINE_FIRST, WAVE, BOW],
+            body,
+            arm,
+            Until::TheFirstSession,
+        )
     };
     for (body, given) in [
-        (CALLS, "bow,wave"),
+        (CALLS, "bow,machine-first,wave"),
         (CALLS_FOR_NOTHING, "wave"),
         ("Say hello.", ""),
     ] {
@@ -208,7 +212,14 @@ fn the_current_arm_points_to_each_guide_of_the_checkout_whose_words_are_said_but
             "{given:?}: {:?}",
             worked.given
         );
-        for (name, cue) in [("wave", "This may wave."), ("bow", "This may bow.")] {
+        for (name, cue) in [
+            ("wave", "This may wave."),
+            ("bow", "This may bow."),
+            (
+                NAME,
+                "This assignment may add or change a component with states.",
+            ),
+        ] {
             let line = format!("{cue} If so, read `.wf-gathered/{name}.md` first.");
             let is_given = given.split(',').any(|it| it == name);
             for prompt in worked.prompts() {
@@ -217,7 +228,6 @@ fn the_current_arm_points_to_each_guide_of_the_checkout_whose_words_are_said_but
             let gathered = worked.step_named("gather", &format!("{name}.md"));
             assert_eq!(gathered, usize::from(is_given), "{name}");
         }
-        assert_eq!(worked.step_named("gather", "machine-first.md"), 0);
     }
     let minimal = under(arm::MINIMAL, CALLS);
     assert!(minimal.given.iter().all(|it| it["guides"] == ""));

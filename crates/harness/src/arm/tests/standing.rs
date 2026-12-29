@@ -66,12 +66,23 @@ fn sentence_of(id: &str) -> &'static str {
         .sentence
 }
 
+fn guide_text(name: &str, moment: Moment) -> Option<String> {
+    let mut guides = Guides::all_at(Moment::Never);
+    guides.place(name, moment).unwrap();
+    guides.offered(&all_called_for()).pop().map(|it| it.text)
+}
+
+fn without_the_cue_of(from: Ask, name: &str) -> Ask {
+    match guide_text(name, Moment::Cue) {
+        Some(cue) => Ask {
+            prompt: from.prompt.replacen(&format!("\n\n{cue}"), "", 1),
+            ..from
+        },
+        None => from,
+    }
+}
+
 fn declared(from: Ask, written: &str) -> Ask {
-    let guide_text = |name: &str, moment| {
-        let mut guides = Guides::all_at(Moment::Never);
-        guides.place(name, moment).unwrap();
-        guides.offered(&all_called_for()).pop().map(|it| it.text)
-    };
     match Change::parse(written).unwrap() {
         Change::WithoutRule(id) => Ask {
             prompt: without_sentence(&from.prompt, sentence_of(id)),
@@ -113,17 +124,20 @@ fn declared(from: Ask, written: &str) -> Ask {
             read_first: Vec::new(),
             ..from
         },
-        Change::Guide { name, moment } => match guide_text(name, moment) {
-            Some(text) => Ask {
-                prompt: from.prompt.replacen(
-                    rules::text(),
-                    &format!("{}\n\n{text}", rules::text()),
-                    1,
-                ),
-                ..from
-            },
-            None => from,
-        },
+        Change::Guide { name, moment } => {
+            let from = without_the_cue_of(from, name);
+            match guide_text(name, moment) {
+                Some(text) => Ask {
+                    prompt: from.prompt.replacen(
+                        rules::text(),
+                        &format!("{}\n\n{text}", rules::text()),
+                        1,
+                    ),
+                    ..from
+                },
+                None => from,
+            }
+        }
         Change::Model(model) => Ask {
             worker: Some(WorkerChoice::model(model)),
             ..from
@@ -166,6 +180,7 @@ fn minimal_from(current: Ask) -> Ask {
         .fold(current, |ask, rule| {
             declared(ask, &format!("no-rule-{}", rule.id))
         });
+    let held = guide_names().fold(held, without_the_cue_of);
     Ask {
         may_start: Vec::new(),
         read_first: vec![gathered(ASSIGNMENT, 100)],
@@ -186,8 +201,8 @@ fn each_arm_differs_from_its_base_only_in_the_fields_its_changes_declare() {
         &["worker"],
         &["prompt", "read_first"],
         &["prompt"],
-        &["prompt"],
         &[],
+        &["prompt"],
         &["worker"],
         &["asks_once_for"],
     ]) {

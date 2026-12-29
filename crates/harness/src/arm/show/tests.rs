@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::arm::tests::standing::one_candidate_per_kind_of_change;
 use crate::arm::{MINIMAL, Wording};
-use crate::guide::tests::{all_called_for, names as guide_names};
+use crate::guide::tests::names as guide_names;
 use crate::rules::Rules;
 use crate::{cargo_jobs, rules};
 
@@ -31,7 +31,8 @@ fn the_prompt_shown_is_the_one_a_sessions_ask_is_sent_with() {
         .into_iter()
         .chain(one_candidate_per_kind_of_change())
     {
-        let ask = arm(name).ask(Session {
+        let arm = arm(name);
+        let ask = arm.ask(Session {
             unit: UnitId(7),
             attempt: 1,
             task: Task::Work {
@@ -43,7 +44,7 @@ fn the_prompt_shown_is_the_one_a_sessions_ask_is_sent_with() {
             pictures: &[],
             corrections: None,
             previous: None,
-            guides_called_for: &all_called_for(),
+            guides_called_for: &arm.guides.called_for_with(placeholder).unwrap(),
             plans: None,
         });
         let shown = shown(name);
@@ -76,7 +77,7 @@ fn each_part_of_current_is_shown_with_its_size() {
         "test  cargo test  limit 30m",
         "a work session: assignment.json, corrections.json, previous.json",
         "a fix session: assignment.json, corrections.json\n",
-        "machine-first  never given until junewunder/wfactory#654 is closed: ",
+        "machine-first  at its own cue: ",
         "every other guide of the checkout a session works in  at its own cue: ",
         crate::CLAUDE_MODEL,
         "Differences from current: none",
