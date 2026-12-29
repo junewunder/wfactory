@@ -2,10 +2,11 @@
 
 mod support;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
-use lane::{Cx, Outcome, Stop, Workspace};
+use lane::{Cx, Error, Outcome, Stop, Workspace};
 use machines::unit::State;
 use support::{
     Capture, GREETING, Harness, SessionPlan, captured, fix_and_check, git, killed_after,
@@ -134,25 +135,105 @@ fn a_lane_killed_while_git_adds_its_work_tree_makes_it_again_and_goes_on_with_it
     }
 }
 
-#[test]
-fn a_whole_work_tree_with_uncommitted_work_is_kept_as_it_is_by_a_step_that_resumes() {
-    let harness = Harness::new();
-    let claim = harness.claim("fix the greeting");
+fn whole_with_work_in_it(harness: &Harness, claim: &Claim) -> PathBuf {
     assert!(killed_after(
         |command| command.starts_with("worktree add"),
-        || drop(made(&harness, &claim, |cx| cx.workspace())),
+        || drop(made(harness, claim, |cx| cx.workspace())),
     ));
     let tree = harness.state_dir.join("work/unit-1-a1");
     std::fs::write(tree.join("half.txt"), "half").unwrap();
     std::fs::remove_file(tree.join(GREETING)).unwrap();
-    let (workspace, capture) = captured(|| made(&harness, &claim, |cx| cx.workspace()));
-    assert_eq!(workspace.unwrap().path, tree);
+    tree
+}
+
+fn lock_as_git_does_while_it_adds(harness: &Harness, tree: &Path) {
+    let tree = tree.to_str().unwrap();
+    git(
+        &harness.root,
+        &["worktree", "lock", "--reason", "initializing", tree],
+    );
+}
+
+#[test]
+fn a_whole_work_tree_with_uncommitted_work_is_kept_as_it_is_by_a_step_that_resumes() {
+    for is_locked in [false, true] {
+        let harness = Harness::new();
+        let claim = harness.claim("fix the greeting");
+        let tree = whole_with_work_in_it(&harness, &claim);
+        if is_locked {
+            lock_as_git_does_while_it_adds(&harness, &tree);
+        }
+        let (workspace, capture) = captured(|| made(&harness, &claim, |cx| cx.workspace()));
+        assert_eq!(workspace.unwrap().path, tree);
+        assert_eq!(
+            std::fs::read_to_string(tree.join("half.txt")).unwrap(),
+            "half"
+        );
+        assert!(!tree.join(GREETING).exists());
+        assert!(capture.named("workspace.half_made_removed").is_empty());
+    }
+}
+
+#[test]
+fn the_next_attempt_takes_the_work_from_a_whole_tree_git_was_killed_before_unlocking() {
+    let harness = Harness::new();
+    let lapsed = harness.claim("fix the greeting");
+    let left = whole_with_work_in_it(&harness, &lapsed);
+    lock_as_git_does_while_it_adds(&harness, &left);
+    harness.clock.advance(SignedDuration::from_mins(31));
+    let next = harness.claim_next("new");
+    let workspace = made(&harness, &next, |cx| cx.workspace()).unwrap();
     assert_eq!(
-        std::fs::read_to_string(tree.join("half.txt")).unwrap(),
+        std::fs::read_to_string(workspace.path.join("half.txt")).unwrap(),
         "half"
     );
-    assert!(!tree.join(GREETING).exists());
-    assert!(capture.named("workspace.half_made_removed").is_empty());
+    assert!(!workspace.path.join(GREETING).exists());
+    assert!(!left.exists());
+}
+
+#[test]
+fn a_whole_tree_at_the_tip_that_git_was_killed_before_unlocking_is_made_again() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    assert!(killed_after(
+        |command| command.starts_with("worktree add"),
+        || drop(made(&harness, &claim, |cx| cx.workspace_at_tip())),
+    ));
+    let tree = harness.state_dir.join("work/unit-1-a1");
+    lock_as_git_does_while_it_adds(&harness, &tree);
+    let workspace = made(&harness, &claim, |cx| cx.workspace_at_tip()).unwrap();
+    assert_eq!(workspace.path, tree);
+    assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_half_made_tree_whose_record_cannot_be_read_is_handed_to_no_session() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let tree = killed_halfway(&harness, &claim, |cx| cx.workspace());
+    let names_the_tree = harness.root.join(".git/worktrees/unit-1-a1/gitdir");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&names_the_tree, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    set_mode(0o000);
+    let refused = made(&harness, &claim, |cx| cx.workspace());
+    assert!(
+        matches!(&refused, Err(Stop::Broken(Error::Io { path, .. })) if path.ends_with("unit-1-a1/gitdir")),
+        "{refused:?}"
+    );
+    set_mode(0o644);
+    let named = std::fs::read(&names_the_tree).unwrap();
+    std::fs::remove_file(&names_the_tree).unwrap();
+    let refused = made(&harness, &claim, |cx| cx.workspace());
+    assert!(
+        matches!(&refused, Err(Stop::Broken(Error::WorkOutOfReach { path })) if *path == tree),
+        "{refused:?}"
+    );
+    assert!(tree.join(WRITTEN_FIRST).exists());
+
+    std::fs::write(&names_the_tree, named).unwrap();
+    assert_whole(&made(&harness, &claim, |cx| cx.workspace()).unwrap().path);
 }
 
 #[test]

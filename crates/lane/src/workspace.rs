@@ -1,4 +1,7 @@
+use std::ffi::OsStr;
 use std::fs::File;
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -38,7 +41,7 @@ pub(crate) const REBASE_STEP: &str = "rebase_onto_tip";
 pub(crate) const KEPT_WHEN_TAKEN: &str = "kept when attempt";
 
 const LOCK_ON_A_TREE: &str = "locked";
-const LOCKED_WHILE_GIT_ADDS_IT: &str = "initializing";
+const LOCKED_WHILE_GIT_ADDS_IT: &[u8] = b"initializing";
 const WRITTEN_AFTER_THE_FILES: &str = "index";
 
 #[derive(Serialize, Deserialize)]
@@ -346,7 +349,7 @@ impl Cx<'_> {
     }
 
     fn keep_work_left_in(&self, _trees: &TreesHeld, git: &Git, tree: &Path) -> Result<(), Error> {
-        if !is_work_tree_root(git, tree) || git.is_clean(tree)? {
+        if !is_whole_work_tree(git, &self.repo.root, tree)? || git.is_clean(tree)? {
             return Ok(());
         }
         let made_for = tree
@@ -465,7 +468,9 @@ impl Cx<'_> {
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         if resuming {
             let trees = hold_trees(self.state_dir)?;
-            remove_half_made(&trees, &git, root, &path)?;
+            if is_half_made(&git, root, &path)? {
+                remove_half_made(&trees, &git, root, &path)?;
+            }
         }
         if resuming && on_branch(&git, &path, &branch) {
             return Ok(Workspace {
@@ -508,10 +513,13 @@ impl Cx<'_> {
                     continue;
                 }
                 self.keep_work_left_in(&trees, &git, holder)?;
-                git.run(
-                    root,
-                    &["worktree", "remove", "--force", &holder.to_string_lossy()],
-                )?;
+                let shown = holder.to_string_lossy();
+                let mut remove = vec!["worktree", "remove", "--force"];
+                if git_left_it_locked(holder)? {
+                    remove.push("--force");
+                }
+                remove.push(&shown);
+                git.run(root, &remove)?;
             } else {
                 let_go_of_the_branch(&git, holder, &branch, self.unit.id)?;
             }
@@ -601,37 +609,116 @@ pub(crate) fn prepare_with(
     })
 }
 
-pub(crate) fn is_half_made(tree: &Path) -> bool {
-    std::fs::read_to_string(tree.join(".git")).is_ok_and(|link| {
-        link.strip_prefix("gitdir:")
-            .is_some_and(|record| git_never_finished(&tree.join(record.trim())))
-    })
+fn unless_absent<T>(
+    what: &'static str,
+    path: &Path,
+    found: std::io::Result<T>,
+) -> Result<Option<T>, Error> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(None)
+        }
+        Err(source) => Err(Error::Io {
+            what,
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
-fn git_never_finished(record: &Path) -> bool {
-    std::fs::read_to_string(record.join(LOCK_ON_A_TREE)).is_ok_and(|why| {
-        why.trim_end() == LOCKED_WHILE_GIT_ADDS_IT || !record.join(WRITTEN_AFTER_THE_FILES).exists()
-    })
+fn path_written_in(file: &Path, after: &[u8]) -> Result<Option<PathBuf>, Error> {
+    let written = unless_absent("read", file, std::fs::read(file))?;
+    Ok(written
+        .as_deref()
+        .and_then(|written| written.strip_prefix(after))
+        .map(|path| PathBuf::from(OsStr::from_bytes(path.trim_ascii()))))
+}
+
+fn record_named_in(tree: &Path) -> Result<Option<PathBuf>, Error> {
+    let link = tree.join(".git");
+    let entry = unless_absent("read", &link, link.symlink_metadata())?;
+    if !entry.is_some_and(|entry| entry.is_file()) {
+        return Ok(None);
+    }
+    Ok(path_written_in(&link, b"gitdir:")?.map(|record| tree.join(record)))
+}
+
+fn git_never_wrote_all_files(record: &Path) -> Result<bool, Error> {
+    let has = |name| {
+        let path = record.join(name);
+        unless_absent("read", &path, path.symlink_metadata()).map(|entry| entry.is_some())
+    };
+    Ok(has(LOCK_ON_A_TREE)? && !has(WRITTEN_AFTER_THE_FILES)?)
+}
+
+fn is_record_of(record: &Path, tree: &Path) -> Result<bool, Error> {
+    let link = path_written_in(&record.join("gitdir"), b"")?;
+    Ok(link.is_some_and(|link| {
+        record
+            .join(link)
+            .parent()
+            .is_some_and(|made| os::is_same_folder(made, tree))
+    }))
+}
+
+fn records_of_trees(git: &Git, root: &Path) -> Result<PathBuf, Error> {
+    let common = git.run(root, &["rev-parse", "--git-common-dir"])?;
+    Ok(root.join(common).join("worktrees"))
 }
 
 fn half_made_records(git: &Git, root: &Path, tree: &Path) -> Result<Vec<PathBuf>, Error> {
-    let common = root.join(git.run(root, &["rev-parse", "--git-common-dir"])?);
-    let Ok(records) = std::fs::read_dir(common.join("worktrees")) else {
-        return Ok(Vec::new());
-    };
-    Ok(records
-        .filter_map(|record| Some(record.ok()?.path()))
-        .filter(|record| git_never_finished(record) && is_record_of(record, tree))
-        .collect())
+    if let Some(record) = record_named_in(tree)? {
+        let is_half_made = git_never_wrote_all_files(&record)?
+            && is_record_of(&record, tree)?
+            && record.parent().map_or(Ok(false), |records| {
+                records_of_trees(git, root).map(|ours| os::is_same_folder(records, &ours))
+            })?;
+        return Ok(is_half_made.then_some(record).into_iter().collect());
+    }
+    let records = records_of_trees(git, root)?;
+    let mut found = Vec::new();
+    for record in unless_absent("read", &records, std::fs::read_dir(&records))?
+        .into_iter()
+        .flatten()
+    {
+        let record = record
+            .map_err(|source| Error::Io {
+                what: "read",
+                path: records.clone(),
+                source,
+            })?
+            .path();
+        if git_never_wrote_all_files(&record)? && is_record_of(&record, tree)? {
+            found.push(record);
+        }
+    }
+    Ok(found)
 }
 
-fn is_record_of(record: &Path, tree: &Path) -> bool {
-    std::fs::read_to_string(record.join("gitdir")).is_ok_and(|link| {
-        record
-            .join(link.trim_end())
-            .parent()
-            .is_some_and(|made| os::is_same_folder(made, tree))
-    })
+pub(crate) fn is_half_made(git: &Git, root: &Path, tree: &Path) -> Result<bool, Error> {
+    if !half_made_records(git, root, tree)?.is_empty() {
+        return Ok(true);
+    }
+    match record_named_in(tree)? {
+        Some(record) if git_never_wrote_all_files(&record)? => Err(Error::WorkOutOfReach {
+            path: tree.to_path_buf(),
+        }),
+        _ => Ok(false),
+    }
+}
+
+pub(crate) fn is_whole_work_tree(git: &Git, root: &Path, tree: &Path) -> Result<bool, Error> {
+    Ok(!is_half_made(git, root, tree)? && is_work_tree_root(git, tree))
+}
+
+fn git_left_it_locked(tree: &Path) -> Result<bool, Error> {
+    let Some(record) = record_named_in(tree)? else {
+        return Ok(false);
+    };
+    let lock = record.join(LOCK_ON_A_TREE);
+    let why = unless_absent("read", &lock, std::fs::read(&lock))?;
+    Ok(why.is_some_and(|why| why.trim_ascii() == LOCKED_WHILE_GIT_ADDS_IT))
 }
 
 fn remove_half_made(
@@ -644,17 +731,10 @@ fn remove_half_made(
     if records.is_empty() {
         return Ok(false);
     }
-    let failed = |path: &Path, source| Error::Io {
-        what: "remove",
-        path: path.to_path_buf(),
-        source,
-    };
-    if tree.exists() {
-        std::fs::remove_dir_all(tree).map_err(|source| failed(tree, source))?;
-    }
+    unless_absent("remove", tree, std::fs::remove_dir_all(tree))?;
     for record in records {
         let lock = record.join(LOCK_ON_A_TREE);
-        std::fs::remove_file(&lock).map_err(|source| failed(&lock, source))?;
+        unless_absent("remove", &lock, std::fs::remove_file(&lock))?;
     }
     git.run(root, &["worktree", "prune"])?;
     tracing::warn!(
@@ -666,9 +746,6 @@ fn remove_half_made(
 }
 
 pub(crate) fn is_work_tree_root(git: &Git, path: &Path) -> bool {
-    if is_half_made(path) {
-        return false;
-    }
     let (Ok(top), Ok(path)) = (
         git.run(path, &["rev-parse", "--show-toplevel"]),
         std::fs::canonicalize(path),
@@ -763,7 +840,7 @@ pub(crate) fn remove_work_tree(
     }
     let shown = path.to_string_lossy().into_owned();
     if git
-        .run(root, &["worktree", "remove", "--force", &shown])
+        .run(root, &["worktree", "remove", "--force", "--force", &shown])
         .is_err()
         && path.exists()
     {
