@@ -2568,13 +2568,27 @@ impl Cx<'_> {
         candidate: &Candidate,
         gate: &[Check],
     ) -> Result<Result<Checked, Gated>, Stop> {
-        Ok(match self.check(workspace, candidate, gate)? {
+        Ok(match self.check_in_a_round(workspace, candidate, gate)? {
             Verdict::Pass(checked) => Ok(checked),
             Verdict::Fail(failed) => Err(Gating::Fix.fails(candidate.commit(), &failed)),
             Verdict::NoVerdict { check, why } => {
                 Err(Gating::Fix.no_verdict(candidate.commit(), &check, &why))
             }
         })
+    }
+
+    fn check_in_a_round(
+        &mut self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        checks: &[Check],
+    ) -> Result<Verdict, Stop> {
+        let checked = self.check(workspace, candidate, checks);
+        if matches!(checked, Err(Stop::Broken(Error::BringsBack { .. }))) {
+            let commit = candidate.commit();
+            self.refuse_if_the_pull_request_brings_back(workspace, commit, Some(commit))?;
+        }
+        checked
     }
 
     pub fn check_reviewed(
@@ -2604,7 +2618,13 @@ impl Cx<'_> {
         let commit = candidate.commit();
         let mut tries = 1;
         loop {
-            let failed = match self.check(workspace, candidate, checks)? {
+            let verdict = match gating {
+                Gating::Reviewed => self.check(workspace, candidate, checks)?,
+                Gating::Fix | Gating::PushedHead | Gating::BaseMergedIn => {
+                    self.check_in_a_round(workspace, candidate, checks)?
+                }
+            };
+            let failed = match verdict {
                 Verdict::Pass(checked) => return Ok(Ok(checked.red_at_base().to_vec())),
                 Verdict::Fail(failed) => failed,
                 Verdict::NoVerdict { check, why } => {
@@ -2724,7 +2744,7 @@ impl Cx<'_> {
         let candidate = Candidate::of(pushed.to_owned());
         let mut red_at_base = Vec::new();
         if !gate.is_empty() {
-            match self.check(workspace, &candidate, gate)? {
+            match self.check_in_a_round(workspace, &candidate, gate)? {
                 Verdict::Pass(checked) => red_at_base.extend_from_slice(checked.red_at_base()),
                 Verdict::Fail(failed) => {
                     return Ok(Err(gating.fails(pushed, &failed)));

@@ -359,6 +359,12 @@ impl Cx<'_> {
         Ok(Some(row.kind == kind && recorded == input))
     }
 
+    pub(crate) fn next_step_is_over(&self) -> Result<bool, Error> {
+        Ok(self
+            .find(self.next_seq)?
+            .is_some_and(|row| row.result.is_some()))
+    }
+
     pub(crate) fn next_step_kind(&self) -> Result<Option<String>, Error> {
         Ok(self.find(self.next_seq)?.map(|row| row.kind))
     }
