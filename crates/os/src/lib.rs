@@ -111,6 +111,7 @@ pub use crate::listeners::{Listeners, listeners_at};
 pub use crate::listening::PortHolder;
 pub use crate::locks::{
     FlockHolders, PROC_LOCKS, parse_flock_holders, parse_flock_openers, read_flock_holders,
+    read_service_of_process,
 };
 pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
 pub use crate::mac::{MacPrograms, parse_sysctl, parse_vm_loadavg, parse_vm_stat};

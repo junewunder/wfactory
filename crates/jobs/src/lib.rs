@@ -67,7 +67,7 @@ pub use crate::reservation::RESERVATION_ENDED_EVENT;
 use crate::reservation::{Counted, Reservation};
 pub use crate::runner::{
     UnderAnotherRunner, job_of_process_under_any_runner, job_runner, job_runner_and_why,
-    job_runner_picked_at_each_use, job_runner_read_within,
+    job_runner_picked_at_each_use, job_runner_read_within, service_of_process_under_any_runner,
 };
 pub use crate::types::{
     Basis, CountsFiles, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE,

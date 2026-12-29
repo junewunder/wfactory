@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::job_processes::{LSOF, LSOF_ANSWERS_WITHIN, LSOF_TELLS_PIDS_AND_NAMES, parse_lsof};
+use crate::jobs_slice::JOBS_SLICE;
 use crate::machine_folder::System;
 use crate::name::JobName;
 use crate::run::ask;
@@ -206,7 +207,7 @@ fn has_open(pid: u32, path: &Path) -> bool {
     opened_as(pid, path).next().is_some()
 }
 
-fn parse_job_of_cgroup(cgroup: &str) -> Option<JobName> {
+fn parse_service_of_cgroup(cgroup: &str) -> Option<JobName> {
     cgroup.lines().find_map(|line| {
         line.rsplit('/')
             .find_map(|part| part.strip_suffix(SERVICE_SUFFIX))
@@ -214,8 +215,26 @@ fn parse_job_of_cgroup(cgroup: &str) -> Option<JobName> {
     })
 }
 
+fn parse_job_of_cgroup(cgroup: &str) -> Option<JobName> {
+    cgroup.lines().find_map(|line| {
+        let parts: Vec<&str> = line.split('/').collect();
+        parts.windows(2).rev().find_map(|pair| {
+            let name = JobName::new(pair[1].strip_suffix(SERVICE_SUFFIX)?).ok()?;
+            (pair[0] == JOBS_SLICE || name.is_as_a_store_names_its_jobs()).then_some(name)
+        })
+    })
+}
+
+fn read_cgroup(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()
+}
+
+pub fn read_service_of_process(pid: u32) -> Option<JobName> {
+    parse_service_of_cgroup(&read_cgroup(pid)?)
+}
+
 pub(crate) fn read_job_of_process(pid: u32) -> Option<JobName> {
-    parse_job_of_cgroup(&std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?)
+    parse_job_of_cgroup(&read_cgroup(pid)?)
 }
 
 #[cfg(test)]
@@ -225,7 +244,7 @@ mod tests {
 
     use super::{
         FlockHolders, flock_holders, named_in_any_of, openers_told_by_lsof, parse_flock_holders,
-        parse_flock_openers, parse_job_of_cgroup, read_flock_holders,
+        parse_flock_openers, parse_job_of_cgroup, parse_service_of_cgroup, read_flock_holders,
     };
 
     #[test]
@@ -391,20 +410,52 @@ mod tests {
         );
     }
 
+    const OF_THE_PERSON: &str = "0::/user.slice/user-1000.slice/user@1000.service";
+
+    fn job_in(group: &str) -> Option<String> {
+        parse_job_of_cgroup(&format!("{OF_THE_PERSON}/{group}\n")).map(String::from)
+    }
+
+    fn service_in(group: &str) -> Option<String> {
+        parse_service_of_cgroup(&format!("{OF_THE_PERSON}/{group}\n")).map(String::from)
+    }
+
     #[test]
     fn a_process_in_a_jobs_service_names_the_job_and_one_outside_names_none() {
-        assert_eq!(
-            parse_job_of_cgroup(
-                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/wf-0a1b2c3d-7.service\n"
-            )
-            .map(|name| name.to_string()),
-            Some(String::from("wf-0a1b2c3d-7"))
-        );
-        assert_eq!(
-            parse_job_of_cgroup(
-                "0::/user.slice/user-1000.slice/user@1000.service/session.slice/term.scope\n"
+        for (group, job) in [
+            ("wf.slice/wf-0a1b2c3d-7.service", "wf-0a1b2c3d-7"),
+            ("app.slice/wf-0a1b2c3d-7.service", "wf-0a1b2c3d-7"),
+            ("wf.slice/wf-test-inside.service", "wf-test-inside"),
+            ("wf.slice/wf-0a1b2c3d-7.service/tests", "wf-0a1b2c3d-7"),
+            (
+                "wf.slice/wf-0a1b2c3d-7.service/app.slice/sample-agent.service",
+                "wf-0a1b2c3d-7",
             ),
-            None
-        );
+        ] {
+            assert_eq!(job_in(group).as_deref(), Some(job), "{group}");
+        }
+        for group in ["session.slice/term.scope", "app.slice/term.scope"] {
+            assert_eq!(job_in(group), None, "{group}");
+            assert_eq!(service_in(group), None, "{group}");
+        }
+    }
+
+    #[test]
+    fn a_service_the_job_runner_did_not_start_is_no_job_and_is_still_named_as_the_service() {
+        for name in [
+            "sample-agent",
+            "wf-keeper-0a1b2c3d",
+            "wf-at-0a1b2c3d-7",
+            "wf-agent-7",
+            "wf-0a1b2c3d",
+        ] {
+            let group = format!("app.slice/{name}.service");
+            assert_eq!(
+                job_in(&group),
+                None,
+                "no room was reserved for {group}, so what runs in it is in no job"
+            );
+            assert_eq!(service_in(&group).as_deref(), Some(name));
+        }
     }
 }

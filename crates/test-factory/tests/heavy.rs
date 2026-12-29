@@ -8,9 +8,11 @@ use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_own-runner");
 const SUPERVISED: &str = "WF_TEST_SUPERVISES_ITS_JOBS";
+const UNDER_SYSTEMD: &str = "WF_TEST_ASKS_THE_SERVICE_MANAGER";
 const NO_MANAGER: &str = "WF_TEST_HAS_NO_MANAGER";
 const MEMORY: &str = "MemTotal: 33554432 kB\nMemAvailable: 67108864 kB\n";
 const GIB: u64 = 1 << 30;
+const LONGEST_FOR_A_JOB_IN_SECS: &str = "120";
 
 struct World {
     dir: tempfile::TempDir,
@@ -81,6 +83,28 @@ impl World {
         let output = self.told(&[FACTORY, "hook", "claude-code"], runner, asked.into());
         self.nothing_broke();
         read(&output.stdout)
+    }
+
+    fn answer_inside(&self, starter: &[&str], runner: &str) -> Value {
+        let as_text = |path: &Path| path.display().to_string();
+        let answered = self.at("answered");
+        let set = |name: &str, value: &str| format!("{name}={value}");
+        let path = std::env::var("PATH").unwrap();
+        let variables = [
+            set(runner, "1"),
+            set(os::ADMISSION_DIR_ENV, &as_text(self.dir.path())),
+            set("WF_STATE_DIR", &as_text(&self.at("state"))),
+            set("HOME", &as_text(&self.at(""))),
+            set("PATH", &path),
+        ];
+        let asks = "answered=$1 asked=$2; shift 2; exec env \"$@\" < \"$asked\" > \"$answered\"";
+        let mut words: Vec<&str> = [starter, &["sh", "-c", asks, "sh"]].concat();
+        let files = [&answered, &self.asked("cargo build")].map(|file| as_text(file));
+        words.extend(files.iter().chain(&variables).map(String::as_str));
+        words.extend([FACTORY, "hook", "claude-code"]);
+        self.told(&words, runner, Stdio::null());
+        self.nothing_broke();
+        read(&std::fs::read(answered).unwrap())
     }
 
     fn nothing_broke(&self) {
@@ -213,25 +237,42 @@ fn where_a_server_follows_in_the_background_the_job_line_goes_before_the_heavy_p
 fn nothing_is_refused_inside_a_job() {
     let world = World::new();
     assert!(world.refusal("cargo build").is_some());
-    let asked = world.asked("cargo build");
-    let answered = world.at("answered");
-    let script = "WF_TEST_SUPERVISES_ITS_JOBS=1 WF_STATE_DIR=$1 exec \"$0\" hook claude-code < \"$2\" > \"$3\"";
-    let as_text = |path: &Path| path.display().to_string();
-    world.tells(&[
-        FACTORY,
-        "job",
-        "run",
-        "--",
-        "sh",
-        "-c",
-        script,
-        FACTORY,
-        &as_text(&world.at("state")),
-        &as_text(&asked),
-        &as_text(&answered),
-    ]);
-    world.nothing_broke();
-    assert_eq!(read(&std::fs::read(answered).unwrap()), Value::Null);
+    for runner in [SUPERVISED, UNDER_SYSTEMD] {
+        let in_a_job = [
+            "timeout",
+            LONGEST_FOR_A_JOB_IN_SECS,
+            FACTORY,
+            "job",
+            "run",
+            "--",
+        ];
+        let answer = world.answer_inside(&in_a_job, runner);
+        assert_eq!(answer, Value::Null, "{runner}");
+    }
+}
+
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts services under systemd")]
+fn a_service_that_is_no_job_is_refused_as_outside_one_whatever_it_is_called() {
+    let world = World::new();
+    let service = format!("sample-agent-{}", std::process::id());
+    let in_a_service = [
+        "systemd-run",
+        "--user",
+        "--quiet",
+        "--collect",
+        "-p",
+        "Type=oneshot",
+        "--unit",
+        &service,
+    ];
+    for runner in [SUPERVISED, UNDER_SYSTEMD] {
+        let said = world.answer_inside(&in_a_service, runner);
+        assert_eq!(
+            said["permissionDecision"], "deny",
+            "{runner}: no room was reserved for {service}, so a heavy command in it must wait: {said}"
+        );
+    }
 }
 
 #[test]

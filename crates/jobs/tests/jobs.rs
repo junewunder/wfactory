@@ -1439,6 +1439,16 @@ fn jobs_are_found_by_the_start_of_their_tag_and_only_by_its_start() {
 }
 
 #[test]
+fn a_job_outside_the_slice_of_all_jobs_is_known_by_the_name_a_store_gives_it() {
+    let prefix = jobs::name_prefix("019a2535-9b41-753a-a60c-64e77f8c9b6f");
+    let name = JobName::new(format!("{prefix}12")).unwrap();
+    assert!(
+        name.is_as_a_store_names_its_jobs(),
+        "{name}: change JobName::is_as_a_store_names_its_jobs together with jobs::name_prefix"
+    );
+}
+
+#[test]
 fn two_stores_made_in_the_same_minute_get_different_job_name_prefixes() {
     let first = jobs::name_prefix("019a2535-9b41-753a-a60c-64e77f8c9b6f");
     let second = jobs::name_prefix("019a2535-9b42-7f01-8d2e-0b1c2d3e4f50");

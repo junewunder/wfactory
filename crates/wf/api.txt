@@ -3750,6 +3750,7 @@ fn os::line::Ticket::unnamed_unless_of(self, &str) -> os::line::Ticket, in impl 
 fn os::memory::Memory::known(&self) -> Option<u64>, in impl os::memory::Memory
 fn os::memory::MemoryPressure::is_high(self) -> bool, in impl os::memory::MemoryPressure
 fn os::name::JobName::as_str(&self) -> &str, in impl os::name::JobName
+fn os::name::JobName::is_as_a_store_names_its_jobs(&self) -> bool, in impl os::name::JobName
 fn os::name::JobName::systemd_unit(&self) -> String, in impl os::name::JobName
 fn os::process::Process::ancestors(&self) -> Vec<os::process::Process>, in impl os::process::Process
 fn os::process::Process::began_with_variable(&self, &str) -> bool, in impl os::process::Process

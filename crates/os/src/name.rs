@@ -2,7 +2,10 @@ use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
 
+use crate::promised::JOB_PREFIX;
+
 pub const MAX_NAME_LEN: usize = 200;
+const DIGITS_OF_A_STORE: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -32,6 +35,18 @@ impl JobName {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn is_as_a_store_names_its_jobs(&self) -> bool {
+        self.0
+            .strip_prefix(JOB_PREFIX)
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(store, id)| {
+                store.len() == DIGITS_OF_A_STORE
+                    && store.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    && !id.is_empty()
+                    && id.bytes().all(|byte| byte.is_ascii_digit())
+            })
     }
 
     pub fn systemd_unit(&self) -> String {

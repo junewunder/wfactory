@@ -43,6 +43,7 @@
 "crates/soak/src/leftovers.rs" = "the soak"
 "crates/soak/src/rig.rs" = "the soak"
 "crates/soak/src/service_manager.rs" = "the soak"
+"crates/test-factory/tests/heavy.rs" = "asks the guard from inside a systemd service that is no job"
 "crates/test-factory/tests/own_runner.rs" = "puts programs that stand for systemd's on the path"
 "crates/test-factory/tests/rehearse.rs" = "tests the rehearsal with and without systemd"
 "crates/test-services/program/job.rs" = "stands for systemd in tests"

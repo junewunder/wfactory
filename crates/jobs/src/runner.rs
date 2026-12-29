@@ -63,6 +63,14 @@ pub fn job_of_process_under_any_runner(process: u32) -> Option<JobName> {
     }
 }
 
+pub fn service_of_process_under_any_runner(process: u32) -> Option<JobName> {
+    job_of_process_under_any_runner(process).or_else(|| {
+        os::what_stands_in_for_the_job_runner()
+            .is_none()
+            .then(|| os::read_service_of_process(process))?
+    })
+}
+
 struct PickedAtEachUse {
     file: PathBuf,
     no_user_manager: fn() -> Option<String>,

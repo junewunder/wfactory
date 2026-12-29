@@ -53,7 +53,7 @@ impl Machine for Seen<'_> {
         self.machine.folders(processes)
     }
 
-    fn job_of(&self, process: u32) -> Option<JobName> {
+    fn service_of(&self, process: u32) -> Option<JobName> {
         self.jobs
             .get(&process)
             .map(|name| JobName::new(*name).unwrap())
@@ -394,7 +394,7 @@ impl Machine for MacWhereOnlyTheAskerRuns {
         BTreeMap::new()
     }
 
-    fn job_of(&self, _: u32) -> Option<JobName> {
+    fn service_of(&self, _: u32) -> Option<JobName> {
         None
     }
 }
