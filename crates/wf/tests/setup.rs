@@ -175,6 +175,63 @@ fn a_command_the_file_runs_in_words_of_its_own_is_not_proposed() {
     assert_eq!(repo.proposed(), [one(1, "job", "npm run build")]);
 }
 
+const WORKFLOW: &str = ".github/workflows/ci.yml";
+
+fn workflow(steps: &str) -> String {
+    format!("on: pull_request\njobs:\n  all:\n    runs-on: ubuntu-latest\n    steps:\n{steps}")
+}
+
+#[test]
+fn the_command_the_workflow_runs_is_proposed_accepted_and_known_again() {
+    let repo = Repo::new();
+    let runs = workflow("      - name: Types\n        run: mypy\n");
+    repo.track(&[
+        ("pyproject.toml", "[tool.mypy]\nfiles = [\"src\"]\n"),
+        (WORKFLOW, &runs),
+    ]);
+    assert_eq!(repo.proposed(), [one(1, "check", "mypy")]);
+
+    repo.write("pyproject.toml", "[tool.mypy]\nstrict = true\n");
+    let runs = workflow("      - name: Types\n        run: mypy src tests\n");
+    repo.write(WORKFLOW, &runs);
+    let said = repo.says(&[]);
+    for expected in [
+        "it judges the types (tools: mypy). CI runs this in the step Types of the job all in .github/workflows/ci.yml, so it stands here in place of `mypy .`\n",
+        "[check.mypy]\ncommand = [\"mypy\", \"src\", \"tests\"]\n",
+    ] {
+        assert!(said.contains(expected), "{expected}\nis not in\n{said}");
+    }
+    repo.says(&["--accept", "1"]);
+    assert_eq!(repo.proposed(), []);
+    for kept in [
+        "[check.types]\ncommand = [\"mypy\", \".\"]\ntime = \"1m\"\n",
+        "[setup]\ndeclined = [\"mypy .\"]\n",
+    ] {
+        repo.write("wf.toml", &format!("format = 1\n{kept}"));
+        assert_eq!(repo.proposed(), [], "{kept}");
+    }
+}
+
+#[test]
+fn a_check_that_the_workflow_runs_otherwise_or_after_a_build_says_so() {
+    let repo = Repo::with(&[
+        ("lint", "eslint ."),
+        ("build", "tsup"),
+        ("verify-packed", "node verify.js"),
+    ]);
+    let runs = workflow(
+        "      - run: npx eslint . --quiet\n      - name: Build the packages\n        run: npm run build\n      - run: npm run verify-packed\n",
+    );
+    repo.track(&[(WORKFLOW, &runs)]);
+    let said = repo.says(&[]);
+    for expected in [
+        "(name: lint). CI does not run it so, but runs `npx eslint . --quiet` in the job all in .github/workflows/ci.yml\n[check.lint]\ncommand = [\"npm\", \"run\", \"lint\"]\n",
+        "(name: verify-packed). CI first builds with `npm run build` in the step Build the packages of the job all in .github/workflows/ci.yml, and without that build it may fail\n[check.verify-packed]\n",
+    ] {
+        assert!(said.contains(expected), "{expected}\nis not in\n{said}");
+    }
+}
+
 #[test]
 fn declining_all_and_a_number_that_is_not_there_write_no_table() {
     let repo = Repo::with(&FOUR);

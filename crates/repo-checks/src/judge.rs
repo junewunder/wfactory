@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use globset::GlobBuilder;
 
 use crate::commands::{self, Call, Known, Reading, Where};
+use crate::in_ci::AsInCi;
 use crate::sources::{Entry, Runner};
 use crate::{
     Called, Check, Command, Does, Evidence, Kind, NotACheck, Said, SaidBy, Script, guides, names,
@@ -204,6 +205,7 @@ fn commands_of(
 struct Judge<'a> {
     judged: Vec<Judged<'a>>,
     said_of: &'a [Vec<Said>],
+    in_ci: &'a [AsInCi],
 }
 
 fn judged<'a>(index: &Index<'a>) -> Vec<Judged<'a>> {
@@ -251,17 +253,23 @@ pub fn listed_as_checks(index: &Index<'_>) -> Vec<usize> {
     let judge = Judge {
         judged: judged(index),
         said_of: &[],
+        in_ci: &[],
     };
     (0..index.entries.len())
         .filter(|at| !index.entries[*at].declared.only_called && judge.act(*at).is_none())
         .collect()
 }
 
-pub fn sorted(index: &Index<'_>, said_of: &[Vec<Said>]) -> (Vec<Check>, Vec<NotACheck>) {
+pub fn sorted(
+    index: &Index<'_>,
+    said_of: &[Vec<Said>],
+    in_ci: &[AsInCi],
+) -> (Vec<Check>, Vec<NotACheck>) {
     let entries = index.entries;
     let judge = Judge {
         judged: judged(index),
         said_of,
+        in_ci,
     };
     let mut checks = Vec::new();
     let mut not_checks = Vec::new();
@@ -308,6 +316,7 @@ impl Judge<'_> {
                 .collect(),
             advice: guides::advice(&self.said_of[at]),
             guides: self.said_of[at].clone(),
+            in_ci: self.in_ci.get(at).cloned().unwrap_or_default(),
         }
     }
 

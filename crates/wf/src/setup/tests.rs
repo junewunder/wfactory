@@ -19,6 +19,7 @@ fn check(name: &str, runs: &str, directory: &str, kind: Kind) -> Check {
             calls: Vec::new(),
             advice: None,
             guides: Vec::new(),
+            in_ci: repo_checks::AsInCi::default(),
         },
         kind,
         from: Some(Evidence {

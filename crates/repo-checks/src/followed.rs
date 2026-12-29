@@ -12,6 +12,8 @@ const SHELL_ENDINGS: &[&str] = &[".sh", ".bash"];
 const MOST_FOLLOWED: usize = 10_000;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Followed {
+    pub given: Vec<String>,
+    pub given_in: Option<String>,
     pub words: Vec<String>,
     pub around: Vec<String>,
     pub directory: Option<String>,
@@ -29,6 +31,7 @@ pub struct Followed {
 impl Followed {
     pub fn not_a_shells(command: &str) -> Followed {
         Followed {
+            given: vec![command.to_owned()],
             words: vec![command.to_owned()],
             is_unknown: true,
             ..Followed::default()
@@ -135,6 +138,8 @@ impl<'a> Follower<'a> {
             kinds: ran.kinds,
             has_more: ran.has_more || !ran.around.is_empty(),
             fails_the_text,
+            given: ran.given,
+            given_in: ran.given_in,
             words: ran.words,
             around: ran.around,
             directory: ran.directory,
