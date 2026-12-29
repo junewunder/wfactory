@@ -135,6 +135,10 @@ The editor still judges the wording.
 **Give a project with its own workflows its own command.**
 Extend the existing Rust factory or use `wf write-crate NAME` beside a shared file and follow its output.
 It keeps reading the file.
+Inspect the new server entry and dependency pins before sharing.
+The generated manifest pins both wf and guides to the running build's commit in the public wfactory repository.
+A local build can name an unpublished commit. Use a revision everyone can fetch.
+Test resolution in a disposable checkout with a fresh Cargo cache, for example with `cargo generate-lockfile --manifest-path harness/Cargo.toml` on a new crate.
 Review what the crate will execute, since the plain wf trust prompt does not protect a Rust program.
 In `examples/starter/src/main.rs` a CLI command and a session tool share one implementation.
 Use that pattern for actions people and agents both need.
@@ -170,6 +174,8 @@ An attractive image from yesterday's build is a failed rehearsal.
   Confirm the app actually invokes the hooks for guards and guides.
 - Only run `<factory> doctor` after inspecting and trusting the server it starts.
   It probes the shared entry and can miss a private one.
+  If the client lists a server with no tools, check which directory it started in.
+  The private Codex launcher offers nothing outside its registered checkouts. Try the same lookup from a session in the project.
   Without a systemd user session on Linux, wf's supervisor can run local checks and jobs.
   The jobs finding shows where to put `job_runner = "supervisor"` in `machine.toml`, which affects every factory for that account.
   Get permission and make sure no jobs are running first.

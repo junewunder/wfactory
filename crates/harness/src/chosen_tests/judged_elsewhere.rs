@@ -49,7 +49,10 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
     },
     Judged {
         files: &[".agents/skills/harness-anything/SKILL.md"],
-        by: &[only("-p wf --test harness_file", "harness_anything")],
+        by: &[
+            only("-p wf --test harness_file", "harness_anything"),
+            only("-p plain-wf --test guides", "harness_anything"),
+        ],
     },
     Judged {
         files: &[

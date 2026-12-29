@@ -127,6 +127,30 @@ impl World {
 }
 
 #[test]
+fn harness_anything_points_to_the_guide_help_added_by_plain_wf() {
+    let world = World::holding("format = 1\nguides = true\n");
+    world.accepts();
+    let skill = String::from_utf8(world.wf(&["harness-anything"]).stdout).unwrap();
+    let paths: Vec<_> = skill
+        .split('`')
+        .filter_map(|part| part.strip_prefix("wf guides ")?.strip_suffix(" --help"))
+        .collect();
+    assert!(
+        !paths.is_empty(),
+        "show where to find the guide format in Harness Anything"
+    );
+    for path in paths {
+        let mut args = vec!["help", "guides"];
+        args.extend(path.split_whitespace());
+        let help = world.wf(&args);
+        assert!(
+            help.status.success(),
+            "correct `wf guides {path} --help` in Harness Anything: {help:?}"
+        );
+    }
+}
+
+#[test]
 fn a_guide_reaches_a_session_of_plain_wf_where_the_accepted_file_switches_guides_on() {
     let world = World::holding("format = 1\nguides = true\n");
     assert_eq!(world.hears_after_an_edit("held-back", world.hook()), "");

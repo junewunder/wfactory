@@ -108,7 +108,10 @@ fn refuses_what_wf_lacks(api: &Api) {
             "report tools has no flag --sinse",
         ),
         ("<factory> reports tools", "no subcommand reports"),
+        ("wf harness-anyting", "no subcommand harness-anyting"),
         ("wf setup --everthing", "setup has no flag --everthing"),
+        ("wf trust --yes", "trust has no flag --yes"),
+        ("<factory> trust", "no subcommand trust"),
         ("job rooms", "job has no subcommand rooms"),
     ] {
         let found = faults("page.md", &format!("Use `{phrase}` here."), api);
