@@ -1,39 +1,44 @@
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 
-use crate::{Error, schema};
+use crate::clock::wall_micros;
+use crate::{Error, OPEN_RETRIED_FOR, schema};
 
 const TRANSITION: &str = "transition";
+const COMPARED: &str = "log.compared";
 const ROW: &str = "row";
 const SAVED_AT: &str = "saved_at";
 const ADDED_LATER: &str = "added_later";
-const INVOCATION_OF_A_KILLED_PROCESS: &str = "unknown";
+const UNKNOWN_INVOCATION: &str = "unknown";
 const EVENTS_READ_AGAIN: i64 = 1000;
+const READS_ITS_CLOCK_BEFORE_ITS_LOG_BEGINS_BY_AT_MOST: Duration =
+    OPEN_RETRIED_FOR.saturating_mul(2);
 
 pub fn add_left_out(
     log: &Path,
     state: &Connection,
+    after_row: i64,
     saved_before: Timestamp,
     as_logged: fn(Value) -> Value,
 ) -> Result<usize, Error> {
     let mut log = schema::writer(log, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    if Compared::now(&log, state, saved_before)?.changes_nothing() {
+    schema::refuse_a_log_of_another_version(&log)?;
+    if Compared::now(&log, state, after_row, saved_before)?.changes_nothing() {
         return Ok(0);
     }
     let tx = log.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let compared = Compared::now(&tx, state, saved_before)?;
+    schema::refuse_a_log_of_another_version(&tx)?;
+    let compared = Compared::now(&tx, state, after_row, saved_before)?;
     for saved in &compared.left_out {
         add(&tx, saved, as_logged)?;
     }
     if let Some(up_to) = compared.nothing_missing_up_to {
-        tx.execute(
-            "INSERT OR REPLACE INTO state_compared (id, row, saved_at, last_event) VALUES (1, ?1, ?2, ?3)",
-            params![up_to.row, up_to.saved_at, last_event(&tx)?],
-        )?;
+        up_to.log_as_compared(&tx)?;
     }
     tx.commit()?;
     Ok(compared.left_out.len())
@@ -57,14 +62,6 @@ pub(crate) fn is_already_added(
         .query_row([in_micros(saved_at), row], |row| row.get(0))?)
 }
 
-pub(crate) fn forget_the_ids_of_removed_events(log: &Connection) -> Result<(), Error> {
-    log.execute(
-        "UPDATE state_compared SET last_event = min(last_event, ?1)",
-        [last_event(log)?],
-    )?;
-    Ok(())
-}
-
 fn in_micros(millis: i64) -> i64 {
     millis.saturating_mul(1000)
 }
@@ -77,6 +74,16 @@ fn last_event(log: &Connection) -> Result<i64, Error> {
     )
 }
 
+fn began_at(log: &Connection) -> Result<Option<i64>, Error> {
+    Ok(log
+        .query_row(
+            "SELECT opened_at FROM span ORDER BY id LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Mark {
     row: i64,
@@ -84,11 +91,6 @@ struct Mark {
 }
 
 impl Mark {
-    const BEFORE_THE_FIRST: Mark = Mark {
-        row: 0,
-        saved_at: 0,
-    };
-
     fn read(row: &Row<'_>) -> rusqlite::Result<Mark> {
         Ok(Mark {
             row: row.get(0)?,
@@ -97,16 +99,65 @@ impl Mark {
     }
 
     fn is_in(self, state: &Connection) -> Result<bool, Error> {
-        Ok(self == Mark::BEFORE_THE_FIRST
-            || state.query_row(
-                "SELECT EXISTS (SELECT 1 FROM transition WHERE id = ?1 AND at = ?2)",
-                [self.row, self.saved_at],
-                |row| row.get(0),
-            )?)
+        Ok(state.query_row(
+            "SELECT EXISTS (SELECT 1 FROM transition WHERE id = ?1 AND at = ?2)",
+            [self.row, self.saved_at],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn log_as_compared(self, log: &Connection) -> Result<(), Error> {
+        log.execute(
+            "INSERT INTO event (at, level, target, name, span, invocation, fields)
+             VALUES (?1, 'DEBUG', 'logdb', ?2, NULL, ?3, ?4)",
+            params![
+                wall_micros(),
+                COMPARED,
+                UNKNOWN_INVOCATION,
+                json!({ROW: self.row, SAVED_AT: self.saved_at}).to_string()
+            ],
+        )?;
+        Ok(())
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
+struct Start {
+    after_row: i64,
+    after_event: i64,
+    saved_since: i64,
+}
+
+impl Start {
+    fn of(log: &Connection, state: &Connection, after_row: i64) -> Result<Start, Error> {
+        let last_compared = log
+            .query_row(
+                "SELECT json_extract(fields, '$.row'), json_extract(fields, '$.saved_at'), id
+                 FROM event WHERE id = (SELECT max(id) FROM event WHERE name = ?1)",
+                [COMPARED],
+                |row| Ok((Mark::read(row)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((compared, after_event)) = last_compared
+            && compared.is_in(state)?
+        {
+            return Ok(Start {
+                after_row: compared.row,
+                after_event,
+                saved_since: i64::MIN,
+            });
+        }
+        let earlier = i64::try_from(READS_ITS_CLOCK_BEFORE_ITS_LOG_BEGINS_BY_AT_MOST.as_millis())
+            .unwrap_or(i64::MAX);
+        Ok(Start {
+            after_row,
+            after_event: 0,
+            saved_since: began_at(log)?
+                .map_or(i64::MIN, |began| (began / 1000).saturating_sub(earlier)),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct Move {
     machine: String,
     subject: i64,
@@ -147,36 +198,60 @@ impl Move {
     }
 }
 
+struct LineWithNoRow {
+    at: i64,
+    moved: Move,
+}
+
+impl LineWithNoRow {
+    fn may_tell_of(&self, saved: &Saved) -> bool {
+        in_micros(saved.mark.saved_at) <= self.at && saved.moved == self.moved
+    }
+}
+
 #[derive(Default)]
 struct Logged {
     marks: HashSet<Mark>,
-    by_a_build_that_logged_no_row: HashSet<Move>,
+    by_a_build_that_logged_no_row: Vec<LineWithNoRow>,
 }
 
 impl Logged {
     fn after(log: &Connection, last_event: i64) -> Result<Logged, Error> {
+        let of_these = if last_event == 0 {
+            "name = 'transition' AND +id > ?1"
+        } else {
+            "+name = 'transition' AND id > ?1"
+        };
         let mut logged = Logged::default();
-        let mut lines = log.prepare(
+        let mut lines = log.prepare(&format!(
             "SELECT json_extract(fields, '$.row'), json_extract(fields, '$.saved_at'),
                     json_extract(fields, '$.machine'), json_extract(fields, '$.id'),
                     json_extract(fields, '$.from'), json_extract(fields, '$.event'),
-                    json_extract(fields, '$.to'), json_extract(fields, '$.actor')
-             FROM event WHERE id > ?1 AND +name = 'transition'",
-        )?;
+                    json_extract(fields, '$.to'), json_extract(fields, '$.actor'), at
+             FROM event WHERE {of_these} ORDER BY id"
+        ))?;
         let mut lines = lines.query([last_event])?;
         while let Some(line) = lines.next()? {
             if let Ok(mark) = Mark::read(line) {
                 logged.marks.insert(mark);
             } else if let Ok(moved) = Move::read(line) {
-                logged.by_a_build_that_logged_no_row.insert(moved);
+                logged.by_a_build_that_logged_no_row.push(LineWithNoRow {
+                    at: line.get(8)?,
+                    moved,
+                });
             }
         }
         Ok(logged)
     }
 
-    fn has(&self, saved: &Saved) -> bool {
-        self.marks.contains(&saved.mark)
-            || self.by_a_build_that_logged_no_row.contains(&saved.moved)
+    fn lacks(&self, mut saved: Vec<Saved>) -> Vec<Saved> {
+        saved.retain(|saved| !self.marks.contains(&saved.mark));
+        for line in &self.by_a_build_that_logged_no_row {
+            if let Some(told) = saved.iter().rposition(|saved| line.may_tell_of(saved)) {
+                saved.remove(told);
+            }
+        }
+        saved
     }
 }
 
@@ -186,9 +261,15 @@ struct Compared {
 }
 
 impl Compared {
+    const NOTHING_NEW: Compared = Compared {
+        left_out: Vec::new(),
+        nothing_missing_up_to: None,
+    };
+
     fn now(
         log: &Connection,
         state: &Connection,
+        after_row: i64,
         saved_before: Timestamp,
     ) -> Result<Compared, Error> {
         let last_saved = state
@@ -197,51 +278,32 @@ impl Compared {
                 [],
                 Mark::read,
             )
-            .optional()?
-            .unwrap_or(Mark::BEFORE_THE_FIRST);
-        let before = log
-            .query_row(
-                "SELECT row, saved_at, last_event FROM state_compared",
-                [],
-                |row| Ok((Mark::read(row)?, row.get::<_, i64>(2)?)),
-            )
             .optional()?;
-        let Some((up_to, last_read)) = before else {
-            return Ok(Compared::from_here_on(last_saved));
+        let start = Start::of(log, state, after_row)?;
+        let Some(last_saved) = last_saved.filter(|last| last.row > start.after_row) else {
+            return Ok(Compared::NOTHING_NEW);
         };
-        if !up_to.is_in(state)? {
-            return Ok(Compared::from_here_on(last_saved));
-        }
-        if up_to == last_saved {
-            return Ok(Compared {
-                left_out: Vec::new(),
-                nothing_missing_up_to: None,
-            });
-        }
-        let logged = Logged::after(log, last_read)?;
-        let (left_out, may_still_be_logged): (Vec<Saved>, Vec<Saved>) = state
+        let saved = state
             .prepare(
                 "SELECT id, at, machine, subject, from_state, event, to_state, actor, note, detail
-                 FROM transition WHERE id > ?1 AND id <= ?2 ORDER BY id",
+                 FROM transition WHERE id > ?1 AND id <= ?2 AND at >= ?3 ORDER BY id",
             )?
-            .query_map([up_to.row, last_saved.row], Saved::read)?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .filter(|saved| !logged.has(saved))
-            .partition(|saved| saved.mark.saved_at < saved_before.as_millisecond());
-        let saves_reading = last_event(log)? - last_read >= EVENTS_READ_AGAIN;
+            .query_map(
+                [start.after_row, last_saved.row, start.saved_since],
+                Saved::read,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let (left_out, may_still_be_logged): (Vec<Saved>, Vec<Saved>) =
+            Logged::after(log, start.after_event)?
+                .lacks(saved)
+                .into_iter()
+                .partition(|saved| saved.mark.saved_at < saved_before.as_millisecond());
+        let saves_reading = last_event(log)? - start.after_event >= EVENTS_READ_AGAIN;
         let moves_on = may_still_be_logged.is_empty() && (saves_reading || !left_out.is_empty());
         Ok(Compared {
             left_out,
             nothing_missing_up_to: moves_on.then_some(last_saved),
         })
-    }
-
-    fn from_here_on(last_saved: Mark) -> Compared {
-        Compared {
-            left_out: Vec::new(),
-            nothing_missing_up_to: Some(last_saved),
-        }
     }
 
     fn changes_nothing(&self) -> bool {
@@ -277,7 +339,7 @@ fn add(log: &Connection, saved: &Saved, as_logged: fn(Value) -> Value) -> Result
         params![
             in_micros(mark.saved_at),
             TRANSITION,
-            INVOCATION_OF_A_KILLED_PROCESS,
+            UNKNOWN_INVOCATION,
             fields.to_string()
         ],
     )?;

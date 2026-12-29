@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use rusqlite::Connection;
@@ -374,59 +376,146 @@ fn holds_back_writers_of(database: &Path) -> Connection {
     held
 }
 
+struct LosesProcesses {
+    temp: tempfile::TempDir,
+}
+
+impl LosesProcesses {
+    const DROPS_LOGGED: &str = "SELECT subject || ' ' || at FROM transition
+                                WHERE event = 'drop' ORDER BY subject";
+    const DROPS_SAVED: &str = "SELECT subject || ' ' || (at * 1000) FROM transition
+                               WHERE event = 'drop' ORDER BY subject";
+
+    fn with_units(titles: &[&str]) -> LosesProcesses {
+        let world = LosesProcesses {
+            temp: tempfile::tempdir().unwrap(),
+        };
+        for title in titles {
+            world.runs(&["tracker", "add", title]);
+        }
+        world
+    }
+
+    fn starts_a_log_no_command_has_compared(&self) {
+        let log = self.database("log.db");
+        std::fs::remove_file(&log).unwrap();
+        let failed = |error| panic!("the log writer failed: {error}");
+        drop(logdb::open(&log, String::from("before"), failed).unwrap());
+    }
+
+    fn database(&self, name: &str) -> PathBuf {
+        self.temp.path().join("state").join(name)
+    }
+
+    fn state(&self) -> Connection {
+        Connection::open(self.database("state.db")).unwrap()
+    }
+
+    fn log(&self) -> Connection {
+        Connection::open(self.database("log.db")).unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let program = Path::new(env!("CARGO_BIN_EXE_wf-without-guides"));
+        let mut command = support::apart_from_a_surrounding_factory(program, self.temp.path());
+        command
+            .args(args)
+            .env("WF_STATE_DIR", self.temp.path().join("state"))
+            .current_dir(self.temp.path());
+        command
+    }
+
+    fn runs(&self, args: &[&str]) -> String {
+        let ran = self.command(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {ran:?}");
+        String::from_utf8(ran.stderr).unwrap()
+    }
+
+    fn drops_a_unit_and_is_killed_before_it_logs_that(&self, unit: &str) {
+        let commands = "SELECT invocation FROM command WHERE command = 'tracker drop'";
+        let commands_before = strings(&self.log(), commands).len();
+        let drops_before = strings(&self.state(), Self::DROPS_SAVED).len();
+        let logged_before = strings(&self.log(), Self::DROPS_LOGGED);
+
+        let no_change_is_saved = holds_back_writers_of(&self.database("state.db"));
+        let mut killed = self.command(&["tracker", "drop", unit]).spawn().unwrap();
+        until("the command opens the log", || {
+            strings(&self.log(), commands).len() > commands_before
+        });
+        let no_line_is_logged = holds_back_writers_of(&self.database("log.db"));
+        drop(no_change_is_saved);
+        until("the command saves its change", || {
+            strings(&self.state(), Self::DROPS_SAVED).len() > drops_before
+        });
+        killed.kill().unwrap();
+        killed.wait().unwrap();
+        drop(no_line_is_logged);
+
+        assert_eq!(strings(&self.log(), Self::DROPS_LOGGED), logged_before);
+    }
+
+    fn a_minute_passes(&self) {
+        self.state()
+            .execute("UPDATE transition SET at = at - 60000", [])
+            .unwrap();
+        self.log()
+            .execute_batch(
+                "UPDATE span SET opened_at = opened_at - 60000000;
+                 UPDATE event SET at = at - 60000000;",
+            )
+            .unwrap();
+    }
+}
+
 #[test]
 fn a_change_saved_by_a_process_killed_before_it_logged_it_is_logged_once_by_the_next_to_open_the_store()
  {
-    let temp = tempfile::tempdir().unwrap();
-    let state_dir = temp.path();
-    assert!(wf(state_dir, &["tracker", "add", "one"]).status.success());
-    let [state, log] = ["state.db", "log.db"].map(|name| state_dir.join(name));
-    let count = |database: &Path, sql: &str| -> i64 {
-        Connection::open(database)
-            .unwrap()
-            .query_row(sql, [], |row| row.get(0))
-            .unwrap()
-    };
-    let dropped = "SELECT count(*) FROM transition WHERE event = 'drop'";
+    let world = LosesProcesses::with_units(&["one", "two"]);
+    world.starts_a_log_no_command_has_compared();
+    world.drops_a_unit_and_is_killed_before_it_logs_that("1");
+    world.a_minute_passes();
+    world.drops_a_unit_and_is_killed_before_it_logs_that("2");
+    world.a_minute_passes();
 
-    let no_change_is_saved = holds_back_writers_of(&state);
-    let mut killed = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), state_dir)
-        .args(["tracker", "drop", "1"])
-        .env("WF_STATE_DIR", state_dir)
-        .spawn()
-        .unwrap();
-    until("the command opens the log", || {
-        count(
-            &log,
-            "SELECT count(*) FROM command WHERE command = 'tracker drop'",
-        ) == 1
-    });
-    let no_line_is_logged = holds_back_writers_of(&log);
-    drop(no_change_is_saved);
-    until("the command saves its change", || {
-        count(&state, dropped) == 1
-    });
-    killed.kill().unwrap();
-    killed.wait().unwrap();
-    drop(no_line_is_logged);
-    assert_eq!(count(&log, dropped), 0);
-
-    let a_minute_passes = "UPDATE transition SET at = at - 60000";
-    Connection::open(&state)
-        .unwrap()
-        .execute(a_minute_passes, [])
-        .unwrap();
+    let saved = strings(&world.state(), LosesProcesses::DROPS_SAVED);
+    assert_eq!(saved.len(), 2);
     for _ in 0..2 {
-        assert!(wf(state_dir, &["tracker", "list"]).status.success());
-        assert_eq!(count(&log, dropped), 1);
+        world.runs(&["tracker", "list"]);
+        assert_eq!(strings(&world.log(), LosesProcesses::DROPS_LOGGED), saved);
     }
-    let added = "SELECT count(*) FROM event WHERE name = 'transition' AND json_extract(fields, '$.added_later')";
-    assert_eq!(count(&log, added), 1);
-    assert_eq!(
-        count(&log, "SELECT at FROM transition WHERE event = 'drop'"),
-        count(
-            &state,
-            "SELECT at * 1000 FROM transition WHERE event = 'drop'"
+    let added = "SELECT name FROM event WHERE json_extract(fields, '$.added_later')";
+    assert_eq!(strings(&world.log(), added), ["transition", "transition"]);
+}
+
+#[test]
+fn a_newer_log_that_is_refused_is_left_as_it_is_and_what_it_lacks_is_added_once_it_is_understood() {
+    let world = LosesProcesses::with_units(&["one"]);
+    world.drops_a_unit_and_is_killed_before_it_logs_that("1");
+    world.a_minute_passes();
+    let version = |version: i64| {
+        world
+            .log()
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+    };
+    let rows = || {
+        strings(
+            &world.log(),
+            "SELECT 'event ' || id || name || fields FROM event
+             UNION ALL SELECT 'span ' || id || name || fields FROM span ORDER BY 1",
         )
+    };
+
+    version(2);
+    let before = rows();
+    let said = world.runs(&["tracker", "list"]);
+    assert!(said.contains("newer than this wf understands"), "{said}");
+    assert_eq!(rows(), before);
+
+    version(1);
+    world.runs(&["tracker", "list"]);
+    assert_eq!(
+        strings(&world.log(), LosesProcesses::DROPS_LOGGED),
+        strings(&world.state(), LosesProcesses::DROPS_SAVED)
     );
 }

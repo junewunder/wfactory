@@ -65,10 +65,14 @@ fn log_what_a_killed_process_left_out(state_dir: &Path, now: Timestamp, store: &
         return;
     }
     let compared = os::busy_for_at_most(WAITS_FOR_THE_LOG, || {
+        let Some(after_row) = store.last_row_before_rows_were_logged()? else {
+            return Ok(0);
+        };
         let saved_before = now.checked_sub(A_LIVE_PROCESS_LOGS_WITHIN)?;
         anyhow::Ok(logdb::add_left_out(
             &log,
             store.sql()?,
+            after_row,
             saved_before,
             store::detail_as_logged,
         )?)

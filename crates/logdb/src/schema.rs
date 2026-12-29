@@ -56,15 +56,6 @@ CREATE VIEW command AS
 PRAGMA user_version = 1;
 ";
 
-const COMPARED: &str = "
-CREATE TABLE IF NOT EXISTS state_compared (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  row INTEGER NOT NULL,
-  saved_at INTEGER NOT NULL,
-  last_event INTEGER NOT NULL
-) STRICT;
-";
-
 pub fn open(path: &Path) -> Result<Connection, Error> {
     let tries = OPEN_RETRIED_FOR.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
@@ -98,20 +89,28 @@ fn open_once(path: &Path) -> Result<Connection, Error> {
 fn migrate(conn: &mut Connection) -> Result<(), Error> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    match found {
-        0 => tx.execute_batch(VERSION_1)?,
-        VERSION => {}
-        found if found > VERSION => {
-            return Err(Error::SchemaTooNew {
-                found,
-                supported: VERSION,
-            });
-        }
-        found => return Err(Error::SchemaUnknown { found }),
+    if found == 0 {
+        tx.execute_batch(VERSION_1)?;
+    } else {
+        refuse_unless_understood(found)?;
     }
-    tx.execute_batch(COMPARED)?;
     tx.commit()?;
     Ok(())
+}
+
+pub fn refuse_a_log_of_another_version(log: &Connection) -> Result<(), Error> {
+    refuse_unless_understood(log.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+fn refuse_unless_understood(found: i64) -> Result<(), Error> {
+    match found {
+        VERSION => Ok(()),
+        found if found > VERSION => Err(Error::SchemaTooNew {
+            found,
+            supported: VERSION,
+        }),
+        found => Err(Error::SchemaUnknown { found }),
+    }
 }
 
 #[cfg(test)]

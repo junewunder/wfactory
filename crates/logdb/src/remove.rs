@@ -2,7 +2,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
-use crate::{Error, left_out, schema};
+use crate::{Error, schema};
 
 const MARK: &str = "application_id";
 pub const STILL_TO_BE_WRITTEN_ANEW: i64 = 0x7766_6c67;
@@ -14,7 +14,6 @@ pub fn remove(log: &Path, events: &[i64]) -> Result<(), Error> {
         for event in events {
             delete.execute([event])?;
         }
-        left_out::forget_the_ids_of_removed_events(tx)?;
         Ok(!events.is_empty())
     })
 }
