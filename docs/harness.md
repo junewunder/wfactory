@@ -137,7 +137,7 @@ Leave the harness out where no command can judge the work, or where there are to
 2. **Propose a file and ask.**
    Run `wf setup` and show the operator the proposals, what each script actually does and anything useful left out.
    Suggest checks that judge changes and jobs for heavy work that should wait for room.
-   If nothing fits, adapt the example to a command the operator trusts.
+   If nothing fits, adapt the example `wf wf-toml` prints to a command the operator trusts.
    Ask which numbers to keep, what time each needs, which app to use and whether to try privately or share.
    Never accept proposals or grant trust on the person's behalf.
    For a trial the person runs `wf setup --private --accept 1,3` with their own numbers.
