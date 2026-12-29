@@ -2153,12 +2153,13 @@ fn waiting_on_people(
     Ok(waits)
 }
 
+const LAST_UNIT_MOVE: &str =
+    "SELECT id FROM transition NOT INDEXED WHERE id <= ?1 AND machine = ?2 AND event NOT IN (?3, ?4)
+     ORDER BY id DESC LIMIT 1";
+
 fn last_unit_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
     Ok(conn
-        .prepare_cached(
-            "SELECT id FROM transition WHERE id <= ?1 AND machine = ?2 AND event NOT IN (?3, ?4)
-             ORDER BY id DESC LIMIT 1",
-        )?
+        .prepare_cached(LAST_UNIT_MOVE)?
         .query_row(
             params![
                 cursor.transition,
@@ -2391,4 +2392,96 @@ pub fn run_start_as_of(conn: &Connection, at: Timestamp) -> Result<Option<Timest
     .optional()?
     .map(|at| time("run", "started_at", at))
     .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+    use machines::Machine;
+    use machines::unit::{Event, State};
+    use rusqlite::{Connection, StatementStatus, params};
+    use store::Store;
+    use uuid::Uuid;
+
+    use super::{Cursor, LAST_UNIT_MOVE, last_unit_move};
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
+
+    fn moves(conn: &Connection, machine: &str, event: &str, count: u32) -> i64 {
+        conn.execute(
+            "WITH RECURSIVE made(nth) AS (SELECT 1 UNION ALL SELECT nth + 1 FROM made WHERE nth < ?3)
+             INSERT INTO transition (machine, subject, at, from_state, event, to_state, actor)
+             SELECT ?1, nth % 50, 0, 'claimed', ?2, 'claimed', 'lane' FROM made",
+            params![machine, event, count],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn up_to(transition: i64) -> Cursor {
+        Cursor {
+            transition,
+            ..Cursor::START
+        }
+    }
+
+    #[test]
+    fn an_idle_look_costs_the_same_however_many_moves_came_before_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let conn = store.sql().unwrap();
+        let steps_of_a_look = |cursor: Cursor| {
+            conn.flush_prepared_statement_cache();
+            conn.set_prepared_statement_cache_capacity(256);
+            let told = cursor
+                .newly_waiting_on_owner(conn, Cursor::START, at(1), false)
+                .unwrap();
+            assert!(told.is_none(), "{told:?}");
+            let query = conn.prepare_cached(LAST_UNIT_MOVE).unwrap();
+            assert_eq!(
+                query.get_status(StatementStatus::Run),
+                1,
+                "a look finds the last unit move with LAST_UNIT_MOVE"
+            );
+            query.get_status(StatementStatus::VmStep)
+        };
+        let renew = Event::Renew.to_string();
+        let short = steps_of_a_look(up_to(moves(conn, State::NAME, &renew, 10)));
+        let long = steps_of_a_look(up_to(moves(conn, State::NAME, &renew, 5_000)));
+        assert_eq!(
+            long, short,
+            "a waiting news looks every 2 seconds, so LAST_UNIT_MOVE must walk back from the cursor and stop at the first unit move: keep its NOT INDEXED"
+        );
+    }
+
+    #[test]
+    fn the_last_unit_move_is_found_behind_notes_edits_and_moves_of_other_machines() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let conn = store.sql().unwrap();
+        let job = machines::job::State::NAME;
+        let started = machines::job::Event::Started.to_string();
+        let before = moves(conn, job, &started, 3);
+        assert_eq!(last_unit_move(conn, up_to(before)).unwrap(), 0);
+        let first = moves(conn, State::NAME, &Event::Claim.to_string(), 1);
+        moves(conn, State::NAME, &Event::Note.to_string(), 3);
+        moves(conn, State::NAME, &Event::Edit.to_string(), 3);
+        let quiet = moves(conn, job, &started, 3);
+        let second = moves(conn, State::NAME, &Event::Escalate.to_string(), 1);
+        for (cursor, last) in [
+            (first - 1, 0),
+            (first, first),
+            (quiet, first),
+            (second, second),
+            (moves(conn, job, &started, 3), second),
+        ] {
+            assert_eq!(
+                last_unit_move(conn, up_to(cursor)).unwrap(),
+                last,
+                "up to transition {cursor}"
+            );
+        }
+    }
 }
