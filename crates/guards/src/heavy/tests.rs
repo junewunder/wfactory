@@ -183,6 +183,51 @@ fn a_state_database_another_process_still_makes_knows_no_runs_and_breaks_nothing
 }
 
 #[test]
+fn an_older_store_knows_no_runs_until_its_owner_has_upgraded_it() {
+    for last in ["run_environment", "opened_session"] {
+        let mut machine = Machine::new();
+        machine.ran(&["make", "sim"], 9 * GIB);
+        machine.ran(&["cargo", "build"], GIB);
+        let command = "make sim && cargo build";
+        assert_eq!(machine.heavy(command), ["make sim"], "{last}");
+
+        let database = machine.dir.path().join(wf::DATABASE_FILE);
+        let id = machine.store.id();
+        store::rewrite_as_of(&database, last).unwrap();
+        let older = store::identify(&database).unwrap().schema;
+        assert_eq!(older, store::schema_with(last).unwrap());
+        assert_eq!(machine.heavy(command), ["cargo build"], "{last}");
+        assert_eq!(store::identify(&database).unwrap().schema, older);
+
+        let upgraded = Store::open_to_move_the_run(&database, id, &mut |_| {
+            assert_eq!(machine.heavy(command), ["cargo build"], "{last}");
+            Ok(())
+        });
+        assert!(upgraded.unwrap().migrated_on_open());
+        assert_eq!(machine.heavy(command), ["make sim"], "{last}");
+    }
+}
+
+#[test]
+fn a_store_of_a_newer_build_or_one_being_moved_back_is_a_fault_that_is_told() {
+    for found in [store::SCHEMA_VERSION + 1, -store::SCHEMA_VERSION] {
+        let machine = Machine::new();
+        let sql = machine.store.sql().unwrap();
+        sql.pragma_update(None, "user_version", found).unwrap();
+        let fault = Known::in_state(machine.dir.path(), Some(MACHINE))
+            .err()
+            .unwrap();
+        assert!(
+            matches!(
+                fault.downcast_ref(),
+                Some(store::Error::Moved(moved)) if moved.found == found
+            ),
+            "{fault:#}"
+        );
+    }
+}
+
+#[test]
 fn only_a_run_known_to_have_succeeded_shows_that_a_command_is_light() {
     let mut machine = Machine::new();
     let build = ["cargo", "build"];
