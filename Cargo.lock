@@ -459,7 +459,6 @@ name = "file-factory"
 version = "0.1.0"
 dependencies = [
  "guides",
- "rustix",
  "same-features",
  "serde_json",
  "store",
@@ -726,7 +725,6 @@ dependencies = [
  "os",
  "recaps",
  "rusqlite",
- "rustix",
  "same-features",
  "serde_json",
  "store",
@@ -1207,7 +1205,6 @@ version = "0.1.0"
 dependencies = [
  "guides",
  "os",
- "rustix",
  "same-features",
  "serde_json",
  "store",
@@ -2397,7 +2394,6 @@ dependencies = [
  "ra-ap-rustc_lexer",
  "recaps",
  "rusqlite",
- "rustix",
  "same-features",
  "serde",
  "serde_json",

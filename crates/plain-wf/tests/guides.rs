@@ -1,15 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::cell::{Cell, RefCell};
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-use rustix::pty::{grantpt, ptsname, unlockpt};
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{command_in_world, in_a_terminal};
 
 const GUIDE: &str =
     "+++\ncue = \"About the lamps\"\npaths = [\"lamps/**\"]\n+++\nMind the lamps.\n";
@@ -62,29 +60,10 @@ impl World {
     }
 
     fn accepts(&self) {
-        let master = test_services::terminal_master().unwrap();
-        grantpt(&master).unwrap();
-        unlockpt(&master).unwrap();
-        let name = ptsname(&master, Vec::new()).unwrap();
-        let screen = || {
-            let mut options = File::options();
-            options.read(true).write(true);
-            options.open(name.to_str().unwrap()).unwrap()
-        };
-        let mut person = File::from(master);
         let mut command = self.command(env!("CARGO_BIN_EXE_wf"), &["trust"]);
         command.env("GIT_ALLOW_PROTOCOL", "file");
-        command.stdin(screen()).stdout(screen()).stderr(screen());
-        let mut child = command.spawn().unwrap();
-        drop(command);
-        writeln!(person, "yes").unwrap();
-        let mut shown = Vec::new();
-        let _fails_once_the_last_screen_closed = person.read_to_end(&mut shown);
-        assert!(
-            child.wait().unwrap().success(),
-            "{}",
-            String::from_utf8_lossy(&shown)
-        );
+        let trusted = in_a_terminal(command, "yes").unwrap();
+        assert_eq!(trusted.code, Some(0), "{}", trusted.shown);
     }
 
     fn hook(&self) -> Command {

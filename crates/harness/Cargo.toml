@@ -46,7 +46,6 @@ uuid.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
-rustix = { workspace = true, features = ["pty"] }
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 synthetic.workspace = true
