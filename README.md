@@ -51,14 +51,14 @@ It installs wf, then shows the checks wf found in your repo:
 ~/.local/bin/wf setup
 ```
 
-Choose the checks that can judge a change, then add wf to your own
-Claude Code settings:
+Choose checks that can judge a change. Put their numbers in place of `1,3`
+to write them into `.wf/private/wf.toml` and add wf to your Claude Code
+settings:
 
 ```bash
-~/.local/bin/wf setup --private --app claude-code
+~/.local/bin/wf setup --private --app claude-code --accept 1,3
 ```
 
-Copy each check you chose into `.wf/private/wf.toml`, below `format = 1`.
 Open a new Claude Code session and ask it to run one with `run_check`.
 
 To undo all of it, close the session and see what wf will remove:
