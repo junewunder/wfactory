@@ -75,10 +75,14 @@ impl Repo {
     }
 
     fn setup(&self, args: &[&str]) -> Output {
+        self.run("setup", args)
+    }
+
+    fn run(&self, command: &str, args: &[&str]) -> Output {
         let path = std::env::var("PATH").unwrap();
         let bin = self.dir.path().join("bin");
         let ran = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), self.dir.path())
-            .arg("setup")
+            .arg(command)
             .args(args)
             .current_dir(&self.root)
             .env("PATH", format!("{}:{path}", bin.display()))
@@ -116,6 +120,58 @@ fn one(number: u64, proposed_as: &str, command: &str) -> (u64, String, String) {
 }
 
 #[test]
+fn harness_anything_is_one_skill_for_codex_and_claude_code() {
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let skill = top.join(".agents/skills/harness-anything/SKILL.md");
+    let claude = top.join(".claude/skills/harness-anything/SKILL.md");
+    assert_eq!(
+        claude.canonicalize().ok(),
+        Some(skill.canonicalize().unwrap()),
+        "link .claude/skills/harness-anything to ../../.agents/skills/harness-anything"
+    );
+    let text = std::fs::read_to_string(skill).unwrap();
+    let (front, body) = instructions::split_front_matter(&text);
+    assert!(
+        front
+            .is_some_and(|fields| fields.is("name", "harness-anything")
+                && fields.text("description").is_some())
+            && !body.trim().is_empty(),
+        "give SKILL.md the name harness-anything, a description and instructions"
+    );
+}
+
+#[test]
+fn harness_anything_gives_the_same_skill_before_setup_and_without_trusting_a_clone() {
+    let repo = Repo::with(&FOUR);
+    let skill = include_str!("../../../.agents/skills/harness-anything/SKILL.md");
+    let map = include_str!("../by-hand.txt");
+    for file in [
+        None,
+        Some("format = 1\n[check.test]\ncommand = 'npm test'\ntime = '1m'\n"),
+    ] {
+        if let Some(text) = file {
+            repo.write("wf.toml", text);
+        }
+        let read = |args: &[&str]| {
+            let ran = repo.run("harness-anything", args);
+            assert!(
+                ran.status.success(),
+                "give the skill without setup or trust: {ran:?}"
+            );
+            String::from_utf8(ran.stdout).unwrap()
+        };
+        assert_eq!(read(&[]), skill, "print the installable SKILL.md unchanged");
+        let json: Value = serde_json::from_str(&read(&["--json"])).unwrap();
+        assert_eq!(json["skill"], skill);
+        assert!(
+            read(&["--help"]).contains(map.trim()),
+            "show the same map as unused --help even before a factory exists"
+        );
+        assert_eq!(repo.file().as_deref(), file, "leave the harness file alone");
+    }
+}
+
+#[test]
 fn a_lint_and_a_test_are_proposed_as_checks_a_build_as_a_job_and_a_release_is_left_out() {
     let repo = Repo::with(&FOUR);
     assert_eq!(
@@ -128,6 +184,7 @@ fn a_lint_and_a_test_are_proposed_as_checks_a_build_as_a_job_and_a_release_is_le
     );
     let said = repo.says(&[]);
     for expected in [
+        "wf harness-anything",
         "1. check from package.json: it judges the code by its lints (name: lint)\n[check.lint]\ncommand = [\"npm\", \"run\", \"lint\"]\ntime = \"10m\" # a guess\n",
         "3. job from package.json: it builds (name: build)",
         "Left out:\nnpm run release: publishes (tools: npm publish)\n",
@@ -218,6 +275,7 @@ fn checks_past_the_sixth_are_counted_and_not_declined_until_they_are_shown() {
 fn a_repository_with_nothing_to_propose_hears_what_was_looked_for_and_how_to_begin() {
     let said = Repo::new().says(&[]);
     for expected in [
+        "wf harness-anything",
         "package.json, GNUmakefile, makefile, Makefile, justfile",
         "pyproject.toml",
         "To write a first check",

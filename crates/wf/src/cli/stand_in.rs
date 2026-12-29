@@ -166,6 +166,7 @@ impl Command {
             Command::Submit { .. }
             | Command::Changes { .. }
             | Command::Machines
+            | Command::HarnessAnything
             | Command::Setup(_)
             | Command::TryChecks(_)
             | Command::WriteLauncher(_)

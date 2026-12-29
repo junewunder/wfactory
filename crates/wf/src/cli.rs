@@ -122,7 +122,7 @@ pub fn revision_in(version_line: &str) -> Option<&str> {
 #[command(
     name = "wf",
     version = version(),
-    about = "wfactory 2: a queue of units that agents claim, work and hand back",
+    about = "wfactory 2 builds a repository's own harness for agents, from checks and tools to a queue of work",
     after_help = "In a checkout with a wf.toml at its top, or a private one from setup --private, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks, jobs and tools the file names, and wf hook answers with its guards and guides. tools = \"FOLDER\", above every table, serves the scripts of that folder that have a declaration beside them, as Factory::script_tools does. A table such as [tool.find] declares the tool find in place, with the keys of such a declaration and command, a list of words or one text for sh -c. It runs at the top of the checkout, and the inputs reach it as such a script gets them, as JSON on stdin and as variables such as \"$INPUT_WORD\", never in the command. A mistake in one tool leaves out that tool alone.\n\nA guard refuses a shell command before an agent runs it, or warns of it:\n\n[[guard]]\nname = \"no-pkill-by-pattern\"\ncommands = [\"pkill -f\"]\nanswer = \"refuse\"\nreason = \"It ends processes of other people too.\"\ninstead = \"End the job by its id.\"\nstops = [\"cd x && pkill -f node\"]\nlets_through = [\"git log --grep pkill\"]\n\nEach of commands is a program and arguments that must all be there, each whole and in this order, with any others between them: pkill -f does not match pkill -fn. They are compared with what the shell would run, also behind cd or sudo and in sh -c, never with the text, so a file or a message that only mentions the command passes. answer is refuse or warn. instead is a text, { check = \"NAME\" } or { job = \"NAME\" } of the same file. stops and lets_through may be left out: status tries each and names one that is decided otherwise. A mistake in one guard leaves out that guard alone, and status and wf mcp say so. No guard is on that the file does not declare, but with one come wf's own, which keep a session from letting itself through. guides = true, above every table, gives sessions the guides of the repository, which wf guides list --help explains.\n\nwf writes no hook for such a harness. Without one no guard is asked and no guide is given: wf guards list says which to add.\n\nA linked worktree's own file counts there. None of the commands in the repository's file runs or is offered until a person has accepted it with wf trust, which wf trust --help explains; a private file needs no yes. In the table of a check, for and not_for list globs of the changed files that call for the check, and those that never do. A [ready] table, or ready in one check, says how to tell that a check can run here: a quick command, or lock and installed, a lock file and the file its installer writes, compared by content. Its remedy is a job of the file or a command, and while the check cannot run it gives no verdict and names that. ready = false in a check leaves the shared [ready] out. status names each glob that matches no tracked file. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate: write-crate writes one that keeps the file.\n\nIn a checkout with a wf.sh that wf write-launcher wrote, wf hands over to the version its state needs: the one wf.sh pins, or the newest that has moved the state, if that is newer and reads the format of the wf.toml. It fetches nothing: a version that is not on this machine is named with the command that fetches it. write-launcher and update, which change the pin, are always run by the wf you started, and so is doctor while the version is not on this machine."
 )]
 pub struct Cli {
@@ -724,7 +724,13 @@ pub enum Command {
     )]
     TryChecks(TryChecksAsked),
     #[command(
+        about = "Print Harness Anything, the agent skill for building, auditing or upgrading a wfactory harness",
+        after_help = concat!("Give the output to an agent with a real task for the harness. It is a complete SKILL.md for a folder named harness-anything. With --json the same text is in skill. This works before setup and writes nothing.\n\nWhat sessions do by hand, and what to use instead:\n\n", include_str!("../by-hand.txt"))
+    )]
+    HarnessAnything,
+    #[command(
         about = "Propose checks, jobs and guides from this repository's commands and documents, and write those a person accepts. Or use a harness here without committing or changing any of its files, and share it later",
+        before_help = crate::setup::FOR_AN_AGENT,
         after_help = crate::setup::HELP.as_str()
     )]
     Setup(SetupAsked),
@@ -838,6 +844,7 @@ impl Command {
             Command::Checks(_) => "checks",
             Command::RepoChecks(_) => "repo-checks",
             Command::TryChecks(_) => "try-checks",
+            Command::HarnessAnything => "harness-anything",
             Command::WriteLauncher(_) => "write-launcher",
             Command::Setup(_) => "setup",
             Command::WriteCrate(_) => "write-crate",

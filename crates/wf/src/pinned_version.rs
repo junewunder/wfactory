@@ -102,6 +102,7 @@ impl Asked {
                 .is_some_and(clap::Command::is_hide_set)
         };
         self.is(VERIFY)
+            || self.is("harness-anything")
             || CHANGES_THE_PIN.contains(&command.as_str())
             || (self.is("remove") && self.has(&["--machine"]))
             || (self.is(MCP) && self.has(&GOES_ON_WITH_A_SERVER_OF_THIS_PROGRAM))
@@ -366,6 +367,8 @@ mod tests {
             ("status", false),
             ("doctor", false),
             ("verify", true),
+            ("--json harness-anything", true),
+            ("harness-anything --help", true),
             ("--version", false),
         ] {
             assert_eq!(asked(line).belongs_to_this_program(), stays, "{line}");

@@ -11,9 +11,11 @@ pub const ALLOWED: &[&str] = &[
     "AGENTS.md",
     "CLAUDE.md",
     "README.md",
+    HARNESS_ANYTHING,
     HARNESS_PAGE,
     "docs/overseer.md",
 ];
+const HARNESS_ANYTHING: &str = ".agents/skills/harness-anything/SKILL.md";
 const HARNESS_PAGE: &str = "docs/harness.md";
 pub const DELETED_DECISIONS: &str = "docs/decisions.md";
 pub const AGENTS_MAX_WORDS: usize = 250;
@@ -196,7 +198,7 @@ fn check_of(a_unit: bool, root: &Path) -> anyhow::Result<()> {
         let relative = path.strip_prefix(root)?;
         if matches!(
             relative.to_str(),
-            Some("README.md" | HARNESS_PAGE | "docs/overseer.md")
+            Some("README.md" | HARNESS_ANYTHING | HARNESS_PAGE | "docs/overseer.md")
         ) {
             for (line, text) in std::fs::read_to_string(path)?.lines().enumerate() {
                 if ambiguous_role(&role, text) {
@@ -257,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_five_docs_and_guides_pass() {
+    fn only_the_named_docs_the_harness_skill_and_guides_pass() {
         let root = Path::new("/w");
         let files: Vec<PathBuf> = [
             "/w/AGENTS.md",
@@ -266,6 +268,9 @@ mod tests {
             "/w/docs/harness.md",
             "/w/docs/overseer.md",
             "/w/README.md",
+            "/w/.agents/skills/harness-anything/SKILL.md",
+            "/w/.agents/skills/harness-anything/README.md",
+            "/w/.agents/skills/another/SKILL.md",
             "/w/crates/wf/AGENTS.md",
             "/w/guides/greet.md",
             "/w/crates/wf/guides/greet.md",
@@ -278,6 +283,8 @@ mod tests {
             disallowed(root, &files),
             [
                 DELETED_DECISIONS,
+                ".agents/skills/harness-anything/README.md",
+                ".agents/skills/another/SKILL.md",
                 "crates/wf/AGENTS.md",
                 "crates/guides/src/greet.md",
             ]

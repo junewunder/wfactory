@@ -5,7 +5,12 @@ use std::path::Path;
 
 use public_api::Api;
 
-const PAGES: &[&str] = &["README.md", "docs/harness.md", "crates/wf/by-hand.txt"];
+const PAGES: &[&str] = &[
+    "README.md",
+    "docs/harness.md",
+    "crates/wf/by-hand.txt",
+    ".agents/skills/harness-anything/SKILL.md",
+];
 
 fn faults(page: &str, text: &str, api: &Api) -> Vec<String> {
     let factory = commands::factory();
@@ -103,6 +108,7 @@ fn refuses_what_wf_lacks(api: &Api) {
             "report tools has no flag --sinse",
         ),
         ("<factory> reports tools", "no subcommand reports"),
+        ("wf setup --everthing", "setup has no flag --everthing"),
         ("job rooms", "job has no subcommand rooms"),
     ] {
         let found = faults("page.md", &format!("Use `{phrase}` here."), api);

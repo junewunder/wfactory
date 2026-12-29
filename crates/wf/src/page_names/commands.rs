@@ -11,7 +11,7 @@ pub fn factory() -> Command {
 }
 
 pub fn fault(factory: &Command, phrase: &str) -> Option<String> {
-    let words = shell_words(phrase);
+    let words = shell_words(phrase.strip_prefix("wf ").unwrap_or(phrase));
     let words = match words.split_first()? {
         (&FACTORY, rest) => rest,
         (first, _) if factory.find_subcommand(first).is_some() => &words,

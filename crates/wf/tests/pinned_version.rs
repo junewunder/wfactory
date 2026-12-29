@@ -190,7 +190,7 @@ impl TwoTrees {
 }
 
 #[test]
-fn verify_reads_the_checkout_without_starting_or_fetching_the_pinned_program() {
+fn verify_and_harness_anything_work_without_starting_or_fetching_the_pinned_program() {
     let world = World::new();
     let top = world.repository("one");
     world.pin(&top, OLDER);
@@ -199,9 +199,15 @@ fn verify_reads_the_checkout_without_starting_or_fetching_the_pinned_program() {
         if cached {
             world.cache_script(OLDER, "touch ran");
         }
-        let ran = world.wf(&top, &["--json", "verify"]);
-        assert!(ran.status.success(), "{ran:?}");
-        assert!(stdout(&ran).contains("not_judged"), "{ran:?}");
+        for (command, field) in [("verify", "not_judged"), ("harness-anything", "skill")] {
+            let ran = world.wf(&top, &["--json", command]);
+            assert!(ran.status.success(), "{ran:?}");
+            let answer: Value = serde_json::from_slice(&ran.stdout).unwrap();
+            assert!(
+                answer.get(field).is_some(),
+                "answer {command} with this build: {answer}"
+            );
+        }
         assert!(!top.join("ran").exists());
         assert!(!top.join(".wf").exists());
     }

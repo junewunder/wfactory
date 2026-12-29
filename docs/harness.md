@@ -1,7 +1,7 @@
 # What wf does, and how to start a harness with it
 
-For an agent asked to set up a wfactory harness in a repo, add to one, or work inside one.
-This page holds only what no other source says: the model, what wf promises, when a harness is worth it and how to start one.
+To build or improve a harness, start with [Harness Anything](../.agents/skills/harness-anything/SKILL.md) or run `wf harness-anything`.
+This page covers the model, what wf promises, when a harness is worth it and how to start one.
 How each thing behaves stands at its source: `<factory> --help` and each command's own help, the API in `crates/wf/src/lib.rs`, the factories under `examples/`, the messages wf prints, and the names of its tests.
 `<factory> unused` lists calls on `Factory` that a factory does not make, with what each gives.
 
