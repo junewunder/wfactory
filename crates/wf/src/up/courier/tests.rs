@@ -635,3 +635,69 @@ fn a_planned_command_that_was_cut_off_is_sent_once_with_nobody_asking_for_status
     assert_eq!(factory.lines_sent(), ["planned command failed: command 1"]);
     assert_eq!(commands.get(id).unwrap().state, State::Failed);
 }
+
+#[test]
+fn a_reminder_the_sender_is_never_handed_is_not_counted_as_told() {
+    let three_days = SignedDuration::from_hours(3 * 24);
+    let factory = Factory::with_a_run(StopTime::Keep);
+    let tiers = BTreeMap::from([(NewsKind::WaitingOnPeople, tracker::Tier::Summary)]);
+    let mut courier = factory.courier(&tiers, factory.sender(|_| Ok(())));
+    factory.carry_all(&mut courier);
+    let (unit, attempt) = factory.unit_claimed_by("Merge the parser", "lane-2");
+    let mut store = factory.store();
+    let waits = tracker::WaitInput {
+        on: vec![tracker::On::Probe {
+            name: String::from(lane::OWNER_PR_PROBE),
+            arg: String::from("7@abc"),
+        }],
+        wake_on_stalled: false,
+        give_up_after: None,
+    };
+    let now = factory.clock.now();
+    store
+        .sql()
+        .unwrap()
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 0, 'wait', ?3, ?4)",
+            rusqlite::params![
+                unit.0,
+                attempt,
+                serde_json::to_string(&waits).unwrap(),
+                now.as_millisecond()
+            ],
+        )
+        .unwrap();
+    Tracker::new(&mut store)
+        .suspend(unit, attempt, "waits", now)
+        .unwrap();
+    let mut asks = |name: &'static str| {
+        let review = tracker::Probe::new(lane::OWNER_PR_PROBE, SignedDuration::ZERO, move |_| {
+            Ok(tracker::Probing::WaitsFor {
+                action: tracker::RequestedAction::Review,
+                why: String::from("pull request #7 needs a review"),
+                people: vec![name.to_owned()],
+                you: false,
+            })
+        });
+        let ran = tracker::Probes::new(&mut store).run_due(&[review], &|| factory.clock.now());
+        assert_eq!(ran.unwrap().len(), 1);
+    };
+    asks("ada");
+    factory.clock.advance(three_days);
+    factory.carry_all(&mut courier);
+    assert_eq!(factory.lines_sent(), Vec::<String>::new());
+    asks("bo");
+    let bo_is_due = factory.clock.now() + three_days + tracker::SETTLED_AFTER;
+    let store = factory.store();
+    let after = courier.cursor.unwrap();
+    let told = crate::status::read_news(&store, after, bo_is_due, &tiers).unwrap();
+    let of_bo = |told: &&crate::status::TieredItem| {
+        told.item.kind == NewsKind::WaitingOnPeople && told.item.says.contains("bo")
+    };
+    assert_eq!(
+        told.items.iter().filter(of_bo).count(),
+        1,
+        "{:?}",
+        told.items
+    );
+}

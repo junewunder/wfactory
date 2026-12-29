@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use store::Store;
 
 use crate::ahead::ahead_of;
-use crate::news::{REMIND_AFTER, SETTLED_AFTER};
+use crate::news::REMIND_AFTER;
 use crate::wait_input::{WaitRow, open_waits};
 use crate::{Error, On, Probed, UnitId};
 
@@ -236,9 +236,9 @@ struct Requests {
     you: Option<Timestamp>,
     others: Option<Timestamp>,
     #[serde(default)]
-    others_until: Option<Timestamp>,
+    others_interrupted: bool,
     #[serde(default)]
-    others_reminded: bool,
+    others_told: bool,
 }
 
 impl RequestedSince {
@@ -254,17 +254,12 @@ impl RequestedSince {
         Ok(kept.as_deref().map(serde_json::from_str).transpose()?)
     }
 
-    fn nobody_is_asked(
-        conn: &Connection,
-        name: &str,
-        arg: &str,
-        now: Timestamp,
-    ) -> Result<Option<String>, Error> {
+    fn nobody_is_asked(conn: &Connection, name: &str, arg: &str) -> Result<Option<String>, Error> {
         let Some(mut history) = Self::kept(conn, name, arg)? else {
             return Ok(None);
         };
         for requests in history.by_action.values_mut() {
-            requests.others_until.get_or_insert(now);
+            requests.others_interrupted = true;
         }
         Ok(Some(serde_json::to_string(&history)?))
     }
@@ -285,7 +280,7 @@ impl RequestedSince {
         history.action = action;
         for (asked, requests) in &mut history.by_action {
             if *asked != action {
-                requests.others_until.get_or_insert(now);
+                requests.others_interrupted = true;
             }
         }
         history
@@ -312,27 +307,80 @@ impl Requests {
             .collect();
         if you {
             self.you.get_or_insert(now);
-            self.others_until.get_or_insert(now);
+            self.others_interrupted = true;
             return;
         }
-        self.others_reminded |= self.others_could_be_reminded(now);
-        self.others_until = None;
-        if !self.others_reminded {
-            let first = self.by_person.values().copied().min().unwrap_or(now);
-            let already_due = now.checked_sub(REMIND_AFTER).unwrap_or(Timestamp::MIN);
-            self.others = Some(first.max(already_due));
+        let stood_all_along = !std::mem::take(&mut self.others_interrupted);
+        if self.others_told || (stood_all_along && self.someone_asked_is_due_with_the_others()) {
+            return;
         }
+        let first = self.by_person.values().copied().min().unwrap_or(now);
+        let already_due = now.checked_sub(REMIND_AFTER).unwrap_or(Timestamp::MIN);
+        self.others = Some(first.max(already_due));
     }
 
-    fn others_could_be_reminded(&self, now: Timestamp) -> bool {
-        let Some(since) = self.others else {
-            return false;
+    fn someone_asked_is_due_with_the_others(&self) -> bool {
+        self.others
+            .is_some_and(|since| self.by_person.values().any(|asked| *asked <= since))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reminder {
+    name: String,
+    arg: String,
+    action: RequestedAction,
+    since: Timestamp,
+}
+
+impl Reminder {
+    pub(crate) fn now_due(
+        conn: &Connection,
+        name: &str,
+        arg: &str,
+    ) -> Result<Option<Reminder>, Error> {
+        let Some(history) = RequestedSince::kept(conn, name, arg)? else {
+            return Ok(None);
         };
-        let stood_long_enough = match self.others_until {
-            Some(until) => until.duration_since(since) >= REMIND_AFTER + SETTLED_AFTER,
-            None => now.duration_since(since) >= REMIND_AFTER,
+        let asked = history.by_action.get(&history.action);
+        Ok(asked.and_then(|asked| asked.others).map(|since| Reminder {
+            name: name.to_owned(),
+            arg: arg.to_owned(),
+            action: history.action,
+            since,
+        }))
+    }
+
+    pub(crate) fn was_told(&self, conn: &Connection) -> Result<bool, Error> {
+        let kept = RequestedSince::kept(conn, &self.name, &self.arg)?;
+        Ok(kept
+            .and_then(|history| {
+                history
+                    .by_action
+                    .get(&self.action)
+                    .map(|asked| asked.others_told)
+            })
+            .unwrap_or(false))
+    }
+
+    pub(crate) fn keep_told(&self, conn: &Connection) -> Result<(), Error> {
+        let Some(mut history) = RequestedSince::kept(conn, &self.name, &self.arg)? else {
+            return Ok(());
         };
-        stood_long_enough && self.by_person.values().any(|asked| *asked <= since)
+        let asked = history.by_action.entry(self.action).or_default();
+        if asked.others_told {
+            return Ok(());
+        }
+        asked.others_told = true;
+        asked.others = Some(self.since);
+        let kept = conn.execute(
+            "UPDATE probe SET requested_since = ?3 WHERE name = ?1 AND arg = ?2 AND met_at IS NULL",
+            params![self.name, self.arg, serde_json::to_string(&history)?],
+        )?;
+        if kept > 0 {
+            tracing::info!(name: "probe.reminder_told", probe = self.name, arg = self.arg, since = %self.since, "probe.reminder_told");
+        }
+        Ok(())
     }
 }
 
@@ -513,7 +561,7 @@ fn record(
         Ok(_) => (
             None,
             None,
-            RequestedSince::nobody_is_asked(conn, name, arg, now)?,
+            RequestedSince::nobody_is_asked(conn, name, arg)?,
         ),
         Err(_) => (None, None, None),
     };
