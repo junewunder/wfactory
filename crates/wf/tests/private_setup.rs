@@ -625,3 +625,148 @@ fn removing_wf_from_the_machine_leaves_both_private_harnesses_in_place() {
     assert!(!world.repo().join(".wf").exists());
     assert!(!world.at("other/.wf").exists());
 }
+
+const PACKAGE: &str =
+    r#"{"scripts": {"lint": "eslint .", "test": "jest", "typecheck": "tsc", "build": "tsup"}}"#;
+
+impl World {
+    fn with_a_document_for_an_area() -> World {
+        let world = World::new();
+        for folder in ["apps/web", "docs"] {
+            std::fs::create_dir_all(world.repo().join(folder)).unwrap();
+        }
+        for (file, text) in [
+            ("AGENTS.md", "- `apps/web`: [Layout](docs/layout.md)\n"),
+            ("docs/layout.md", "Align labels.\n"),
+            ("apps/web/main", ""),
+        ] {
+            world.commits(file, text);
+        }
+        world
+    }
+
+    fn commits(&self, file: &str, text: &str) {
+        std::fs::write(self.repo().join(file), text).unwrap();
+        git(&self.repo(), &["add", file]);
+        git(&self.repo(), &["commit", "-qm", file]);
+    }
+
+    fn private_text(&self) -> String {
+        std::fs::read_to_string(self.private("wf.toml")).unwrap()
+    }
+
+    fn private_harness(&self) -> harness_file::HarnessFile {
+        harness_file::HarnessFile::parse(&self.private_text()).unwrap()
+    }
+
+    fn proposed(&self) -> Vec<(u64, String)> {
+        let shown = self.answers(&["setup"]);
+        let proposals = shown["proposals"].as_array().unwrap().iter();
+        proposals
+            .map(|it| {
+                let named = it.get("command").or(it.get("from")).unwrap();
+                let named = named.as_str().unwrap().to_owned();
+                (it["number"].as_u64().unwrap(), named)
+            })
+            .collect()
+    }
+}
+
+fn numbered(names: &[&str]) -> Vec<(u64, String)> {
+    (1..)
+        .zip(names.iter().map(|name| (*name).to_owned()))
+        .collect()
+}
+
+#[test]
+fn accepted_proposals_are_written_privately_and_the_others_shown_are_kept_as_declined() {
+    let world = World::with_a_document_for_an_area();
+    let before = world.git_status();
+    let why = world.refuses(&["setup", "--private", "--accept", "1,9"]);
+    assert!(why.contains("no proposal 9"), "{why}");
+    let why = world.refuses(&["setup", "--private", "--all"]);
+    assert!(why.contains("run setup --all to see them"), "{why}");
+    world.refuses(&["setup", "--share", "--accept", "1"]);
+    assert_eq!(world.git_status(), before);
+    assert_eq!(world.read("home/.claude.json"), CLAUDE_HELD);
+
+    assert_eq!(world.proposed(), numbered(&["docs/layout.md"]));
+    world.answers(&["setup", "--private", "--accept", "1"]);
+    let new: Vec<String> = world.git_status().difference(&before).cloned().collect();
+    assert_eq!(new, ["!! .wf/"]);
+    let guide = std::fs::read_to_string(world.private("guides/read-docs-layout-md.md")).unwrap();
+    assert!(guide.contains("from = \"docs/layout.md\""), "{guide}");
+    let private = &world.answers(&["status"])["private"];
+    assert_eq!(private["guides"], json!(["read-docs-layout-md"]));
+
+    world.commits("package.json", PACKAGE);
+    let commands = [
+        "npm run lint",
+        "npm run typecheck",
+        "npm run test",
+        "npm run build",
+    ];
+    assert_eq!(world.proposed(), numbered(&commands));
+    let set_up = world.answers(&["setup", "--private", "--accept", "1,4"]);
+    assert_eq!(set_up["wrote"]["accepted"].as_array().unwrap().len(), 2);
+    let read = world.private_harness();
+    let checks: Vec<&str> = read.checks.iter().map(|it| it.name.as_str()).collect();
+    let jobs: Vec<&str> = read.jobs.iter().map(|it| it.name.as_str()).collect();
+    assert_eq!((checks, jobs), (vec!["lint"], vec!["build"]));
+    assert_eq!(read.declined, commands[1..3]);
+    world.assert_each_app_offers(&world.repo(), &["lint"]);
+    assert!(before.is_subset(&world.git_status()));
+    assert_eq!(world.git_status().len(), before.len() + 1);
+
+    let again = world.answers(&["setup"]);
+    assert_eq!(again["proposals"], json!([]));
+    assert_eq!(
+        (&again["in_the_file"], &again["declined"]),
+        (&json!(3), &json!(2))
+    );
+    assert_eq!(again["private_file"], json!(world.private("wf.toml")));
+}
+
+#[test]
+fn a_later_choice_takes_the_numbers_setup_shows_and_adds_below_what_is_there() {
+    let world = World::with_a_document_for_an_area();
+    world.commits("package.json", PACKAGE);
+    let broken = "format = 1\nx = 1\n";
+    world.set_up_with(broken);
+    let at = format!("{}:2: ", world.private("wf.toml").display());
+    for args in [&["setup"][..], &["setup", "--private", "--accept", "1"]] {
+        let why = world.refuses(args);
+        assert!(why.contains(&at), "{args:?}: {why}");
+    }
+    assert_eq!(world.private_text(), broken);
+    std::fs::write(world.private("wf.toml"), MINE).unwrap();
+
+    let shared = "format = 1\n\n[check.test]\ncommand = \"npm run lint\"\ntime = \"1m\"\n";
+    world.commits("wf.toml", shared);
+    let tree = world.at("tree");
+    git(
+        &world.repo(),
+        &["worktree", "add", "-q", tree.to_str().unwrap()],
+    );
+    let left = [
+        "npm run typecheck",
+        "npm run test",
+        "npm run build",
+        "docs/layout.md",
+    ];
+    assert_eq!(world.proposed(), numbered(&left));
+    world.answers_in(&tree, &["setup", "--private", "--accept", "2"]);
+    assert!(world.private_text().starts_with(MINE));
+    let read = world.private_harness();
+    let added = read.checks.iter().find(|check| check.name != "mine");
+    let added = added.unwrap();
+    assert_eq!(added.runs.command.words(), ["npm", "run", "test"]);
+    assert_ne!(
+        added.name, "test",
+        "the shared file has a check of that name"
+    );
+    assert_eq!(read.declined.len(), 3);
+    assert_eq!(world.proposed(), []);
+    assert!(!tree.join(".wf").exists());
+    assert_eq!(world.read("it's a repo/wf.toml"), shared);
+}

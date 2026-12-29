@@ -60,6 +60,13 @@ pub struct InTheFile {
 }
 
 impl InTheFile {
+    pub fn add(&mut self, other: InTheFile) {
+        self.names.extend(other.names);
+        self.commands.extend(other.commands);
+        self.called.extend(other.called);
+        self.declined.extend(other.declined);
+    }
+
     fn runs(&self, script: &Script) -> bool {
         let key = (script.command.clone(), script.directory.clone());
         self.called.contains(&key) || self.commands.contains(&argv(script))

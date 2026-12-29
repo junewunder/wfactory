@@ -13,9 +13,10 @@ use crate::logging::{
     STATE_DIR_NAME, find_state_dir, git_toplevel, main_checkout, main_checkout_of,
 };
 use crate::output::{Output, Render};
+use crate::setup::{Choice, Wrote};
 pub(crate) use share::{in_the_file, is_the_same_name, named_in_both, tools_in_both};
 
-pub(crate) const HELP: &str = "--private makes .wf/private in the main checkout, which git ignores with the rest of the state directory: wf.toml for your checks, jobs, tools and guards, a guides folder, and wf.sh, which starts the wf you chose. No file of the repository changes, .gitignore included. Run again, it keeps what is there.\n\nThe server starts from your own settings, for this checkout and every worktree of it, made before or later. Claude Code has a place for one repository in ~/.claude.json, or .claude.json in $CLAUDE_CONFIG_DIR. Codex has none outside the checkout, so ~/.codex/config.toml, or the one in $CODEX_HOME, gets one server for all repositories: wf-private.sh beside it holds the list of those with a private harness, and offers nothing in any other. Neither gets hooks from it.\n\nWhere the repository has a harness, yours adds to it: another check, another job, another tool. A name in both is a mistake, and the answer names both files. A factory in a Rust crate reads your file by itself, so your settings stay as they are there. Guides in .wf/private/guides reach the sessions you open where the factory gives guides; plain wf does with guides = true in either wf.toml. status says which entries are private.\n\n--share moves wf.toml and the guides to the top of the checkout it runs in, or adds them to the wf.toml there, and the private copies are gone. A wf.sh that pins a release is copied there if it has none. Your own settings go on starting the server. Where plain wf reads that wf.toml, its checks, jobs, tools and guards are held back until you accept it with wf trust. It commits nothing.\n\nremove takes all of it out again, a private file you did not share included.";
+pub(crate) const HELP: &str = "--private makes .wf/private in the main checkout, which git ignores with the rest of the state directory: wf.toml for your checks, jobs, tools and guards, a guides folder, and wf.sh, which starts the wf you chose. No file of the repository changes, .gitignore included. Run again, it keeps what is there. With --accept it also writes the chosen proposals of setup into them, and keeps the others shown as declined.\n\nThe server starts from your own settings, for this checkout and every worktree of it, made before or later. Claude Code has a place for one repository in ~/.claude.json, or .claude.json in $CLAUDE_CONFIG_DIR. Codex has none outside the checkout, so ~/.codex/config.toml, or the one in $CODEX_HOME, gets one server for all repositories: wf-private.sh beside it holds the list of those with a private harness, and offers nothing in any other. Neither gets hooks from it.\n\nWhere the repository has a harness, yours adds to it: another check, another job, another tool. A name in both is a mistake, and the answer names both files. A factory in a Rust crate reads your file by itself, so your settings stay as they are there. Guides in .wf/private/guides reach the sessions you open where the factory gives guides; plain wf does with guides = true in either wf.toml. status says which entries are private.\n\n--share moves wf.toml and the guides to the top of the checkout it runs in, or adds them to the wf.toml there, and the private copies are gone. A wf.sh that pins a release is copied there if it has none. Your own settings go on starting the server. Where plain wf reads that wf.toml, its checks, jobs, tools and guards are held back until you accept it with wf trust. It commits nothing.\n\nremove takes all of it out again, a private file you did not share included.";
 const FOLDER: &str = "private";
 const GUIDES: &str = "guides";
 const GUIDE: &str = "md";
@@ -96,12 +97,14 @@ fn guides_in(folder: &Path) -> Vec<PathBuf> {
     guides
 }
 
+pub(crate) fn guides_of(folder: &Path) -> Vec<PathBuf> {
+    guides_in(&folder.join(GUIDES))
+}
+
 pub(crate) fn files_in(folder: &Path) -> Vec<PathBuf> {
     let file = folder.join(harness_file::FILE);
     let file = file.symlink_metadata().is_ok().then_some(file);
-    file.into_iter()
-        .chain(guides_in(&folder.join(GUIDES)))
-        .collect()
+    file.into_iter().chain(guides_of(folder)).collect()
 }
 
 pub(crate) enum ServedBy {
@@ -176,6 +179,10 @@ pub(crate) fn setup(
         crate::setup::execute(asked, Output::of(global.json))?;
         return Ok(ExitCode::SUCCESS);
     }
+    ensure!(
+        !asked.all || asked.accept.is_some(),
+        "--private shows no proposals, so --all does nothing here: run setup --all to see them, then setup --private --all --accept with the numbers to keep"
+    );
     let main = main_checkout()
         .context("setup works in a git checkout")?
         .canonicalize()?;
@@ -201,6 +208,7 @@ pub(crate) fn setup(
 struct Plan {
     folder: PathBuf,
     file_is_new: bool,
+    choice: Option<Choice>,
     serves: Serves,
 }
 
@@ -248,9 +256,15 @@ impl Plan {
             },
         };
         let file_is_new = folder.join(harness_file::FILE).symlink_metadata().is_err();
+        let choice = asked
+            .accept
+            .as_ref()
+            .map(|accepted| Choice::for_the_private_folder(accepted, asked.all, &folder))
+            .transpose()?;
         Ok(Plan {
             folder,
             file_is_new,
+            choice,
             serves,
         })
     }
@@ -260,13 +274,16 @@ impl Plan {
         let guides = self.folder.join(GUIDES);
         std::fs::create_dir_all(&guides)
             .with_context(|| format!("cannot make {}", guides.display()))?;
-        if self.file_is_new {
+        let wrote = self.choice.map(Choice::save).transpose()?;
+        let has_its_text = wrote.as_ref().is_some_and(Wrote::changes_the_file);
+        if self.file_is_new && !has_its_text {
             std::fs::write(&file, FIRST_FILE)
                 .with_context(|| format!("cannot write {}", file.display()))?;
         }
         let mut shown = PrivateSetup {
             file,
             file_is_new: self.file_is_new,
+            wrote,
             guides,
             launcher: None,
             factory: None,
@@ -305,6 +322,8 @@ impl Plan {
         tracing::info!(
             name: "setup.private",
             file_is_new = shown.file_is_new,
+            accepted = shown.wrote.as_ref().map_or(0, Wrote::accepted),
+            declined = shown.wrote.as_ref().map_or(0, Wrote::declined),
             settings = shown.settings.len(),
             taken_out = shown.taken_out.len(),
             "setup.private"
@@ -342,6 +361,8 @@ struct TakenOutOfSettings {
 struct PrivateSetup {
     file: PathBuf,
     file_is_new: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wrote: Option<Wrote>,
     guides: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     launcher: Option<PathBuf>,
@@ -356,11 +377,18 @@ struct PrivateSetup {
 impl Render for PrivateSetup {
     fn human(&self) -> String {
         let file = self.file.display();
-        let mut text = if self.file_is_new {
-            format!("wrote {file}: put your checks, jobs, tools and guards there\n")
-        } else {
-            format!("{file} stays as it is\n")
-        };
+        let mut text = self
+            .wrote
+            .as_ref()
+            .map(|wrote| format!("{}\n\n", wrote.human()))
+            .unwrap_or_default();
+        if !self.wrote.as_ref().is_some_and(Wrote::changes_the_file) {
+            text.push_str(&if self.file_is_new {
+                format!("wrote {file}: put your checks, jobs, tools and guards there\n")
+            } else {
+                format!("{file} stays as it is\n")
+            });
+        }
         if let Some(name) = &self.factory {
             let settings = if self.taken_out.is_empty() {
                 "no settings of yours changed"
