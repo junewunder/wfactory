@@ -48,6 +48,10 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         by: &[only("-p wf --test setup", "harness_anything")],
     },
     Judged {
+        files: &[".agents/skills/harness-anything/SKILL.md"],
+        by: &[only("-p wf --test harness_file", "harness_anything")],
+    },
+    Judged {
         files: &[
             ".mcp.json",
             ".codex/config.toml",

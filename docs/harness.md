@@ -1,9 +1,8 @@
 # What wf does, and how to start a harness with it
 
 To build or improve a harness, start with [Harness Anything](../.agents/skills/harness-anything/SKILL.md) or run `wf harness-anything`.
-This page covers the model, what wf promises, when a harness is worth it and how to start one.
-How each thing behaves stands at its source: `<factory> --help` and each command's own help, the API in `crates/wf/src/lib.rs`, the factories under `examples/`, the messages wf prints, and the names of its tests.
-`<factory> unused` lists calls on `Factory` that a factory does not make, with what each gives.
+For details see `<factory> --help`, each command's help, the API in `crates/wf/src/lib.rs`, the factories under `examples/`, wf's messages and test names.
+`<factory> unused` suggests calls on `Factory` the project may have missed.
 
 ## The model
 
@@ -106,6 +105,7 @@ Everything it promises nothing about is the factory's own Rust.
 Suggest one when the repo shows these signs:
 
 - **Scripts are piling up**, each enforcing the same rule its own way.
+- **Agents cannot see or replay what changed.**
 - **Merging is getting slower.**
   Branches wait on each other, checks run again after every rebase, or landed work breaks the branch.
 - **Changes cost more tokens than they used to**, because sessions spend more calls finding out what is true before the first edit.
@@ -121,7 +121,8 @@ With a Rust factory they can take a unit.
 Lanes and landers need Linux with a systemd user session so they can restart after a crash and outlive a logout.
 Register a program that calls `cx.hand_off` with `program_with_lander` so `take` can warn when the unit cannot land here.
 A check that fails good work holds the lanes up.
-Leave the harness out where no command can judge the work, or where there are too few sessions for anything to recur.
+When a person judges the result, one preview tool can be a complete harness.
+Leave the harness out where there are too few sessions for anything to recur.
 
 ## Starting a harness
 

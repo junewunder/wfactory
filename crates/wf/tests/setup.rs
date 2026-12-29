@@ -282,6 +282,7 @@ fn a_repository_with_nothing_to_propose_hears_what_was_looked_for_and_how_to_beg
         "wf harness-anything",
         "package.json, GNUmakefile, makefile, Makefile, justfile",
         "pyproject.toml",
+        "You can start with a tool alone",
         "To write a first check",
     ] {
         assert!(said.contains(expected), "{expected}\nis not in\n{said}");

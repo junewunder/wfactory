@@ -262,7 +262,7 @@ impl Proposed {
             format!("format = {NEWEST_FORMAT}\n\n")
         };
         format!(
-            "Found no command to propose as a check or a job. These files were looked for in every folder of the repository: {}.\n\nTo write a first check, put this in {}, with the command that judges a change here:\n\n{first_line}[check.tests]\ncommand = [\"./run-tests\", \"--all\"]\ntime = \"10m\"",
+            "Found no command to propose as a check or a job. These files were looked for in every folder of the repository: {}.\n\nYou can start with a tool alone. Harness Anything shows how to give a session a lookup with two example calls.\n\nTo write a first check, put this in {}, with the command that judges a change here:\n\n{first_line}[check.tests]\ncommand = [\"./run-tests\", \"--all\"]\ntime = \"10m\"",
             self.looked_for.join(", "),
             self.file.display()
         )

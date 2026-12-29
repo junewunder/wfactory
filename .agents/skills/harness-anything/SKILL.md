@@ -45,7 +45,8 @@ Use the resulting `target/debug/wf` by absolute path in the target repo and chec
    A frequent search may be ordinary exploration, while one silent false pass can justify a tool.
 
 For a harness meant to work across projects, take the first working version to a second project.
-Keep what transfers in one maintained library and let each project supply its own setup, data and acceptance criteria.
+Keep what transfers in one versioned library or program that projects can pin and update.
+Let each project supply its own setup, data and acceptance criteria.
 Try a third task without the original author's directions before calling it general.
 
 ## Find what the project and wf already provide
@@ -81,6 +82,8 @@ Distinguish an API in wf from an optional crate or a command only wfactory's own
 For each important workflow show the observed problem, what already handles it, the missing project work, who needs it and how to prove it works.
 Explain what you would leave alone.
 Resolve open choices with the operator, especially private versus shared setup, agent app, expensive actions and decisions only a person can make.
+Group the questions only a person can answer, such as how to reach a useful starting state and which devices are safe to use.
+Keep sign-ins in the person's terminal. For a session with no unit, see the `run_by_person` tool.
 
 ## Build the smallest useful path through the real system
 
@@ -95,12 +98,39 @@ Use only the agreed entries and check `wf remove` before undoing a trial, since 
 Sharing a trial with `wf setup --share` moves the file and guides.
 For a shared plain wf server follow `wf write-launcher --help`, have the person review the pin, file and scripts and run `wf trust` themselves.
 Never move shared commands into private configuration to evade trust.
-When there is no proposal to adapt, start with `format = 1`.
-Use a `[check.NAME]` or `[job.NAME]` table with `command` as an argument array and `time` measured on the real task.
-For a script lookup use `[tool.NAME]` with `description`, `command` and `time`.
-Give each `[tool.NAME.input.word]` a `type` such as `"string"` and a `description`.
-Read JSON on stdin or use a quoted `"$INPUT_WORD"` in a shell command.
-Add a `[[tool.NAME.example]]` for a good call and one for a refusal with the expected reason, as in `<factory> try-tools --help`.
+
+**One lookup can be the whole harness.**
+Suppose a team translating station signs already uses `tools/sign` to look up a label in every language.
+An editor needs to compare the wording before approving a sign. This is a complete `wf.toml` for that lookup.
+
+```toml
+format = 1
+
+[tool.sign]
+description = "Show the translations of one station label before editing or approving it."
+command = 'tools/sign --id="$INPUT_ID"'
+time = "5s"
+
+[tool.sign.input.id]
+type = "string"
+description = "Message ID from the source language, such as track."
+
+[[tool.sign.example]]
+input = { id = "track" }
+contains = "es: Vía"
+
+[[tool.sign.example]]
+input = { id = "unknown" }
+refused = true
+contains = "Unknown sign"
+```
+
+Adapt the command and both examples to a real program and known inputs.
+Read JSON on stdin or use a quoted input variable in a shell command as above.
+Use `folder` for a stable fixture when the live data changes. See `<factory> try-tools --help`.
+If signs sometimes disappear, add a `[check.NAME]` comparing label IDs. Use a `[job.NAME]` for an expensive render.
+Give each a `command` as an argument array and a `time` measured on the real task.
+The editor still judges the wording.
 
 **Give a project with its own workflows its own command.**
 Extend the existing Rust factory or use `wf write-crate NAME` beside a shared file and follow its output.
@@ -126,6 +156,7 @@ Choose by what went wrong.
 | Sessions lose context or collide | Inspect the registrations in `crates/recaps`, `crates/together`, `crates/plans` and `crates/pulls` before building handoffs, coordination or PR polling. |
 
 For example, a preview command should identify the build, open a clean scene, play the requested steps and return the frames around the first mismatch.
+Try a stale build, two simultaneous runs and a crash. Check the user's files are untouched and temporary resources are released.
 Check frame count and timing mechanically.
 Show the transition to someone who can judge it, using `Factory::check_by_eye` when a person must decide.
 An attractive image from yesterday's build is a failed rehearsal.
@@ -142,10 +173,11 @@ An attractive image from yesterday's build is a failed rehearsal.
   Without a systemd user session on Linux, wf's supervisor can run local checks and jobs.
   The jobs finding shows where to put `job_runner = "supervisor"` in `machine.toml`, which affects every factory for that account.
   Get permission and make sure no jobs are running first.
-  In a new session in the intended app, list and actually call the domain tool, run a check with `run_check`, start a job with `start_job` where applicable and follow it to completion.
+  In a new session in the intended app, list and actually call the domain tool.
+  Where offered, run a check with `run_check`, start a job with `start_job` and follow it to completion.
   Exercise a matching and a nonmatching edit or call.
   If you can only test the server directly, say which app behavior remains untested.
-- Run the check on good work, a plausible defect, and with a prerequisite missing.
+- For each check, try good work, a plausible defect and a missing prerequisite.
   Require a pass, an actionable failure and no verdict respectively.
   Map setup failures to a code in `wf::COULD_NOT_RUN`, such as 75.
   Use `<factory> run-check NAME --restart` to force a fresh run, especially when a prerequisite or output is ignored by Git.
@@ -167,6 +199,8 @@ Keep the useful tools available without a unit.
    Pair `Factory::operator_check` and `Factory::operator_job` for ordinary sessions with `Ask::may_run` and `Ask::may_start` where the unit needs them.
    Offering a check does not enforce it.
    Run the gate on the candidate, keep independent cases outside the worker's control and bound repair and review attempts.
+   For example, when porting a library compare the two implementations on withheld inputs and return a small counterexample.
+   Record which original, inputs and dependencies each result covers. Change one of them and show which results need checking again.
    Set per-unit budgets with `Factory::max_session_time` or `Factory::max_tokens` where useful.
    Escalate real choices and preserve progress on interruption.
 3. Decide how results reach their destination.
@@ -189,6 +223,7 @@ Keep the useful tools available without a unit.
 ## Measure the difference
 
 Repeat the task with the harness and try a comparable fresh case without coaching.
+For a reusable harness, compare agents with and without it on similar tasks, with the same budget and an independent way to judge the result.
 Compare correct results, missed defects, manual calls, time and resource use against the original workflow.
 Use `report tools --since 7d` and `report served-tools --since 7d` on recorded runs.
 Where the project has registered `friction offered`, compare `--sessions lanes` with `--sessions opened` for permitted Claude Code history.
