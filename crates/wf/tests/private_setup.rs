@@ -770,3 +770,73 @@ fn a_later_choice_takes_the_numbers_setup_shows_and_adds_below_what_is_there() {
     assert!(!tree.join(".wf").exists());
     assert_eq!(world.read("it's a repo/wf.toml"), shared);
 }
+
+#[test]
+fn a_private_choice_never_follows_a_link_into_a_checkout() {
+    let world = World::new();
+    world.commits("package.json", PACKAGE);
+    let tracked = "format = 1\n";
+    world.commits("wf.toml", tracked);
+    for folder in ["guides", "tools/private/guides"] {
+        std::fs::create_dir_all(world.repo().join(folder)).unwrap();
+    }
+    world.commits("guides/brief.md", "text\n");
+    world.commits("tools/private/wf.toml", tracked);
+    let state = world.repo().join(".wf");
+    for (link, to) in [
+        (".wf/private/wf.toml", "../../wf.toml"),
+        (".wf/private/guides", "../../guides"),
+        (".wf/private", "../tools/private"),
+        (".wf", "tools"),
+    ] {
+        let link = world.repo().join(link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, &link).unwrap();
+        let before = world.git_status();
+        let why = world.refuses(&["setup", "--private", "--accept", "1"]);
+        assert!(why.contains("through a symbolic link"), "{why}");
+        assert_eq!(world.git_status(), before, "{to}");
+        for file in ["wf.toml", "tools/private/wf.toml"] {
+            let text = std::fs::read_to_string(world.repo().join(file)).unwrap();
+            assert_eq!(text, tracked, "{to}");
+        }
+        assert_eq!(world.read("home/.claude.json"), CLAUDE_HELD);
+        std::fs::remove_file(&link).unwrap();
+        if state.exists() {
+            std::fs::remove_dir_all(&state).unwrap();
+        }
+    }
+
+    std::fs::create_dir(world.at("kept")).unwrap();
+    std::os::unix::fs::symlink(world.at("kept"), &state).unwrap();
+    world.answers(&["setup", "--private", "--accept", "1"]);
+    assert!(world.read("kept/private/wf.toml").contains("[check.lint]"));
+}
+
+#[test]
+fn a_private_choice_is_shared_with_a_file_that_declines_something_already() {
+    let world = World::new();
+    world.commits("package.json", PACKAGE);
+    let theirs = "format = 1\n\n[setup]\ndeclined = [\"npm run lint\"]\n";
+    world.commits("wf.toml", theirs);
+    world.answers(&["setup", "--private", "--accept", "1"]);
+    assert_eq!(
+        world.private_harness().declined,
+        ["npm run test", "npm run build"]
+    );
+    world.answers(&["setup", "--share"]);
+    let shared = world.read("it's a repo/wf.toml");
+    let read = harness_file::HarnessFile::parse(&shared).unwrap();
+    assert_eq!(
+        read.declined,
+        ["npm run lint", "npm run test", "npm run build"]
+    );
+    let checks: Vec<_> = read
+        .checks
+        .iter()
+        .map(|it| it.runs.command.words())
+        .collect();
+    assert_eq!(checks, [["npm", "run", "typecheck"]]);
+    assert!(!world.private("wf.toml").exists());
+    assert_eq!(world.proposed(), []);
+}

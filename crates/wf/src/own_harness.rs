@@ -47,6 +47,22 @@ pub(crate) fn state_is_kept_elsewhere(state: &Path, main: &Path) -> Option<Strin
     })
 }
 
+fn is_its_own_place(main: &Path, folder: &Path, place: &Path) -> anyhow::Result<()> {
+    let own = os::where_it_is_or_would_be(main).join(place.strip_prefix(main)?);
+    let real = os::where_it_is_or_would_be(place);
+    let checkout = real.ancestors().find(|above| os::has_checkout(above));
+    if let Some(checkout) = checkout.filter(|_| real != own) {
+        bail!(
+            "nothing was set up: {} is reached through a symbolic link and is really {}, in the checkout {}, where a private setup changes no file. Replace the link with a file or folder of its own, so that {} holds your private harness itself",
+            place.display(),
+            real.display(),
+            checkout.display(),
+            folder.display()
+        );
+    }
+    Ok(())
+}
+
 fn folder_for(
     found: Option<SurelyFound>,
     main: impl FnOnce() -> Option<PathBuf>,
@@ -231,6 +247,12 @@ impl Plan {
         folder: PathBuf,
         served_by: &ServedBy,
     ) -> anyhow::Result<Plan> {
+        let file = folder.join(harness_file::FILE);
+        is_its_own_place(main, &folder, &folder)?;
+        is_its_own_place(main, &folder, &folder.join(GUIDES))?;
+        if asked.accept.is_some() {
+            is_its_own_place(main, &folder, &file)?;
+        }
         let factory = match served_by {
             ServedBy::AFactory { name, .. } => Some(name.clone()),
             ServedBy::PlainWf => [top, main]
@@ -255,7 +277,7 @@ impl Plan {
                 edits: OwnSettings::of_this_person().with_the_server(main, &folder, &asked.apps)?,
             },
         };
-        let file_is_new = folder.join(harness_file::FILE).symlink_metadata().is_err();
+        let file_is_new = file.symlink_metadata().is_err();
         let choice = asked
             .accept
             .as_ref()

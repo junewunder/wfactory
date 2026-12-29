@@ -1,9 +1,10 @@
+use std::collections::BTreeSet;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use anyhow::{Context, bail};
 use harness_file::{FILE, HarnessFile, NEWEST_FORMAT};
-use toml_edit::{Array, DocumentMut, Item, Value};
+use toml_edit::{Array, DocumentMut, Item, RawString, Value};
 
 use super::proposals::{Proposal, as_toml};
 use crate::install::newline_of;
@@ -31,7 +32,7 @@ pub fn with(
     let mut text = if declined.is_empty() {
         before.to_owned()
     } else {
-        with_declined(before, declined, newline)?
+        with_declined(before, &declined.iter().map(String::as_str).collect())?
     };
     let mut add = |table: &str| {
         if !text.ends_with('\n') {
@@ -65,11 +66,30 @@ fn document(text: &str) -> anyhow::Result<DocumentMut> {
         .with_context(|| format!("cannot read {FILE} as TOML"))
 }
 
-fn has_setup(text: &str) -> anyhow::Result<bool> {
+pub(crate) fn has_setup(text: &str) -> anyhow::Result<bool> {
     Ok(document(text)?.contains_key(SETUP))
 }
 
-fn with_declined(before: &str, declined: &[String], newline: &str) -> anyhow::Result<String> {
+pub(crate) fn with_the_declined_of(before: &str, other: &str) -> anyhow::Result<String> {
+    let other = document(other)?;
+    let declined = other
+        .get(SETUP)
+        .and_then(|setup| setup.get(DECLINED))
+        .and_then(Item::as_array);
+    match declined {
+        Some(declined) => with_declined(before, declined),
+        None => Ok(before.to_owned()),
+    }
+}
+
+fn comment_in(raw: Option<&RawString>) -> &str {
+    raw.and_then(RawString::as_str)
+        .unwrap_or_default()
+        .trim_end()
+}
+
+fn with_declined(before: &str, declined: &Array) -> anyhow::Result<String> {
+    let newline = newline_of(before);
     let mut document = document(before)?;
     let Some(setup) = document.get_mut(SETUP).and_then(Item::as_table_like_mut) else {
         return Ok(before.to_owned());
@@ -81,21 +101,26 @@ fn with_declined(before: &str, declined: &[String], newline: &str) -> anyhow::Re
         .as_array_mut()
         .with_context(|| format!("{SETUP}.{DECLINED} in {FILE} is not a list"))?;
     let on_new_lines = format!("{newline}{INDENT}");
-    let mut before_the_next = list
-        .trailing()
-        .as_str()
-        .unwrap_or_default()
-        .trim_end()
-        .to_owned();
-    for place in declined {
-        let prefix = format!("{before_the_next}{on_new_lines}");
-        before_the_next.clear();
-        list.push_formatted(Value::from(place.as_str()).decorated(prefix, ""));
+    let held: BTreeSet<String> = list.iter().filter_map(text_of).collect();
+    let mut before_the_next = comment_in(Some(list.trailing())).to_owned();
+    for value in declined {
+        before_the_next.push_str(comment_in(value.decor().prefix()));
+        if let Some(place) = text_of(value).filter(|place| !held.contains(place)) {
+            let prefix = format!("{before_the_next}{on_new_lines}");
+            before_the_next.clear();
+            list.push_formatted(Value::from(place).decorated(prefix, ""));
+        }
+        before_the_next.push_str(comment_in(value.decor().suffix()));
     }
-    list.set_trailing(newline);
+    before_the_next.push_str(comment_in(Some(declined.trailing())));
+    list.set_trailing(format!("{before_the_next}{newline}"));
     list.set_trailing_comma(true);
     let written = document.to_string().replace("\r\n", "\n");
     Ok(written.replace('\n', newline))
+}
+
+fn text_of(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
 }
 
 pub fn write(file: &Path, text: &str) -> anyhow::Result<()> {
