@@ -61,6 +61,7 @@ pub const WORDS_IN_EVENTS: &[(&str, &[&str])] = &[
     ("review.ended", &["why_no_answer"]),
     ("run.ended", &["error"]),
     (TRANSITION, &["note", DETAIL]),
+    ("stack.ended", &["why"]),
     ("tool.called", &["why"]),
     ("tool.panicked", &["panic"]),
     ("unit.attempt_not_counted", &["why"]),

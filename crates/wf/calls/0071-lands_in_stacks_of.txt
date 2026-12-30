@@ -1,0 +1,3 @@
+What it gives: The lander runs the landing checks once for several candidates. If they fail, it halves the stack until it finds the change at fault.
+Worth it for: factories whose landing checks are slow and mostly shared by the candidates that wait.
+Shortest call: .lands_in_stacks_of(8)

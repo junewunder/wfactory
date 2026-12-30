@@ -505,6 +505,12 @@ impl Factory {
                 count,
             ),
             limit(
+                "lands_in_stacks_of",
+                "most candidates the lander checks together, split in halves when they fail",
+                &self.lands_in_stacks_of,
+                count,
+            ),
+            limit(
                 "questions_take_defaults_after",
                 "shortest time after which a question takes its default, when its asker set a time",
                 &self.questions_take_defaults_after,

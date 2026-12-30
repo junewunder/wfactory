@@ -109,6 +109,7 @@ pub struct Factory {
     max_refusals: Chosen<u32>,
     checks_run_again: Chosen<u32>,
     queue_cap: Chosen<u32>,
+    lands_in_stacks_of: Chosen<u32>,
     questions_take_defaults_after: Chosen<Option<SignedDuration>>,
     lease: Chosen<SignedDuration>,
     owner_lease: Chosen<SignedDuration>,
@@ -218,6 +219,7 @@ impl Factory {
             max_refusals: Chosen::by_wf(tracker::DEFAULT_MAX_REFUSALS),
             checks_run_again: Chosen::by_wf(lane::DEFAULT_CHECKS_RUN_AGAIN),
             queue_cap: Chosen::by_wf(tracker::DEFAULT_QUEUE_CAP),
+            lands_in_stacks_of: Chosen::by_wf(1),
             questions_take_defaults_after: Chosen::by_wf(None),
             lease: Chosen::by_wf(DEFAULT_LEASE_TTL),
             owner_lease: Chosen::by_wf(lane::DEFAULT_OWNER_LEASE),
@@ -1341,6 +1343,15 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    pub fn lands_in_stacks_of(mut self, most: u32) -> Factory {
+        assert!(
+            most >= 1,
+            "lands_in_stacks_of(0) would land nothing: give the most changes the lander checks together, such as 8, or 1 to check each alone"
+        );
+        self.lands_in_stacks_of = Chosen::by_factory(most);
+        self
+    }
+
     pub fn questions_take_defaults_after(mut self, shortest: SignedDuration) -> Factory {
         self.questions_take_defaults_after = Chosen::by_factory(Some(shortest));
         self
@@ -1447,6 +1458,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             max_refusals: *self.max_refusals,
             checks_run_again: *self.checks_run_again,
             queue_cap: *self.queue_cap,
+            lands_in_stacks_of: *self.lands_in_stacks_of,
             memory_reserve: *self.memory_reserve,
             poll: *self.poll,
             machine_file: Some(jobs::machine_file()),

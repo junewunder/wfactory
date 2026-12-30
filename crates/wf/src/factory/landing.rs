@@ -47,6 +47,11 @@ impl Factory {
             state_dir: state_dir.to_path_buf(),
             settings: Settings {
                 build: os::Build::running()?.into(),
+                lands_in_stacks_of: if args.once {
+                    1
+                } else {
+                    *self.lands_in_stacks_of
+                },
                 ..self.settings(&of.holder(), Vec::new())
             },
             passed_env: self.passed_env(),

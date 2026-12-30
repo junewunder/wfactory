@@ -651,6 +651,7 @@ field Refusal::Broken::why: String
 field Refusal::Conflict::onto: String
 field Refusal::Failed::0: Findings
 field Refusal::KeptMoving::rounds: u32
+field Refusal::LeftTheStack::why: String
 field Refusal::NoVerdict::check: String
 field Refusal::NoVerdict::why: String
 field RefusedTry::attempt: u32
@@ -1230,6 +1231,7 @@ field lane::Settings::holder: String
 field lane::Settings::job_outputs_kept: jobs::old_outputs::OutputsKept
 field lane::Settings::keeps_worker_choice: bool
 field lane::Settings::labels: LabelFilter
+field lane::Settings::lands_in_stacks_of: u32
 field lane::Settings::lease_ttl: jiff::SignedDuration
 field lane::Settings::machine_file: Option<std::path::PathBuf>
 field lane::Settings::max_attempts: u32
@@ -2906,6 +2908,7 @@ fn Factory::job_variables(self, JobVariables) -> Factory, in impl Factory
 fn Factory::keeps_its_build_current(self, KeepsCurrent) -> Factory, in impl Factory
 fn Factory::keeps_the_choice_of_worker(self, &str) -> Factory, in impl Factory
 fn Factory::lander(self, Lander) -> Factory, in impl Factory
+fn Factory::lands_in_stacks_of(self, u32) -> Factory, in impl Factory
 fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::lease(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::left_to_ci(self, LeftToCi) -> Factory, in impl Factory
@@ -5759,6 +5762,7 @@ impl serde::Deserialize for AnotherApproach
 impl serde::Deserialize for Ask
 impl serde::Deserialize for BaseMoved
 impl serde::Deserialize for Build
+impl serde::Deserialize for CandidateId
 impl serde::Deserialize for Cause
 impl serde::Deserialize for Check
 impl serde::Deserialize for EarlierText
@@ -7495,6 +7499,7 @@ variant Refusal::Broken {}, open
 variant Refusal::Conflict {}, open
 variant Refusal::Failed(), open
 variant Refusal::KeptMoving {}, open
+variant Refusal::LeftTheStack {}, open
 variant Refusal::NoVerdict {}, open
 variant Remedy::Job(), open
 variant Remedy::Words(), open

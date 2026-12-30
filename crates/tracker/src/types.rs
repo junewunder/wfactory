@@ -181,7 +181,7 @@ pub(crate) fn is_plain_name(name: &str) -> bool {
     is_lowercase_name(name) && !name.starts_with('-')
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CandidateId(pub i64);
 

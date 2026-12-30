@@ -12,6 +12,7 @@ paths = [
     "crates/lane/src/gather.rs",
     "crates/lane/src/issues.rs",
     "crates/lane/src/land.rs",
+    "crates/lane/src/land/stack.rs",
     "crates/lane/src/lost_tools.rs",
     "crates/lane/src/measure.rs",
     "crates/lane/src/missing_check_program.rs",

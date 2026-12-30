@@ -1,3 +1,5 @@
+pub(crate) mod stacks;
+
 use serde::Deserialize;
 use tracker::{CandidateId, LanderTakes, Taken, Tracker, Unit, UnitId};
 
@@ -5,6 +7,7 @@ use crate::check::{Check, Checked};
 use crate::git::Git;
 use crate::idle_log::{by_name, passed_over_for_level};
 use crate::land::{Landed, Refusal};
+use crate::lander::stacks::{Arranged, Together};
 use crate::lander_of::LanderOf;
 use crate::plan_try::give_back;
 use crate::preview::{Fate, fate_of_end, fate_reached};
@@ -289,12 +292,26 @@ pub fn land_queue(
                 .working_on(Some(works_on))
                 .with_held_by_level(&levels);
             let taken = tracker.take_or_wait(now, tip.as_deref(), &takes)?;
+            let taken = match taken {
+                Ok(first) => {
+                    let size = setup.watched.stacks.take(setup.settings.lands_in_stacks_of);
+                    let mut batch = vec![first];
+                    while batch.len() < size {
+                        match tracker.take_or_wait(now, tip.as_deref(), &takes)? {
+                            Ok(next) => batch.push(next),
+                            Err(_) => break,
+                        }
+                    }
+                    Ok(batch)
+                }
+                Err(wait) => Err(wait),
+            };
             let passed_over = tracker.candidates_passed_over_for_level(&takes, tip.as_deref())?;
             passed_over_for_level(setup, &by_name(passed_over));
             match taken {
                 Ok(taken) => {
                     record_pause(setup, None);
-                    (vec![taken], true)
+                    (taken, true)
                 }
                 Err(wait) => {
                     setup.watched.found_nothing = matches!(wait, tracker::Wait::Empty);
@@ -315,7 +332,14 @@ pub fn land_queue(
             (resumed, false)
         };
         says_it_looked(setup);
-        settled.extend(land_batch(setup, lander, &of, batch, fresh, &mut branch));
+        let (together, alone) = match stacks::arrange(setup, batch)? {
+            Arranged::Alone(alone) => (None, alone),
+            Arranged::Stacked { together, alone } => (Some(together), alone),
+        };
+        if let Some(together) = together {
+            settled.extend(land_stacked(setup, &of, *together, fresh, &mut branch));
+        }
+        settled.extend(land_batch(setup, lander, &of, alone, fresh, &mut branch));
         give_back(setup);
         if mode.takes_one() {
             return Ok(settled);
@@ -395,6 +419,36 @@ pub fn nothing_on_its_way(store: &mut store::Store, now: jiff::Timestamp) -> Res
     Ok(Tracker::new(store).on_its_way(now)? == 0)
 }
 
+fn stop_what_its_lane_left(setup: &mut Setup<'_>, unit: UnitId, attempt: u32) -> Result<(), Error> {
+    crate::start::StopAndWait {
+        store: setup.store,
+        os: setup.os,
+        clock: setup.clock,
+        poll: setup.settings.poll,
+        stop_timeout: setup.settings.stop_timeout,
+        build: &setup.settings.build,
+    }
+    .every_job_of(unit, attempt)
+}
+
+fn land_stacked(
+    setup: &mut Setup<'_>,
+    of: &LanderOf,
+    together: Together,
+    fresh: bool,
+    branch: &mut BranchWatch,
+) -> Vec<LanderSettled> {
+    setup.watched.refs = None;
+    if fresh {
+        for member in &together.stack.members {
+            if let Err(error) = stop_what_its_lane_left(setup, member.unit, member.attempt) {
+                return together.leaves_its_stack(setup, &error);
+            }
+        }
+    }
+    together.land(setup, of, branch)
+}
+
 fn land_batch(
     setup: &mut Setup<'_>,
     lander: Lander,
@@ -408,28 +462,17 @@ fn land_batch(
     for taken in batch {
         let (unit, attempt, candidate) =
             (taken.unit.id, taken.candidate.attempt, taken.candidate.id);
-        if fresh {
-            let left_running = crate::start::StopAndWait {
-                store: setup.store,
-                os: setup.os,
-                clock: setup.clock,
-                poll: setup.settings.poll,
-                stop_timeout: setup.settings.stop_timeout,
-                build: &setup.settings.build,
-            }
-            .every_job_of(unit, attempt);
-            if let Err(error) = left_running {
-                let still_running = Err(error.to_string());
-                settled.push(settle_after_stopping(
-                    setup,
-                    unit,
-                    attempt,
-                    candidate,
-                    Err(Stop::Broken(error)),
-                    still_running,
-                ));
-                continue;
-            }
+        if fresh && let Err(error) = stop_what_its_lane_left(setup, unit, attempt) {
+            let still_running = Err(error.to_string());
+            settled.push(settle_after_stopping(
+                setup,
+                unit,
+                attempt,
+                candidate,
+                Err(Stop::Broken(error)),
+                still_running,
+            ));
+            continue;
         }
         let entry = match Entry::of(taken, setup.scopes.as_ref()) {
             Ok(entry) => entry,
@@ -547,6 +590,10 @@ fn settle_after_stopping(
                 .map_err(Error::from),
             Ok(Err(refusal @ Refusal::BranchBroken { base, .. })) => tracker
                 .put_back_on_broken_base(unit, candidate, base, &refusal.describe(), now)
+                .map(Some)
+                .map_err(Error::from),
+            Ok(Err(refusal @ Refusal::LeftTheStack { why })) => tracker
+                .put_back_not_counted_with_cause(unit, candidate, why, refusal.cause(), now)
                 .map(Some)
                 .map_err(Error::from),
             Ok(Err(refusal)) => {
