@@ -13,6 +13,7 @@ stateDiagram-v2
     rebasing --> refused: conflict
     rebasing --> checking: rebased_onto_what_its_checks_read
     rebasing --> pushing: rebased_around_what_its_checks_read
+    rebasing --> put_back: stack_splits
     rebasing --> stopped: recall
     rebasing --> stopped: lost
     rebasing --> put_back: broke
@@ -20,6 +21,7 @@ stateDiagram-v2
     checking --> refused: failed
     checking --> put_back: fails_at_the_tip_too
     checking --> put_back: no_verdict
+    checking --> put_back: stack_splits
     checking --> stopped: recall
     checking --> stopped: lost
     checking --> put_back: broke
