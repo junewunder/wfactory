@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
-use clap::FromArgMatches;
 use clap::parser::ValueSource;
+use clap::{CommandFactory, FromArgMatches};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, Unit};
 use lane::Clock;
@@ -267,7 +267,7 @@ impl Factory {
     }
 
     pub(super) fn read_words(&self, words: &[String]) -> Result<clap::ArgMatches, clap::Error> {
-        let named = || FactoryCli::command_built_once().name(self.name.clone());
+        let named = || FactoryCli::command().name(self.name.clone());
         let words = std::iter::once(&self.name).chain(words);
         self.asked(named(), named, words.map(OsString::from))
     }

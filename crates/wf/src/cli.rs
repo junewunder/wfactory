@@ -153,22 +153,6 @@ pub struct FactoryCli {
     pub command: FactoryCommand,
 }
 
-impl FactoryCli {
-    pub fn command_built_once() -> clap::Command {
-        static BUILT: std::sync::LazyLock<clap::Command> =
-            std::sync::LazyLock::new(<FactoryCli as clap::CommandFactory>::command);
-        BUILT.clone()
-    }
-
-    #[cfg(test)]
-    pub fn read_by_the_command_built_once(
-        words: impl IntoIterator<Item = impl Into<std::ffi::OsString> + Clone>,
-    ) -> Result<FactoryCli, clap::Error> {
-        let read = FactoryCli::command_built_once().try_get_matches_from(words)?;
-        <FactoryCli as clap::FromArgMatches>::from_arg_matches(&read)
-    }
-}
-
 impl Cli {
     pub fn acting(&self) -> anyhow::Result<Acting> {
         if self.command.by_picks_what_is_listed() {

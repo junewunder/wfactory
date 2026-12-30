@@ -73,7 +73,7 @@ impl Night {
     }
 
     fn plan_as(&self, factory: &Factory, words: &[&str]) -> anyhow::Result<PlannedLine> {
-        let cli = FactoryCli::read_by_the_command_built_once(["f", "at"].iter().chain(words))?;
+        let cli = FactoryCli::try_parse_from(["f", "at"].iter().chain(words))?;
         let acting = cli.acting()?;
         let FactoryCommand::At(AtArgs {
             plan: Some(plan), ..
@@ -111,10 +111,9 @@ impl Night {
             run_planned(ground, id, &mut |command| {
                 let words = arguments(ground.state_dir, command);
                 self.ran.borrow_mut().push(command.words.clone());
-                let cli = FactoryCli::read_by_the_command_built_once(
-                    std::iter::once(String::from("f")).chain(words),
-                )
-                .unwrap();
+                let cli =
+                    FactoryCli::try_parse_from(std::iter::once(String::from("f")).chain(words))
+                        .unwrap();
                 let FactoryCommand::Up(args) = &cli.command else {
                     panic!("only up is planned here");
                 };

@@ -232,7 +232,7 @@ fn factory_with(state: &Path, stands: Stands) {
 }
 
 fn runs(state: &Path, words: &[&str], queues: &[IssueQueue]) -> Result<(), String> {
-    let cli = FactoryCli::command_built_once().try_get_matches_from(["toy"].iter().chain(words));
+    let cli = FactoryCli::command().try_get_matches_from(["toy"].iter().chain(words));
     let cli = cli
         .and_then(|matches| FactoryCli::from_arg_matches(&matches))
         .map_err(|refused| refused.to_string())?;

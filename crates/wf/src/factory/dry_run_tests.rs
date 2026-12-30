@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use clap::Parser;
 use jiff::Timestamp;
 use test_services::{Call, Scripted};
 use tracker::{Acting, STACK_LANDER_SEAT, StopTime};
@@ -56,8 +57,7 @@ impl World {
     }
 
     fn upped(&self, factory: &Factory, words: &[&str]) -> anyhow::Result<Upped> {
-        let cli =
-            FactoryCli::read_by_the_command_built_once(["f", "up"].iter().chain(words)).unwrap();
+        let cli = FactoryCli::try_parse_from(["f", "up"].iter().chain(words)).unwrap();
         let FactoryCommand::Up(args) = cli.command else {
             panic!("up parses as up");
         };

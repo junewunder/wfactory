@@ -625,7 +625,7 @@ impl Factory {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use clap::Parser;
     use os::Lingering;
@@ -726,8 +726,7 @@ pub(super) mod tests {
         (acting, words): (&tracker::Acting, &[&str]),
         on_sleep: &dyn Fn(jiff::Timestamp),
     ) -> Result<String, String> {
-        let cli =
-            FactoryCli::read_by_the_command_built_once(["f", "up"].iter().chain(words)).unwrap();
+        let cli = FactoryCli::try_parse_from(["f", "up"].iter().chain(words)).unwrap();
         let FactoryCommand::Up(args) = cli.command else {
             panic!("up parses as up");
         };
@@ -823,14 +822,10 @@ pub(super) mod tests {
             .unwrap();
             let (_, module) = module_path!().split_once("::").unwrap();
             let test = "up_refuses_an_operator_identity_available_only_in_the_shell";
-            let keeps_the_digest_of_this_program = std::env::var_os("XDG_CACHE_HOME")
-                .map(PathBuf::from)
-                .or_else(|| Some(Path::new(&std::env::var_os("HOME")?).join(".cache")));
             let ran = std::process::Command::new(os::executable().unwrap())
                 .args(["--exact", &format!("{module}::{test}")])
                 .env("TEST_OPERATOR_SHELL", "1")
                 .env("HOME", dir.path())
-                .envs(keeps_the_digest_of_this_program.map(|cache| ("XDG_CACHE_HOME", cache)))
                 .env("GIT_CONFIG_GLOBAL", config)
                 .output()
                 .unwrap();
