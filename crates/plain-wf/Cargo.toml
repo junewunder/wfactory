@@ -17,6 +17,7 @@ guides.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+lane.workspace = true
 os.workspace = true
 same-features.workspace = true
 serde_json.workspace = true

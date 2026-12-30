@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use git_places::ListedTree;
 use serde::{Deserialize, Serialize};
 
 use crate::brought::Bring;
@@ -786,16 +787,18 @@ pub(crate) fn holders(
     dir: &Path,
     local: &str,
 ) -> Result<Vec<PathBuf>, crate::ToolError> {
-    let listed = git.bytes(dir, &git_places::LISTS_TREES, None)?;
-    Ok(holders_among(&listed, local))
+    let listed = git.work_trees(dir)?;
+    Ok(holders_among(&listed, local).map(Path::to_owned).collect())
 }
 
-pub(crate) fn holders_among(listed: &[u8], local: &str) -> Vec<PathBuf> {
-    git_places::listed_trees(listed)
-        .into_iter()
-        .filter(|tree| tree.branch.as_deref() == Some(local))
-        .map(|tree| tree.path)
-        .collect()
+pub(crate) fn holders_among<'a>(
+    listed: &'a [ListedTree],
+    local: &'a str,
+) -> impl Iterator<Item = &'a Path> {
+    listed
+        .iter()
+        .filter(move |tree| tree.branch.as_deref() == Some(local))
+        .map(|tree| tree.path.as_path())
 }
 
 #[derive(Debug)]
@@ -861,10 +864,9 @@ mod tests {
 
     #[test]
     fn only_work_trees_on_the_branch_hold_it() {
-        let listed = b"worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2\nbranch refs/heads/topic-1\n\nworktree /w/other\nHEAD 3\nbranch refs/heads/topic-12\n\nworktree /w/detached\nHEAD 4\ndetached\n\n";
-        assert_eq!(
-            holders_among(listed, "refs/heads/topic-1"),
-            [Path::new("/w/a1")]
-        );
+        let listed = b"worktree /repo\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2222222222222222222222222222222222222222\nbranch refs/heads/topic-1\n\nworktree /w/other\nHEAD 3333333333333333333333333333333333333333\nbranch refs/heads/topic-12\n\nworktree /w/detached\nHEAD 4444444444444444444444444444444444444444\ndetached\n\n";
+        let listed = git_places::listed_trees(listed).unwrap();
+        let holding: Vec<&Path> = holders_among(&listed, "refs/heads/topic-1").collect();
+        assert_eq!(holding, [Path::new("/w/a1")]);
     }
 }

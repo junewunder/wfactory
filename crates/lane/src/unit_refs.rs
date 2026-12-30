@@ -143,13 +143,14 @@ pub(crate) fn delete_of_finished(
     let listed = if of_finished.is_empty() {
         Vec::new()
     } else {
-        git.bytes(root, &git_places::LISTS_TREES, None)?
+        git.work_trees(root)?
     };
     drop(trees);
     let mut deleted = Vec::new();
     let mut kept = BTreeSet::new();
     for (name, owner) in of_finished {
-        if !holders_among(&listed, name).is_empty() || keeps_finished_work(setup, git, owner, name)?
+        if holders_among(&listed, name).next().is_some()
+            || keeps_finished_work(setup, git, owner, name)?
         {
             kept.insert(name.to_owned());
             continue;

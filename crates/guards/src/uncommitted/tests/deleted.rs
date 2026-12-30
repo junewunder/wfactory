@@ -334,6 +334,39 @@ fn a_work_tree_is_found_however_the_call_names_it() {
 }
 
 #[test]
+fn a_work_tree_whose_path_holds_lines_of_gits_list_keeps_its_files_and_commits() {
+    for name in [
+        "parent\nbare\nmore/topic",
+        "parent\nHEAD deadbeef\nmore/topic",
+    ] {
+        let fixture = Fixture::new();
+        fixture.tree(name, &["--detach"]);
+        fixture.commits(name, "one");
+        let tip = fixture.tip_in(name, "HEAD");
+        fixture.write_in(name, "loose", b"loose");
+        let command = "git worktree remove --force topic";
+        assert_eq!(fixture.would_copy(command), files(name, &["loose"]));
+        let told = fixture.asks(command).unwrap().advice.reason;
+        assert!(told.contains("kept 1 commit found nowhere else"), "{told}");
+        fixture.git(&["worktree", "remove", "--force", "topic"]);
+        assert!(!fixture.top(name).exists());
+        assert_eq!(fixture.only_copy().files, [PathBuf::from("loose")]);
+        assert_eq!(fixture.branches_again(), [branch("topic", &tip)]);
+    }
+}
+
+#[test]
+fn a_work_tree_removed_while_gits_list_can_be_read_in_two_ways_is_told_to_be_in_no_copy() {
+    let fixture = Fixture::new();
+    fixture.tree("parent\nbare\n\nworktree /topic", &["--detach"]);
+    let told = fixture.told("git worktree remove --force topic");
+    assert!(
+        told.contains("wf made no copy") && told.contains("can be read in two ways"),
+        "{told}"
+    );
+}
+
+#[test]
 fn a_work_tree_and_its_branch_removed_together_keep_the_commits_once() {
     let fixture = Fixture::new();
     fixture.tree("w", &["-b", "topic"]);

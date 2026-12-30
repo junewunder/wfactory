@@ -78,7 +78,7 @@ pub fn make_again_what_is_gone(moved: &Move) -> anyhow::Result<()> {
 
 fn is_registered(moved: &Move) -> anyhow::Result<bool> {
     let listed = Git::in_folder(&moved.checkout).bytes(&git_places::LISTS_TREES)?;
-    Ok(git_places::listed_trees(&listed)
+    Ok(git_places::listed_trees(&listed)?
         .iter()
         .any(|tree| tree.path == moved.folder))
 }

@@ -56,15 +56,12 @@ fn git_dir(git: &Git<'_>, top: &Path, which: &str) -> anyhow::Result<PathBuf> {
 }
 
 fn trees_of(git: &Git<'_>, main: &Path) -> anyhow::Result<Vec<Tree>> {
-    let listed = git.bytes(main, &git_places::LISTS_TREES, None)?;
-    let trees = git_places::listed_trees(&listed)
-        .into_iter()
-        .map(|tree| Tree {
-            path: tree.path.canonicalize().unwrap_or(tree.path),
-            moved_to: None,
-            head: tree.head,
-            branch: tree.branch,
-        });
+    let trees = git.work_trees(main)?.into_iter().map(|tree| Tree {
+        path: tree.path.canonicalize().unwrap_or(tree.path),
+        moved_to: None,
+        head: tree.head,
+        branch: tree.branch,
+    });
     Ok(trees.collect())
 }
 

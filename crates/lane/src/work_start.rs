@@ -986,8 +986,7 @@ fn head_of(dir: &Path) -> Result<HeadWas, ToolError> {
 }
 
 pub(crate) fn main_work_tree(dir: &Path) -> Result<PathBuf, ToolError> {
-    let listed = GIT.bytes(dir, &git_places::LISTS_TREES, None)?;
-    let first = git_places::listed_trees(&listed).into_iter().next();
+    let first = GIT.work_trees(dir)?.into_iter().next();
     Ok(first.map_or_else(|| dir.to_path_buf(), |first| first.path))
 }
 

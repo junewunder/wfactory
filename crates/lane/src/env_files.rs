@@ -58,8 +58,8 @@ fn trees_at(git: &Git, place: &Path) -> Result<Vec<PathBuf>, ToolError> {
     let Some(own) = top_of(git, folder)? else {
         return Ok(Vec::new());
     };
-    let listed = git.bytes(&own, &git_places::LISTS_TREES, None)?;
-    let main = git_places::listed_trees(&listed)
+    let main = git
+        .work_trees(&own)?
         .into_iter()
         .next()
         .filter(|first| first.path.is_dir());

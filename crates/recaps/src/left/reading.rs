@@ -180,7 +180,7 @@ impl Files {
 
 pub fn trees_of(here: &WorkTree) -> anyhow::Result<Vec<Tree>> {
     let answer = here.git(&git_places::LISTS_TREES, None, None)?;
-    let mut trees: Vec<Tree> = git_places::listed_trees(&answer)
+    let mut trees: Vec<Tree> = git_places::listed_trees(&answer)?
         .into_iter()
         .filter(|listed| listed.path.is_dir())
         .filter_map(|listed| {

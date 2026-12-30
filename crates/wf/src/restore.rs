@@ -468,8 +468,8 @@ impl Restore<'_> {
 
     fn checked_out_elsewhere(&self, git: &Git<'_>) -> anyhow::Result<BTreeMap<String, PathBuf>> {
         let of_the_state = self.state_dir.canonicalize()?;
-        let listed = git.bytes(self.root, &git_places::LISTS_TREES, None)?;
-        Ok(git_places::listed_trees(&listed)
+        Ok(git
+            .work_trees(self.root)?
             .into_iter()
             .filter(|tree| !tree.path.starts_with(&of_the_state))
             .filter_map(|tree| Some((tree.branch?, tree.path)))

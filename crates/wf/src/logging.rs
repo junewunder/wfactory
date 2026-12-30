@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
-use git_places::{LISTS_TREES, ListedTree, OLDEST_GIT, absolute, listed_trees};
+use git_places::{LISTS_TREES, ListedTree, OLDEST_GIT, UnclearTrees, absolute, listed_trees};
 use tracing::Level;
 use tracing_subscriber::filter::{FilterExt, LevelFilter, filter_fn};
 use tracing_subscriber::layer::{Filter, SubscriberExt};
@@ -195,6 +195,8 @@ pub enum NoMainCheckout {
     Unrecorded { store: PathBuf },
     #[error("{0}")]
     GitTooOld(GitTooOld),
+    #[error(transparent)]
+    UnclearTrees(#[from] UnclearTrees),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -247,7 +249,7 @@ pub fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
         return Ok(PathBuf::from(top));
     }
     let store = PathBuf::from(common);
-    listed_worktrees(dir)
+    listed_worktrees(dir)?
         .and_then(|listed| first_worktree(&listed))
         .filter(|main| *main != store && holds_its_files(main))
         .ok_or_else(|| NoMainCheckout::Unrecorded { store }.unless_git_is_too_old(dir))
@@ -278,7 +280,7 @@ fn holds_its_files(checkout: &Path) -> bool {
         })
 }
 
-fn listed_worktrees(dir: &Path) -> Option<Vec<ListedTree>> {
+fn listed_worktrees(dir: &Path) -> Result<Option<Vec<ListedTree>>, UnclearTrees> {
     Command::new("git")
         .args(LISTS_TREES)
         .current_dir(dir)
@@ -286,6 +288,7 @@ fn listed_worktrees(dir: &Path) -> Option<Vec<ListedTree>> {
         .ok()
         .filter(|output| output.status.success())
         .map(|output| listed_trees(&output.stdout))
+        .transpose()
 }
 
 fn first_worktree(listed: &[ListedTree]) -> Option<PathBuf> {
@@ -310,7 +313,7 @@ pub struct Worktrees {
 
 pub fn worktrees_of(checkout: &Path) -> Result<Worktrees, NoMainCheckout> {
     let main = main_checkout_of(checkout);
-    let listed = listed_worktrees(checkout)
+    let listed = listed_worktrees(checkout)?
         .ok_or_else(|| NoMainCheckout::NotInCheckout.unless_git_is_too_old(checkout))?;
     let bare = listed.first().is_some_and(|first| first.is_bare);
     let linked: Vec<PathBuf> = listed.into_iter().skip(1).map(|tree| tree.path).collect();
@@ -960,13 +963,13 @@ mod tests {
     #[test]
     fn a_bare_repository_has_no_main_checkout_in_its_worktree_list() {
         assert_eq!(
-            super::first_worktree(&super::listed_trees(b"worktree /store/x.git\nbare\n\nworktree /trees/a\nHEAD 1\nbranch refs/heads/a\n\n")),
+            super::first_worktree(&super::listed_trees(b"worktree /store/x.git\nbare\n\nworktree /trees/a\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/a\n\n").unwrap()),
             None
         );
         assert_eq!(
             super::first_worktree(&super::listed_trees(
-                b"worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /trees/a\nbare\n\n"
-            )),
+                b"worktree /repo\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n\nworktree /trees/a\nbare\n\n"
+            ).unwrap()),
             Some(std::path::PathBuf::from("/repo"))
         );
     }

@@ -7,6 +7,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+thiserror.workspace = true
+
 [dev-dependencies]
 same-features.workspace = true
 tempfile.workspace = true

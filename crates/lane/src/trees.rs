@@ -562,7 +562,7 @@ impl Look {
             None => Vec::new(),
         };
         Ok(Look {
-            entries: entries(&git.bytes(root, &git_places::LISTS_TREES, None)?),
+            entries: entries(git.work_trees(root)?),
             defaults,
             common_dir: common_dir(git, root)?,
             sessions,
@@ -695,9 +695,9 @@ pub struct ListedTree {
 pub fn listed_trees(root: &Path, state_dir: &Path) -> Result<Vec<ListedTree>, Error> {
     let held = hold_trees(state_dir)?;
     let git = Git::limited_to(DEFAULT_GIT_LIMIT);
-    let listed = git.bytes(root, &git_places::LISTS_TREES, None)?;
+    let listed = git.work_trees(root)?;
     drop(held);
-    Ok(entries(&listed)
+    Ok(entries(listed)
         .into_iter()
         .map(|entry| ListedTree {
             is_gone: is_gone(&entry.path),
@@ -711,8 +711,8 @@ pub fn listed_trees(root: &Path, state_dir: &Path) -> Result<Vec<ListedTree>, Er
         .collect())
 }
 
-fn entries(listed: &[u8]) -> Vec<Entry> {
-    git_places::listed_trees(listed)
+fn entries(listed: Vec<git_places::ListedTree>) -> Vec<Entry> {
+    listed
         .into_iter()
         .enumerate()
         .map(|(at, tree)| Entry {

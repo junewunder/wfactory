@@ -222,13 +222,9 @@ pub(crate) fn checkouts_of(git: &Git, state_dir: &Path, dir: &Path) -> Result<Ve
     }
     found.push(common);
     let trees = hold_trees(state_dir)?;
-    let listed = git.bytes(dir, &git_places::LISTS_TREES, None)?;
+    let listed = git.work_trees(dir)?;
     drop(trees);
-    found.extend(
-        git_places::listed_trees(&listed)
-            .into_iter()
-            .map(|tree| tree.path),
-    );
+    found.extend(listed.into_iter().map(|tree| tree.path));
     Ok(found.into_iter().filter(|path| path.is_dir()).collect())
 }
 

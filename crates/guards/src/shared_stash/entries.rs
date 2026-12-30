@@ -1,7 +1,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::git::{Git, fields, path_of, shared_folder_of, trees_of};
+use crate::git::{Git, fields, is_an_unclear_list, path_of, shared_folder_of, trees_of};
 
 const STASH: &str = "refs/stash";
 const BEGINS_THE_MESSAGE: [&str; 2] = ["WIP on ", "On "];
@@ -127,7 +127,11 @@ fn read_move(line: &[u8]) -> Option<Move> {
 }
 
 fn trees(here: &Path) -> anyhow::Result<Vec<Tree>> {
-    let mut trees: Vec<Tree> = trees_of(here)?
+    let listed = match trees_of(here) {
+        Err(unclear) if is_an_unclear_list(&unclear) => return Ok(Vec::new()),
+        listed => listed?,
+    };
+    let mut trees: Vec<Tree> = listed
         .into_iter()
         .map(|tree| Tree {
             path: tree.path.canonicalize().unwrap_or(tree.path),

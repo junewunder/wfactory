@@ -1,8 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use support::apart_from_a_surrounding_factory;
 use test_services::{command_in_world, in_a_terminal};
 
 const GIT_OF_2018: &str = r#"#!/bin/sh
@@ -63,17 +66,8 @@ impl World {
 
     fn wf(&self, folder: &Path, args: &[&str]) -> Command {
         let path = std::env::var("PATH").unwrap();
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), self.dir.path());
-        let of_a_session = [
-            "CLAUDE_CONFIG_DIR",
-            "WF_STATE_DIR",
-            "WF_UNIT",
-            "WF_ATTEMPT",
-            "WF_EFFECT",
-        ];
-        for name in of_a_session.iter().chain(wf::SET_BY_AN_AGENT_APP) {
-            command.env_remove(name);
-        }
+        let mut command =
+            apart_from_a_surrounding_factory(env!("CARGO_BIN_EXE_wf"), self.dir.path());
         command
             .args(args)
             .current_dir(folder)

@@ -112,10 +112,10 @@ impl OwnerScope {
     fn other_trees(&self, state_dir: &Path) -> Result<Vec<PathBuf>, Error> {
         let git = Git::limited_to(DEFAULT_GIT_LIMIT);
         let held = hold_trees(state_dir)?;
-        let listed = git.bytes(&self.checkout, &git_places::LISTS_TREES, None)?;
+        let listed = git.work_trees(&self.checkout)?;
         drop(held);
         let (own, state_dir) = (real(&self.checkout), real(state_dir));
-        Ok(git_places::listed_trees(&listed)
+        Ok(listed
             .into_iter()
             .filter(|tree| !tree.is_bare)
             .filter_map(|tree| tree.path.canonicalize().ok())

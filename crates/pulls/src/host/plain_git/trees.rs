@@ -19,8 +19,7 @@ fn names(listed: &[u8]) -> impl Iterator<Item = String> {
 
 impl WorkTrees {
     pub fn listed(_: &TreesHeld, root: &Path) -> Result<WorkTrees, ToolError> {
-        let listed = GIT.bytes(root, &git_places::LISTS_TREES, None)?;
-        Ok(WorkTrees(git_places::listed_trees(&listed)))
+        Ok(WorkTrees(GIT.work_trees(root)?))
     }
 
     pub fn main(&self) -> anyhow::Result<&Path> {

@@ -258,9 +258,13 @@ pub fn shared_folder_of(folder: &Path) -> anyhow::Result<PathBuf> {
     git_folder_of(folder, "--git-common-dir")
 }
 
+pub fn is_an_unclear_list(error: &anyhow::Error) -> bool {
+    error.is::<git_places::UnclearTrees>()
+}
+
 pub fn trees_of(folder: &Path) -> anyhow::Result<Vec<ListedTree>> {
     let listed = Git::new(folder, &git_places::LISTS_TREES).bytes()?;
-    Ok(git_places::listed_trees(&listed))
+    Ok(git_places::listed_trees(&listed)?)
 }
 
 pub fn top_or_git_folder_of(folder: &Path) -> anyhow::Result<PathBuf> {

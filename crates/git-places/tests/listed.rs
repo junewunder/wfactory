@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use git_places::{LISTS_TREES, ListedTree, absolute, listed_trees};
+use git_places::{LISTS_TREES, ListedTree, UnclearTrees, absolute, listed_trees};
 
 fn git(folder: &Path, args: &[&str]) -> Vec<u8> {
     let ran = Command::new("git")
@@ -33,7 +33,7 @@ fn each_work_tree_is_read_as_it_is_whatever_its_path_and_the_reason_of_its_lock_
         ..ListedTree::default()
     };
     let on = |branch: &str| Some(format!("refs/heads/{branch}"));
-    let listed = |from: &Path| listed_trees(&git(from, &LISTS_TREES));
+    let listed = |from: &Path| listed_trees(&git(from, &LISTS_TREES)).unwrap();
     let unborn = ListedTree {
         branch: on("trunk"),
         ..tree(&main)
@@ -85,6 +85,77 @@ fn each_work_tree_is_read_as_it_is_whatever_its_path_and_the_reason_of_its_lock_
         ..tree(&bare)
     };
     assert_eq!(listed(&bare), [is_bare]);
+}
+
+#[test]
+fn a_path_that_holds_lines_of_the_list_is_read_whole_or_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let world = temp.path().canonicalize().unwrap();
+    let main = world.join("main");
+    std::fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q", "-b", "trunk"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let head = text(git(&main, &["rev-parse", "HEAD"]));
+    let listed = || listed_trees(&git(&main, &LISTS_TREES));
+    let add = |path: &Path| {
+        let path = path.to_str().unwrap();
+        git(&main, &["worktree", "add", "-q", "--detach", path]);
+    };
+    let whole = [
+        String::from("parent\nbare\nmore/topic"),
+        String::from("parent\nHEAD deadbeef\nmore/topic"),
+        String::from("parent\nHEAD deadbeef\ndetached\n\nworktree /topic"),
+        format!("parent\nHEAD {head}\ndetached\nmore/topic"),
+        format!("parent\nHEAD {head}\ndetached\n\nmore/topic"),
+        format!("parent\nHEAD {head}\ndetached\n\nworktree more/topic"),
+        String::from("parent\nbare\nlocked"),
+        String::from("parent\nbare"),
+    ];
+    for name in &whole {
+        let path = world.join(name);
+        add(&path);
+        let expected = ListedTree {
+            path: path.clone(),
+            head: Some(head.clone()),
+            ..ListedTree::default()
+        };
+        assert_eq!(listed().unwrap()[1..], [expected], "{name:?}");
+        git(
+            &main,
+            &["worktree", "remove", "--force", path.to_str().unwrap()],
+        );
+    }
+
+    for above in [
+        String::from("parent\nbare\n\nworktree "),
+        format!("parent\nHEAD {head}\nbranch refs/heads/x\n\nworktree "),
+    ] {
+        let folder = world.join(above);
+        let path = folder.join("topic");
+        add(&path);
+        assert_eq!(listed(), Err(UnclearTrees::NamedLikeTheList { folder }));
+        git(
+            &main,
+            &["worktree", "remove", "--force", path.to_str().unwrap()],
+        );
+        std::fs::remove_dir(path.parent().unwrap()).unwrap();
+        assert_eq!(listed().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn an_answer_that_is_no_whole_list_is_refused_with_the_line_it_stops_at() {
+    let refused = |line: &str| {
+        Err(UnclearTrees::NotRead {
+            line: line.to_owned(),
+        })
+    };
+    assert_eq!(listed_trees(b""), Ok(Vec::new()));
+    assert_eq!(listed_trees(b"no list\n"), refused("no list"));
+    assert_eq!(
+        listed_trees(b"worktree /a\nbare\n\nworktree /b\nHEAD "),
+        refused("worktree /b")
+    );
 }
 
 #[test]

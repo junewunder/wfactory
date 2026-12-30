@@ -574,6 +574,7 @@ version = "0.1.0"
 dependencies = [
  "same-features",
  "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -1215,6 +1216,7 @@ name = "plain-wf"
 version = "0.1.0"
 dependencies = [
  "guides",
+ "lane",
  "os",
  "same-features",
  "serde_json",

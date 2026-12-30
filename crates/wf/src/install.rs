@@ -167,7 +167,7 @@ impl Install {
     }
 
     fn filled(&self, script: &str) -> String {
-        [
+        let filled = [
             ("@WHOSE@", include_str!("install/whose.sh")),
             ("@REMOTE@", &self.remote_in_quotes()),
             ("@OF_THIS@", &self.releases_under("top")),
@@ -187,7 +187,8 @@ impl Install {
         .into_iter()
         .fold(String::from(script), |script, (blank, filled)| {
             script.replace(blank, filled)
-        })
+        });
+        git_places::filled_in(&filled)
     }
 
     pub(crate) fn is_shim(name: &str, text: &str) -> bool {
@@ -714,7 +715,11 @@ pub fn runs_the_main_checkouts_code(state_dir: &Path) -> bool {
         Some(main) => Some(main),
         None => match crate::logging::main_checkout() {
             Err(NoMainCheckout::NotInCheckout) => None,
-            Err(NoMainCheckout::Unrecorded { .. } | NoMainCheckout::GitTooOld(_)) => return false,
+            Err(
+                NoMainCheckout::Unrecorded { .. }
+                | NoMainCheckout::GitTooOld(_)
+                | NoMainCheckout::UnclearTrees(_),
+            ) => return false,
             Ok(main) => {
                 if crate::logging::git_toplevel().is_some_and(|top| !is_same_folder(&top, &main)) {
                     return false;
