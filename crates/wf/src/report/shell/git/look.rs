@@ -10,10 +10,9 @@ use super::{AsksGit, Checkout, GIT, KnownCommit};
 use crate::first_look::work_tree::is_in_no_repository;
 use crate::install::without_a_sign_in;
 
-const CHANGES_NOTHING_AND_PRINTS_PLAINLY: [&str; 9] = [
+const CHANGES_NOTHING_AND_PRINTS_PLAINLY: &[&str] = &[
     "--no-pager",
     "--no-optional-locks",
-    "--no-advice",
     "-c",
     "core.fsmonitor=false",
     "-c",
@@ -22,6 +21,7 @@ const CHANGES_NOTHING_AND_PRINTS_PLAINLY: [&str; 9] = [
     "core.hooksPath=/dev/null",
 ];
 const NO_LAZY_FETCH_ENV: &str = "GIT_NO_LAZY_FETCH";
+const ADVICE_ENV: &str = "GIT_ADVICE";
 const NO_PROTOCOL: &str = "none";
 const IN_ENGLISH: (&str, &str) = ("LC_ALL", "C");
 const LEFT_SOME_OUT: i32 = 1;
@@ -29,6 +29,7 @@ const WOULD_REMOVE: &str = "Would remove ";
 const STOPS_ITS_FOLDER: &str = "warning: could not lstat ";
 const IN_NO_WORK_TREE: &str = "this operation must be run in a work tree";
 const NOT_SET: i32 = 1;
+const KNOWS_NO_SUCH_OPTION: i32 = 129;
 const RUNS_IN: &str = "-C";
 const NAMES_THE_REPOSITORY: &str = "--git-dir";
 pub(super) const BRANCHES: &str = "refs/heads/";
@@ -118,6 +119,7 @@ fn ask(asks: AsksGit, folder: &Path, for_git: &[String], args: &[&str], paths: &
         .current_dir(folder)
         .env(lane::GIT_PROTOCOLS_ENV, NO_PROTOCOL)
         .env(NO_LAZY_FETCH_ENV, "1")
+        .env(ADVICE_ENV, "0")
         .env(IN_ENGLISH.0, IN_ENGLISH.1)
         .stdin(Stdio::null());
     if !paths.is_empty() {
@@ -243,8 +245,10 @@ impl Look {
             return Ok(Some(places.seen_from(asks, folder, for_git)));
         }
         let place = |what| place(asks, folder, &for_git, what);
-        let Ok(git_dir) = place("--git-dir")? else {
-            return Ok(None);
+        let git_dir = match place("--git-dir")? {
+            Ok(git_dir) => git_dir,
+            Err(refused) if refused.code == KNOWS_NO_SUCH_OPTION => return Err(refused.into()),
+            Err(_) => return Ok(None),
         };
         let places = Places {
             git_dir,
