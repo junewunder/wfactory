@@ -50,7 +50,7 @@ fn state_dir() -> tempfile::TempDir {
 }
 
 fn settings(factory: &Factory, state_dir: &Path, words: &[&str]) -> Result<(), String> {
-    let cli = FactoryCli::try_parse_from(["f", "settings"].iter().chain(words))
+    let cli = FactoryCli::read_by_the_command_built_once(["f", "settings"].iter().chain(words))
         .map_err(|refused| refused.to_string())?;
     let acting = cli.acting().map_err(|refused| refused.to_string())?;
     let FactoryCommand::Settings(command) = &cli.command else {

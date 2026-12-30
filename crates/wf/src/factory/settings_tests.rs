@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use clap::Parser;
 use jiff::{SignedDuration, Timestamp};
 use lane::{Cx, Outcome, Stop};
 use test_services::{Call, Scripted};
@@ -128,7 +127,8 @@ impl World {
         words: &[&str],
         on_sleep: &dyn Fn(Timestamp),
     ) -> anyhow::Result<Upped> {
-        let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(words)).unwrap();
+        let cli =
+            FactoryCli::read_by_the_command_built_once(["toy", "up"].iter().chain(words)).unwrap();
         let FactoryCommand::Up(args) = cli.command else {
             panic!("up parses as up");
         };

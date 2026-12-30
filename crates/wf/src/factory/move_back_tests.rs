@@ -2,7 +2,6 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use clap::Parser;
 use jiff::{SignedDuration, Timestamp};
 use os::{Build, End, How, JobName, Observed, Unreachable};
 use rusqlite::{Connection, OpenFlags};
@@ -93,7 +92,7 @@ fn up(factory: &Factory, os: &Scripted, root: &Path, state: &Path) {
 }
 
 fn up_whose_keeper_never_starts(factory: &Factory, os: &Scripted, root: &Path, state: &Path) {
-    let cli = FactoryCli::try_parse_from(["toy", "up"]).unwrap();
+    let cli = FactoryCli::read_by_the_command_built_once(["toy", "up"]).unwrap();
     let FactoryCommand::Up(args) = cli.command else {
         panic!("up parses as up");
     };

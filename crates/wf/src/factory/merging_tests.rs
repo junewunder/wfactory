@@ -1,7 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
-use clap::Parser;
 use jiff::{SignedDuration, Timestamp};
 use lane::{Keeper, Member, MemberTag};
 use machines::Machine as _;
@@ -203,7 +202,7 @@ impl Merger {
         let acting = Acting::new("overseer-2", "den goes home").unwrap();
         let mut words = vec![String::from("f")];
         words.extend(asked.words(&acting, "attic"));
-        let cli = FactoryCli::try_parse_from(words)?;
+        let cli = FactoryCli::read_by_the_command_built_once(words)?;
         assert_eq!(cli.acting()?, acting);
         assert!(cli.global.json);
         let FactoryCommand::StopMerging(args) = &cli.command else {

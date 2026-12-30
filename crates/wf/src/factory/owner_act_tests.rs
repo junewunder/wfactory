@@ -323,7 +323,7 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
 }
 
 fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
-    let cli = FactoryCli::try_parse_from(["f"].iter().chain(words))?;
+    let cli = FactoryCli::read_by_the_command_built_once(["f"].iter().chain(words))?;
     let acting = cli.acting()?;
     let state_dir = dir.join("state");
     let out = Output::of(true);

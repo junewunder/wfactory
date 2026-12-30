@@ -208,7 +208,8 @@ fn remove_unused(path: &Path, build: &Build) -> anyhow::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::{self, File};
+    use std::io::Read;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use std::process::Command;
@@ -227,8 +228,24 @@ mod tests {
         let exe = dir.path().join("factory");
         fs::write(&exe, b"another build").unwrap();
         let build = Build::running().unwrap();
-        let mut copied = copy_of(dir.path(), &build, &exe, Path::new(os::RUNNING_IMAGE)).unwrap();
-        assert_eq!(Build::of_file(copied.publish().unwrap()).unwrap(), build);
+        let running = Path::new(os::RUNNING_IMAGE);
+        let mut copied = copy_of(dir.path(), &build, &exe, running).unwrap();
+        let (running, copy) = (
+            File::open(running).unwrap(),
+            File::open(copied.publish().unwrap()).unwrap(),
+        );
+        let next_piece = |mut file: &File| {
+            let mut piece = Vec::new();
+            file.by_ref().take(1 << 20).read_to_end(&mut piece).unwrap();
+            piece
+        };
+        loop {
+            let piece = next_piece(&running);
+            assert!(piece == next_piece(&copy), "the copy is another program");
+            if piece.is_empty() {
+                break;
+            }
+        }
     }
 
     #[test]

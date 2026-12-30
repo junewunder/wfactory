@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
-use clap::Parser;
 use jiff::Timestamp;
 use os::{Build, End, How, JobName, Observed, Unreachable};
 use rusqlite::{Connection, TransactionBehavior};
@@ -129,7 +128,8 @@ impl World {
     }
 
     fn up(&self, words: &[&str]) -> Result<String, String> {
-        let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(words)).unwrap();
+        let cli =
+            FactoryCli::read_by_the_command_built_once(["toy", "up"].iter().chain(words)).unwrap();
         let FactoryCommand::Up(args) = cli.command else {
             panic!("up parses as up");
         };
