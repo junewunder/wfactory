@@ -624,6 +624,7 @@ impl Factory {
         self.check_personal().map_err(|error| error.to_string())?;
         self.refused_job_variables()?;
         self.refused_dev_servers()?;
+        self.refused_stacks()?;
         self.refused_reviewer()?;
         self.checked_own_build()?;
         self.guards.checked()?;

@@ -43,14 +43,20 @@ impl Stack {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        row.map(|(effect, input)| {
-            serde_json::from_str(&input).map_err(|_| Error::Corrupt {
-                effect,
-                column: "input",
-                value: input,
-            })
-        })
-        .transpose()
+        Ok(row.and_then(|(effect, input)| {
+            serde_json::from_str(&input)
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        name: "stack.unreadable",
+                        unit = unit.0,
+                        attempt,
+                        effect,
+                        why = %error,
+                        "stack.unreadable"
+                    );
+                })
+                .ok()
+        }))
     }
 
     pub(crate) fn holds(&self, candidate: CandidateId) -> bool {
@@ -96,6 +102,7 @@ pub(crate) enum StackFate {
     Landed,
     Splits,
     Moved,
+    Recalled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,10 +234,18 @@ impl Cx<'_> {
             }
             Pushed::Moved => {
                 walk.on(Event::KeptMoving)?;
-                let why = String::from(
-                    "the branch moved or a stacked change was recalled while the stack was checked, so it is stacked again",
-                );
-                Ok(ends(StackFate::Moved, why, stacked))
+                let (fate, why) = if self.a_member_is_recalled(stack)? {
+                    (
+                        StackFate::Recalled,
+                        "a stacked change was recalled while the stack was checked, so the rest are stacked again",
+                    )
+                } else {
+                    (
+                        StackFate::Moved,
+                        "the branch moved while the stack was checked, so its changes are checked again",
+                    )
+                };
+                Ok(ends(fate, String::from(why), stacked))
             }
         }
     }

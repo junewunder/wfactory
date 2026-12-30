@@ -1,16 +1,20 @@
 use rusqlite::{OptionalExtension, params};
 use tracker::Taken;
 
-use super::{BranchWatch, Desk, Entry, LanderSettled, Landing, settle};
+use super::{
+    BranchWatch, Desk, Entry, LanderSettled, Landing, settle, settle_after_stopping,
+    stop_what_its_lane_left,
+};
 use crate::check::Check;
-use crate::land::Refusal;
 use crate::land::stack::{Member, Stack, StackEnded, StackFate};
+use crate::land::{LAND_ROUNDS, Refusal};
 use crate::lander_of::LanderOf;
 use crate::{Error, Setup, Stop};
 
 #[derive(Debug, Default)]
 pub(crate) struct Sizes {
     next: Vec<usize>,
+    moves: u32,
 }
 
 impl Sizes {
@@ -26,6 +30,20 @@ impl Sizes {
 
     fn again(&mut self, members: usize) {
         self.next.push(members);
+    }
+
+    fn moved(&mut self, members: usize) {
+        self.moves += 1;
+        if self.moves < LAND_ROUNDS {
+            self.again(members);
+        } else {
+            self.split(members);
+        }
+    }
+
+    fn landed(&mut self, left_out: usize) {
+        self.moves = 0;
+        self.one_by_one(left_out);
     }
 
     fn one_by_one(&mut self, members: usize) {
@@ -219,13 +237,18 @@ impl Together {
                 if let Err(Stop::Broken(error)) = &landing {
                     crate::outage::began_if_unanswered(setup, error, began);
                 }
-                let settled = settle(
-                    setup,
-                    entry.unit.id,
-                    entry.attempt,
-                    entry.candidate,
-                    landing,
-                );
+                let (unit, attempt, candidate) = (entry.unit.id, entry.attempt, entry.candidate);
+                let settled = match landing {
+                    Err(Stop::Broken(error)) => {
+                        let stopped = stop_what_its_lane_left(setup, unit, attempt)
+                            .map_err(|error| error.to_string());
+                        let left = Ok(Err(Refusal::LeftTheStack {
+                            why: format!("the stack it was in stopped: {error}"),
+                        }));
+                        settle_after_stopping(setup, unit, attempt, candidate, left, stopped)
+                    }
+                    landing => settle(setup, unit, attempt, candidate, landing),
+                };
                 branch.saw(&settled);
                 settled
             })
@@ -238,9 +261,10 @@ type Ended<'e> = Result<&'e (StackEnded, Result<crate::Landed, Refusal>), &'e St
 fn plans_the_next(sizes: &mut Sizes, members: usize, ended: Ended<'_>) {
     match ended {
         Ok((ended, _)) => match ended.fate {
-            StackFate::Landed => sizes.one_by_one(ended.left_out_count()),
+            StackFate::Landed => sizes.landed(ended.left_out_count()),
             StackFate::Splits => sizes.split(members),
-            StackFate::Moved => sizes.again(members),
+            StackFate::Moved => sizes.moved(members),
+            StackFate::Recalled => sizes.again(members.saturating_sub(1).max(1)),
         },
         Err(Stop::Recalled | Stop::ClaimLost) => sizes.again(members.saturating_sub(1).max(1)),
         Err(_) => sizes.split(members),
@@ -254,6 +278,7 @@ fn says_how_it_ended(lead: &Entry, members: usize, ended: Ended<'_>) {
                 StackFate::Landed => "landed",
                 StackFate::Splits => "splits",
                 StackFate::Moved => "moved",
+                StackFate::Recalled => "recalled",
             },
             ended.why.clone(),
         ),
@@ -285,6 +310,25 @@ mod tests {
         assert_eq!([(); 4].map(|()| sizes.take(8)), [2, 2, 4, 8]);
         sizes.split(3);
         assert_eq!([(); 3].map(|()| sizes.take(8)), [2, 1, 8]);
+    }
+
+    #[test]
+    fn a_stack_whose_branch_keeps_moving_is_split_until_each_change_has_its_bounded_rounds_alone() {
+        let mut sizes = Sizes::default();
+        let mut stacked = 0;
+        loop {
+            let size = sizes.take(8);
+            if size == 1 {
+                break;
+            }
+            stacked += 1;
+            assert!(stacked < 10, "the stack is checked without end");
+            sizes.moved(size);
+        }
+        assert_eq!(stacked, 5);
+        sizes.landed(0);
+        sizes.moved(6);
+        assert_eq!(sizes.take(8), 6);
     }
 
     #[test]

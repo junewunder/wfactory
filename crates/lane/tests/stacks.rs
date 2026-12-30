@@ -277,3 +277,44 @@ fn a_crash_at_every_clock_read_of_a_stack_resumes_to_the_same_landing_and_one_ch
         &["stack", "stack_rebase", "check", "stack_push", "push"],
     );
 }
+
+#[test]
+fn a_change_git_cannot_place_counts_against_no_other_change_of_its_stack() {
+    let harness = four_files();
+    let missing = "0123456789012345678901234567890123456789";
+    let conn = rusqlite::Connection::open(&harness.db).unwrap();
+    let changed = conn
+        .execute(
+            "UPDATE candidate SET checked = replace(checked, commit_sha, ?1), commit_sha = ?1 WHERE unit = 2",
+            [missing],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    drop(conn);
+    land(&harness);
+    for unit in [1, 3, 4] {
+        assert_eq!(state(&harness, unit), State::Done, "unit {unit}");
+        let candidates = Tracker::new(&mut harness.store())
+            .candidates(UnitId(unit))
+            .unwrap();
+        assert_eq!(candidates[0].put_backs, 0, "unit {unit}");
+    }
+    assert_eq!(state(&harness, 2), State::Stuck);
+}
+
+#[test]
+fn a_stack_whose_branch_moves_during_every_check_is_not_checked_without_end() {
+    let harness = four_files();
+    let origin = harness.origin.clone();
+    let runs = Arc::new(AtomicU32::new(0));
+    let seen = runs.clone();
+    harness.check_does("suite", move |_| {
+        let run = runs.fetch_add(1, Ordering::SeqCst);
+        assert!(run < 100, "the stack is checked without end");
+        push_elsewhere(&origin, &format!("elsewhere-{run}.txt"), "moved");
+        vec![exited(0)]
+    });
+    land(&harness);
+    assert!(seen.load(Ordering::SeqCst) < 100);
+    assert_ne!(state(&harness, 1), State::Landing);
+}

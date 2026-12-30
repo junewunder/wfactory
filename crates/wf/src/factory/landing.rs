@@ -5,6 +5,7 @@ use anyhow::Context;
 use lane::{Clock, LanderSettled, Mode, Settings, Setup};
 use serde::Serialize;
 
+use super::chosen::ChosenBy;
 use super::{Factory, SystemClock};
 use crate::cli::LanderArgs;
 use crate::commands::open_store;
@@ -13,6 +14,16 @@ use crate::said_once::said_once;
 use crate::steps::LANDER_IDLES_EVENT;
 
 impl Factory {
+    pub(super) fn refused_stacks(&self) -> Result<(), String> {
+        if *self.lands_in_stacks_of > 1 && self.lander.by() == ChosenBy::Factory {
+            return Err(format!(
+                "{}: .lands_in_stacks_of({}) lands changes together without calling the factory's own .lander(..), so what that one checks or does would be skipped for them: remove one of the two",
+                self.name, *self.lands_in_stacks_of
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn land(
         &self,
         os: &dyn os::Os,
@@ -129,5 +140,24 @@ impl Render for LandingLine {
             self.candidate,
             said_once(self.outcome, &self.note)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Factory;
+
+    #[test]
+    fn stacks_beside_a_lander_of_the_factorys_own_are_refused() {
+        let own = || Factory::new("f").lander(lane::serial);
+        let why = own().lands_in_stacks_of(8).refused_stacks().unwrap_err();
+        assert!(why.contains("remove one of the two"), "{why}");
+        for fits in [
+            own(),
+            own().lands_in_stacks_of(1),
+            Factory::new("f").lands_in_stacks_of(8),
+        ] {
+            assert_eq!(fits.refused_stacks(), Ok(()));
+        }
     }
 }

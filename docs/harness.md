@@ -43,6 +43,7 @@ Everything it promises nothing about is the factory's own Rust.
 - A unit is worked only inside a claim, by one holder at a time.
   A claim on a GitHub issue holds across machines.
 - Only checked work lands, on the commit the checks ran on.
+  With `Factory::lands_in_stacks_of` that is the last commit of a stack, and those beneath it land unchecked by themselves.
   That covers what wf lands: a session with the whole shell can push with the operator's sign-in, and only a branch rule on the host refuses that.
 - A unit that holds a commit the default branch once had and no longer has does not land.
   It goes stuck with the commands that keep only its own work, and wf rewrites nothing.

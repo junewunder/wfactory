@@ -294,7 +294,11 @@ pub fn land_queue(
             let taken = tracker.take_or_wait(now, tip.as_deref(), &takes)?;
             let taken = match taken {
                 Ok(first) => {
-                    let size = setup.watched.stacks.take(setup.settings.lands_in_stacks_of);
+                    let size = if setup.scopes.is_some() || setup.repo.fork.is_some() {
+                        1
+                    } else {
+                        setup.watched.stacks.take(setup.settings.lands_in_stacks_of)
+                    };
                     let mut batch = vec![first];
                     while batch.len() < size {
                         match tracker.take_or_wait(now, tip.as_deref(), &takes)? {
