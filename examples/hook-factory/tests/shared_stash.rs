@@ -107,6 +107,14 @@ impl World {
         self.git(tree, &[&["stash", "push", "-q"], args].concat());
     }
 
+    fn stashes_as_git_before_2_36_says_it(&self, tree: &str, last_part_of_branch: &str) {
+        self.write(tree, "a", &format!("changed in {tree}\n"));
+        let entry = self.git(tree, &["stash", "create"]);
+        let says = format!("WIP on {last_part_of_branch}: 0123456 first");
+        self.git(tree, &["stash", "store", "-m", &says, entry.trim()]);
+        self.git(tree, &["reset", "-q", "--hard"]);
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
         command
@@ -462,9 +470,38 @@ fn the_entry_of_a_work_tree_that_is_gone_is_nobody_elses() {
     let world = World::with_two_trees();
     world.stashes("theirs", &[]);
     world.git("mine", &["worktree", "remove", "../theirs"]);
+    let listed = world.git("mine", &["stash", "list", "--format=%gs"]);
+    let (as_git_says, _) = listed
+        .strip_prefix("WIP ")
+        .and_then(|rest| rest.split_once(':'))
+        .unwrap();
     let said = world.refusal("git stash pop");
-    assert!(said.contains("on fix/b"), "{said}");
+    let entry = format!("- stash@{{0}}: {as_git_says}, ");
+    assert!(said.contains(&entry), "{said}");
     assert!(said.contains("wf cannot tell"), "{said}");
+}
+
+#[test]
+fn an_entry_that_names_only_the_last_part_of_its_branch_is_known_by_that_part() {
+    let world = World::with_two_trees();
+    world.stashes_as_git_before_2_36_says_it("mine", "main");
+    world.stashes_as_git_before_2_36_says_it("theirs", "b");
+    assert_eq!(world.before_in("theirs", "git stash pop"), Said::Nothing);
+    let said = world.refusal("git stash pop");
+    assert!(said.contains("another work tree made"), "{said}");
+    assert!(said.contains("- stash@{0}: on fix/b, "), "{said}");
+    assert!(said.contains("git stash pop 'stash@{1}'"), "{said}");
+}
+
+#[test]
+fn an_entry_whose_branch_may_be_either_trees_is_refused_until_it_is_named() {
+    let world = World::with_two_trees();
+    world.git("mine", &["checkout", "-q", "-b", "b"]);
+    world.stashes_as_git_before_2_36_says_it("theirs", "b");
+    for tree in ["mine", "theirs"] {
+        let said = world.refusal_in(tree, "git stash pop");
+        assert!(said.contains("wf cannot tell"), "{said}");
+    }
 }
 
 #[test]

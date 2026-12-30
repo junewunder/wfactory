@@ -63,10 +63,13 @@ pub fn entries(here: &Path) -> anyhow::Result<Vec<Entry>> {
         .into_iter()
         .map(|entry| {
             let on = said_in(&entry.says);
+            let maker = maker(here, &entry, &on, &trees)?;
             Ok(Entry {
-                made_in: maker(here, &entry, &on, &trees)?.map(|tree| tree.path.clone()),
+                made_in: maker.map(|tree| tree.path.clone()),
                 at: entry.at,
-                on,
+                on: maker
+                    .and_then(|tree| tree.was_on(&on, entry.at))
+                    .unwrap_or(on),
                 id: entry.to,
                 says: entry.says,
             })
@@ -166,6 +169,11 @@ fn said_in(message: &str) -> On {
     }
 }
 
+fn is_called(branch: &str, said: &str) -> bool {
+    let as_git_before_2_36_shortens_it = branch.rsplit('/').next();
+    branch == said || as_git_before_2_36_shortens_it == Some(said)
+}
+
 pub fn every_file_in(here: &Path, entry: &Entry) -> anyhow::Result<Vec<PathBuf>> {
     let mut files = files_put_away(here, &format!("{}^1", entry.id), &entry.id)?;
     let untracked = format!("{}{HOLDS_THE_UNTRACKED}", entry.id);
@@ -211,7 +219,7 @@ fn maker<'t>(
     let on_its_branch: Vec<&Tree> = at_its_base
         .iter()
         .copied()
-        .filter(|tree| tree.may_have_been_on(on, entry.at))
+        .filter(|tree| tree.was_on(on, entry.at).is_some())
         .collect();
     if matches!(on, On::Branch(_))
         && let [tree] = on_its_branch[..]
@@ -252,7 +260,7 @@ impl Tree {
         self.moves.is_empty() || in_that_second.chain(before).any(|moved| moved.to == commit)
     }
 
-    fn may_have_been_on(&self, on: &On, at: i64) -> bool {
+    fn was_on(&self, said: &On, at: i64) -> Option<On> {
         let left = |moved: &Move| {
             let (from, _) = moved
                 .says
@@ -271,10 +279,12 @@ impl Tree {
         in_that_second
             .filter_map(left)
             .chain([next_left.unwrap_or_else(|| self.branch.clone())])
-            .any(|was_on| match (on, was_on) {
-                (On::Branch(said), Some(branch)) => *said == branch,
-                (On::NoBranch, None) => true,
-                _ => false,
+            .find_map(|was_on| match (said, was_on) {
+                (On::Branch(said), Some(branch)) => {
+                    is_called(&branch, said).then_some(On::Branch(branch))
+                }
+                (On::NoBranch, None) => Some(On::NoBranch),
+                _ => None,
             })
     }
 
