@@ -284,6 +284,13 @@ impl Mcp {
         let mut listed = self.request("tools/list", &json!({}));
         serde_json::from_value(listed["tools"].take()).unwrap()
     }
+
+    fn ends_with_its_log_written(mut self) {
+        drop(self.stdin.take());
+        let ended = self.child.wait_timeout(Duration::from_secs(60)).unwrap();
+        let ended = ended.expect("the server to end once its input is closed");
+        assert!(ended.success(), "{ended:?}");
+    }
 }
 
 impl Drop for Mcp {
@@ -1739,7 +1746,14 @@ fn a_command_still_listing_targets_when_its_session_closes_ends_with_its_child()
 #[test]
 fn the_log_says_which_command_listed_targets_and_why_a_tool_shows_no_examples() {
     let checkout = Checkout::with_packages(&["api"]);
-    checkout.mcp_in(&checkout.root).tools();
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let mut log = rusqlite::Connection::open(checkout.root.join(".wf/log.db")).unwrap();
+    let log_held_up = log
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    mcp.tools();
+    drop(log_held_up);
+    mcp.ends_with_its_log_written();
     let logged = |name: &str| {
         let shown = checkout.wf(&["--json", "log", "--name", name]);
         assert!(shown.status.success(), "{shown:?}");
@@ -1751,7 +1765,6 @@ fn the_log_says_which_command_listed_targets_and_why_a_tool_shows_no_examples() 
         "{left_out}"
     );
     assert!(logged("targets.not_listed").contains("No such file"));
-    let log = rusqlite::Connection::open(checkout.root.join(".wf/log.db")).unwrap();
     let mut lists = log
         .prepare("SELECT span.fields FROM span JOIN event ON event.span = span.id WHERE span.name = 'list_targets' AND event.name = ?1")
         .unwrap();
