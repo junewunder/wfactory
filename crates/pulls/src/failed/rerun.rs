@@ -277,7 +277,10 @@ pub struct Reruns<'a> {
 fn was_refused(error: &ToolError) -> bool {
     match error {
         ToolError::Failed { stderr, .. } => stderr.contains(REFUSED),
-        ToolError::SignIn { .. } | ToolError::RateLimited { .. } | ToolError::Spawn { .. } => true,
+        ToolError::SignIn { .. }
+        | ToolError::RateLimited { .. }
+        | ToolError::Spawn { .. }
+        | ToolError::UnclearTrees(_) => true,
         ToolError::TimedOut { .. } => false,
     }
 }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use wf::guard::where_it_is_or_would_be;
 
 use super::words::Target;
-use crate::git::{Git, fields, path_of};
+use crate::git::{Git, fields, path_of, shared_folder_of, trees_of};
 use crate::git_words::named;
 use crate::switch_off::checkout_around;
 
@@ -53,14 +53,10 @@ impl Protected {
                 continue;
             }
             let git_folder = top.join(GIT_FOLDER);
-            let asks = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-            let shared = Git::new(&top, &asks).bytes().ok();
+            let shared = shared_folder_of(&top).ok();
             places.push((top, String::from("the checkout of this session")));
             let what = "the git folder of this session's checkout, with its commits";
-            let shared = shared.map(|answer| {
-                let answer = path_of(answer.strip_suffix(b"\n").unwrap_or(&answer));
-                where_it_is_or_would_be(&answer)
-            });
+            let shared = shared.map(|shared| where_it_is_or_would_be(&shared));
             for git_folder in shared.into_iter().chain([git_folder]) {
                 places.push((git_folder, String::from(what)));
             }
@@ -159,13 +155,12 @@ fn looks_like_scratch(place: &Path, temporary: &[PathBuf]) -> bool {
 }
 
 fn may_contain_a_work_tree(places: &BTreeSet<PathBuf>, checkout: &Path) -> bool {
-    let Ok(listed) = Git::new(checkout, &["worktree", "list", "--porcelain", "-z"]).bytes() else {
+    let Ok(trees) = trees_of(checkout) else {
         return true;
     };
-    fields(&listed)
-        .filter_map(|field| field.strip_prefix(b"worktree "))
-        .map(path_of)
-        .any(|tree| tree.ancestors().any(|place| places.contains(place)))
+    trees
+        .iter()
+        .any(|tree| tree.path.ancestors().any(|place| places.contains(place)))
 }
 
 pub fn what_is_in(place: &Path) -> String {

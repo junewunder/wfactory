@@ -4,7 +4,7 @@
 # In a repository named below, or a worktree of it, the private harness of that repository
 # answers. Anywhere else this offers no tool and says nothing. `wf remove` takes a line out.
 common_dir() {
-  git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null
+  git -C "$1" @REV_PARSE_ABSOLUTE@ --git-common-dir 2>/dev/null
 }
 @FIND_HARNESS@
 serves() {

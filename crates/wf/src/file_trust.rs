@@ -85,10 +85,7 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 fn clone_of(top: &Path) -> anyhow::Result<PathBuf> {
-    let common = GIT.run(
-        top,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
+    let common = GIT.run(top, &git_places::absolute(&["--git-common-dir"]))?;
     PathBuf::from(common)
         .canonicalize()
         .map_err(|error| match GitTooOld::in_checkout(top) {

@@ -158,6 +158,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "git-places",
  "globset",
  "jiff",
  "jobs",
@@ -568,6 +569,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "git-places"
+version = "0.1.0"
+dependencies = [
+ "same-features",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -621,6 +631,7 @@ dependencies = [
  "anyhow",
  "clap",
  "facts",
+ "git-places",
  "globset",
  "jiff",
  "jobs",
@@ -911,6 +922,7 @@ version = "0.1.0"
 dependencies = [
  "cache",
  "failures",
+ "git-places",
  "globset",
  "jiff",
  "jobs",
@@ -1013,6 +1025,7 @@ name = "logdb"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "machines",
  "os",
  "rusqlite",
  "same-features",
@@ -1204,6 +1217,7 @@ name = "plain-wf"
 version = "0.1.0"
 dependencies = [
  "guides",
+ "lane",
  "os",
  "same-features",
  "serde_json",
@@ -1259,6 +1273,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "git-places",
  "globset",
  "os",
  "proc-macro2",
@@ -1307,6 +1322,7 @@ dependencies = [
  "anyhow",
  "clap",
  "failures",
+ "git-places",
  "issue-reading",
  "jiff",
  "lane",
@@ -1402,6 +1418,7 @@ dependencies = [
  "anyhow",
  "clap",
  "facts",
+ "git-places",
  "jiff",
  "jobs",
  "lane",
@@ -1709,6 +1726,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "git-places",
  "jiff",
  "jobs",
  "lane",
@@ -1980,6 +1998,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "facts",
+ "git-places",
  "jiff",
  "lane",
  "machines",
@@ -2329,6 +2348,7 @@ dependencies = [
  "checked-out",
  "clap",
  "failures",
+ "git-places",
  "globset",
  "harness-file",
  "instructions",
@@ -2379,6 +2399,7 @@ dependencies = [
  "experiments",
  "facts",
  "follow-ups",
+ "git-places",
  "goals",
  "guards",
  "guides",
@@ -2457,6 +2478,7 @@ dependencies = [
  "clap",
  "experiments",
  "flate2",
+ "git-places",
  "jiff",
  "machines",
  "os",

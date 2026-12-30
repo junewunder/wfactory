@@ -25,13 +25,13 @@ Study our scripts and recent fixes. Show me one task you'd make easier
 and how you'd catch a past mistake. Ask before adding anything.
 ```
 
-You can save the output of `wf harness-anything` as `harness-anything/SKILL.md`
-in your app's skills folder.
+Save the output of `wf harness-anything` as `harness-anything/SKILL.md` in your
+app's skills folder.
 
 <details>
 <summary>Or try it yourself without committing anything</summary>
 
-You'll need Git 2.36+. On macOS with Rust 1.100+, run
+You'll need Git 2.34+. On macOS with Rust 1.100+, run
 `cargo install --git https://github.com/junewunder/wfactory --root ~/.local plain-wf`,
 then `~/.local/bin/wf setup` from your repo's main checkout root.
 

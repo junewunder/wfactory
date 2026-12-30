@@ -13,6 +13,7 @@ change-notes.workspace = true
 clap.workspace = true
 experiments.workspace = true
 flate2.workspace = true
+git-places.workspace = true
 jiff.workspace = true
 machines.workspace = true
 os.workspace = true

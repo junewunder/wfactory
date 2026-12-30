@@ -16,7 +16,7 @@
 #
 # It works at the top of the checkout it is in, whatever folder it is started from.
 top=$(CDPATH= cd -- "$(dirname -- "$0")@TO_TOP@" && pwd) && cd "$top" || exit 1
-kept=$(git rev-parse --path-format=absolute --git-dir)/wf-build
+kept=$(git @REV_PARSE_ABSOLUTE@ --git-dir)/wf-build
 mine=$kept/$$
 IFS='
 '

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::symlink;
@@ -7,7 +9,8 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use test_services::{command_in_world, in_a_terminal};
+use support::apart_from_a_surrounding_factory;
+use test_services::in_a_terminal;
 
 const GUIDE: &str =
     "+++\ncue = \"About the lamps\"\npaths = [\"lamps/**\"]\n+++\nMind the lamps.\n";
@@ -42,15 +45,11 @@ impl World {
     }
 
     fn command(&self, program: &str, args: &[&str]) -> Command {
-        let mut command = command_in_world(program, self.dir.path());
+        let mut command = apart_from_a_surrounding_factory(program, self.dir.path());
         command
             .args(args)
             .current_dir(self.repo())
             .env("HOME", self.dir.path());
-        let of_a_session = ["WF_STATE_DIR", "WF_UNIT", "WF_ATTEMPT", "WF_EFFECT"];
-        for name in of_a_session.iter().chain(wf::SET_BY_AN_AGENT_APP) {
-            command.env_remove(name);
-        }
         command
     }
 

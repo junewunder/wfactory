@@ -11,6 +11,7 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 facts.workspace = true
+git-places.workspace = true
 globset.workspace = true
 jiff.workspace = true
 jobs.workspace = true

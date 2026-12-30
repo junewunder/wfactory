@@ -99,11 +99,10 @@ impl PersonsTrees<'_> {
         let trees = hold_trees(self.state_dir)?;
         GIT.run(self.main, &["worktree", "prune"])?;
         let local = format!("refs/heads/{branch}");
-        let listed = GIT.run(self.main, &["worktree", "list", "--porcelain"])?;
-        if let Some(tree) = holders(&listed, &local).pop() {
+        if let Some(tree) = holders(&GIT, self.main, &local)?.pop() {
             return Err(TreeRefused::HasATree {
                 branch: branch.to_owned(),
-                tree: PathBuf::from(tree),
+                tree,
             });
         }
         let there = commit_of(self.main, &local)?;
@@ -176,7 +175,7 @@ impl PersonsTrees<'_> {
         let Some(prepare) = self.prepare else {
             return Ok(Prepared::FactoryNamesNothing);
         };
-        let asked = ["rev-parse", "--path-format=absolute", "--git-dir"];
+        let asked = git_places::absolute(&["--git-dir"]);
         let own = PathBuf::from(GIT.run(tree, &asked)?);
         let noted_in = own.join(PREPARED);
         let io = |what| {

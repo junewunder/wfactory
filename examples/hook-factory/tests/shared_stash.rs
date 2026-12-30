@@ -468,6 +468,20 @@ fn the_entry_of_a_work_tree_that_is_gone_is_nobody_elses() {
 }
 
 #[test]
+fn a_pop_is_refused_while_gits_list_of_work_trees_can_be_read_in_two_ways() {
+    let world = World::with_two_trees();
+    world.stashes("mine", &[]);
+    world.passes("git stash pop");
+    let named_like_the_list = "../parent\nbare\n\nworktree /topic";
+    world.git(
+        "mine",
+        &["worktree", "add", "-q", "--detach", named_like_the_list],
+    );
+    let said = world.refusal("git stash pop");
+    assert!(said.contains("wf cannot tell"), "{said}");
+}
+
+#[test]
 fn stashes_of_one_second_are_not_guessed_at_without_a_branch() {
     let world = World::with_two_detached_trees();
     world.write("mine", "a", "mine\n");

@@ -83,12 +83,8 @@ fn is_a_work_tree(dir: &Path) -> std::io::Result<bool> {
 }
 
 fn git_path(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
-    let said = said_by(Command::new("git").arg("-C").arg(dir).args([
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-path",
-        name,
-    ]))?;
+    let asks = git_places::absolute(&["--git-path", name]);
+    let said = said_by(Command::new("git").arg("-C").arg(dir).args(asks))?;
     Ok(PathBuf::from(String::from_utf8(said)?.trim_end()))
 }
 

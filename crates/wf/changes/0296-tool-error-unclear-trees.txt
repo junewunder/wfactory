@@ -1,0 +1,2 @@
+What changed: `ToolError::UnclearTrees` is a new variant. wf asks git for its list of work trees in a form that every git from 2.34 on answers, where a path stands as it is. When a folder's name holds lines of such a list, the list can be read in two ways, and wf stops with this error and the folder's name instead of taking one tree for another.
+What to do: Handle `ToolError::UnclearTrees` wherever a factory matches every variant of `ToolError`. Like any failure of git on this machine, it says nothing about the work and nothing about GitHub.

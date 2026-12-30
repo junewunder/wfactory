@@ -9,7 +9,7 @@ use super::committed::{CommittedFirst, On};
 use super::on_the_default::{Default as DefaultBranch, told_of_changes_found_there};
 use super::{FILLED_IN_BY_THE_SHELL, Flags, is_one_of, may_have, readings};
 use crate::forced_push::clone::{BRANCHES, CloneHere, REMOTE_BRANCHES, USUAL_DEFAULTS};
-use crate::git::{Git, fields, git_folder_of, path_of, what_git_would_do};
+use crate::git::{Git, fields, git_folder_of, path_of, trees_of, what_git_would_do};
 use crate::git_words::subcommand;
 use crate::kept::Branch;
 
@@ -681,27 +681,12 @@ fn default_names(clone: &CloneHere<'_>) -> anyhow::Result<Vec<String>> {
 }
 
 fn trees(place: &Path) -> anyhow::Result<Vec<Tree>> {
-    let listed = Git::new(place, &["worktree", "list", "--porcelain", "-z"]).bytes()?;
-    let mut trees: Vec<Tree> = Vec::new();
-    for field in fields(&listed) {
-        if let Some(path) = field.strip_prefix(b"worktree ") {
-            let path = path_of(path);
-            trees.push(Tree {
-                path: path.canonicalize().unwrap_or(path),
-                head: None,
-                branch: None,
-            });
-        } else if let Some(tree) = trees.last_mut() {
-            let field = String::from_utf8_lossy(field);
-            if let Some(head) = field.strip_prefix("HEAD ") {
-                let is_born = head.bytes().any(|digit| digit != b'0');
-                tree.head = is_born.then(|| head.to_owned());
-            } else if let Some(branch) = field.strip_prefix("branch ") {
-                tree.branch = Some(branch.to_owned());
-            }
-        }
-    }
-    Ok(trees)
+    let trees = trees_of(place)?.into_iter().map(|tree| Tree {
+        path: tree.path.canonicalize().unwrap_or(tree.path),
+        head: tree.head,
+        branch: tree.branch,
+    });
+    Ok(trees.collect())
 }
 
 #[derive(Default)]

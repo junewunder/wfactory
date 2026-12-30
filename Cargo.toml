@@ -34,6 +34,7 @@ facts = { path = "crates/facts" }
 failures = { path = "crates/failures" }
 flate2 = "1.1.11"
 follow-ups = { path = "crates/follow-ups" }
+git-places = { path = "crates/git-places" }
 globset = "0.4.18"
 goals = { path = "crates/goals" }
 guards = { path = "crates/guards" }

@@ -335,15 +335,7 @@ impl Backup<'_> {
         if refs.is_empty() {
             return Ok(());
         }
-        let objects = git.run(
-            self.root,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-path",
-                "objects",
-            ],
-        )?;
+        let objects = git.run(self.root, &git_places::absolute(&["--git-path", "objects"]))?;
         let format = git.run(self.root, &["rev-parse", "--show-object-format"])?;
         let format = format!("--object-format={format}");
         git.run(

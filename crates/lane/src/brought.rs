@@ -374,8 +374,7 @@ fn left_uncommitted(
     local: &str,
 ) -> Result<Option<String>, Error> {
     let own_trees = state_dir.join(WORK_DIR);
-    let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
-    for holder in holders(&porcelain, local) {
+    for holder in holders(git, root, local)? {
         let tree = Path::new(&holder);
         if !tree.starts_with(&own_trees)
             || !is_whole_work_tree(git, root, tree)?
