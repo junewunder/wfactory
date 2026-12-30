@@ -3,6 +3,37 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 pub const OLDEST_GIT: (u32, u32) = (2, 34);
+pub const OLDEST_GIT_FOR_LANES: (u32, u32) = (2, 40);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitVersion {
+    shown: String,
+    major_and_minor: (u32, u32),
+}
+
+impl GitVersion {
+    pub fn said_by(answer: &str) -> Option<GitVersion> {
+        let shown = answer
+            .strip_prefix("git version ")?
+            .split_whitespace()
+            .next()?;
+        let mut numbers = shown.split('.').map_while(|part| part.parse().ok());
+        Some(GitVersion {
+            major_and_minor: (numbers.next()?, numbers.next()?),
+            shown: shown.to_owned(),
+        })
+    }
+
+    pub fn is_before(&self, oldest: (u32, u32)) -> bool {
+        self.major_and_minor < oldest
+    }
+}
+
+impl std::fmt::Display for GitVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.shown)
+    }
+}
 
 pub const LISTS_TREES: [&str; 3] = ["worktree", "list", "--porcelain"];
 

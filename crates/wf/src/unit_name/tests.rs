@@ -242,8 +242,16 @@ fn runs(state: &Path, words: &[&str], queues: &[IssueQueue]) -> Result<(), Strin
         })
     };
     if let FactoryCommand::Session(args) = &cli.command {
+        let root = crate::logging::git_toplevel();
         return factory()
-            .write_sessions(args, state, now(), true, &mut std::io::sink())
+            .write_sessions(
+                args,
+                root.as_deref(),
+                state,
+                now(),
+                true,
+                &mut std::io::sink(),
+            )
             .map_err(|error| format!("{error:#}"));
     }
     if let FactoryCommand::Settings(command) = &cli.command {

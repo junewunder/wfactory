@@ -18,6 +18,7 @@ fn at(second: i64) -> Timestamp {
 
 struct Unit {
     dir: tempfile::TempDir,
+    root: Option<PathBuf>,
 }
 
 impl Unit {
@@ -30,7 +31,7 @@ impl Unit {
             .claim("lane-1", SignedDuration::from_mins(5), at(1))
             .unwrap();
         assert!(claimed.is_ok());
-        Unit { dir }
+        Unit { dir, root: None }
     }
 
     fn step(&self, seq: u32, kind: &str, input: Value, result: Option<Value>) -> PathBuf {
@@ -75,7 +76,14 @@ impl Unit {
             panic!("{words:?} asks for something else");
         };
         let mut to = Vec::new();
-        factory.write_sessions(args, self.dir.path(), at(9), cli.global.json, &mut to)?;
+        factory.write_sessions(
+            args,
+            self.root.as_deref(),
+            self.dir.path(),
+            at(9),
+            cli.global.json,
+            &mut to,
+        )?;
         Ok(String::from_utf8(to)?)
     }
 
@@ -227,7 +235,10 @@ fn hide_checkout_secrets_after_the_attempt_tree_is_gone_with_external_state() {
         );
         return;
     }
-    let unit = Unit::claimed();
+    let unit = Unit {
+        root: crate::logging::git_toplevel(),
+        ..Unit::claimed()
+    };
     let said = json!({"said":"done","commit":"c","report":"finished"});
     let output = unit.step(2, "session", asked(None), Some(said));
     std::fs::write(output, claude_said("read synthetic-value-9137")).unwrap();

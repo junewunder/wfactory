@@ -105,7 +105,7 @@ impl Factory {
         }
     }
 
-    fn plain_wf() -> Factory {
+    pub(super) fn plain_wf() -> Factory {
         Factory {
             built: Built::NotHere,
             ..Factory::new(PLAIN_WF)

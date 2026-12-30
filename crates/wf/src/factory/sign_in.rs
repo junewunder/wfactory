@@ -109,6 +109,7 @@ impl Factory {
             .copied()
             .chain(asks_gh.then_some(&*gh))
             .filter_map(|program| crate::up::unrunnable_requirement(starting, program, path))
+            .chain(crate::up::git_too_old_to_start(starting, &env))
             .collect();
         (!refusals.is_empty()).then(|| refusals.join("\n"))
     }

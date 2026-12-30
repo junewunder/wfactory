@@ -24,23 +24,26 @@ impl Factory {
         clock: &dyn Fn() -> Timestamp,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
-        out.write_as_it_goes(|to| self.write_sessions(args, state_dir, clock(), out.json, to))?;
+        let root = crate::logging::git_toplevel();
+        out.write_as_it_goes(|to| {
+            self.write_sessions(args, root.as_deref(), state_dir, clock(), out.json, to)
+        })?;
         Ok(ExitCode::SUCCESS)
     }
 
     pub(crate) fn write_sessions(
         &self,
         args: &SessionArgs,
+        root: Option<&Path>,
         state_dir: &Path,
         now: Timestamp,
         json: bool,
         to: &mut dyn std::io::Write,
     ) -> anyhow::Result<()> {
         let mut store = open_store_to_show(state_dir, now)?;
-        let root = crate::logging::git_toplevel();
         let repositories = Repositories {
             issue_queues: &self.issue_queues(),
-            root: root.as_deref(),
+            root,
         };
         let tracker = Tracker::new(&mut store);
         let id = args.unit.unit(&tracker, repositories)?;
@@ -61,12 +64,7 @@ impl Factory {
             .iter()
             .map(|ran| lane::work_tree(state_dir, id, ran.attempt))
             .collect();
-        let secrets = lane::secrets_near(
-            trees
-                .iter()
-                .map(std::path::PathBuf::as_path)
-                .chain(root.as_deref()),
-        );
+        let secrets = lane::secrets_near(trees.iter().map(std::path::PathBuf::as_path).chain(root));
         let mut shown = Shown {
             to,
             secrets: &secrets,
