@@ -101,16 +101,19 @@ fn note(event: &Event, kept: &KeptForSession, hand: &Hand<'_, ()>) -> anyhow::Re
 
 fn answer_in_time(event: &Event, own: OwnCalls, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     let (event, surroundings) = (event.clone(), Surroundings::of(hand));
-    let waits = WaitForTheStore::within(LOOKS_FOR_AT_MOST);
+    let looks_for = hand
+        .time_left_to_answer()
+        .map_or(LOOKS_FOR_AT_MOST, |left| left.min(LOOKS_FOR_AT_MOST));
+    let waits = WaitForTheStore::within(looks_for);
     let ask: Ask<Answer> =
         Box::new(move || waits.bounds(|| left_unchecked(&event, &own, &surroundings.hand())));
-    let asked = Asking::all_at_once([(NAME.to_owned(), ask)], LOOKS_FOR_AT_MOST).said();
+    let asked = Asking::all_at_once([(NAME.to_owned(), ask)], looks_for).said();
     let said = asked.into_iter().next().context("nothing was asked")?;
     said.answer.map_err(|failure| match failure {
         Failure::Error(why) | Failure::StateNotOpened(why) => anyhow::anyhow!(why),
         Failure::Panicked { at } => anyhow::anyhow!("the lookup panicked at {at}"),
         Failure::OverTime => {
-            anyhow::anyhow!("the lookup took over {LOOKS_FOR_AT_MOST:?}, so the stop goes through")
+            anyhow::anyhow!("the lookup took over {looks_for:?}, so the stop goes through")
         }
     })
 }
