@@ -26,6 +26,7 @@ const SET_BY_A_SURROUNDING_FACTORY: &[&str] = &[
     "WF_ATTEMPT",
     "WF_EFFECT",
     "WF_PROMPT_FILE",
+    "WF_REVIEW",
     "WF_SUBMIT",
     "WF_STARTED_OUTSIDE_A_UNIT",
     lane::CLAUDE_SESSION_VAR,

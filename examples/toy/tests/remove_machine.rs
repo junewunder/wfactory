@@ -1,12 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
-use test_services::{MadeOnce, command_in_world, keep_the_digest_of};
+use test_services::{MadeOnce, keep_the_digest_of};
+
+use support::apart_from_a_surrounding_factory;
 
 const TOY: &str = env!("CARGO_BIN_EXE_toy");
 const WF: &str = env!("CARGO_BIN_EXE_toy-wf");
@@ -52,7 +56,8 @@ impl World {
         let world = Self::empty();
         TOY_CACHE
             .put_in(&world.at("home/.cache"), |cache| {
-                keep_the_digest_of(Path::new(TOY), cache).unwrap();
+                keep_the_digest_of(|world| apart_from_a_surrounding_factory(TOY, world), cache)
+                    .unwrap();
             })
             .unwrap();
         world
@@ -69,7 +74,7 @@ impl World {
     }
 
     fn command(&self, program: &str, here: &str) -> Command {
-        let mut command = command_in_world(program, self.0.path());
+        let mut command = apart_from_a_surrounding_factory(program, self.0.path());
         for var in [
             os::ADMISSION_DIR_ENV,
             "XDG_CACHE_HOME",

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -17,7 +19,7 @@ const GIT_THAT_COUNTS: &str =
 
 static HOLDS_THE_DIGEST_OF_THE_FACTORY: LazyLock<PathBuf> = LazyLock::new(|| {
     let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("guides_cache");
-    keep_the_digest_of(Path::new(env!("CARGO_BIN_EXE_hook-factory")), &cache).unwrap();
+    keep_the_digest_of(support::hook_factory, &cache).unwrap();
     cache
 });
 

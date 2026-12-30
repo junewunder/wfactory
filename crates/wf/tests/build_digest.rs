@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -43,7 +45,8 @@ impl World {
     }
 
     fn command(&self, state: &str, args: &[&str]) -> Command {
-        let mut command = command_in_world(WF, self.root.path());
+        let mut command =
+            support::apart_from_a_surrounding_factory(Path::new(WF), self.root.path());
         command
             .args(args)
             .current_dir(self.root.path())

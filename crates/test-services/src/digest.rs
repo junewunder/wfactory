@@ -1,18 +1,23 @@
 use std::io::{Error, Result};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::process::Command;
 
 use crate::{command_in_world, until};
 
 const OPENS_THE_STATE: &[&str] = &["tracker", "add", "one"];
 const ASKS_FOR_THE_RUNNING_BUILD: &[&str] = &["status"];
 
-pub fn keep_the_digest_of(program: &Path, cache: &Path) -> Result<()> {
-    until_the_digest_of_can_be_kept(program)?;
+pub fn keep_the_digest_of(
+    apart_from_a_surrounding_factory: impl Fn(&Path) -> Command,
+    cache: &Path,
+) -> Result<()> {
     let aside = tempfile::tempdir()?;
+    let program = || apart_from_a_surrounding_factory(aside.path());
+    until_the_digest_of_can_be_kept(Path::new(program().get_program()))?;
     std::fs::write(aside.path().join("wf.toml"), "format = 1\n")?;
-    let runs = |program: &Path, args: &[&str]| {
-        let ran = command_in_world(program, aside.path())
+    let runs = |mut command: Command, args: &[&str]| {
+        let ran = command
             .args(args)
             .current_dir(aside.path())
             .env("HOME", aside.path())
@@ -25,9 +30,9 @@ pub fn keep_the_digest_of(program: &Path, cache: &Path) -> Result<()> {
             Err(Error::other(format!("{args:?}: {ran:?}")))
         }
     };
-    runs(Path::new("git"), &["init", "-q"])?;
-    runs(program, OPENS_THE_STATE)?;
-    runs(program, ASKS_FOR_THE_RUNNING_BUILD)?;
+    runs(command_in_world("git", aside.path()), &["init", "-q"])?;
+    runs(program(), OPENS_THE_STATE)?;
+    runs(program(), ASKS_FOR_THE_RUNNING_BUILD)?;
     if cache.join("wf/builds").is_dir() {
         Ok(())
     } else {

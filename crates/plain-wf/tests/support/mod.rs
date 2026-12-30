@@ -9,6 +9,7 @@ const SET_BY_A_SURROUNDING_FACTORY: &[&str] = &[
     lane::WF_ATTEMPT,
     lane::WF_EFFECT,
     lane::WF_PROMPT_FILE,
+    lane::WF_REVIEW,
     lane::WF_SUBMIT,
     lane::WF_STARTED_OUTSIDE_A_UNIT,
     lane::CLAUDE_SESSION_VAR,

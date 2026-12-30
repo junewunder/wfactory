@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -38,7 +40,12 @@ const LINT_AND_A_STRANGERS: &str = "format = 1\n\n[check.lint]\ncommand = \"true
 
 static HOLDS_THE_DIGEST_OF_WF: LazyLock<PathBuf> = LazyLock::new(|| {
     let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness_file_cache");
-    keep_the_digest_of(Path::new(env!("CARGO_BIN_EXE_wf-without-guides")), &cache).unwrap();
+    let wf = Path::new(env!("CARGO_BIN_EXE_wf-without-guides"));
+    keep_the_digest_of(
+        |world| support::apart_from_a_surrounding_factory(wf, world),
+        &cache,
+    )
+    .unwrap();
     cache
 });
 

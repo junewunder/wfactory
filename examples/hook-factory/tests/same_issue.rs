@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -65,20 +67,17 @@ impl World {
             .as_object_mut()
             .unwrap()
             .extend(fields.as_object().unwrap().clone());
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
+        let mut command = support::hook_factory(self.dir.path());
         command
             .args(["hook", "claude-code"])
             .current_dir(self.at("repo"))
             .env("HOME", self.at(""))
             .env("XDG_CACHE_HOME", self.at("cache"))
-            .env("WF_STATE_DIR", self.at("state"))
             .env("HOOK_SAME_ISSUE", "1")
             .env("HOOK_LIMIT_MS", "60000")
             .env("CLAUDE_PID", std::process::id().to_string());
-        for unset in ["HOOK_HANDLERS", "WF_UNIT", "WF_ATTEMPT", "WF_EFFECT"] {
-            command.env_remove(unset);
-        }
         let mut child = command
+            .env_remove("HOOK_HANDLERS")
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -183,6 +182,39 @@ fn hooks_of_a_build_that_ran_nothing_before_tell_of_the_others_without_reading_t
         "a hook that opens the state hashed its whole program: on a slow machine that alone takes longer than a hook has, so ask for the running build only where it is used"
     );
     assert!(!world.at("cache/wf/builds").exists());
+    let of_a_thread: i64 = world
+        .state()
+        .query_row("SELECT count(thread) FROM opened_session", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        of_a_thread, 0,
+        "start the factory through support::hook_factory: these sessions took the thread that runs the test for their own"
+    );
+}
+
+#[test]
+fn the_sessions_here_are_a_persons_even_when_a_reviewer_in_a_thread_runs_the_tests() {
+    const TOLD: &str = "hooks_of_a_build_that_ran_nothing_before_tell_of_the_others_without_reading_the_whole_program";
+    let aside = tempfile::tempdir().unwrap();
+    let ran = command_in_world(os::executable().unwrap(), aside.path())
+        .args(["--exact", TOLD])
+        .envs([
+            (lane::WF_REVIEW, "1"),
+            (lane::WF_UNIT, "1"),
+            (lane::WF_ATTEMPT, "1"),
+            (lane::WF_EFFECT, "1"),
+            (lane::CLAUDE_SESSION_VAR, "reviewer"),
+            (lane::T3_THREAD_VAR, "thread-of-the-reviewer"),
+        ])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        ran.status.success() && said.contains("1 passed"),
+        "name what reached the hook in SET_BY_A_SURROUNDING_FACTORY of tests/support/mod.rs: {said}"
+    );
 }
 
 #[test]
