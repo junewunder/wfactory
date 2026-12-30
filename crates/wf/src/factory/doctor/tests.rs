@@ -705,9 +705,22 @@ fn a_git_too_old_for_lanes_is_broken_where_there_are_lanes_and_one_too_old_for_w
     }
     for factory in [&with_lanes, &without] {
         assert_eq!(seen(factory, "2.40.0"), Stands::working("2.40.0"));
-        let (_, fix) = by_hand(seen(factory, "2.33.8"));
-        assert_eq!(fix, "install git 2.34 or newer");
     }
+    let (evidence, fix) = by_hand(seen(&with_lanes, "2.33.8"));
+    for part in [
+        "git is 2.33.8",
+        "merges need git 2.40 or newer",
+        "Setup, trust and checks need git 2.34 or newer",
+    ] {
+        assert!(evidence.contains(part), "{part}: {evidence}");
+    }
+    assert_eq!(
+        fix, "install git 2.40 or newer",
+        "up still refuses a factory with lanes on git 2.34"
+    );
+    let (evidence, fix) = by_hand(seen(&without, "2.33.8"));
+    assert!(evidence.contains("needs git 2.34 or newer"), "{evidence}");
+    assert_eq!(fix, "install git 2.34 or newer");
     std::fs::remove_file(world.bin().join("git")).unwrap();
     evidence_of_unknown(only(&super::git::Git, &world.here(&with_lanes)));
 }

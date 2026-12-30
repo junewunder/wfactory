@@ -39,6 +39,7 @@ pub fn warn_about_older_wf() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Starting {
     Run,
+    Back,
     Lane,
     Lander,
 }
@@ -47,6 +48,7 @@ impl Starting {
     fn command(self) -> &'static str {
         match self {
             Starting::Run => "up",
+            Starting::Back => "up --back",
             Starting::Lane => "lane",
             Starting::Lander => "lander",
         }
@@ -55,6 +57,7 @@ impl Starting {
     fn did_nothing(self) -> &'static str {
         match self {
             Starting::Run => "up started nothing",
+            Starting::Back => "up --back changed nothing",
             Starting::Lane => "the lane claimed nothing",
             Starting::Lander => "the lander landed nothing",
         }
@@ -62,7 +65,7 @@ impl Starting {
 
     fn asks_the_manager_to(self) -> &'static str {
         match self {
-            Starting::Run => "keep the run",
+            Starting::Run | Starting::Back => "keep the run",
             Starting::Lane => "run the lane's jobs",
             Starting::Lander => "run the lander's checks",
         }
@@ -70,9 +73,25 @@ impl Starting {
 
     fn path_searched(self) -> &'static str {
         match self {
-            Starting::Run => "the PATH the keeper gets",
+            Starting::Run | Starting::Back => "the PATH the keeper gets",
             Starting::Lane => "the PATH the lane's sessions get",
             Starting::Lander => "the PATH the lander's checks get",
+        }
+    }
+
+    fn path_of_its_git(self) -> &'static str {
+        match self {
+            Starting::Run => "the PATH that lanes get",
+            Starting::Back => "the PATH kept for the run's keeper, which lanes get",
+            Starting::Lane => "the PATH this lane was started with",
+            Starting::Lander => "the PATH this lander was started with",
+        }
+    }
+
+    fn git(self, env_of_the_jobs: &BTreeMap<String, String>) -> Option<GitVersion> {
+        match self {
+            Starting::Run | Starting::Back => git_the_jobs_get(env_of_the_jobs),
+            Starting::Lane | Starting::Lander => git_of_this_process(),
         }
     }
 }
@@ -118,30 +137,46 @@ pub fn git_the_jobs_get(env: &BTreeMap<String, String>) -> Option<GitVersion> {
     GitVersion::said_by(&ran.stdout)
 }
 
+fn git_of_this_process() -> Option<GitVersion> {
+    let ran = os::version_of(Path::new("git"), GIT_ANSWERS_WITHIN).ok()?;
+    GitVersion::said_by(&ran.stdout)
+}
+
+pub fn git_too_old_to_start(
+    starting: Starting,
+    env_of_the_jobs: &BTreeMap<String, String>,
+) -> Option<String> {
+    let old = GitTooOldForLanes::of(starting, starting.git(env_of_the_jobs)?)?;
+    Some(old.refuses())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "git is {found} on the PATH that lanes get, and lanes and wf's own merges need git {}.{} or newer. Setup, trust and checks work without it, with git {}.{} or newer",
+    "git is {found} on {}, and lanes and wf's own merges need git {}.{} or newer. Setup, trust and checks {} git {}.{} or newer",
+    starting.path_of_its_git(),
     OLDEST_GIT_FOR_LANES.0,
     OLDEST_GIT_FOR_LANES.1,
+    if found.is_before(OLDEST_GIT) { "need" } else { "work without it, with" },
     OLDEST_GIT.0,
     OLDEST_GIT.1
 )]
 pub struct GitTooOldForLanes {
+    starting: Starting,
     found: GitVersion,
 }
 
 impl GitTooOldForLanes {
-    pub fn of(found: GitVersion) -> Option<GitTooOldForLanes> {
+    pub fn of(starting: Starting, found: GitVersion) -> Option<GitTooOldForLanes> {
         found
             .is_before(OLDEST_GIT_FOR_LANES)
-            .then_some(GitTooOldForLanes { found })
+            .then_some(GitTooOldForLanes { starting, found })
     }
 
-    pub fn refuses(&self, starting: Starting) -> String {
+    fn refuses(&self) -> String {
         format!(
             "{}: {self}. Install a newer git, then run {} again",
-            starting.did_nothing(),
-            starting.command()
+            self.starting.did_nothing(),
+            self.starting.command()
         )
     }
 }

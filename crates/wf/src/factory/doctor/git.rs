@@ -2,7 +2,7 @@ use git_places::{OLDEST_GIT, OLDEST_GIT_FOR_LANES};
 
 use super::{Finding, Here, Stands};
 use crate::logging::GitTooOld;
-use crate::up::{GitTooOldForLanes, git_the_jobs_get};
+use crate::up::{GitTooOldForLanes, Starting, git_the_jobs_get};
 
 pub(super) const ABOUT: &str = "git";
 
@@ -25,15 +25,15 @@ impl Finding for Git {
             )];
         };
         let install = |(major, minor): (u32, u32)| format!("install git {major}.{minor} or newer");
-        if let Some(old) = GitTooOld::of(found.clone()) {
-            return vec![Stands::mended_by_hand(old.to_string(), install(OLDEST_GIT))];
-        }
-        vec![match GitTooOldForLanes::of(found.clone()) {
-            None => Stands::working(found.to_string()),
-            Some(old) if factory.is_plain_wf() => {
-                Stands::working(format!("{old}. This harness has no lanes"))
-            }
-            Some(old) => Stands::mended_by_hand(old.to_string(), install(OLDEST_GIT_FOR_LANES)),
+        let Some(old) = GitTooOldForLanes::of(Starting::Run, found.clone()) else {
+            return vec![Stands::working(found.to_string())];
+        };
+        vec![if !factory.is_plain_wf() {
+            Stands::mended_by_hand(old.to_string(), install(OLDEST_GIT_FOR_LANES))
+        } else if let Some(old) = GitTooOld::of(found) {
+            Stands::mended_by_hand(old.to_string(), install(OLDEST_GIT))
+        } else {
+            Stands::working(format!("{old}. This harness has no lanes"))
         }]
     }
 }
