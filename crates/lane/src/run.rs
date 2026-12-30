@@ -7,7 +7,7 @@ use crate::fence::{Hold, Site};
 use crate::git::Git;
 use crate::session::left_work_message;
 use crate::start::StopAndWait;
-use crate::workspace::{hold_trees, is_work_tree_root, remove_work_tree};
+use crate::workspace::{hold_trees, is_whole_work_tree, remove_work_tree};
 use crate::{Cx, Error, Outcome, Program, Setup, Stop, unit_branch, work_tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -604,7 +604,7 @@ fn keep_left_work(
         Git::limited_to(setup.settings.git_limit).in_trees_of(setup.store, unit.id, claim.attempt);
     let path = work_tree(&setup.state_dir, unit.id, claim.attempt);
     let _trees = hold_trees(&setup.state_dir)?;
-    if !is_work_tree_root(&git, &path) {
+    if !is_whole_work_tree(&git, &setup.repo.root, &path)? {
         return Ok(true);
     }
     if matches!(

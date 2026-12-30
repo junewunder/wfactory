@@ -134,6 +134,8 @@ fn a_unit_let_through_after_github_was_asked_is_handed_back_and_lands_without_a_
     assert!(support::remote_holds(&harness, support::DROPPED));
 }
 
+const BEFORE_THE_GREETING: &str = "before-the-greeting";
+
 fn with_one_reviewed_round(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     match fix_and_gate(cx, unit)? {
         Ok((workspace, checked)) => cx.land_by_pull_request(
@@ -141,6 +143,10 @@ fn with_one_reviewed_round(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop
             checked,
             &PullRequest {
                 rounds: 1,
+                gate: [support::check(BEFORE_THE_GREETING, BEFORE_THE_GREETING)]
+                    .into_iter()
+                    .chain(support::greeting_checks())
+                    .collect(),
                 review: Some(fix_review()),
                 ..pull_request(Merges::Factory)
             },
@@ -149,12 +155,20 @@ fn with_one_reviewed_round(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum MovesBack {
+    InTheFixSession,
+    DuringItsChecks,
+    AtItsReview,
+}
+
 fn keeps_a_fix_never_pushed_when_the_branch_moves_back(
     fix: (&str, &str),
-    refused_by_review: bool,
+    moves_back: MovesBack,
     owner_pushes_too: bool,
 ) {
     let harness = Harness::new();
+    harness.check_ends(BEFORE_THE_GREETING, vec![support::exited(0)]);
     let gh = FakeGh::new(&harness);
     let lane = Lane {
         owner_program: with_one_reviewed_round,
@@ -163,36 +177,49 @@ fn keeps_a_fix_never_pushed_when_the_branch_moves_back(
     let dropped = support::lands_what_will_be_dropped(&harness);
     let id = add(&harness, "owner");
     let opened = opened_with_failing_checks(&harness, &gh, &lane);
-    let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
-    let origin = harness.origin.to_str().unwrap();
-    let mut while_it_works = vec![args(&[
-        "--git-dir",
-        origin,
-        "update-ref",
-        "refs/heads/main",
-        "main~1",
-    ])];
+    let mut while_it_works = vec![moves_back_in_the_session(&harness)];
     if owner_pushes_too {
         let owners = the_owner_commits_on_the_branch(&harness, &gh);
-        let owners = owners.to_str().unwrap();
-        while_it_works.push(args(&[
+        let branch = gh.branch_of(1);
+        let push = [
             "-C",
-            owners,
+            owners.to_str().unwrap(),
             "push",
             "-q",
             "origin",
-            &gh.branch_of(1),
-        ]));
+            &branch,
+        ];
+        while_it_works.push(push.map(String::from).to_vec());
     }
-    harness.plan(SessionPlan {
-        git_first: while_it_works,
-        ..SessionPlan::writes(fix.0, fix.1)
-    });
-    if refused_by_review {
-        harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    let mut writes = SessionPlan::writes(fix.0, fix.1);
+    match moves_back {
+        MovesBack::InTheFixSession => {
+            writes.git_first = while_it_works;
+            harness.plan(writes);
+        }
+        MovesBack::DuringItsChecks => {
+            harness.plan(writes);
+            harness.check_does(BEFORE_THE_GREETING, move |spec| {
+                for args in &while_it_works {
+                    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                    support::git(&spec.dir, &args);
+                }
+                vec![support::exited(0)]
+            });
+        }
+        MovesBack::AtItsReview => {
+            harness.plan(writes);
+            harness.plan(SessionPlan {
+                git_first: while_it_works,
+                ..SessionPlan::says(Submitted::Fix, REFUSAL)
+            });
+        }
     }
     lane.work(Mode::Once);
     assert_eq!(gh.head_of(1) == opened, !owner_pushes_too);
+    harness.check_ends(BEFORE_THE_GREETING, vec![support::exited(0)]);
+    let reviewed = usize::from(moves_back == MovesBack::AtItsReview);
+    assert_eq!(reviewed_commits(&harness).len(), reviewed);
     let why = support::stuck_for(&harness, id, &dropped);
     assert!(why.contains("was never pushed"), "{why}");
     support::owner_runs_and_requeues(&harness, id, &why, support::KEEPS_ITS_OWN);
@@ -217,7 +244,18 @@ fn a_fix_a_review_refused_in_the_last_round_is_kept_by_the_commands_when_the_bra
     for owner_pushes_too in [false, true] {
         keeps_a_fix_never_pushed_when_the_branch_moves_back(
             ("notes.txt", "refused"),
-            true,
+            MovesBack::AtItsReview,
+            owner_pushes_too,
+        );
+    }
+}
+
+#[test]
+fn a_fix_stopped_at_its_first_check_is_kept_by_the_commands_with_what_the_owner_pushed() {
+    for owner_pushes_too in [false, true] {
+        keeps_a_fix_never_pushed_when_the_branch_moves_back(
+            ("notes.txt", "never checked"),
+            MovesBack::InTheFixSession,
             owner_pushes_too,
         );
     }
@@ -226,7 +264,11 @@ fn a_fix_a_review_refused_in_the_last_round_is_kept_by_the_commands_when_the_bra
 #[test]
 fn a_fix_that_failed_the_gate_in_the_last_round_is_kept_by_the_commands_when_the_branch_moves_back()
 {
-    keeps_a_fix_never_pushed_when_the_branch_moves_back((GREETING, "hello, wrld"), false, false);
+    keeps_a_fix_never_pushed_when_the_branch_moves_back(
+        (GREETING, "hello, wrld"),
+        MovesBack::DuringItsChecks,
+        false,
+    );
 }
 
 fn moves_back_in_the_session(harness: &Harness) -> Vec<String> {
@@ -236,6 +278,13 @@ fn moves_back_in_the_session(harness: &Harness) -> Vec<String> {
         .chain(["refs/heads/main", "main~1"])
         .map(str::to_owned)
         .collect()
+}
+
+fn refuses_as_the_branch_moves_back(harness: &Harness) -> SessionPlan {
+    SessionPlan {
+        git_first: vec![moves_back_in_the_session(harness)],
+        ..SessionPlan::says(Submitted::Fix, REFUSAL)
+    }
 }
 
 fn with_one_conflict_round(cx: &mut Cx<'_>, unit: &Unit, rounds: u32) -> Result<Outcome, Stop> {
@@ -274,24 +323,16 @@ fn a_refused_conflict_resolution_is_kept_by_the_commands_when_the_branch_moves_b
         let opened = gh.head_of(1);
         support::push_elsewhere(&harness.origin, GREETING, "hi");
         let dropped = support::remote_head(&harness);
-        let moves_back = vec![moves_back_in_the_session(&harness)];
         let notes = (String::from("notes.txt"), String::from("both sides"));
-        let mut resolves = SessionPlan {
+        harness.plan(SessionPlan {
             writes: vec![notes],
             ..SessionPlan::done("hello, world")
-        };
-        if corrections == 0 {
-            resolves.git_first = moves_back;
-            harness.plan(resolves);
-        } else {
-            harness.plan(resolves);
+        });
+        if corrections == 1 {
             harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
-            harness.plan(SessionPlan {
-                git_first: moves_back,
-                ..SessionPlan::writes("notes.txt", "corrected")
-            });
+            harness.plan(SessionPlan::writes("notes.txt", "corrected"));
         }
-        harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+        harness.plan(refuses_as_the_branch_moves_back(&harness));
         harness.clock.advance(EVERY);
         lane.work(Mode::Once);
         assert_eq!(gh.head_of(1), opened);
@@ -316,6 +357,7 @@ fn a_refused_conflict_resolution_is_kept_by_the_commands_when_the_branch_moves_b
 #[test]
 fn a_refused_merge_that_could_bring_the_dropped_commit_back_is_named_as_lost_before_the_commands() {
     let harness = Harness::new();
+    harness.check_ends(BEFORE_THE_GREETING, vec![support::exited(0)]);
     let gh = FakeGh::new(&harness);
     let lane = Lane {
         owner_program: with_one_reviewed_round,
@@ -331,11 +373,10 @@ fn a_refused_merge_that_could_bring_the_dropped_commit_back_is_named_as_lost_bef
             git(&["commit", "-q", "--allow-empty", "-m", "beside the dropped"]),
             git(&["switch", "-q", "--detach", "-"]),
             git(&["merge", "-q", "--no-ff", "--no-commit", "HEAD@{1}"]),
-            moves_back_in_the_session(&harness),
         ],
         ..SessionPlan::writes("notes.txt", "written in the merge")
     });
-    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(refuses_as_the_branch_moves_back(&harness));
     lane.work(Mode::Once);
     let why = support::stuck_for(&harness, id, &dropped);
     let merge = &reviewed_commits(&harness)[0];

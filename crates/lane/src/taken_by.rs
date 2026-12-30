@@ -13,7 +13,7 @@ use crate::session::{Ask, Conversation, SaidRecord, SessionRecord, Submission};
 use crate::submit::Submitted;
 use crate::tools::{JOB_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, START_JOB_TOOL};
 use crate::tries::{START_OVER_STEP, StartedOver};
-use crate::workspace::{REBASE_STEP, Rebase, Workspace};
+use crate::workspace::{REBASE_STEP, Rebase, Workspace, is_whole_work_tree};
 use crate::{Cx, Error, Stop, work_tree};
 
 pub const DEFAULT_OWNER_LEASE: SignedDuration = SignedDuration::from_hours(24 * 7);
@@ -587,7 +587,7 @@ impl Cx<'_> {
         }
         let path = work_tree(self.state_dir, self.unit.id, self.attempt);
         let git = self.git();
-        let made = if crate::workspace::is_work_tree_root(&git, &path) {
+        let made = if is_whole_work_tree(&git, &self.repo.root, &path)? {
             Workspace {
                 head: git.head(&path).map_err(Error::from)?,
                 path,

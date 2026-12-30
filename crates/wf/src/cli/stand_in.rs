@@ -167,6 +167,7 @@ impl Command {
             | Command::Changes { .. }
             | Command::Machines
             | Command::Setup(_)
+            | Command::WfToml
             | Command::TryChecks(_)
             | Command::WriteLauncher(_)
             | Command::WriteCrate(_)

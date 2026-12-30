@@ -11,7 +11,7 @@ use super::{README, Stranger, git, printed};
 
 pub(super) const HEADING: &str = "## Set it up";
 const RELEASE: &str = "https://github.com/junewunder/wfactory/releases/latest/download";
-const MAKEFILE: &str = "test:\n\t@test -f Makefile\n";
+const MAKEFILE: &str = "test:\n\t@test -f Makefile\n\nformat-check:\n\t@test -f Makefile\n\nbuild:\n\t@test -f Makefile\n";
 const PRIVATE_FILE: &str = ".wf/private/wf.toml";
 const CHECK_TOOL: &str = "run_check";
 
@@ -236,23 +236,19 @@ fn a_stranger_without_rust_can_start_a_session_run_a_check_and_remove_the_harnes
     assert!(install.contains(RELEASE), "point the download at {RELEASE}");
     let proposals =
         stranger.follow(&install.replace(RELEASE, &format!("file://{}", page.display())));
-    let table = proposals
-        .lines()
-        .skip_while(|line| *line != "[check.test]")
-        .take_while(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        !table.is_empty(),
-        "wf setup must propose make test: {proposals}"
-    );
+    for proposed in ["1. check", "2. check", "3. job"] {
+        assert!(proposals.contains(proposed), "{proposed}: {proposals}");
+    }
     stranger.follow(setup);
     let file = repo.join(PRIVATE_FILE);
-    writeln!(
-        fs::OpenOptions::new().append(true).open(&file).unwrap(),
-        "\n{table}"
-    )
-    .unwrap();
+    let kept = fs::read_to_string(&file).unwrap();
+    for kept_or_declined in ["[check.test]", "[job.build]", "\"make format-check\""] {
+        assert!(
+            kept.contains(kept_or_declined),
+            "{kept_or_declined}: {kept}"
+        );
+    }
+    assert!(!kept.contains("[check.format-check]"), "{kept}");
     assert!(
         git(repo, &["status", "--porcelain"]).unwrap().is_empty(),
         "the private trial must leave nothing to commit"

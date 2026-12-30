@@ -128,6 +128,7 @@ pub fn execute(
         Command::Setup(_) => {
             anyhow::bail!("setup is answered before the state is opened")
         }
+        Command::WfToml => out.show(&crate::wf_toml::HowToWriteIt::shown()),
         Command::WriteLauncher(asked) => out.show(&crate::install::write_pinned_launcher(asked)?),
         Command::WriteCrate(asked) => out.show(&crate::install::write_crate_for_the_file(asked)?),
         Command::Cache(command) => {

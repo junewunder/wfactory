@@ -30,14 +30,14 @@ pub struct SetupAsked {
     #[arg(
         long,
         value_name = "NUMBERS",
-        conflicts_with = "form",
-        help = "Write the numbered checks and jobs into wf.toml and guides into guides/. Give numbers such as 1,3,4 or none to decline them all. The other proposals shown are remembered in wf.toml as declined"
+        conflicts_with = "share",
+        help = "Write the numbered checks and jobs into wf.toml and guides into guides/, or with --private into those of your own. Give numbers such as 1,3,4 or none to decline them all. The other proposals shown are remembered in the same wf.toml as declined"
     )]
     pub accept: Option<Accepted>,
     #[arg(
         long,
-        conflicts_with = "form",
-        help = "Show every proposal and script to inspect, also those that are only counted without it"
+        conflicts_with = "share",
+        help = "Show every proposal and script to inspect, also those that are only counted without it. With --private it needs --accept"
     )]
     pub all: bool,
     #[arg(
