@@ -70,6 +70,7 @@ impl World {
             .args(["hook", "claude-code"])
             .current_dir(self.at("repo"))
             .env("HOME", self.at(""))
+            .env("XDG_CACHE_HOME", self.at("cache"))
             .env("WF_STATE_DIR", self.at("state"))
             .env("HOOK_SAME_ISSUE", "1")
             .env("HOOK_LIMIT_MS", "60000")
@@ -162,6 +163,26 @@ fn a_second_session_asked_to_work_an_issue_hears_of_the_first_which_changed_two_
             repo.display()
         )
     );
+}
+
+#[test]
+fn hooks_of_a_build_that_ran_nothing_before_tell_of_the_others_without_reading_the_whole_program() {
+    let world = World::where_one_works_on_12();
+    let told = world.asked(TWO, "Work on #12").unwrap();
+    assert!(told.contains("has changed 2 files since"), "{told}");
+    let whole_reads: i64 = rusqlite::Connection::open(world.at("state/log.db"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM event WHERE name = 'build.hashed'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        whole_reads, 0,
+        "a hook that opens the state hashed its whole program: on a slow machine that alone takes longer than a hook has, so ask for the running build only where it is used"
+    );
+    assert!(!world.at("cache/wf/builds").exists());
 }
 
 #[test]

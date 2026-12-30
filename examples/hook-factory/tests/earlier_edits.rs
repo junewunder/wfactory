@@ -1,15 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
-
-use support::HOLDS_THE_DIGEST_OF_THE_FACTORY;
 
 const SESSION: &str = "0193b3c4-earlier";
 const READY: &str = "ready=earlier-edits-untouched+earlier-edits-mixed";
@@ -78,7 +74,6 @@ impl World {
             .args(args)
             .current_dir(self.repo())
             .env("HOME", self.dir.path())
-            .env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_THE_FACTORY)
             .env("WF_STATE_DIR", self.dir.path().join("state"))
             .env("HOOK_HANDLERS", "looks-first")
             .env("HOOK_PACKS", READY)

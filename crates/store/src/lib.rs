@@ -97,6 +97,7 @@ impl std::fmt::Display for Moved {
     }
 }
 
+const READ_ONCE_ASKED_FOR: &str = "the running build, read once asked for";
 pub const MOVED_EXIT: u8 = os::LOOK_AGAIN_EXIT;
 
 static BEFORE_ENDING: OnceLock<fn()> = OnceLock::new();
@@ -557,12 +558,16 @@ impl Store {
     }
 
     pub fn tell_build(&self, build: &os::Build) -> Result<(), Error> {
+        self.tells(build.hex())
+    }
+
+    pub fn tell_running_build_once_asked(&self) -> Result<(), Error> {
+        self.tells(READ_ONCE_ASKED_FOR)
+    }
+
+    fn tells(&self, told: &str) -> Result<(), Error> {
         self.conn.execute("DELETE FROM temp.running_build", [])?;
-        self.conn.execute(
-            "INSERT INTO temp.running_build (hex) VALUES (?1)",
-            [build.hex()],
-        )?;
-        Ok(())
+        tell(&self.conn, told)
     }
 
     pub fn moved(&self) -> Result<Option<Moved>, Error> {
@@ -594,8 +599,8 @@ impl Store {
             .ok_or_else(|| rusqlite::Error::InvalidPath(self.state_dir.clone()))?;
         let conn = open_read_only(Path::new(path))?;
         conn.execute_batch(schema::RUNNING_BUILD)?;
-        if let Some(build) = told_build(&self.conn)? {
-            conn.execute("INSERT INTO temp.running_build (hex) VALUES (?1)", [build])?;
+        if let Some(told) = told(&self.conn)? {
+            tell(&conn, &told)?;
         }
         Ok(conn)
     }
@@ -645,9 +650,23 @@ pub fn transitions(
 }
 
 pub fn told_build(conn: &Connection) -> Result<Option<String>, Error> {
+    Ok(match told(conn)? {
+        Some(told) if told == READ_ONCE_ASKED_FOR => os::Build::running()
+            .ok()
+            .map(|build| build.hex().to_owned()),
+        hex_or_nothing => hex_or_nothing,
+    })
+}
+
+fn told(conn: &Connection) -> Result<Option<String>, Error> {
     Ok(conn
-        .query_row("SELECT hex FROM temp.running_build", [], |row| row.get(0))
+        .query_row("SELECT told FROM temp.running_build", [], |row| row.get(0))
         .optional()?)
+}
+
+fn tell(conn: &Connection, told: &str) -> Result<(), Error> {
+    conn.execute("INSERT INTO temp.running_build (told) VALUES (?1)", [told])?;
+    Ok(())
 }
 
 fn moved_in(conn: &Connection, understood: i64) -> Result<Option<Moved>, Error> {

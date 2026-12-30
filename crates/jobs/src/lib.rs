@@ -129,6 +129,7 @@ struct Admitted {
     earlier: EarlierRuns,
     size: Size,
     cpu_weight: Option<u32>,
+    launched_by: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -511,6 +512,7 @@ impl<'a> Jobs<'a> {
             return Err(Error::BadSlot(bad.clone()));
         }
         refuse_a_taken_tag(self.store.sql()?, request)?;
+        let launched_by = store::told_build(self.store.sql()?)?;
         let cpu_weight = if request.merge_check {
             self.machine_limits(now)?
                 .in_effect
@@ -575,6 +577,7 @@ impl<'a> Jobs<'a> {
                     earlier,
                     size,
                     cpu_weight,
+                    launched_by,
                 });
             }
         }
@@ -635,6 +638,7 @@ impl<'a> Jobs<'a> {
             earlier,
             size,
             cpu_weight,
+            launched_by,
         })
     }
 
@@ -677,7 +681,7 @@ impl<'a> Jobs<'a> {
         let name = JobName::new(format!("{}{}", self.prefix, id.0))?;
         let output: PathBuf = output_in(&request.output_dir, id);
         let stored = StoredSpec {
-            launched_by: store::told_build(change.sql())?,
+            launched_by: admitted.launched_by,
             runner: Some(os::runner_in_a_word(self.os).to_owned()),
             command: request.command.clone(),
             dir: request.dir.clone(),

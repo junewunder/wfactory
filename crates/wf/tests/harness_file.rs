@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use test_services::{Shown, command_in_world, in_a_terminal, until_the_digest_of_can_be_kept};
+use test_services::{Shown, command_in_world, in_a_terminal, keep_the_digest_of};
 use wait_timeout::ChildExt;
 
 const CHECKS_AND_JOBS: &str = r#"format = 1
@@ -38,17 +38,7 @@ const LINT_AND_A_STRANGERS: &str = "format = 1\n\n[check.lint]\ncommand = \"true
 
 static HOLDS_THE_DIGEST_OF_WF: LazyLock<PathBuf> = LazyLock::new(|| {
     let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness_file_cache");
-    let aside = tempfile::tempdir().unwrap();
-    let wf = Path::new(env!("CARGO_BIN_EXE_wf-without-guides"));
-    until_the_digest_of_can_be_kept(wf).unwrap();
-    let made = command_in_world(wf, aside.path())
-        .args(["tracker", "add", "one"])
-        .current_dir(aside.path())
-        .env("WF_STATE_DIR", aside.path().join("state"))
-        .env("XDG_CACHE_HOME", &cache)
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{made:?}");
+    keep_the_digest_of(Path::new(env!("CARGO_BIN_EXE_wf-without-guides")), &cache).unwrap();
     cache
 });
 
@@ -516,10 +506,12 @@ fn said(output: &Output) -> String {
 
 #[test]
 fn no_wf_these_tests_start_reads_its_whole_program_again_whatever_the_home_folder_keeps() {
-    let checkout = Checkout::without_the_file();
-    let mut command = checkout.command_in(&checkout.root, &["tracker", "add", "a lamp"]);
-    let added = command.env("HOME", checkout.dir.path()).output().unwrap();
-    assert!(added.status.success(), "{added:?}");
+    let checkout = Checkout::accepted(CHECKS_AND_JOBS);
+    for args in [&["tracker", "add", "a lamp"][..], &["status"]] {
+        let mut command = checkout.command_in(&checkout.root, args);
+        let ran = command.env("HOME", checkout.dir.path()).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {ran:?}");
+    }
     let log = rusqlite::Connection::open(checkout.root.join(".wf/log.db")).unwrap();
     let count = |which: &str| -> i64 {
         let counted = format!("SELECT count(*) FROM event WHERE {which}");

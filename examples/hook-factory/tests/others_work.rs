@@ -1,15 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
-
-use support::HOLDS_THE_DIGEST_OF_THE_FACTORY;
 
 const OWN: &str = "session-own";
 const OTHER: &str = "session-other";
@@ -75,7 +71,6 @@ impl World {
             .args(args)
             .current_dir(self.repo())
             .env("HOME", self.dir.path())
-            .env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_THE_FACTORY)
             .env("WF_STATE_DIR", self.at("state"))
             .env("HOOK_TOGETHER", "1")
             .env("HOOK_PACKS", "ready=others-work")

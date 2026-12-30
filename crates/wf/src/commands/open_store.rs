@@ -118,9 +118,7 @@ fn open_store_with(
     if store.migrated_on_open() {
         crate::hook::which_build::ask_again(state_dir);
     }
-    if let Ok(build) = os::Build::running() {
-        store.tell_build(&build)?;
-    }
+    store.tell_running_build_once_asked()?;
     Ok(store)
 }
 
@@ -137,9 +135,11 @@ mod tests {
     fn every_store_wf_opens_is_told_the_running_build_so_rows_of_another_build_are_skipped() {
         let dir = tempfile::tempdir().unwrap();
         let store = super::open_store(dir.path(), crate::now()).unwrap();
-        assert_eq!(
-            store::told_build(store.sql().unwrap()).unwrap().as_deref(),
-            Some(os::Build::running().unwrap().hex())
-        );
+        for conn in [store.sql().unwrap(), &store.read_only().unwrap()] {
+            assert_eq!(
+                store::told_build(conn).unwrap().as_deref(),
+                Some(os::Build::running().unwrap().hex())
+            );
+        }
     }
 }

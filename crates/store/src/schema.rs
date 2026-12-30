@@ -1086,7 +1086,7 @@ pub fn open_after(
     }
 }
 
-pub const RUNNING_BUILD: &str = "CREATE TEMP TABLE running_build (hex TEXT NOT NULL)";
+pub const RUNNING_BUILD: &str = "CREATE TEMP TABLE running_build (told TEXT NOT NULL)";
 
 fn writer(path: &Path, flags: OpenFlags, system: System) -> Result<Connection, Error> {
     let mut conn = Connection::open_with_flags(path, flags)?;

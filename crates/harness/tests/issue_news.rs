@@ -3,9 +3,8 @@
 mod support;
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
 
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -19,20 +18,6 @@ const TRIES_ON_A_BUSY_MACHINE: usize = 20;
 const LEASE: SignedDuration = SignedDuration::from_hours(2);
 const PERSON: &str = "a-person";
 const BRANCH: &str = "wf/github-acme-paper-812";
-
-static HOLDS_THE_DIGEST_OF_THE_FACTORY: LazyLock<PathBuf> = LazyLock::new(|| {
-    let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("issue_news_cache");
-    let world = World::new();
-    let made = support::wfactory(&world.at(""))
-        .args(["job", "sweep"])
-        .current_dir(world.repo())
-        .env("WF_STATE_DIR", world.at("state"))
-        .env("XDG_CACHE_HOME", &cache)
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{made:?}");
-    cache
-});
 
 fn at(minute: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + 60 * minute).unwrap()
@@ -82,7 +67,6 @@ fn hook(world: &World, state: &Path) -> Command {
     hook.args(["hook", "claude-code"])
         .current_dir(world.repo())
         .env("WF_STATE_DIR", state)
-        .env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_THE_FACTORY)
         .env("PATH", format!("{}:{path}", world.at("bin").display()))
         .env("TZ", "UTC")
         .env_remove("T3CODE_THREAD_ID")

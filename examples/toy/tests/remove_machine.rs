@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
-use test_services::{MadeOnce, command_in_world, until_the_digest_of_can_be_kept};
+use test_services::{MadeOnce, command_in_world, keep_the_digest_of};
 
 const TOY: &str = env!("CARGO_BIN_EXE_toy");
 const WF: &str = env!("CARGO_BIN_EXE_toy-wf");
@@ -52,17 +52,7 @@ impl World {
         let world = Self::empty();
         TOY_CACHE
             .put_in(&world.at("home/.cache"), |cache| {
-                until_the_digest_of_can_be_kept(Path::new(TOY)).unwrap();
-                let aside = Self::empty();
-                success(
-                    aside
-                        .command(TOY, "")
-                        .env("XDG_CACHE_HOME", cache)
-                        .env("WF_STATE_DIR", aside.at("state"))
-                        .args(["tracker", "add", "one"])
-                        .output()
-                        .unwrap(),
-                );
+                keep_the_digest_of(Path::new(TOY), cache).unwrap();
             })
             .unwrap();
         world
@@ -131,6 +121,7 @@ impl World {
 fn a_temporary_home_reuses_the_toy_digest_and_removes_its_own_copy() {
     let world = World::new();
     world.repository("first", None);
+    success(world.run(TOY, "first", &["status"]));
     let log = rusqlite::Connection::open(world.at("first/.wf/log.db")).unwrap();
     let hashed: bool = log
         .query_row(

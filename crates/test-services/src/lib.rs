@@ -8,6 +8,7 @@ mod counter;
 #[cfg(false)]
 #[path = "../counter/main.rs"]
 mod counter_compiled_by_the_build_script;
+mod digest;
 mod fake_processes;
 mod http_server;
 mod made_once;
@@ -22,6 +23,7 @@ use std::process::{Command, Stdio};
 
 pub use another_looks_first::AnotherLooksFirst;
 pub use counter::Counter;
+pub use digest::{keep_the_digest_of, until_the_digest_of_can_be_kept};
 pub use fake_processes::FakeProcesses;
 pub use http_server::{HttpRequest, HttpServer};
 pub use made_once::MadeOnce;
@@ -30,7 +32,7 @@ pub use scripted::{
 };
 pub use stand_in::{RUNTIME_DIR_ENV, StandIn};
 pub use terminal::{Shown, Terminal, in_a_terminal};
-pub use wait::{PATIENCE, until, until_the_digest_of_can_be_kept};
+pub use wait::{PATIENCE, until};
 
 pub const OWNER_ENV: &str = "WF_TEST_OWNER";
 pub const SERVICES_ENV: &str = "WF_TEST_SERVICES";
