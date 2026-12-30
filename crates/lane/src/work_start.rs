@@ -942,12 +942,8 @@ fn remembered(claim: &str) -> String {
 }
 
 pub(crate) fn checked_out_in(dir: &Path, local: &str) -> Result<Option<PathBuf>, ToolError> {
-    let listed = GIT.run(dir, &["worktree", "list", "--porcelain"])?;
-    let trees = holders(&listed, local);
-    Ok(trees
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|tree| tree.exists()))
+    let trees = holders(&GIT, dir, local)?;
+    Ok(trees.into_iter().find(|tree| tree.exists()))
 }
 
 pub(crate) fn can_leave_its_commit(root: &Path) -> Result<(), StartRefused> {
@@ -990,12 +986,8 @@ fn head_of(dir: &Path) -> Result<HeadWas, ToolError> {
 }
 
 pub(crate) fn main_work_tree(dir: &Path) -> Result<PathBuf, ToolError> {
-    let listed = GIT.run(dir, &["worktree", "list", "--porcelain"])?;
-    let first = listed
-        .lines()
-        .next()
-        .and_then(|line| line.strip_prefix("worktree "));
-    Ok(first.map_or_else(|| dir.to_path_buf(), PathBuf::from))
+    let first = GIT.work_trees(dir)?.into_iter().next();
+    Ok(first.map_or_else(|| dir.to_path_buf(), |first| first.path))
 }
 
 fn resolved(path: &Path) -> PathBuf {

@@ -176,12 +176,7 @@ pub(crate) fn have_it_prepared_again(git: &Git<'_>, tree: &Path) -> Result<(), E
 fn note_in(git: &Git<'_>, tree: &Path) -> Result<PathBuf, ToolError> {
     Ok(PathBuf::from(git.run(
         tree,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            GAVE_BACK_NOTE,
-        ],
+        &git_places::absolute(&["--git-path", GAVE_BACK_NOTE]),
     )?))
 }
 

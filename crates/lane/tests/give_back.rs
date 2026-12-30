@@ -46,10 +46,7 @@ fn builds_then_waits(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn in_git_dir(tree: &Path, name: &str) -> PathBuf {
-    PathBuf::from(git(
-        tree,
-        &["rev-parse", "--path-format=absolute", "--git-path", name],
-    ))
+    PathBuf::from(git(tree, &git_places::absolute(&["--git-path", name])))
 }
 
 fn programs() -> Programs {

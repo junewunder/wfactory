@@ -210,8 +210,7 @@ pub(crate) fn file_at(root: &Path, commit: &str, path: &str) -> anyhow::Result<F
 }
 
 pub(crate) fn directories_of(repo: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let shown =
-        |what| answer(repo, &["rev-parse", "--path-format=absolute", what]).map(PathBuf::from);
+    let shown = |what| answer(repo, &git_places::absolute(&[what])).map(PathBuf::from);
     let shared = shown("--git-common-dir")?;
     let holder = match shared.parent() {
         Some(parent) if shared.ends_with(GIT_DIR) => parent.to_path_buf(),

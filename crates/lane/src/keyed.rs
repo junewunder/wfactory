@@ -216,23 +216,15 @@ pub(crate) struct Walls<'a> {
 
 pub(crate) fn checkouts_of(git: &Git, state_dir: &Path, dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut found = vec![dir.to_path_buf()];
-    let common = PathBuf::from(git.run(
-        dir,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?);
+    let common = PathBuf::from(git.run(dir, &git_places::absolute(&["--git-common-dir"]))?);
     if common.file_name() == Some(OsStr::new(".git")) {
         found.extend(common.parent().map(Path::to_path_buf));
     }
     found.push(common);
     let trees = hold_trees(state_dir)?;
-    let listed = git.bytes(dir, &["worktree", "list", "--porcelain", "-z"], None)?;
+    let listed = git.work_trees(dir)?;
     drop(trees);
-    found.extend(
-        listed
-            .split(|byte| *byte == 0)
-            .filter_map(|field| field.strip_prefix(b"worktree "))
-            .map(|path| PathBuf::from(OsStr::from_bytes(path))),
-    );
+    found.extend(listed.into_iter().map(|tree| tree.path));
     Ok(found.into_iter().filter(|path| path.is_dir()).collect())
 }
 
@@ -526,10 +518,7 @@ impl KeyedPlace {
             source,
         })?;
         remove_file(&seen)?;
-        let real = git.line(
-            work_tree,
-            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-        )?;
+        let real = git.line(work_tree, &git_places::absolute(&["--git-path", "index"]))?;
         if Path::new(&real).exists() {
             std::fs::copy(&real, &seen).map_err(|source| Error::Io {
                 what: "copy",

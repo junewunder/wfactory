@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Map, Value};
 
-use crate::{Error, Hides};
+use crate::{Error, Hides, left_out};
 
 const MAX_BATCH: usize = 1024;
 
@@ -161,6 +161,9 @@ fn write(
                 fields,
                 to_hide_once_open: _,
             } => {
+                if left_out::is_already_added(&tx, &name, &fields)? {
+                    continue;
+                }
                 tx.prepare_cached(
                     "INSERT INTO event (at, level, target, name, span, invocation, fields)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

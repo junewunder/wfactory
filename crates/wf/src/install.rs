@@ -167,7 +167,7 @@ impl Install {
     }
 
     fn filled(&self, script: &str) -> String {
-        [
+        let filled = [
             ("@WHOSE@", include_str!("install/whose.sh")),
             ("@REMOTE@", &self.remote_in_quotes()),
             ("@OF_THIS@", &self.releases_under("top")),
@@ -187,7 +187,8 @@ impl Install {
         .into_iter()
         .fold(String::from(script), |script, (blank, filled)| {
             script.replace(blank, filled)
-        })
+        });
+        git_places::filled_in(&filled)
     }
 
     pub(crate) fn is_shim(name: &str, text: &str) -> bool {
@@ -532,7 +533,7 @@ impl Install {
 
 pub(crate) fn is_being_built(top: &Path) -> bool {
     let found = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-dir"])
+        .args(git_places::absolute(&["--git-dir"]))
         .current_dir(top)
         .output();
     let Some(git_dir) = found
@@ -653,7 +654,7 @@ fn differs_from(checkout: &Path, revision: &str) -> Option<bool> {
 
 fn main_of(checkout: &Path) -> Option<PathBuf> {
     let asked = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .args(git_places::absolute(&["--git-common-dir"]))
         .current_dir(checkout)
         .stderr(Stdio::null())
         .output()
@@ -714,7 +715,11 @@ pub fn runs_the_main_checkouts_code(state_dir: &Path) -> bool {
         Some(main) => Some(main),
         None => match crate::logging::main_checkout() {
             Err(NoMainCheckout::NotInCheckout) => None,
-            Err(NoMainCheckout::Unrecorded { .. } | NoMainCheckout::GitTooOld(_)) => return false,
+            Err(
+                NoMainCheckout::Unrecorded { .. }
+                | NoMainCheckout::GitTooOld(_)
+                | NoMainCheckout::UnclearTrees(_),
+            ) => return false,
             Ok(main) => {
                 if crate::logging::git_toplevel().is_some_and(|top| !is_same_folder(&top, &main)) {
                     return false;

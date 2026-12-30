@@ -30,7 +30,7 @@ const FLAGS_FROM_OUTSIDE: [&str; 5] = [
 #[command(
     bin_name = "cargo xtask pack",
     about = "Build the plain wf for one target, so that it starts on any Linux, and pack it",
-    after_help = "It writes target/pack/wf-VERSION-TARGET.tar.gz, which holds the program and the licence, and that archive's line in target/pack/SHA256SUMS. The lines of other archives stay. Nothing is published.\n\nThe build is static, so the program asks the system for no library. It is made from a commit: a tree with uncommitted changes is refused. Then the program is read back, and refused when it asks for a library, a loader or a version that a Linux six years old may not have, or when it holds a path of this machine.\n\nThe build needs rustup target add TARGET and a C compiler for the target, such as musl-gcc. RUSTFLAGS, CFLAGS and the flags in cargo's own configuration are left out of it, since they may ask for a processor like this machine's."
+    after_help = after_help()
 )]
 struct Asked {
     #[arg(
@@ -55,6 +55,13 @@ pub enum Target {
     X86_64,
     #[value(name = "aarch64-unknown-linux-musl")]
     Aarch64,
+}
+
+fn after_help() -> String {
+    let (major, minor) = git_places::OLDEST_GIT;
+    format!(
+        "It writes target/pack/wf-VERSION-TARGET.tar.gz, which holds the program and the licence, and that archive's line in target/pack/SHA256SUMS. The lines of other archives stay. Nothing is published.\n\nThe build is static, so the program asks the system for no library. It is made from a commit: a tree with uncommitted changes is refused. Then the program is read back, and refused when it asks for a library, a loader or a version that a Linux six years old may not have, or when it holds a path of this machine.\n\nThe program starts there, but it runs the git it finds, and its setup, trust and checks need {major}.{minor} or newer. Ubuntu 22.04 and Debian 12 have one. Older systems need a newer git installed beside the program: Debian 10 has git 2.20, Ubuntu 20.04 has 2.25 and Debian 11 has 2.30. With an older one, wf names the git it found and the version it needs.\n\nThe build needs rustup target add TARGET and a C compiler for the target, such as musl-gcc. RUSTFLAGS, CFLAGS and the flags in cargo's own configuration are left out of it, since they may ask for a processor like this machine's."
+    )
 }
 
 impl Target {
@@ -292,6 +299,20 @@ mod tests {
             (None, "/cargo"),
             (Some(Path::new(BUILDER).join("wf")), "/wfactory"),
         ])
+    }
+
+    #[test]
+    fn the_help_and_the_readme_name_the_git_that_wf_needs() {
+        let (major, minor) = git_places::OLDEST_GIT;
+        let needed = format!("{major}.{minor} or newer");
+        let help = super::after_help();
+        assert!(help.contains(&format!("need {needed}")), "{help}");
+        let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../README.md");
+        let readme = std::fs::read_to_string(readme).unwrap();
+        assert!(
+            readme.contains(&format!("Git {needed}")),
+            "write in README.md that wf needs Git {needed}"
+        );
     }
 
     #[test]

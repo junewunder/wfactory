@@ -89,19 +89,28 @@ fn open_once(path: &Path) -> Result<Connection, Error> {
 fn migrate(conn: &mut Connection) -> Result<(), Error> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    match found {
-        0 => tx.execute_batch(VERSION_1)?,
-        VERSION => {}
-        found if found > VERSION => {
-            return Err(Error::SchemaTooNew {
-                found,
-                supported: VERSION,
-            });
-        }
-        found => return Err(Error::SchemaUnknown { found }),
+    if found == 0 {
+        tx.execute_batch(VERSION_1)?;
+    } else {
+        refuse_unless_understood(found)?;
     }
     tx.commit()?;
     Ok(())
+}
+
+pub fn refuse_a_log_of_another_version(log: &Connection) -> Result<(), Error> {
+    refuse_unless_understood(log.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+fn refuse_unless_understood(found: i64) -> Result<(), Error> {
+    match found {
+        VERSION => Ok(()),
+        found if found > VERSION => Err(Error::SchemaTooNew {
+            found,
+            supported: VERSION,
+        }),
+        found => Err(Error::SchemaUnknown { found }),
+    }
 }
 
 #[cfg(test)]

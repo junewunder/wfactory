@@ -562,7 +562,7 @@ impl Look {
             None => Vec::new(),
         };
         Ok(Look {
-            entries: entries(&git.bytes(root, &["worktree", "list", "--porcelain", "-z"], None)?),
+            entries: entries(git.work_trees(root)?),
             defaults,
             common_dir: common_dir(git, root)?,
             sessions,
@@ -695,9 +695,9 @@ pub struct ListedTree {
 pub fn listed_trees(root: &Path, state_dir: &Path) -> Result<Vec<ListedTree>, Error> {
     let held = hold_trees(state_dir)?;
     let git = Git::limited_to(DEFAULT_GIT_LIMIT);
-    let listed = git.bytes(root, &["worktree", "list", "--porcelain", "-z"], None)?;
+    let listed = git.work_trees(root)?;
     drop(held);
-    Ok(entries(&listed)
+    Ok(entries(listed)
         .into_iter()
         .map(|entry| ListedTree {
             is_gone: is_gone(&entry.path),
@@ -711,33 +711,19 @@ pub fn listed_trees(root: &Path, state_dir: &Path) -> Result<Vec<ListedTree>, Er
         .collect())
 }
 
-fn entries(listed: &[u8]) -> Vec<Entry> {
-    let mut entries: Vec<Entry> = Vec::new();
-    for field in fields(listed) {
-        if let Some(path) = field.strip_prefix(b"worktree ") {
-            entries.push(Entry {
-                path: real(Path::new(OsStr::from_bytes(path))),
-                is_main: entries.is_empty(),
-                ..Entry::default()
-            });
-            continue;
-        }
-        let Some(entry) = entries.last_mut() else {
-            continue;
-        };
-        let field = String::from_utf8_lossy(field);
-        let (name, value) = field.split_once(' ').unwrap_or((&field, ""));
-        match name {
-            "HEAD" if value.bytes().any(|digit| digit != b'0') => {
-                entry.head = Some(value.to_owned());
-            }
-            "branch" => entry.branch = Some(plain(value).to_owned()),
-            "locked" => entry.locked = Some(value.to_owned()),
-            "bare" => entry.is_bare = true,
-            _ => {}
-        }
-    }
-    entries
+fn entries(listed: Vec<git_places::ListedTree>) -> Vec<Entry> {
+    listed
+        .into_iter()
+        .enumerate()
+        .map(|(at, tree)| Entry {
+            path: real(&tree.path),
+            head: tree.head,
+            branch: tree.branch.map(|name| plain(&name).to_owned()),
+            locked: tree.locked,
+            is_main: at == 0,
+            is_bare: tree.is_bare,
+        })
+        .collect()
 }
 
 fn fields(listed: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -762,7 +748,7 @@ fn made_at(tree: &Path) -> Option<Timestamp> {
 }
 
 fn common_dir(git: &Git<'_>, dir: &Path) -> Result<PathBuf, Error> {
-    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let args = git_places::absolute(&["--git-common-dir"]);
     Ok(real(Path::new(&git.run(dir, &args)?)))
 }
 

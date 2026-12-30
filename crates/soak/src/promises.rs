@@ -11,6 +11,7 @@ use crate::breach::Breach;
 
 const STATE: &str = "state.db";
 pub const LOG: &str = "log.db";
+pub const MISSING_FROM_THE_LOG: &str = "A state change in the store is missing from the log";
 
 pub fn breaches(state_dir: &Path) -> anyhow::Result<Vec<Breach>> {
     let state = open(&state_dir.join(STATE))?;
@@ -378,7 +379,7 @@ fn unmatched(
                 let (unit, subject) = subject(row, jobs, titles);
                 Breach {
                     title: if in_store.count > in_log.count {
-                        "A state change in the store is missing from the log"
+                        MISSING_FROM_THE_LOG
                     } else {
                         "A state change in the log is missing from the store"
                     },

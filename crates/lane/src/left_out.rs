@@ -617,7 +617,7 @@ fn top_of(dir: &Path) -> Result<PathBuf, LeftOutUnread> {
 }
 
 fn tree_as_it_stands(top: &Path) -> Result<String, LeftOutUnread> {
-    let asks = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+    let asks = git_places::absolute(&["--git-path", "index"]);
     let index = PathBuf::from(GIT.run(top, &asks)?);
     let copy = |source| LeftOutUnread::Index {
         path: index.clone(),

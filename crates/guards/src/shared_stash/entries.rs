@@ -1,7 +1,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::git::{Git, fields, path_of};
+use crate::git::{Git, fields, is_an_unclear_list, path_of, shared_folder_of, trees_of};
 
 const STASH: &str = "refs/stash";
 const BEGINS_THE_MESSAGE: [&str; 2] = ["WIP on ", "On "];
@@ -50,9 +50,7 @@ struct Tree {
 }
 
 pub fn repository_of(tree: &Path) -> anyhow::Result<PathBuf> {
-    let asked = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    let answer = Git::new(tree, &asked).bytes()?;
-    Ok(path_of(answer.strip_suffix(b"\n").unwrap_or(&answer)))
+    shared_folder_of(tree)
 }
 
 pub fn entries(here: &Path) -> anyhow::Result<Vec<Entry>> {
@@ -129,22 +127,20 @@ fn read_move(line: &[u8]) -> Option<Move> {
 }
 
 fn trees(here: &Path) -> anyhow::Result<Vec<Tree>> {
-    let listed = Git::new(here, &["worktree", "list", "--porcelain", "-z"]).bytes()?;
-    let mut trees: Vec<Tree> = Vec::new();
-    for field in fields(&listed) {
-        if let Some(path) = field.strip_prefix(b"worktree ") {
-            let path = path_of(path);
-            trees.push(Tree {
-                path: path.canonicalize().unwrap_or(path),
-                branch: None,
-                moves: Vec::new(),
-            });
-        } else if let (Some(branch), Some(tree)) =
-            (field.strip_prefix(b"branch refs/heads/"), trees.last_mut())
-        {
-            tree.branch = Some(String::from_utf8_lossy(branch).into_owned());
-        }
-    }
+    let listed = match trees_of(here) {
+        Err(unclear) if is_an_unclear_list(&unclear) => return Ok(Vec::new()),
+        listed => listed?,
+    };
+    let mut trees: Vec<Tree> = listed
+        .into_iter()
+        .map(|tree| Tree {
+            path: tree.path.canonicalize().unwrap_or(tree.path),
+            branch: tree
+                .branch
+                .and_then(|name| Some(name.strip_prefix("refs/heads/")?.to_owned())),
+            moves: Vec::new(),
+        })
+        .collect();
     let here = here.canonicalize()?;
     if !trees.iter().any(|tree| tree.path == here)
         && let Some(main) = trees.first_mut()

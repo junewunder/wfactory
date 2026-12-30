@@ -1,7 +1,7 @@
 +++
 cue = "This work may change the tables or views of the log."
 paths = ["crates/logdb/src/schema.rs"]
-quotes = [{ file = "crates/logdb/src/schema.rs", words = "found => return Err(Error::SchemaUnknown { found })" }]
+quotes = [{ file = "crates/logdb/src/schema.rs", words = "found => Err(Error::SchemaUnknown { found })" }]
 +++
 
 The log has one version and, unlike the store, no list of migrations. No test opens an older log, so none tells you when an edit breaks the logs that exist:

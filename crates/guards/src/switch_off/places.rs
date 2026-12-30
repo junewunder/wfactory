@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use os::LetterCase;
 use wf::guard::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, where_it_is_or_would_be};
 
-use crate::git::{Git, fields, path_of};
+use crate::git::{Git, fields, path_of, shared_folder_of};
 
 struct AppFolder {
     folder: &'static str,
@@ -300,10 +300,7 @@ pub struct Repository {
 }
 
 fn shared_by_its_checkouts(folder: &Path) -> anyhow::Result<PathBuf> {
-    let asks = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    let answer = Git::new(folder, &asks).bytes()?;
-    let answer = path_of(answer.strip_suffix(b"\n").unwrap_or(&answer));
-    Ok(where_it_is_or_would_be(&answer))
+    Ok(where_it_is_or_would_be(&shared_folder_of(folder)?))
 }
 
 impl Repository {

@@ -823,10 +823,7 @@ pub(crate) fn prepare_tree(
         return Ok(());
     };
     let git = Git::limited_to(DEFAULT_GIT_LIMIT);
-    let common = git.run(
-        work_tree,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
+    let common = git.run(work_tree, &git_places::absolute(&["--git-common-dir"]))?;
     let checkout = Path::new(&common)
         .parent()
         .map_or_else(|| PathBuf::from(&common), Path::to_path_buf);
