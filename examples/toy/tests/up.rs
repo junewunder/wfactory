@@ -802,7 +802,7 @@ fn a_lane_by_hand_and_up_refuse_without_the_workers_program_or_a_git_new_enough_
         for part in [
             did_nothing,
             "git is 2.34.1",
-            "need git 2.38 or newer",
+            "need git 2.40 or newer",
             "Setup, trust and checks work without it",
         ] {
             assert!(said.contains(part), "{args:?}: {part}: {said}");

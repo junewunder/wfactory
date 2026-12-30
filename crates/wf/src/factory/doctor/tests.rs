@@ -29,7 +29,7 @@ impl World {
         for program in ["claude", "lint"] {
             os::write_program(world.bin().join(program), "#!/bin/sh\n").unwrap();
         }
-        world.has_git("2.38.0");
+        world.has_git("2.40.0");
         world
     }
 
@@ -187,7 +187,7 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"run_check"}]}}'
         let found = world.diagnosis(&["lint"]);
         let said = found.human();
         assert_eq!(said.lines().count(), 1, "{said}");
-        assert!(said.starts_with("x: this harness works here: checkout, server, state directory, programs, git (2.38.0), jobs, agent apps, session ("), "{found:?}");
+        assert!(said.starts_with("x: this harness works here: checkout, server, state directory, programs, git (2.40.0), jobs, agent apps, session ("), "{found:?}");
         assert!(said.contains("run_check"), "{said}");
         assert!(found.works);
         assert!(world.every_file() == before, "a file changed");
@@ -685,24 +685,26 @@ fn a_git_too_old_for_lanes_is_broken_where_there_are_lanes_and_one_too_old_for_w
         other => panic!("{other:?}"),
     };
 
-    let (evidence, fix) = by_hand(seen(&with_lanes, "2.34.1"));
-    for part in [
-        "git is 2.34.1",
-        "need git 2.38 or newer",
-        "Setup, trust and checks work without it",
-    ] {
-        assert!(evidence.contains(part), "{part}: {evidence}");
+    for version in ["2.34.1", "2.39.5"] {
+        let (evidence, fix) = by_hand(seen(&with_lanes, version));
+        for part in [
+            &*format!("git is {version}"),
+            "need git 2.40 or newer",
+            "Setup, trust and checks work without it",
+        ] {
+            assert!(evidence.contains(part), "{part}: {evidence}");
+        }
+        assert_eq!(fix, "install git 2.40 or newer");
     }
-    assert_eq!(fix, "install git 2.38 or newer");
     match seen(&without, "2.34.1") {
         Stands::Working { evidence } => {
-            assert!(evidence.contains("need git 2.38 or newer"), "{evidence}");
+            assert!(evidence.contains("need git 2.40 or newer"), "{evidence}");
             assert!(evidence.contains("has no lanes"), "{evidence}");
         }
         other => panic!("{other:?}"),
     }
     for factory in [&with_lanes, &without] {
-        assert_eq!(seen(factory, "2.38.0"), Stands::working("2.38.0"));
+        assert_eq!(seen(factory, "2.40.0"), Stands::working("2.40.0"));
         let (_, fix) = by_hand(seen(factory, "2.33.8"));
         assert_eq!(fix, "install git 2.34 or newer");
     }

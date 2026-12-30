@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 pub const OLDEST_GIT: (u32, u32) = (2, 34);
-pub const OLDEST_GIT_FOR_LANES: (u32, u32) = (2, 38);
+pub const OLDEST_GIT_FOR_LANES: (u32, u32) = (2, 40);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitVersion {

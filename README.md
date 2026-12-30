@@ -31,13 +31,13 @@ app's skills folder.
 <details>
 <summary>Or try it yourself without committing anything</summary>
 
-You need Git 2.34 or newer; lanes need 2.38 or newer.
+You need Git 2.34 or newer; lanes need 2.40 or newer.
 On macOS with Rust 1.100+, run
 `cargo install --git https://github.com/junewunder/wfactory --root ~/.local plain-wf`,
 then `~/.local/bin/wf setup` from your repo's main checkout root.
 
-On Linux (x86_64 or aarch64), run this from the checkout root to install wf
-without Rust and see the checks it finds.
+On Linux (x86_64 or aarch64), run this there to install wf without Rust
+and see the checks it finds.
 
 ```bash
 (
