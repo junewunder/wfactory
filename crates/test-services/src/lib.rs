@@ -13,6 +13,7 @@ mod http_server;
 mod made_once;
 mod scripted;
 mod stand_in;
+mod terminal;
 mod wait;
 
 use std::ffi::OsStr;
@@ -28,6 +29,7 @@ pub use scripted::{
     Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, SavedScript, Scripted,
 };
 pub use stand_in::{RUNTIME_DIR_ENV, StandIn};
+pub use terminal::{Shown, Terminal, in_a_terminal};
 pub use wait::{PATIENCE, until, until_the_digest_of_can_be_kept};
 
 pub const OWNER_ENV: &str = "WF_TEST_OWNER";
@@ -161,18 +163,6 @@ impl Drop for OwnedServices {
 )]
 fn tracing_free_warning(text: &str) {
     eprintln!("test-services: {text}");
-}
-
-pub fn terminal_master() -> std::io::Result<std::os::fd::OwnedFd> {
-    use rustix::pty::{OpenptFlags, openpt};
-
-    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
-    #[cfg(target_os = "linux")]
-    let flags = flags | OpenptFlags::CLOEXEC;
-    let master = openpt(flags)?;
-    #[cfg(not(target_os = "linux"))]
-    rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC)?;
-    Ok(master)
 }
 
 #[cfg(test)]

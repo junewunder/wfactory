@@ -7,7 +7,10 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use machines::Machine;
 use machines::unit::{Event, State};
-use rusqlite::{Connection, OptionalExtension, named_params, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, named_params,
+    params,
+};
 use serde::{Serialize, Serializer};
 use store::Store;
 use strum::EnumCount;
@@ -27,6 +30,7 @@ use crate::lane_waits::{
 use crate::manager_watch::manager_still_slow;
 use crate::over_budget::told_over_budget;
 use crate::planned_commands::went_wrong;
+use crate::probes::Reminder;
 use crate::questions::load_question;
 use crate::requeues::{RequeueEnds, Requeued, StuckAgain, requeue_ends};
 use crate::runs::{LANE_HOLDER_PREFIX, RunId};
@@ -677,6 +681,38 @@ pub struct News {
     pub cursor: Cursor,
     pub items: Vec<NewsItem>,
     pub not_as_of: Vec<NotAsOf>,
+    reminders: Vec<Reminder>,
+}
+
+impl News {
+    pub fn keep_told(&self, conn: &Connection) -> Result<(), Error> {
+        let keep = || {
+            let mut untold = Vec::new();
+            for reminder in &self.reminders {
+                if !reminder.was_told(conn)? {
+                    untold.push(reminder);
+                }
+            }
+            if untold.is_empty() {
+                return Ok(());
+            }
+            let change = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            for reminder in untold {
+                reminder.keep_told(&change)?;
+            }
+            Ok(change.commit()?)
+        };
+        match keep() {
+            Err(Error::Sqlite(refused))
+                if store::is_a_refused_write(&refused)
+                    || refused.sqlite_error_code() == Some(ErrorCode::ReadOnly) =>
+            {
+                tracing::warn!(name: "news.reminder_not_kept", why = %refused, "news.reminder_not_kept");
+                Ok(())
+            }
+            kept => kept,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1072,11 +1108,13 @@ pub fn news(
     now: Timestamp,
     usage_limit_ended: &str,
 ) -> Result<News, Error> {
-    NewsReader {
+    let news = NewsReader {
         usage_limit_ended,
         posts_questions: false,
     }
-    .read(conn, after, now)
+    .read(conn, after, now)?;
+    news.keep_told(conn)?;
+    Ok(news)
 }
 
 pub fn news_up_to(
@@ -1086,11 +1124,13 @@ pub fn news_up_to(
     now: Timestamp,
     usage_limit_ended: &str,
 ) -> Result<News, Error> {
-    NewsReader {
+    let news = NewsReader {
         usage_limit_ended,
         posts_questions: false,
     }
-    .up_to(store, after, upto, now)
+    .up_to(store, after, upto, now)?;
+    news.keep_told(store.sql()?)?;
+    Ok(news)
 }
 
 pub struct NewsReader<'a> {
@@ -1466,7 +1506,11 @@ fn read(
             .filter_map(|incident| incident_in_window(incident, &requeues, after, cursor)),
     );
     items.extend(long_waits(conn, after, cursor, &mut not_as_of)?);
-    items.extend(waiting_on_people(conn, after, cursor, now)?);
+    let mut reminders = Vec::new();
+    for wait in waiting_on_people(conn, after, cursor, now)? {
+        items.push(wait.item);
+        reminders.extend(wait.reminders);
+    }
     let left_down: Vec<(i64, u32, String, i64, Option<String>)> = conn
         .prepare_cached(
             "SELECT run, lane, why, at, (SELECT scope FROM scope_seat WHERE seat = lane_left_down.lane)
@@ -1589,6 +1633,7 @@ fn read(
         cursor,
         items,
         not_as_of,
+        reminders,
     })
 }
 
@@ -2043,13 +2088,31 @@ fn probe_in_news(thing: &crate::Standing, at: Timestamp, you: bool) -> Option<St
     }
 }
 
+struct WaitOnPeople {
+    item: NewsItem,
+    reminders: Vec<Reminder>,
+}
+
+fn reminder_of(conn: &Connection, thing: &crate::Standing) -> Result<Option<Reminder>, Error> {
+    match (&thing.on, &thing.stands) {
+        (On::Probe { name, arg }, Stands::WaitsFor { you: false, .. }) => {
+            Reminder::now_due(conn, name, arg)
+        }
+        _ => Ok(None),
+    }
+}
+
 fn waiting_on_people(
     conn: &Connection,
     after: Cursor,
     cursor: Cursor,
     now: Timestamp,
-) -> Result<Vec<NewsItem>, Error> {
-    let mut items = Vec::new();
+) -> Result<Vec<WaitOnPeople>, Error> {
+    let _snapshot = match conn.is_autocommit() {
+        true => Some(conn.unchecked_transaction()?),
+        false => None,
+    };
+    let mut waits = Vec::new();
     for suspended in waiting_since(conn)? {
         let unit = suspended.unit;
         let Some(waiting) = wait_of(conn, unit, now)? else {
@@ -2066,27 +2129,37 @@ fn waiting_on_people(
         } else {
             "has waited three days on others"
         };
-        let on = waiting
-            .things
-            .iter()
-            .filter_map(|thing| probe_in_news(thing, at, you))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let mut on = Vec::new();
+        let mut reminders = Vec::new();
+        for thing in &waiting.things {
+            if let Some(says) = probe_in_news(thing, at, you) {
+                on.push(says);
+                reminders.extend(reminder_of(conn, thing)?);
+            }
+        }
         if on.is_empty() {
             continue;
         }
-        let item = NewsItem::new(NewsKind::WaitingOnPeople, at, format!("{who}: {on}"));
-        items.push(item.of_unit(unit, crate::load(conn, unit)?.title));
+        let item = NewsItem::new(
+            NewsKind::WaitingOnPeople,
+            at,
+            format!("{who}: {}", on.join("; ")),
+        );
+        waits.push(WaitOnPeople {
+            item: item.of_unit(unit, crate::load(conn, unit)?.title),
+            reminders,
+        });
     }
-    Ok(items)
+    Ok(waits)
 }
+
+const LAST_UNIT_MOVE: &str =
+    "SELECT id FROM transition NOT INDEXED WHERE id <= ?1 AND machine = ?2 AND event NOT IN (?3, ?4)
+     ORDER BY id DESC LIMIT 1";
 
 fn last_unit_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
     Ok(conn
-        .prepare_cached(
-            "SELECT id FROM transition WHERE id <= ?1 AND machine = ?2 AND event NOT IN (?3, ?4)
-             ORDER BY id DESC LIMIT 1",
-        )?
+        .prepare_cached(LAST_UNIT_MOVE)?
         .query_row(
             params![
                 cursor.transition,
@@ -2319,4 +2392,96 @@ pub fn run_start_as_of(conn: &Connection, at: Timestamp) -> Result<Option<Timest
     .optional()?
     .map(|at| time("run", "started_at", at))
     .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+    use machines::Machine;
+    use machines::unit::{Event, State};
+    use rusqlite::{Connection, StatementStatus, params};
+    use store::Store;
+    use uuid::Uuid;
+
+    use super::{Cursor, LAST_UNIT_MOVE, last_unit_move};
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
+
+    fn moves(conn: &Connection, machine: &str, event: &str, count: u32) -> i64 {
+        conn.execute(
+            "WITH RECURSIVE made(nth) AS (SELECT 1 UNION ALL SELECT nth + 1 FROM made WHERE nth < ?3)
+             INSERT INTO transition (machine, subject, at, from_state, event, to_state, actor)
+             SELECT ?1, nth % 50, 0, 'claimed', ?2, 'claimed', 'lane' FROM made",
+            params![machine, event, count],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn up_to(transition: i64) -> Cursor {
+        Cursor {
+            transition,
+            ..Cursor::START
+        }
+    }
+
+    #[test]
+    fn an_idle_look_costs_the_same_however_many_moves_came_before_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let conn = store.sql().unwrap();
+        let steps_of_a_look = |cursor: Cursor| {
+            conn.flush_prepared_statement_cache();
+            conn.set_prepared_statement_cache_capacity(256);
+            let told = cursor
+                .newly_waiting_on_owner(conn, Cursor::START, at(1), false)
+                .unwrap();
+            assert!(told.is_none(), "{told:?}");
+            let query = conn.prepare_cached(LAST_UNIT_MOVE).unwrap();
+            assert_eq!(
+                query.get_status(StatementStatus::Run),
+                1,
+                "a look finds the last unit move with LAST_UNIT_MOVE"
+            );
+            query.get_status(StatementStatus::VmStep)
+        };
+        let renew = Event::Renew.to_string();
+        let short = steps_of_a_look(up_to(moves(conn, State::NAME, &renew, 10)));
+        let long = steps_of_a_look(up_to(moves(conn, State::NAME, &renew, 5_000)));
+        assert_eq!(
+            long, short,
+            "a waiting news looks every 2 seconds, so LAST_UNIT_MOVE must walk back from the cursor and stop at the first unit move: keep its NOT INDEXED"
+        );
+    }
+
+    #[test]
+    fn the_last_unit_move_is_found_behind_notes_edits_and_moves_of_other_machines() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let conn = store.sql().unwrap();
+        let job = machines::job::State::NAME;
+        let started = machines::job::Event::Started.to_string();
+        let before = moves(conn, job, &started, 3);
+        assert_eq!(last_unit_move(conn, up_to(before)).unwrap(), 0);
+        let first = moves(conn, State::NAME, &Event::Claim.to_string(), 1);
+        moves(conn, State::NAME, &Event::Note.to_string(), 3);
+        moves(conn, State::NAME, &Event::Edit.to_string(), 3);
+        let quiet = moves(conn, job, &started, 3);
+        let second = moves(conn, State::NAME, &Event::Escalate.to_string(), 1);
+        for (cursor, last) in [
+            (first - 1, 0),
+            (first, first),
+            (quiet, first),
+            (second, second),
+            (moves(conn, job, &started, 3), second),
+        ] {
+            assert_eq!(
+                last_unit_move(conn, up_to(cursor)).unwrap(),
+                last,
+                "up to transition {cursor}"
+            );
+        }
+    }
 }

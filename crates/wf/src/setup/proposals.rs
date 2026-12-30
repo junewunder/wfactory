@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use repo_checks::{Advice, Check, Effect, Kind, Listing, Script, build_word_in, says_it_checks};
+use repo_checks::{
+    Advice, Check, Effect, InCi, Kind, Listing, Script, build_word_in, says_it_checks,
+};
 use serde::Serialize;
 use toml_edit::Value;
 
@@ -53,8 +55,29 @@ pub struct LeftOut {
 pub struct InTheFile {
     pub names: BTreeSet<String>,
     pub commands: Vec<Vec<String>>,
+    pub all_commands: Vec<Vec<String>>,
     pub called: BTreeSet<(String, String)>,
     pub declined: BTreeSet<String>,
+}
+
+impl InTheFile {
+    pub fn add(&mut self, other: InTheFile) {
+        self.names.extend(other.names);
+        self.commands.extend(other.commands);
+        self.all_commands.extend(other.all_commands);
+        self.called.extend(other.called);
+        self.declined.extend(other.declined);
+    }
+
+    fn runs(&self, script: &Script) -> bool {
+        let key = (script.command.clone(), script.directory.clone());
+        self.called.contains(&key) || self.commands.contains(&argv(script))
+    }
+
+    fn declines(&self, script: &Script) -> bool {
+        let place = place(&script.command, &script.directory);
+        self.declined.contains(&place)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -100,13 +123,11 @@ pub fn sorted(listing: &Listing, there: &InTheFile) -> Sorted {
     let mut fits = Vec::new();
     for check in &listing.checks {
         let script = &check.script;
-        let key = (script.command.clone(), script.directory.clone());
-        if there.called.contains(&key) || there.commands.contains(&argv(script)) {
+        let guess = as_guessed(script);
+        let is_any = |is_it: &dyn Fn(&Script) -> bool| is_it(script) || guess.iter().any(is_it);
+        if is_any(&|script| there.runs(script)) {
             sorted.in_the_file += 1;
-        } else if there
-            .declined
-            .contains(&place(&script.command, &script.directory))
-        {
+        } else if is_any(&|script| there.declines(script)) {
             sorted.declined += 1;
         } else {
             match judged(check, &by_place) {
@@ -121,6 +142,50 @@ pub fn sorted(listing: &Listing, there: &InTheFile) -> Sorted {
     }
     sorted.proposals = numbered(in_order(fits), &there.names);
     sorted
+}
+
+fn as_guessed(script: &Script) -> Option<Script> {
+    let taken = script.in_ci.taken.as_ref()?;
+    Some(Script {
+        command: taken.guess.clone(),
+        ..script.clone()
+    })
+}
+
+fn listed(all: &[InCi]) -> String {
+    let all: Vec<String> = all.iter().map(ToString::to_string).collect();
+    all.join(" and ")
+}
+
+fn told_by_ci(script: &Script) -> String {
+    let in_ci = &script.in_ci;
+    let mut told = String::new();
+    if let Some(taken) = &in_ci.taken {
+        told.push_str(&format!(
+            ". CI runs this in {}, so it stands here in place of `{}`",
+            taken.from.place(),
+            taken.guess
+        ));
+    }
+    if !in_ci.otherwise.is_empty() {
+        told.push_str(&format!(
+            ". CI does not run it so, but runs {}",
+            listed(&in_ci.otherwise)
+        ));
+    }
+    if !in_ci.without_checking.is_empty() {
+        told.push_str(&format!(
+            ". CI runs {} too, which does not run the check itself",
+            listed(&in_ci.without_checking)
+        ));
+    }
+    if !in_ci.builds_first.is_empty() {
+        told.push_str(&format!(
+            ". CI first builds with {}, and without that build it may fail",
+            listed(&in_ci.builds_first)
+        ));
+    }
+    told
 }
 
 fn left_out(script: &Script, why: String) -> LeftOut {
@@ -349,7 +414,7 @@ fn numbered(fits: Vec<Fit<'_>>, names: &BTreeSet<String>) -> Vec<Proposal> {
                 command: script.command.clone(),
                 directory: script.directory.clone(),
                 file: script.file.clone(),
-                why: fit.why,
+                why: format!("{}{}", fit.why, told_by_ci(script)),
                 is_shown_first: *nth <= SHOWN_OF_EACH,
             }
         })
@@ -358,7 +423,11 @@ fn numbered(fits: Vec<Fit<'_>>, names: &BTreeSet<String>) -> Vec<Proposal> {
 
 fn free_name(script: &Script, taken: &mut BTreeSet<String>) -> String {
     let named = if script.name.is_empty() {
-        let runs = script.runs.first().unwrap_or(&script.command);
+        let taken = script.in_ci.taken.as_ref();
+        let runs = taken
+            .map(|taken| &taken.guess_runs)
+            .or(script.runs.first())
+            .unwrap_or(&script.command);
         let words = runs.split_whitespace();
         let program: Vec<&str> = words
             .take_while(|word| !word.starts_with(['-', '.']))

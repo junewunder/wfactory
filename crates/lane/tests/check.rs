@@ -617,7 +617,12 @@ fn the_gate_starts_no_more_git_commands_for_a_repository_without_submodules() {
         ran,
         [
             "clean",
+            "fetch",
+            "reflog",
             "reset",
+            "rev-list",
+            "rev-parse",
+            "rev-parse",
             "rev-parse",
             "rev-parse",
             "rev-parse",

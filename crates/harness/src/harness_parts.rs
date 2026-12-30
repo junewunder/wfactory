@@ -143,9 +143,23 @@ mod tests {
                 let is_only_the_type = IS_ONLY_THE_TYPE
                     .iter()
                     .any(|before| source[..at].ends_with(before));
-                opens && !is_only_the_type
+                opens && !is_only_the_type && !is_in_a_test(source, at + written.len())
             })
         })
+    }
+
+    fn is_in_a_test(source: &str, name_ends: usize) -> bool {
+        let (before, after) = source.split_at(name_ends);
+        proof::differ_only_in_tests(source, &format!("{before}Renamed{after}"))
+    }
+
+    #[test]
+    fn a_tool_made_only_inside_a_test_module_is_not_served() {
+        let tool = "fn lamp() -> SessionTool { SessionTool { name } }";
+        let in_a_test = format!("fn a() {{}}\n#[cfg(test)]\nmod tests {{ {tool} }}\n");
+        assert!(!defines_what_is_served(&in_a_test));
+        assert!(defines_what_is_served(tool));
+        assert!(defines_what_is_served(&format!("{tool}\n{in_a_test}")));
     }
 
     fn posts_an_issue(source: &str) -> bool {

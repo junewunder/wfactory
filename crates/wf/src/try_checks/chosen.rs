@@ -187,6 +187,7 @@ mod tests {
             calls: Vec::new(),
             advice: None,
             guides: Vec::new(),
+            in_ci: repo_checks::AsInCi::default(),
         }
     }
 

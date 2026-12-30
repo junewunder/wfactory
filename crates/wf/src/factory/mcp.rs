@@ -6,6 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use lane::{Clock, Settings, Setup};
 use tracker::ServerWas;
 
+use super::personal::ReadFrom;
 use super::work_lane::SettledLine;
 use super::{Factory, SystemClock};
 use crate::asked_review::Reviewing;
@@ -555,7 +556,7 @@ impl Factory {
         };
         let program = lock.and_then(|()| {
             let personal = self
-                .personal_settings(false)
+                .personal_settings(ReadFrom::Shell)
                 .map_err(|error| format!("{error:#}"))?;
             server.passed_env.extend(personal.variables());
             self.owners_program(
@@ -659,7 +660,7 @@ impl Factory {
         read_before: Vec<u8>,
         handed: &mut Option<HandedOver>,
     ) -> anyhow::Result<ExitCode> {
-        let personal = self.personal_settings(true)?;
+        let personal = self.personal_settings(ReadFrom::Run)?;
         for variable in personal.defaulted_variables() {
             tracing::warn!(
                 name: "mcp.personal_setting_missing",

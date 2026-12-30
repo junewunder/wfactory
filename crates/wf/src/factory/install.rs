@@ -30,6 +30,11 @@ impl Factory {
             .flat_map(crate::JobVariables::names)
             .cloned()
             .collect();
+        install.personal_variables = self
+            .personal
+            .iter()
+            .map(|setting| setting.variable.clone())
+            .collect();
         Ok(install.beside_this_persons_own_settings())
     }
 

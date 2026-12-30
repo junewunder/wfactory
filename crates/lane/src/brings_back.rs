@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::git::{Git, ToolError};
+use crate::needed_checks::changed_files;
 use crate::old_spelling::shell_word;
 use crate::{Cx, Error, Repo, STACK_LANDER_STATUS, unit_branch};
 
@@ -32,6 +33,51 @@ struct Kept {
     left_out: Vec<String>,
 }
 
+fn tracking_ref(repo: &Repo) -> String {
+    format!("refs/remotes/{}/{}", repo.remote, repo.branch)
+}
+
+fn dropped_from(
+    git: &Git,
+    dir: &Path,
+    repo: &Repo,
+    tip: &str,
+    also_once: Vec<String>,
+) -> Result<HashSet<String>, ToolError> {
+    let mut once = tips_fetched(git, dir, &tracking_ref(repo))?;
+    once.extend(also_once);
+    once.push(format!("^{tip}\n"));
+    let args = ["rev-list", "--ignore-missing", "--stdin"];
+    let dropped = git.bytes(dir, &args, Some(once.join("\n").as_bytes()))?;
+    let dropped = String::from_utf8_lossy(&dropped);
+    Ok(dropped.lines().map(str::to_owned).collect())
+}
+
+fn held_by(
+    git: &Git,
+    dir: &Path,
+    tip: &str,
+    heads: &[&str],
+) -> Result<Vec<Vec<String>>, ToolError> {
+    let not_tip = format!("^{tip}");
+    let mut args = vec!["rev-list", "--topo-order", "--parents", &not_tip];
+    args.extend(heads);
+    let held = git.run(dir, &args)?;
+    Ok(held
+        .lines()
+        .map(|line| line.split(' ').map(str::to_owned).collect())
+        .collect())
+}
+
+fn newest_of(lost: &[&Vec<String>]) -> Vec<String> {
+    let under_another: HashSet<&String> = lost.iter().flat_map(|ids| &ids[1..]).collect();
+    lost.iter()
+        .map(|ids| &ids[0])
+        .filter(|commit| !under_another.contains(commit))
+        .cloned()
+        .collect()
+}
+
 pub(crate) fn lost_in(
     git: &Git,
     dir: &Path,
@@ -40,15 +86,8 @@ pub(crate) fn lost_in(
     heads: &[&str],
     also_once: Vec<String>,
 ) -> Result<Option<Lost>, ToolError> {
-    let tracking = format!("refs/remotes/{}/{}", repo.remote, repo.branch);
-    let tip = git.run(dir, &["rev-parse", "--verify", &tracking])?;
-    let mut once = tips_fetched(git, dir, &tracking)?;
-    once.extend(also_once);
-    once.push(format!("^{tip}\n"));
-    let args = ["rev-list", "--ignore-missing", "--stdin"];
-    let dropped = git.bytes(dir, &args, Some(once.join("\n").as_bytes()))?;
-    let dropped = String::from_utf8_lossy(&dropped);
-    let mut dropped: HashSet<&str> = dropped.lines().collect();
+    let tip = git.run(dir, &["rev-parse", "--verify", &tracking_ref(repo)])?;
+    let mut dropped = dropped_from(git, dir, repo, &tip, also_once)?;
     if dropped.is_empty() {
         return Ok(None);
     }
@@ -58,41 +97,32 @@ pub(crate) fn lost_in(
             return Ok(None);
         }
     }
-    let not_tip = format!("^{tip}");
-    let mut args = vec!["rev-list", "--topo-order", "--parents", &not_tip];
-    args.extend(heads);
-    let held = git.run(dir, &args)?;
-    let lost_of = |dropped: &HashSet<&str>| -> Vec<Vec<&str>> {
-        held.lines()
-            .map(|line| line.split(' ').collect::<Vec<_>>())
-            .filter(|ids| dropped.contains(ids[0]))
+    let held = held_by(git, dir, &tip, heads)?;
+    let lost_of = |dropped: &HashSet<String>| -> Vec<&Vec<String>> {
+        held.iter()
+            .filter(|ids| dropped.contains(&ids[0]))
             .collect()
     };
     if lost_of(&dropped).is_empty() {
         return Ok(None);
     }
     let allowed = let_through(git, dir, repo, branch)?;
-    dropped.retain(|commit| !allowed.contains(*commit));
+    dropped.retain(|commit| !allowed.contains(commit));
     let lost = lost_of(&dropped);
     if lost.is_empty() {
         return Ok(None);
     }
     let mut show = vec!["show", "-s", "--format=%H %s"];
-    show.extend(lost.iter().take(NAMED_AT_MOST).map(|ids| ids[0]));
+    show.extend(lost.iter().take(NAMED_AT_MOST).map(|ids| ids[0].as_str()));
     let mut named = git.run(dir, &show)?;
     if lost.len() > NAMED_AT_MOST {
         named.push_str(&format!("\nand {} more", lost.len() - NAMED_AT_MOST));
     }
-    let under_another: HashSet<&str> = lost.iter().flat_map(|ids| &ids[1..]).copied().collect();
-    let newest = lost.iter().map(|ids| ids[0]);
     Ok(Some(Lost {
         named,
-        commits: lost.iter().map(|ids| ids[0].to_owned()).collect(),
+        commits: lost.iter().map(|ids| ids[0].clone()).collect(),
         let_through: format!("{}:{LET_THROUGH_REFS}{branch}/{tip}", heads[0]),
-        newest: newest
-            .filter(|commit| !under_another.contains(commit))
-            .map(str::to_owned)
-            .collect(),
+        newest: newest_of(&lost),
     }))
 }
 
@@ -200,6 +230,80 @@ fn let_through(
 }
 
 impl Cx<'_> {
+    pub(crate) fn next_check_is_fresh(&self) -> Result<bool, Error> {
+        Ok(!self.previewing && !self.next_step_is_over()?)
+    }
+
+    pub(crate) fn fetch_unless_the_remote_is_away(&self) {
+        let fetch = ["fetch", "-q", &self.repo.remote];
+        if let Err(error) = self.git().run(&self.repo.root, &fetch) {
+            tracing::warn!(
+                name: "check.fetch_failed",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                why = %error,
+                "check.fetch_failed: the checks go on with the default branch as last fetched, and landing fetches it again"
+            );
+        }
+    }
+
+    pub(crate) fn refuse_to_check_what_would_come_back(&self, commit: &str) -> Result<(), Error> {
+        if self.dropped_from_the_tip()?.is_some() {
+            self.refuse_to_bring_back(&self.repo.root, commit)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn changed_by_the_unit(
+        &self,
+        base: &str,
+        commit: &str,
+    ) -> Result<Vec<String>, Error> {
+        let git = self.git();
+        let root = &self.repo.root;
+        let mut changed = changed_files(&git, root, base, commit)?;
+        let Some((tip, dropped)) = self.dropped_from_the_tip()? else {
+            return Ok(changed);
+        };
+        let held = held_by(&git, root, &tip, &[commit])?;
+        let let_through: Vec<&Vec<String>> = held
+            .iter()
+            .filter(|ids| dropped.contains(&ids[0]))
+            .collect();
+        for newest in newest_of(&let_through) {
+            let since: HashSet<String> = changed_files(&git, root, &newest, commit)?
+                .into_iter()
+                .collect();
+            changed.retain(|path| since.contains(path));
+        }
+        Ok(changed)
+    }
+
+    fn dropped_from_the_tip(&self) -> Result<Option<(String, HashSet<String>)>, Error> {
+        let git = self.git();
+        let root = &self.repo.root;
+        let tracking = tracking_ref(self.repo);
+        let tip = git.ran(root, &["rev-parse", "--verify", "--quiet", &tracking])?;
+        if tip.code != Some(0) {
+            return Ok(None);
+        }
+        let tip = tip.stdout.trim().to_owned();
+        let dropped = dropped_from(&git, root, self.repo, &tip, self.bases_it_had()?)?;
+        Ok((!dropped.is_empty()).then_some((tip, dropped)))
+    }
+
+    fn bases_it_had(&self) -> Result<Vec<String>, Error> {
+        Ok(self
+            .store
+            .sql()?
+            .prepare(
+                "SELECT DISTINCT json_extract(result, '$.base') FROM effect WHERE unit = ?1
+                 AND kind IN ('workspace', 'workspace_at_tip') AND result IS NOT NULL",
+            )?
+            .query_map([self.unit.id.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
     pub(crate) fn refuse_to_bring_back(&self, dir: &Path, head: &str) -> Result<(), Error> {
         self.refuse_to_bring_back_keeping(dir, head, None)
     }
@@ -220,16 +324,8 @@ impl Cx<'_> {
         } = self.repo;
         let pushes_to = self.repo.pushes_to();
         let branch = unit_branch(self.store, self.unit.id)?;
-        let bases = self
-            .store
-            .sql()?
-            .prepare(
-                "SELECT DISTINCT json_extract(result, '$.base') FROM effect WHERE unit = ?1
-                 AND kind IN ('workspace', 'workspace_at_tip') AND result IS NOT NULL",
-            )?
-            .query_map([self.unit.id.0], |row| row.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
-        let Some(lost) = lost_in(&git, dir, self.repo, &branch, &heads, bases)? else {
+        let Some(lost) = lost_in(&git, dir, self.repo, &branch, &heads, self.bases_it_had()?)?
+        else {
             return Ok(());
         };
         tracing::warn!(
@@ -284,7 +380,7 @@ impl Cx<'_> {
             ", except what the merges named next hold"
         };
         let fix_kept = unpushed_fix
-            .map(|fix| format!(" The unit's last fix, {fix}, was never pushed, because a review refused it or a check failed on it. These commands keep it and push it with the rest{except}."))
+            .map(|fix| format!(" The unit's last fix, {fix}, was never pushed. These commands keep it and push it with the rest{except}."))
             .unwrap_or_default();
         let left_out = if kept.left_out.is_empty() {
             String::from(" ")

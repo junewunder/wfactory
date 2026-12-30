@@ -105,6 +105,15 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         by: &[only("-p xtask --bin xtask", "release_builds::")],
     },
     Judged {
+        files: &[
+            "Cargo.lock",
+            "Cargo.toml",
+            "crates/proof/Cargo.toml",
+            ".github/workflows/next-rust.yml",
+        ],
+        by: &[whole("-p plain-wf --test newer_rust")],
+    },
+    Judged {
         files: &[".cargo/config.toml"],
         by: &[
             whole("-p checked-out --test programs"),

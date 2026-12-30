@@ -8,6 +8,7 @@ mod files;
 mod followed;
 mod git;
 mod guides;
+mod in_ci;
 mod judge;
 mod lints;
 mod names;
@@ -15,6 +16,7 @@ mod paths;
 mod references;
 mod shell;
 mod sources;
+mod standalone;
 mod tools;
 mod whose;
 mod wrappers;
@@ -36,9 +38,11 @@ pub use crate::covered::{
 };
 pub use crate::effects::{Command, Effect};
 pub use crate::files::ListedFiles;
+pub use crate::in_ci::{AsInCi, InCi, Taken};
 pub use crate::lints::Lints;
 pub use crate::names::{build_word_in, says_it_checks};
 pub use crate::references::References;
+pub use crate::standalone::{EntryPoint, Standalone, StandaloneScript};
 pub use crate::whose::{LeftOut, Named, Why};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
@@ -116,6 +120,8 @@ pub struct Script {
     pub advice: Option<Advice>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Said>,
+    #[serde(skip)]
+    pub in_ci: AsInCi,
 }
 
 impl Script {
@@ -195,10 +201,32 @@ pub fn list(folder: &Path) -> anyhow::Result<Listing> {
     list_named(folder, &Named::default())
 }
 
-pub fn list_with_files(folder: &Path) -> anyhow::Result<(Listing, ListedFiles)> {
+pub struct Survey {
+    pub listing: Listing,
+    pub files: ListedFiles,
+    run_by_recipes: BTreeSet<String>,
+}
+
+impl Survey {
+    pub fn standalone_scripts(&self, also_run: &[Vec<String>]) -> Standalone {
+        let files = self.files.all();
+        let mut run_already = self.run_by_recipes.clone();
+        for words in also_run {
+            run_already.extend(standalone::run_by_words(files, words));
+        }
+        standalone::read(files, &run_already)
+    }
+}
+
+pub fn survey(folder: &Path) -> anyhow::Result<Survey> {
     let files = files::Files::of(folder, &Named::default())?;
-    let (listing, _) = listed(&files, System::HERE);
-    Ok((listing, files.into_listed()))
+    let (listing, entries, _) = listed(&files, System::HERE);
+    let run_by_recipes = standalone::run_by_recipes(&files, &judge::Index::of(&entries));
+    Ok(Survey {
+        listing,
+        files: files.into_listed(),
+        run_by_recipes,
+    })
 }
 
 pub fn list_named(folder: &Path, named: &Named) -> anyhow::Result<Listing> {
@@ -211,7 +239,13 @@ pub fn list_as_on(folder: &Path, here: System) -> anyhow::Result<Listing> {
 
 pub fn inventory(folder: &Path, named: &Named, here: System) -> anyhow::Result<Inventory> {
     let tracked = files::Files::of(folder, named)?;
-    let (listing, unlisted_commands) = listed(&tracked, here);
+    let (listing, entries, mut unlisted_commands) = listed(&tracked, here);
+    for entry in entries {
+        if entry.declared.only_called {
+            unlisted_commands.push(entry.declared.command);
+            unlisted_commands.extend(entry.declared.runs);
+        }
+    }
     Ok(Inventory {
         listing,
         files: tracked.into_names(),
@@ -219,7 +253,7 @@ pub fn inventory(folder: &Path, named: &Named, here: System) -> anyhow::Result<I
     })
 }
 
-fn listed(tracked: &files::Files, here: System) -> (Listing, Vec<String>) {
+fn listed(tracked: &files::Files, here: System) -> (Listing, Vec<sources::Entry>, Vec<String>) {
     let mut found = sources::read(tracked);
     let index = judge::Index::of(&found.entries);
     let already_run: Vec<Followed> = judge::listed_as_checks(&index)
@@ -230,10 +264,13 @@ fn listed(tracked: &files::Files, here: System) -> (Listing, Vec<String>) {
     found.entries.extend(usual.entries);
     let index = judge::Index::of(&found.entries);
     let mut ci = ci::read(tracked, &index, here);
+    let in_ci = in_ci::read(&index, tracked, &ci.jobs);
+    in_ci::take(&mut found.entries, &in_ci);
+    let index = judge::Index::of(&found.entries);
     let guides = guides::read(tracked, &index, &mut ci.jobs);
     found.entries.extend(guides.entries);
     let index = judge::Index::of(&found.entries);
-    let (checks, not_checks) = judge::sorted(&index, &guides.said_of);
+    let (checks, not_checks) = judge::sorted(&index, &guides.said_of, &in_ci);
     let mut not_read = found.not_read;
     not_read.extend(usual.not_read);
     not_read.extend(ci.not_read);
@@ -250,12 +287,5 @@ fn listed(tracked: &files::Files, here: System) -> (Listing, Vec<String>) {
         left_out: tracked.left_out().to_vec(),
         not_on_disk: tracked.not_on_disk(),
     };
-    let mut unlisted_commands = guides.unlisted_commands;
-    for entry in found.entries {
-        if entry.declared.only_called {
-            unlisted_commands.push(entry.declared.command);
-            unlisted_commands.extend(entry.declared.runs);
-        }
-    }
-    (listing, unlisted_commands)
+    (listing, found.entries, guides.unlisted_commands)
 }

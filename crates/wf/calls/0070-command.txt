@@ -1,0 +1,3 @@
+What it gives: A command of your own beside wf's, listed by the same --help.
+Worth it for: scripts people run by hand to build, run or inspect the project. For sessions to get the same answer, let a tool share the function, as in examples/starter.
+Shortest call: .command(wf::clap::Command::new("look-up"), show_look_up)

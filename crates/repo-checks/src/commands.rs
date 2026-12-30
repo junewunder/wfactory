@@ -34,6 +34,7 @@ const TURBO_COMMANDS: &[&str] = &[
     "telemetry",
     "unlink",
 ];
+const RUN_A_FILE_BY_A_SUBCOMMAND: &[&str] = &["bun", "deno"];
 const ONLY_PARSE_A_FILE: &[(&[&str], &[&str])] = &[
     (SHELLS, &["-n"]),
     (&["node"], &["-c", "--check"]),
@@ -122,6 +123,8 @@ pub trait Known {
 
 #[derive(Debug)]
 pub struct Ran {
+    pub given: Vec<String>,
+    pub given_in: Option<String>,
     pub words: Vec<String>,
     pub around: Vec<String>,
     pub directory: Option<String>,
@@ -180,11 +183,14 @@ impl Known for WhateverSaysItChecks {
     }
 }
 
+pub fn only_tells(words: &[String]) -> bool {
+    let mut its_own = words.iter().take_while(|word| *word != "--");
+    its_own.any(|word| ONLY_TELL.contains(&word.as_str()))
+        || words.iter().any(|word| word == LISTS_ITS_TESTS)
+}
+
 pub fn kind_of_check_run_by(words: &[String]) -> Option<Kind> {
-    let its_own = || words.iter().take_while(|word| *word != "--");
-    let only_tells = its_own().any(|word| ONLY_TELL.contains(&word.as_str()))
-        || words.iter().any(|word| word == LISTS_ITS_TESTS);
-    if only_tells {
+    if only_tells(words) {
         return None;
     }
     let mut reader = Reader::of(&WhateverSaysItChecks);
@@ -212,6 +218,8 @@ struct Reader<'a> {
     fails_the_text: bool,
     asserts: bool,
     around: Vec<String>,
+    given: Vec<String>,
+    given_in: Option<String>,
 }
 
 const MAY_PICK_SOME: &[char] = &['*', '[', '{', '!', '^'];
@@ -404,6 +412,25 @@ fn has_more_than_the_names(
     false
 }
 
+fn as_typed_in(directory: Option<&str>, words: &[String]) -> Vec<String> {
+    let typed = |word: &String| paths::as_typed_in(directory?, word);
+    words
+        .iter()
+        .map(|word| typed(word).unwrap_or_else(|| word.clone()))
+        .collect()
+}
+
+fn typed_throughout(directory: Option<&str>, words: &[String]) -> Vec<String> {
+    let words = as_typed_in(directory, words);
+    match directory {
+        Some(directory) => words
+            .iter()
+            .map(|word| paths::typed_throughout(directory, word))
+            .collect(),
+        None => words,
+    }
+}
+
 fn settings_first(around: &mut [String]) {
     around.sort_by_key(|word| {
         let is_a_setting = is_assignment(word);
@@ -413,6 +440,28 @@ fn settings_first(around: &mut [String]) {
 
 fn options_to_only_parse(program: &str) -> &'static [&'static str] {
     row_for(ONLY_PARSE_A_FILE, program).unwrap_or_default()
+}
+
+fn file_among<'a>(program: &str, named: &[&'a str]) -> Option<&'a str> {
+    let has_a_subcommand =
+        RUN_A_FILE_BY_A_SUBCOMMAND.contains(&program) && named.first() == Some(&"run");
+    named.get(usize::from(has_a_subcommand)).copied()
+}
+
+pub fn file_run_by(words: &[String]) -> Option<&str> {
+    let (first, rest) = words.split_first()?;
+    let program = paths::unversioned(paths::file_name(first));
+    let reads_a_file = [SHELLS, PYTHONS, RUN_A_FILE]
+        .iter()
+        .any(|programs| programs.contains(&program));
+    if !reads_a_file {
+        return first.contains(['/', '.']).then_some(first);
+    }
+    let (options, _) = arguments::leading(rest, Takes::by(program));
+    if options.has(options_to_only_parse(program)) {
+        return None;
+    }
+    file_among(program, &Arguments::of(program, rest).words())
 }
 
 fn says_dry_run(words: &[String]) -> bool {
@@ -512,6 +561,8 @@ impl<'a> Reader<'a> {
             fails_the_text: true,
             asserts: false,
             around: Vec::new(),
+            given: Vec::new(),
+            given_in: None,
         }
     }
 
@@ -519,6 +570,8 @@ impl<'a> Reader<'a> {
         if depth > DEEPEST {
             self.reading.ran_unknown = true;
             self.reading.ran.push(Ran {
+                given: vec![text.to_owned()],
+                given_in: None,
                 words: vec![text.to_owned()],
                 around: Vec::new(),
                 directory: None,
@@ -535,6 +588,8 @@ impl<'a> Reader<'a> {
         let fails_the_text = self.fails_the_text;
         let asserts = self.asserts;
         let around = self.around.len();
+        let given = std::mem::take(&mut self.given);
+        let given_in = self.given_in.take();
         for ran in shell::commands(text, directory) {
             if !ran.asserts {
                 self.fails_the_text = false;
@@ -555,6 +610,8 @@ impl<'a> Reader<'a> {
         self.around.truncate(around);
         self.fails_the_text = fails_the_text;
         self.asserts = asserts;
+        self.given = given;
+        self.given_in = given_in;
     }
 
     fn exports(&mut self, words: &[String]) {
@@ -584,6 +641,17 @@ impl<'a> Reader<'a> {
     }
 
     fn command(&mut self, given: &[String], directory: Option<&str>, depth: usize) {
+        if !self.given.is_empty() {
+            return self.within_the_given(given, directory, depth);
+        }
+        self.given = typed_throughout(directory, given);
+        self.given_in = directory.map(str::to_owned);
+        self.within_the_given(given, directory, depth);
+        self.given.clear();
+        self.given_in = None;
+    }
+
+    fn within_the_given(&mut self, given: &[String], directory: Option<&str>, depth: usize) {
         let (wrapped, directories) = wrappers::unwrapped(given);
         let mut directory = directory.map(std::borrow::Cow::Borrowed);
         for to in directories {
@@ -601,7 +669,7 @@ impl<'a> Reader<'a> {
                 self.around.truncate(settings);
                 return;
             }
-            Wrapped::Command(words) => words,
+            Wrapped::Command(words) => as_typed_in(directory, words),
         };
         let Some((first, rest)) = words.split_first() else {
             return;
@@ -628,10 +696,12 @@ impl<'a> Reader<'a> {
         if self.reading.ran.len() == ran {
             let calls = self.reading.calls[calls..].to_vec();
             let acts = &self.reading.acts[acts..];
-            let mut around = self.around.clone();
+            let mut around = typed_throughout(directory, &self.around);
             settings_first(&mut around);
             self.reading.ran.push(Ran {
-                words: words.to_vec(),
+                given: self.given.clone(),
+                given_in: self.given_in.clone(),
+                words: typed_throughout(directory, &words),
                 around,
                 directory: directory.map(str::to_owned),
                 has_more: is_a_dry_run
@@ -1082,7 +1152,7 @@ impl<'a> Reader<'a> {
                 return;
             }
             let named = Arguments::of(name, rest).words();
-            let Some(file) = named.iter().find(|word| **word != "run") else {
+            let Some(file) = file_among(name, &named) else {
                 self.reading.ran_unknown = true;
                 return;
             };

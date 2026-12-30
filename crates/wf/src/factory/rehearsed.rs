@@ -6,6 +6,7 @@ use os::Os;
 
 use super::Factory;
 use super::landing::LandingLine;
+use super::personal::ReadFrom;
 use super::work_lane::SettledLine;
 use crate::commands::open_store;
 use crate::output::Render;
@@ -30,7 +31,7 @@ impl Factory {
         let mut factory = self.checked()?;
         factory.refused_file()?;
         let personal = factory
-            .personal_settings(true)
+            .personal_settings(ReadFrom::Run)
             .map_err(|error| format!("{error:#}"))?;
         factory.env.extend(personal.variables());
         Ok(Rehearsed { factory })

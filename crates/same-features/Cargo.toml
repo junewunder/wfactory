@@ -33,3 +33,10 @@ toml.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true
 tracing-core = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc.workspace = true
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+bitflags = { version = "2", features = ["std"] }
+libc = { version = "0.2", default-features = false, features = ["std"] }

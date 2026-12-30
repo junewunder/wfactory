@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::collections::BTreeSet;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -11,7 +13,7 @@ use os::Os;
 use rusqlite::Connection;
 use serde_json::Value;
 use store::Store;
-use test_services::command_in_world;
+use test_services::{RUNTIME_DIR_ENV, StandIn, command_in_world};
 use uuid::Uuid;
 
 fn wf(state_dir: &Path, args: &[&str]) -> Output {
@@ -502,6 +504,18 @@ fn logged(factory: &Factory, name: &str) -> Vec<Value> {
         .collect()
 }
 
+fn job_commands_ran_for(factory: &Factory) -> Vec<Value> {
+    let log = Connection::open(factory.state_dir().join("log.db")).unwrap();
+    let mut statement = log
+        .prepare("SELECT fields FROM span WHERE name = 'job_command' ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|fields| serde_json::from_str(&fields.unwrap()).unwrap())
+        .collect()
+}
+
 fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     for _ in 0..300 {
         if let Some(seen) = look() {
@@ -756,9 +770,16 @@ impl StandInMachine {
     }
 
     fn command(&self, world: &Path, factory: &Factory, args: &[&str]) -> Command {
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), world);
+        let wf = Path::new(env!("CARGO_BIN_EXE_wf-without-guides"));
+        let mut command = self.program(wf, world, factory);
+        command.args(args);
         command
-            .args(args)
+    }
+
+    fn program(&self, program: &Path, world: &Path, factory: &Factory) -> Command {
+        let mut command = support::apart_from_a_surrounding_factory(program, world);
+        command
+            .current_dir(factory.state_dir())
             .env("WF_STATE_DIR", factory.state_dir())
             .env("XDG_RUNTIME_DIR", self.runtime.path())
             .env("XDG_CONFIG_HOME", self.config.path());
@@ -1696,31 +1717,105 @@ fn a_slot_without_a_limit_cannot_be_held_and_the_refusal_names_the_line_to_add()
     assert_eq!(listed, serde_json::json!([]));
 }
 
+const RUNS_AN_APP: &str = r#"
+case "${0##*/}" in claude) export CLAUDE_PID=$$ ;; esac
+app=$1
+shift
+"$app" -c "$1" "$app" "$@"
+exit
+"#;
+
+const HOLDS_AND_RELEASES: &str = r#"
+case "${0##*/}" in claude) export CLAUDE_PID=$$ ;; esac
+wf=$2 slot=$3 said=$4
+echo $$ >"$said/app"
+"$wf" job release 2>"$said/without_a_hold" && exit 90
+"$wf" --json job hold "$slot" --why 'a test' >"$said/held" || exit 91
+"$wf" job release >"$said/released" || exit 92
+exit 0
+"#;
+
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
     ignore = "finds in /proc the agent app that runs a shell"
 )]
 fn a_release_without_an_id_ends_the_one_hold_of_the_agent_app_that_runs_the_shell() {
-    let holder = Holder::of_a_slot_of_one();
+    let machine = StandInMachine::with_one_place();
     let factory = Factory::new();
-    let app = holder.process.id().to_string();
-    let by_the_app = |args: &[&str]| {
-        let mut command = holder.command(&factory, args);
-        command.env("CLAUDE_PID", &app).output().unwrap()
+    let programs = tempfile::Builder::new()
+        .prefix("agent apps ")
+        .tempdir()
+        .unwrap();
+    let services = StandIn::install(programs.path().join("services")).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let path = format!(
+        "{}:{}:{path}",
+        programs.path().display(),
+        services.dir().display()
+    );
+    let wf = Path::new(env!("CARGO_BIN_EXE_wf-without-guides"));
+    let runs = |program: &Path| {
+        let mut command = machine.program(program, factory.state_dir(), &factory);
+        command
+            .env("PATH", &path)
+            .env(RUNTIME_DIR_ENV, services.runtime_dir())
+            .env_remove("CLAUDE_PID");
+        command
     };
-    let nothing = by_the_app(&["job", "release"]);
-    let said = String::from_utf8(nothing.stderr).unwrap();
-    assert!(said.contains("this session holds no slot"), "{said}");
-    let slot = holder.machine.slot.as_str();
-    let held = by_the_app(&["--json", "job", "hold", slot, "--why", "a test"]);
-    assert!(held.status.success(), "{held:?}");
-    let held = json(&held);
-    assert_eq!(held["held_for"]["pid"].to_string(), app, "{held}");
-    let released = by_the_app(&["job", "release"]);
-    assert!(released.status.success(), "{released:?}");
-    let shown = json(&factory.run(&["--json", "job", "show", &held["id"].to_string()]));
-    assert_eq!(shown["job"]["state"], "stopped", "{shown}");
+    let answers = |args: &[&str]| json(&runs(wf).arg("--json").args(args).output().unwrap());
+    for name in ["ordinary", "claude", "codex"] {
+        std::os::unix::fs::symlink("/bin/sh", programs.path().join(name)).unwrap();
+    }
+    let slot_left_free =
+        serde_json::json!([{"name": machine.slot, "capacity": 1, "held_by": [], "in_line": 0}]);
+    for (surroundings, app) in [
+        ("ordinary", "claude"),
+        ("ordinary", "codex"),
+        ("codex", "claude"),
+        ("claude", "codex"),
+    ] {
+        let case = format!("{app} started by {surroundings}");
+        let said = tempfile::tempdir().unwrap();
+        let read = |name: &str| std::fs::read_to_string(said.path().join(name)).unwrap();
+        let ran = runs(&programs.path().join(surroundings))
+            .args(["-c", RUNS_AN_APP, surroundings, app])
+            .arg(HOLDS_AND_RELEASES)
+            .arg(wf)
+            .arg(&machine.slot)
+            .arg(said.path())
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{case}: {ran:?}");
+        let refused = read("without_a_hold");
+        assert!(
+            refused.contains("this session holds no slot"),
+            "{case}: {refused}"
+        );
+
+        let held: Value = serde_json::from_str(&read("held")).unwrap();
+        let holder = &held["held_for"];
+        assert_eq!(
+            holder["pid"].to_string(),
+            read("app").trim(),
+            "{case}: {held}"
+        );
+        assert_eq!(holder["program"], app, "{case}: {held}");
+
+        let shown = answers(&["job", "show", &held["id"].to_string()]);
+        assert_eq!(shown["job"]["state"], "stopped", "{case}: {shown}");
+        let room = answers(&["job", "room"]);
+        assert_eq!(room["slots"], slot_left_free, "{case}: {room}");
+    }
+    assert_eq!(services.started().len(), 4, "each hold is a service");
+    let ran_for = job_commands_ran_for(&factory);
+    assert!(!ran_for.is_empty());
+    for tagged in ["unit", "session", "thread"] {
+        assert!(
+            ran_for.iter().all(|ran_for| ran_for[tagged].is_null()),
+            "the {tagged} of the session that runs this test was passed on: {ran_for:?}"
+        );
+    }
 }
 
 const TOKEN: (&str, &str) = ("WF_TEST_TOKEN", "a-made-up-value");

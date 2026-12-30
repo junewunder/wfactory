@@ -13,7 +13,7 @@ use crate::owner::{OwnerJobTag, OwnerScope};
 use crate::session_build::prepare_tree;
 use crate::tools::{CheckRunner, resolve};
 use crate::work::{NameGuard, hold};
-use crate::workspace::{hold_trees, is_work_tree_root, remove_work_tree};
+use crate::workspace::{hold_trees, is_whole_work_tree, is_work_tree_root, remove_work_tree};
 
 pub const CHECK_COPIES_DIR: &str = "check-copies";
 const LEFT_ON: &str = "left-on";
@@ -130,7 +130,7 @@ impl FilesCopy {
     fn put_files_in(&self, checkout: &Path, commit: &str) -> Result<(), Error> {
         let tree = self.tree();
         let trees = hold_trees(&self.state_dir)?;
-        if is_work_tree_root(&GIT, &tree) {
+        if is_whole_work_tree(&GIT, checkout, &tree)? {
             GIT.run(&tree, &["reset", "-q", "--hard", commit])?;
             GIT.run(&tree, &["clean", "-q", "-f", "-f", "-d"])?;
             return Ok(());

@@ -289,7 +289,7 @@ impl<'a> Look<'a> {
         &self,
         process: u32,
         folder: Option<&Path>,
-        own_job: Option<&JobName>,
+        own_service: Option<&JobName>,
     ) -> Option<NotToBeKilled> {
         if Some(process) == self.session.app {
             return Some(NotToBeKilled::TheApp);
@@ -297,9 +297,9 @@ impl<'a> Look<'a> {
         if self.under_the_app.contains(&process) {
             return Some(NotToBeKilled::AnAncestorOfTheApp);
         }
-        let job = self.machine.job_of(process);
+        let job = self.machine.service_of(process);
         if let Some(job) =
-            job.filter(|job| job.as_str().starts_with(JOB_PREFIX) && Some(job) != own_job)
+            job.filter(|job| job.as_str().starts_with(JOB_PREFIX) && Some(job) != own_service)
         {
             return Some(NotToBeKilled::AJob {
                 stop: self.stops(&job, folder),
@@ -350,11 +350,11 @@ pub fn judged(
         .collect();
     let folders = machine.folders(&every);
     let folder = |id: u32| folders.get(&id).map(PathBuf::as_path);
-    let own_job = machine.job_of(session.asker);
+    let own_service = machine.service_of(session.asker);
     let mut spared: Vec<(NotToBeKilled, u32)> = every
         .iter()
         .filter_map(|id| {
-            let why = look.is_not_to_be_killed(*id, folder(*id), own_job.as_ref())?;
+            let why = look.is_not_to_be_killed(*id, folder(*id), own_service.as_ref())?;
             Some((why, *id))
         })
         .collect();

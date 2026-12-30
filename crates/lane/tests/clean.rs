@@ -171,23 +171,42 @@ fn trees_that_cannot_be_committed_stay_and_are_named_and_the_others_go() {
     let unreadable = cut_off_with(&harness, "a", "one", "shut.txt");
     let cut_loose = cut_off_with(&harness, "b", "two", "half.txt");
     let fine = cut_off_with(&harness, "c", "three", "half.txt");
+    let cut_to_a_locked_folder = cut_off_with(&harness, "e", "five", "half.txt");
+    let locked_folder = harness.dir.path().join("not-a-record");
+    std::fs::create_dir(&locked_folder).unwrap();
+    std::fs::write(locked_folder.join("locked"), "").unwrap();
+    std::fs::write(
+        cut_to_a_locked_folder.join(".git"),
+        format!("gitdir: {}", locked_folder.display()),
+    )
+    .unwrap();
     set_mode(&unreadable.join("shut.txt"), 0o000);
     std::fs::write(cut_loose.join(".git"), "gitdir: /moved/away").unwrap();
     harness.clock.advance(TTL_AND_A_MINUTE);
 
     let found = listed(&harness).unwrap();
-    assert_eq!(stays(&found.stays), std::slice::from_ref(&cut_loose));
+    assert_eq!(
+        stays(&found.stays),
+        [cut_loose.clone(), cut_to_a_locked_folder.clone()]
+    );
     let done = cleared(&harness).unwrap();
     assert_eq!(done.removed, std::slice::from_ref(&fine));
-    assert_eq!(stays(&done.stays), [unreadable.clone(), cut_loose.clone()]);
-    assert!(done.stays[0].why.contains("shut.txt"), "{done:?}");
-    assert!(
-        done.stays[1].why.contains("git worktree repair"),
-        "{done:?}"
+    assert_eq!(
+        stays(&done.stays),
+        [
+            unreadable.clone(),
+            cut_loose.clone(),
+            cut_to_a_locked_folder.clone()
+        ]
     );
+    assert!(done.stays[0].why.contains("shut.txt"), "{done:?}");
+    for cut in &done.stays[1..] {
+        assert!(cut.why.contains("git worktree repair"), "{done:?}");
+    }
     assert!(unreadable.join("shut.txt").exists() && cut_loose.join("half.txt").exists());
+    assert!(cut_to_a_locked_folder.join("half.txt").exists());
 
-    for unit in 1..=3 {
+    for unit in 1..=4 {
         Tracker::new(&mut harness.store())
             .park(UnitId(unit), "later", harness.clock.now())
             .unwrap();
@@ -200,6 +219,7 @@ fn trees_that_cannot_be_committed_stay_and_are_named_and_the_others_go() {
     assert!(failed.to_string().contains("shut.txt"), "{failed}");
     assert!(!another.exists(), "one tree holds up no other");
     assert!(cut_loose.join("half.txt").exists());
+    assert!(cut_to_a_locked_folder.join("half.txt").exists());
 }
 
 #[test]

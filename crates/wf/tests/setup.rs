@@ -236,6 +236,112 @@ fn a_command_the_file_runs_in_words_of_its_own_is_not_proposed() {
     assert_eq!(repo.proposed(), [one(1, "job", "npm run build")]);
 }
 
+const WORKFLOW: &str = ".github/workflows/ci.yml";
+
+fn workflow(steps: &str) -> String {
+    format!("on: pull_request\njobs:\n  all:\n    runs-on: ubuntu-latest\n    steps:\n{steps}")
+}
+
+#[test]
+fn the_command_the_workflow_runs_is_proposed_accepted_and_known_again() {
+    let repo = Repo::new();
+    let runs = workflow("      - name: Types\n        run: mypy\n");
+    repo.track(&[
+        ("pyproject.toml", "[tool.mypy]\nfiles = [\"src\"]\n"),
+        (WORKFLOW, &runs),
+    ]);
+    assert_eq!(repo.proposed(), [one(1, "check", "mypy")]);
+
+    repo.write("pyproject.toml", "[tool.mypy]\nstrict = true\n");
+    let runs = workflow("      - name: Types\n        run: mypy src tests\n");
+    repo.write(WORKFLOW, &runs);
+    let said = repo.says(&[]);
+    for expected in [
+        "it judges the types (tools: mypy). CI runs this in the step Types of the job all in .github/workflows/ci.yml, so it stands here in place of `mypy .`\n",
+        "[check.mypy]\ncommand = [\"mypy\", \"src\", \"tests\"]\n",
+    ] {
+        assert!(said.contains(expected), "{expected}\nis not in\n{said}");
+    }
+    repo.says(&["--accept", "1"]);
+    assert_eq!(repo.proposed(), []);
+    for kept in [
+        "[check.types]\ncommand = [\"mypy\", \".\"]\ntime = \"1m\"\n",
+        "[setup]\ndeclined = [\"mypy .\"]\n",
+    ] {
+        repo.write("wf.toml", &format!("format = 1\n{kept}"));
+        assert_eq!(repo.proposed(), [], "{kept}");
+    }
+}
+
+#[test]
+fn a_run_that_only_lists_the_tests_is_told_beside_the_check_that_runs_them() {
+    for lists in ["pytest --collect-only", "pytest --co"] {
+        let repo = Repo::new();
+        repo.track(&[
+            ("pyproject.toml", "[tool.pytest.ini_options]\n"),
+            (WORKFLOW, &workflow(&format!("      - run: {lists}\n"))),
+        ]);
+        assert_eq!(repo.proposed(), [one(1, "check", "pytest")]);
+        let said = repo.says(&[]);
+        let expected = format!(
+            ". CI runs `{lists}` in the job all in {WORKFLOW} too, which does not run the check itself\n"
+        );
+        assert!(said.contains(&expected), "{expected}\nis not in\n{said}");
+    }
+}
+
+#[test]
+fn a_step_named_a_build_is_named_with_the_check_after_it_whatever_it_runs() {
+    let repo = Repo::with(&[("verify-packed", "node verify.js")]);
+    let runs = workflow(
+        "      - name: Build the packages\n        run: node scripts/prepare.js\n      - run: npm run verify-packed\n",
+    );
+    repo.track(&[
+        (WORKFLOW, &runs),
+        ("scripts/prepare.js", "require('fs').mkdirSync('dist');\n"),
+        ("verify.js", "require('fs').accessSync('dist');\n"),
+    ]);
+    let said = repo.says(&[]);
+    let expected = "(name: verify-packed). CI first builds with `node scripts/prepare.js` in the step Build the packages of the job all in .github/workflows/ci.yml, and without that build it may fail\n";
+    assert!(said.contains(expected), "{expected}\nis not in\n{said}");
+}
+
+#[test]
+fn a_command_in_a_step_of_several_lines_is_told_with_its_expressions() {
+    let repo = Repo::new();
+    let runs = workflow(
+        "      - run: |\n          echo checking\n          mypy ${{ github.workspace }}/src\n",
+    );
+    repo.track(&[
+        ("pyproject.toml", "[tool.mypy]\nstrict = true\n"),
+        (WORKFLOW, &runs),
+    ]);
+    assert_eq!(repo.proposed(), [one(1, "check", "mypy .")]);
+    let said = repo.says(&[]);
+    let expected = "but runs `mypy ${{ github.workspace }}/src` in the job all in";
+    assert!(said.contains(expected), "{expected}\nis not in\n{said}");
+}
+
+#[test]
+fn a_check_that_the_workflow_runs_otherwise_or_after_a_build_says_so() {
+    let repo = Repo::with(&[
+        ("lint", "eslint ."),
+        ("build", "tsup"),
+        ("verify-packed", "node verify.js"),
+    ]);
+    let runs = workflow(
+        "      - run: npx eslint . --quiet\n      - name: Build the packages\n        run: npm run build\n      - run: npm run verify-packed\n",
+    );
+    repo.track(&[(WORKFLOW, &runs)]);
+    let said = repo.says(&[]);
+    for expected in [
+        "(name: lint). CI does not run it so, but runs `npx eslint . --quiet` in the job all in .github/workflows/ci.yml\n[check.lint]\ncommand = [\"npm\", \"run\", \"lint\"]\n",
+        "(name: verify-packed). CI first builds with `npm run build` in the step Build the packages of the job all in .github/workflows/ci.yml, and without that build it may fail\n[check.verify-packed]\n",
+    ] {
+        assert!(said.contains(expected), "{expected}\nis not in\n{said}");
+    }
+}
+
 #[test]
 fn declining_all_and_a_number_that_is_not_there_write_no_table() {
     let repo = Repo::with(&FOUR);
@@ -984,4 +1090,122 @@ fn guides_and_missing_documents_past_six_are_counted_until_all_is_given() {
     assert_eq!(all["guides_left_out"].as_array().unwrap().len(), 8);
     repo.says(&["--accept", "none"]);
     assert_eq!(repo.json(&[])["proposals"].as_array().unwrap().len(), 2);
+}
+
+const RENDER: &str = "#!/bin/sh\nset -e\necho rendered > marker\n";
+const PUBLISHES: &str = "#!/bin/sh\necho published > marker\nnpm publish\n";
+const COMPARE: &str =
+    "def main():\n    open('marker', 'w')\n\nif __name__ == \"__main__\":\n    main()\n";
+
+impl Repo {
+    fn track_programs(&self, files: &[(&str, &str)]) {
+        for (file, text) in files {
+            let path = self.root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            os::write_program(&path, text).unwrap();
+        }
+        self.track(&[]);
+    }
+
+    fn to_inspect(&self, args: &[&str]) -> Vec<String> {
+        let said = self.json(args);
+        let scripts = said["scripts_to_inspect"].as_array().unwrap().iter();
+        scripts
+            .map(|script| script["file"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+#[test]
+fn scripts_no_recipe_runs_are_named_with_their_evidence_and_never_run_or_proposed() {
+    let repo = Repo::new();
+    repo.track_programs(&[
+        ("tools/render-preview", RENDER),
+        ("scripts/check-release", PUBLISHES),
+    ]);
+    repo.track(&[("scripts/compare.py", COMPARE)]);
+    let said = repo.says(&[]);
+    for expected in [
+        "\nscripts/check-release: executable, starts with #!/bin/sh\n",
+        "\ntools/render-preview: executable, starts with #!/bin/sh\n",
+        "\nscripts/compare.py: entry point on line 4: if __name__ == \"__main__\":",
+    ] {
+        assert!(said.contains(expected), "{expected}\nis not in\n{said}");
+    }
+    let json = repo.json(&["--all"]);
+    assert_eq!(
+        json["scripts_to_inspect"],
+        serde_json::json!([
+            {
+                "file": "scripts/check-release",
+                "executable": true,
+                "shebang": "#!/bin/sh",
+                "entry_point": null,
+            },
+            {
+                "file": "tools/render-preview",
+                "executable": true,
+                "shebang": "#!/bin/sh",
+                "entry_point": null,
+            },
+            {
+                "file": "scripts/compare.py",
+                "executable": false,
+                "shebang": null,
+                "entry_point": { "line": 4, "text": "if __name__ == \"__main__\":" },
+            },
+        ])
+    );
+    assert_eq!(repo.proposed(), []);
+    assert_eq!(json["left_out"], serde_json::json!([]));
+
+    repo.track(&[("package.json", &package(&FOUR))]);
+    assert_eq!(repo.proposed().len(), 3);
+    let wrote = repo.says(&["--accept", "1"]);
+    let file = repo.file().unwrap();
+    for name in ["render-preview", "check-release", "compare"] {
+        assert!(!wrote.contains(name) && !file.contains(name), "{name}");
+    }
+    assert_eq!(repo.to_inspect(&[]).len(), 3);
+    assert!(!repo.root.join("marker").exists(), "a script was run");
+}
+
+#[test]
+fn scripts_to_inspect_past_the_sixth_are_counted_until_all_is_given() {
+    let repo = Repo::new();
+    let names: Vec<String> = (1..=8).map(|nth| format!("tools/render-{nth}")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), RENDER)).collect();
+    repo.track_programs(&files);
+    assert_eq!(repo.to_inspect(&[]), names[..6]);
+    assert_eq!(repo.json(&[])["scripts_to_inspect_not_shown"], 2);
+    let said = repo.says(&[]);
+    assert!(
+        said.contains("Not shown: 2 more scripts to inspect. --all shows them."),
+        "{said}"
+    );
+    assert_eq!(repo.to_inspect(&["--all"]), names);
+    assert_eq!(repo.json(&["--all"])["scripts_to_inspect_not_shown"], 0);
+}
+
+#[test]
+fn a_script_the_harness_runs_or_wf_wrote_is_not_one_to_inspect() {
+    let repo = Repo::new();
+    repo.track_programs(&[
+        ("tools/render-preview", RENDER),
+        ("tools/seed", RENDER),
+        ("tools/left", RENDER),
+        (
+            "nested/wf.sh",
+            "#!/bin/sh\n# wf's launcher for this repository, written by wf write-launcher\n",
+        ),
+        (
+            "harness/mcp.sh",
+            "#!/bin/sh\n# a wf factory's MCP launcher, written by its mcp --install: f\n",
+        ),
+    ]);
+    repo.write(
+        "wf.toml",
+        "format = 1\n[job.render]\ncommand = \"cd tools && ./render-preview\"\ntime = \"1m\"\n[tool.seed]\ndescription = \"Seeds the data\"\ncommand = [\"sh\", \"tools/seed\"]\n",
+    );
+    assert_eq!(repo.to_inspect(&[]), ["tools/left"]);
 }

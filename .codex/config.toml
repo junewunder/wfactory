@@ -27,5 +27,6 @@ env_vars = [
     "CODEX_HOME",
     "WF_FRESH_ISSUES",
     "GIT_ALLOW_PROTOCOL",
+    "WF_PERSONAL_SHOW_PR_USAGE",
 ]
 tool_timeout_sec = 1260

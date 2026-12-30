@@ -5,6 +5,9 @@ use std::iter::Peekable;
 use self::failure::{Command, Lead, Role, Status};
 use crate::paths;
 
+const FOLDER_OF_THE_RECIPE: &str = "${CURDIR}";
+const CUT_OFF_SUBSTITUTION: &str = "$()";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
     pub words: Vec<String>,
@@ -38,7 +41,11 @@ fn parts(text: &str) -> Vec<Part> {
     let mut word: Option<String> = None;
     let mut chars = text.chars().peekable();
     let mut before = None;
+    let mut may_be_cut_off = Vec::new();
+    let mut backquote_may_be_cut_off = None;
     while let Some(c) = chars.next() {
+        let is_absolute = word.as_ref().is_some_and(|word| word.starts_with('/'));
+        let mut is_cut_off = false;
         let mut ends = None;
         match c {
             '\\' => match chars.next() {
@@ -83,16 +90,32 @@ fn parts(text: &str) -> Vec<Part> {
             '&' if chars.next_if_eq(&'&').is_some() => ends = Some(Part::Ends(Joint::And)),
             '|' if chars.next_if_eq(&'|').is_some() => ends = Some(Part::Ends(Joint::Or)),
             '|' => ends = Some(Part::Ends(Joint::Pipe)),
-            '&' | '`' => ends = Some(Part::Ends(Joint::Loses)),
+            '&' => ends = Some(Part::Ends(Joint::Loses)),
+            '`' => {
+                match backquote_may_be_cut_off.take() {
+                    Some(may_be) => is_cut_off = may_be,
+                    None => backquote_may_be_cut_off = Some(!is_absolute),
+                }
+                ends = Some(Part::Ends(Joint::Loses));
+            }
             ';' | '\n' => ends = Some(Part::Ends(Joint::Next)),
-            '(' => ends = Some(Part::Opens),
-            ')' => ends = Some(Part::Closes),
+            '(' => {
+                may_be_cut_off.push(before == Some('$') && !is_absolute);
+                ends = Some(Part::Opens);
+            }
+            ')' => {
+                is_cut_off = may_be_cut_off.pop() == Some(true);
+                ends = Some(Part::Closes);
+            }
             c if c.is_whitespace() => parts.extend(word.take().map(Part::Word)),
             c => word.get_or_insert_default().push(c),
         }
         if let Some(end) = ends {
             parts.extend(word.take().map(Part::Word));
             parts.push(end);
+        }
+        if is_cut_off && chars.peek() == Some(&'/') {
+            word = Some(CUT_OFF_SUBSTITUTION.to_owned());
         }
         before = Some(c);
     }
@@ -200,12 +223,16 @@ pub fn commands(text: &str, directory: Option<&str>) -> Vec<Ran> {
     let mut shells = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut quoted_substitutions = Vec::new();
+    let text = match directory {
+        Some(folder) => text.replace(FOLDER_OF_THE_RECIPE, &paths::from_the_top(folder)),
+        None => text.to_owned(),
+    };
     let mut directory = directory.map(str::to_owned);
     let mut around = Vec::new();
     let mut standing = Standing::default();
     let mut just_closed = false;
     let mut just_opened_after_a_name = false;
-    for part in parts(text) {
+    for part in parts(&text) {
         if let Part::Word(word) = part {
             words.push(word);
             continue;

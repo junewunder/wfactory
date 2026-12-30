@@ -10,11 +10,13 @@ const NOT_NEEDED_EVENT: &str = "awake.not_needed";
 
 pub fn stay_awake(why: &str) -> Option<os::Awake> {
     let asked = os::stay_awake(why);
-    log_asked(
-        &asked,
-        why,
-        jobs::job_of_process_under_any_runner(std::process::id()).as_ref(),
-    );
+    if !matches!(asked, Ok(os::Awake::Held(_))) {
+        log_asked(
+            &asked,
+            why,
+            jobs::job_of_process_under_any_runner(std::process::id()).as_ref(),
+        );
+    }
     asked.ok()
 }
 

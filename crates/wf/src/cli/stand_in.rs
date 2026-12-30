@@ -110,7 +110,7 @@ impl FactoryCommand {
             | FactoryCommand::Describe { .. }
             | FactoryCommand::DescribeForUp
             | FactoryCommand::Verify
-            | FactoryCommand::Doctor
+            | FactoryCommand::Doctor(_)
             | FactoryCommand::TryTools(_)
             | FactoryCommand::Unused { .. }
             | FactoryCommand::Up(_)
@@ -168,6 +168,7 @@ impl Command {
             | Command::Machines
             | Command::HarnessAnything
             | Command::Setup(_)
+            | Command::WfToml
             | Command::TryChecks(_)
             | Command::WriteLauncher(_)
             | Command::WriteCrate(_)

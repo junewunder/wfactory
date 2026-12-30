@@ -79,11 +79,8 @@ impl Factory {
     }
 
     fn unused_of(&self, notes: &[CallNote<'_>], earlier: Option<&Earlier>) -> Unused {
-        let had = |method: &str| {
-            earlier
-                .and_then(|earlier| earlier.api_listing.as_deref())
-                .is_some_and(|listing| is_listed(method, listing))
-        };
+        let had =
+            |method: &str| earlier.is_some_and(|earlier| is_listed(method, &earlier.api_listing));
         Unused {
             since: earlier.map(|earlier| earlier.commit.clone()),
             notes: notes
@@ -183,6 +180,9 @@ impl Factory {
                 .any(|hooked| hooked.name == missing_tools::NAME),
             "updates_with" => self.updates_with.is_some(),
             "checks_run_again" => by_factory(&self.checks_run_again),
+            "command" => !self.commands.is_empty(),
+            "tool" => !self.tools.is_empty(),
+            "job_target" => !self.job_targets.is_empty(),
             "command_with_subcommands" => self.commands.iter().any(|own| {
                 matches!(
                     own.run,
@@ -272,15 +272,15 @@ mod tests {
     }
 
     #[test]
-    fn a_call_the_earlier_wf_had_is_left_out_and_one_from_before_any_listing_had_none() {
-        let earlier = |listing: Option<&str>| Earlier {
+    fn a_call_the_earlier_wf_had_is_left_out_and_one_that_listed_no_method_had_none() {
+        let earlier = |listing: &str| Earlier {
             commit: String::from("aaaa"),
-            api_listing: listing.map(str::to_owned),
+            api_listing: listing.to_owned(),
         };
         let f = Factory::new("f");
-        let had_one = earlier(Some("fn Factory::max_sessions(self, u32) -> Factory\n"));
+        let had_one = earlier("fn Factory::max_sessions(self, u32) -> Factory\n");
         assert_eq!(methods(&f.unused_of(&TWO, Some(&had_one))), ["max_tokens"]);
-        let had_none = f.unused_of(&TWO, Some(&earlier(None)));
+        let had_none = f.unused_of(&TWO, Some(&earlier("")));
         assert_eq!(methods(&had_none), ["max_tokens", "max_sessions"]);
     }
 
@@ -412,6 +412,11 @@ mod tests {
         ),
         ("updates_with", |f| f.updates_with("mend")),
         ("checks_run_again", |f| f.checks_run_again(1)),
+        ("command", |f| {
+            f.command(clap::Command::new("lamp"), |_, _| Ok(()))
+        }),
+        ("tool", |f| f.tool(look_up())),
+        ("job_target", |f| f.job_target(one_lamp())),
         ("command_with_exit_code", |f| {
             f.command_with_exit_code(clap::Command::new("lamp"), 75, |_, _| {
                 Ok(std::process::ExitCode::SUCCESS)
@@ -481,6 +486,28 @@ mod tests {
         ),
     ];
 
+    const HIDES_THE_BASIC_CALL_TOO: &[(&str, &str)] = &[
+        ("command_with_exit_code", "command"),
+        ("command_with_subcommands", "command"),
+    ];
+
+    fn look_up() -> crate::SessionTool {
+        crate::SessionTool {
+            name: String::from("look_up"),
+            description: String::from("Look a lamp up"),
+            input_schema: serde_json::json!({ "type": "object" }),
+            call: crate::ToolFn::Anywhere(|_, _| Ok(String::new())),
+        }
+    }
+
+    fn one_lamp() -> crate::JobTarget {
+        crate::JobTarget {
+            job: String::from("lamp"),
+            description: String::from("one lamp"),
+            args: |_, _| Ok(Vec::new()),
+        }
+    }
+
     fn by_eye() -> lane::CheckByEye {
         let look = lane::WhatToLookAt {
             do_this: String::from("Switch the lamp on."),
@@ -543,10 +570,35 @@ mod tests {
                 .iter()
                 .rev()
                 .map(|note| note.method)
-                .filter(|other| *other != method)
+                .filter(|other| {
+                    *other != method && !HIDES_THE_BASIC_CALL_TOO.contains(&(method, *other))
+                })
                 .collect();
             let unused = make(Factory::new("f")).unused_of(NOTES, None);
             assert_eq!(methods(&unused), all_but_it, "{method}");
         }
+    }
+
+    #[test]
+    fn the_basic_ways_to_add_an_ability_are_shown_until_the_factory_or_a_helper_adds_it() {
+        fn helper(factory: Factory) -> Factory {
+            factory
+                .command(clap::Command::new("lamp"), |_, _| Ok(()))
+                .tool(look_up())
+                .job_target(one_lamp())
+        }
+        let basic_shown = |factory: Factory| -> Vec<String> {
+            let unused = factory.unused_of(NOTES, None);
+            methods(&unused)
+                .into_iter()
+                .filter(|method| ["command", "tool", "job_target"].contains(method))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(
+            basic_shown(Factory::new("f")),
+            ["command", "tool", "job_target"]
+        );
+        assert!(basic_shown(helper(Factory::new("f"))).is_empty());
     }
 }

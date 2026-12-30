@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::files::free_name_beside;
 use super::fix::{Command, OwnCommand};
-use super::{Finding, Here, Stands};
+use super::{Finding, Here, Stands, private};
 use crate::install::{Found, Install, MCP_JSON, MCP_SERVER, PinnedServer};
 
 const MEND_THE_JSON: &str = "mend the file, which holds one JSON object";
@@ -20,6 +20,9 @@ impl Finding for Server {
                 "outside a checkout there is no .mcp.json to look at",
             )];
         };
+        if private::is_all_that_was_asked_for(here, top) {
+            return Vec::new();
+        }
         vec![if here.factory.is_plain_wf() {
             of_plain_wf(here, top)
         } else {
@@ -83,6 +86,9 @@ fn of_plain_wf(here: &Here<'_>, top: &Path) -> Stands {
             format!("{MCP_JSON} is not JSON, {gets_no_tools}"),
             MEND_THE_JSON,
         ),
+        PinnedServer::NoEntry if here.factory.private_file.is_some() => {
+            Stands::unknown(private::how_to_check_it(here))
+        }
         PinnedServer::NoEntry => Stands::unknown(format!(
             "the repo has no {MCP_JSON} with a {MCP_SERVER} server, and an app's own settings, which are not read here, may start one"
         )),

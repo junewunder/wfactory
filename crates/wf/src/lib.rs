@@ -96,6 +96,7 @@ mod usage;
 mod verified;
 mod way_back;
 mod wf_source;
+mod wf_toml;
 mod why;
 mod wish;
 
@@ -310,6 +311,10 @@ fn run_command(
     }
     if let Command::HarnessAnything = command {
         Output::of(global.json).show_if_still_reading(&commands::HARNESS_ANYTHING)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::WfToml = command {
+        Output::of(global.json).show(&wf_toml::HowToWriteIt::shown())?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::WriteLauncher(asked) = command {

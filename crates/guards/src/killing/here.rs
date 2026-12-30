@@ -14,7 +14,7 @@ pub trait Machine {
     fn processes(&self) -> anyhow::Result<Vec<ListedProcess>>;
     fn selected(&self, words: &[String]) -> anyhow::Result<BTreeSet<u32>>;
     fn folders(&self, processes: &BTreeSet<u32>) -> BTreeMap<u32, PathBuf>;
-    fn job_of(&self, process: u32) -> Option<JobName>;
+    fn service_of(&self, process: u32) -> Option<JobName>;
 }
 
 pub struct ThisMachine {
@@ -46,7 +46,7 @@ impl Machine for ThisMachine {
         os::working_folders(self.system, processes, self.limit).unwrap_or_default()
     }
 
-    fn job_of(&self, process: u32) -> Option<JobName> {
-        jobs::job_of_process_under_any_runner(process)
+    fn service_of(&self, process: u32) -> Option<JobName> {
+        jobs::service_of_process_under_any_runner(process)
     }
 }

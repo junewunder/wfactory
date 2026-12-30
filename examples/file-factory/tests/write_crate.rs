@@ -1,16 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../../crates/wf/tests/terminal/mod.rs"]
-mod terminal;
-
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use terminal::in_a_terminal;
-use test_services::command_in_world;
+use test_services::{RUNTIME_DIR_ENV, StandIn, command_in_world, in_a_terminal};
 
 const PLAIN_WF: &str = env!("CARGO_BIN_EXE_plain-wf");
 const THE_CRATE: &str = env!("CARGO_BIN_EXE_file-factory");
@@ -64,7 +60,7 @@ impl World {
     }
 
     fn a_person_accepts_the_file(&self) {
-        let trusted = in_a_terminal(self.command(PLAIN_WF, &["trust"]), "yes");
+        let trusted = in_a_terminal(self.command(PLAIN_WF, &["trust"]), "yes").unwrap();
         assert_eq!(trusted.code, Some(0), "{}", trusted.shown);
     }
 
@@ -109,6 +105,43 @@ impl World {
         command.stdin(Stdio::null()).output().unwrap()
     }
 
+    fn redirected(&self, mut command: Command, remote: &Path) -> Command {
+        command
+            .env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.file://{}.insteadOf", remote.display()),
+            )
+            .env("GIT_CONFIG_VALUE_0", REPOSITORY);
+        command
+    }
+
+    fn checks_the_pin(&self, told: &Value, remote: &Path) -> Output {
+        let check = told["check_before_commit"].as_str().unwrap();
+        let caches = self.dir.path().join("caches");
+        std::fs::create_dir_all(&caches).unwrap();
+        let before = files_under(&caches).len();
+        let mut shell = self.redirected(self.command("sh", &["-c", check]), remote);
+        shell
+            .env("RUSTUP_HOME", tool_home("RUSTUP_HOME", ".rustup"))
+            .env("CARGO_HOME", self.dir.path().join("not-this-cache"))
+            .env("TMPDIR", &caches);
+        let ran = shell.stdin(Stdio::null()).output().unwrap();
+        assert!(files_under(&caches).len() > before, "{}", said(&ran));
+        assert!(!self.dir.path().join("not-this-cache").exists());
+        ran
+    }
+
+    fn head(&self) -> String {
+        let ran = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&self.repo)
+            .output()
+            .unwrap();
+        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
+    }
+
     fn json(&self, program: &str, args: &[&str]) -> Value {
         let ran = self.run(program, &[&["--json"], args].concat());
         assert!(ran.status.success(), "{args:?}: {}", said(&ran));
@@ -134,6 +167,13 @@ impl World {
     fn tools_of(&self, program: &str) -> Vec<Value> {
         self.session(self.command(program, &["mcp"])).tools()
     }
+}
+
+fn tool_home(variable: &str, default: &str) -> PathBuf {
+    std::env::var_os(variable).map_or_else(
+        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(default),
+        PathBuf::from,
+    )
 }
 
 fn files_under(top: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -375,9 +415,221 @@ fn the_crate_is_the_compiled_example_under_its_own_name_and_pins_the_commit_of_t
     let rev = pin["rev"].as_str().unwrap();
     assert!(version.contains(rev), "{rev}: {version}");
     assert_eq!(told["wf_revision"], rev);
+    assert_eq!(told["wf_repository"], REPOSITORY);
     assert_eq!(pin["git"].as_str(), Some(REPOSITORY));
     assert!(manifest.contains_key("workspace"));
     assert!(!world.repo.join(".wf").exists());
+}
+
+#[test]
+fn write_crate_says_what_it_pins_how_to_check_it_and_how_to_mend_it_before_a_commit() {
+    let told = World::ready().writes_the_crate();
+    let shown = said(&World::ready().run(PLAIN_WF, &["write-crate", "sample"]));
+    for field in [
+        "wf_repository",
+        "wf_revision",
+        "check_before_commit",
+        "if_the_commit_is_missing",
+    ] {
+        let value = told[field].as_str().unwrap();
+        assert!(shown.contains(value), "show {field}, {value:?}: {shown}");
+    }
+    assert!(
+        shown.contains("commit them once the check below passes"),
+        "{shown}"
+    );
+    let help = said(&World::ready().run(PLAIN_WF, &["write-crate", "--help"]));
+    assert!(help.contains("Run that check before you commit"), "{help}");
+}
+
+#[test]
+fn how_to_write_the_file_is_told_the_same_before_and_after_there_is_one_and_leaves_nothing() {
+    let would_run = "format = 1\nguides = true\n\n[check.lint]\ncommand = \"touch ran\"\ntime = \"1m\"\nready = { command = \"touch ran\", remedy = \"touch ran\" }\n\n[tool.say]\ndescription = \"Say it\"\ncommand = \"touch ran\"\ntime = \"1s\"\n";
+    let empty = World::holding(&[]);
+    let private = World::holding(&[]);
+    std::fs::create_dir_all(private.repo.join(".wf/private")).unwrap();
+    private.put(".wf/private/wf.toml", would_run);
+    let awaiting_trust = World::holding(&[("wf.toml", would_run)]);
+    let of_a_crate = World::holding(&[("wf.toml", would_run)]);
+    let mut told = Vec::new();
+    for (state, world, program, is_a_harness) in [
+        ("empty", &empty, PLAIN_WF, false),
+        ("private file", &private, PLAIN_WF, true),
+        ("awaiting trust", &awaiting_trust, PLAIN_WF, true),
+        ("Rust factory", &of_a_crate, THE_CRATE, true),
+    ] {
+        let before = files_under(world.dir.path());
+        let ran = |args: &[&str]| {
+            let ran = world.run(program, args);
+            assert!(ran.status.success(), "{state}, {args:?}: {}", said(&ran));
+            String::from_utf8(ran.stdout).unwrap()
+        };
+        let first = ran(&["--help"]);
+        assert_eq!(
+            first.contains("run-check "),
+            is_a_harness,
+            "{state}: {first}"
+        );
+        assert!(
+            first.contains("  wf-toml  ") && first.contains("how to write each entry"),
+            "{state}: name wf-toml in the first help: {first}"
+        );
+        let help = ran(&["wf-toml", "--help"]);
+        let printed = ran(&["wf-toml"]);
+        assert!(help.contains(printed.trim_end()), "{state}: {help}");
+        assert_eq!(
+            files_under(world.dir.path()),
+            before,
+            "{state}: asking for help ran a command, granted trust or left state"
+        );
+        told.push(printed);
+    }
+    assert!(
+        told[0].contains("[tool.find_word.input.word]"),
+        "{}",
+        told[0]
+    );
+    assert!(told.iter().all(|it| *it == told[0]), "{told:?}");
+    let promised = "It runs no command of the project, grants no trust and leaves no state.\n";
+    let first = told[0].lines().next().unwrap();
+    assert!(
+        format!("{first}\n").ends_with(promised),
+        "promise what this test sees, and not that nothing is read: {first}"
+    );
+}
+
+#[test]
+fn with_no_hook_a_guide_about_a_failure_comes_with_the_answer_as_the_help_of_wf_toml_says() {
+    let about_the_check = "failed = { check = \"lint\" }";
+    let guide = |calls_for_it: &str, body: &str| {
+        format!("+++\ncue = \"When it applies.\"\n{calls_for_it}\n+++\n{body}\n")
+    };
+    let world = World::holding(&[(
+        "wf.toml",
+        "format = 1\nguides = true\n\n[check.lint]\ncommand = \"exit 1\"\ntime = \"1m\"\n\n[job.build]\ncommand = \"exit 1\"\ntime = \"1m\"\n",
+    )]);
+    std::fs::create_dir(world.repo.join("guides")).unwrap();
+    world.put("guides/lint.md", &guide(about_the_check, "Dust it."));
+    let about_the_job = "failed = { check = \"build\" }";
+    world.put("guides/build.md", &guide(about_the_job, "Prop it up."));
+    let about_a_file = "paths = [\"wf.toml\"]";
+    world.put("guides/file.md", &guide(about_a_file, "Keep it short."));
+    world.a_person_accepts_the_file();
+
+    let printed = world.run(PLAIN_WF, &["wf-toml"]);
+    let help = String::from_utf8(printed.stdout).unwrap();
+    let paragraph_with = |words: &str| {
+        let found = help.lines().find(|line| line.contains(words));
+        found.unwrap_or_else(|| panic!("say {words:?} in the help of wf-toml: {help}"))
+    };
+    assert!(paragraph_with("need no hook").contains(about_the_check));
+    let through_hooks = paragraph_with("- Hooks of the agent app.");
+    assert!(
+        through_hooks.contains("guides given that wait for an edit")
+            && !through_hooks.contains("failure"),
+        "name only the guides that need a hook: {through_hooks}"
+    );
+
+    let services = StandIn::install(world.dir.path().join("services")).unwrap();
+    let programs = std::env::var_os("PATH").unwrap();
+    let first = std::iter::once(services.dir().to_path_buf());
+    let path = std::env::join_paths(first.chain(std::env::split_paths(&programs))).unwrap();
+    for program in [PLAIN_WF, THE_CRATE] {
+        let mut server = world.command(program, &["mcp"]);
+        server
+            .env("PATH", &path)
+            .env(RUNTIME_DIR_ENV, services.runtime_dir());
+        let mut session = world.session(server);
+        let checked = session.call("run_check", &json!({"check": "lint"}));
+        assert!(checked.contains("Dust it."), "{program}: {checked}");
+        session.call("start_job", &json!({"name": "build"}));
+        let ended = session.call("job", &json!({"name": "build"}));
+        assert!(ended.contains("Prop it up."), "{program}: {ended}");
+        assert!(!format!("{checked}{ended}").contains("Keep it short."));
+    }
+}
+
+#[test]
+fn the_example_that_wf_toml_prints_serves_an_entry_of_each_kind_and_its_tool_finds_the_word() {
+    let world = World::holding(&[]);
+    let printed = world.json(PLAIN_WF, &["wf-toml"]);
+    world.put("wf.toml", printed["example"].as_str().unwrap());
+    for folder in ["docs", "web", "guides"] {
+        std::fs::create_dir(world.repo.join(folder)).unwrap();
+    }
+    world.put("docs/room.md", "a lamp\na chair\n");
+    world.put("web/page.ts", "");
+    world.git(&["add", "."]);
+    world.a_person_accepts_the_file();
+    world.json(PLAIN_WF, &["tracker", "add", "Hang the lamp"]);
+    let status = world.json(PLAIN_WF, &["status"]);
+    let wrong = status["wrong_in_wf_toml"].as_array();
+    assert!(wrong.is_none_or(Vec::is_empty), "{wrong:?}");
+    for program in [PLAIN_WF, THE_CRATE] {
+        let tried = world.run(program, &["try-tools", "--require-examples"]);
+        assert!(tried.status.success(), "{program}: {}", said(&tried));
+        let mut session = world.session(world.command(program, &["mcp"]));
+        let tools = session.tools();
+        assert_eq!(choices(&tools, "run_check", "check"), ["lint", "needed"]);
+        assert_eq!(choices(&tools, "start_job", "name"), ["build"]);
+        let mut finds = |word: &str| session.call("find_word", &json!({ "word": word }));
+        assert_eq!(finds("chair"), "docs/room.md:2:a chair\n");
+        assert!(!finds("moth").contains("room.md"));
+        let guards = world.json(program, &["guards", "list"]);
+        let mut guards = guards["guards"].as_array().unwrap().iter();
+        assert!(guards.any(|guard| guard["guard"] == "no-pkill-by-pattern"));
+        let guides = world.run(program, &["guides", "list"]);
+        assert!(guides.status.success(), "{program}: {}", said(&guides));
+    }
+}
+
+#[test]
+fn the_check_fails_for_a_pin_only_this_machine_has_and_passes_once_others_can_fetch_it() {
+    let library = |name| format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n");
+    let development = World::holding(&[]);
+    for name in ["wf", "guides"] {
+        std::fs::create_dir_all(development.repo.join(name).join("src")).unwrap();
+        development.put(&format!("{name}/Cargo.toml"), &library(name));
+        development.put(&format!("{name}/src/lib.rs"), "");
+    }
+    development.git(&["add", "."]);
+    development.git(&["commit", "-qm", "offered"]);
+    let offered = development.head();
+    let remote = development.dir.path().join("remote.git");
+    let remote_address = remote.to_str().unwrap();
+    development.git(&["clone", "-q", "--bare", ".", remote_address]);
+    development.git(&["commit", "-q", "--allow-empty", "-m", "local"]);
+    let local = development.head();
+
+    let world = World::ready();
+    let told = world.writes_the_crate();
+    let pinned = told["wf_revision"].as_str().unwrap();
+    let manifest = world.read("harness/Cargo.toml");
+    let changed = format!("{}\n", world.read("harness/src/main.rs"));
+    world.put("harness/src/main.rs", &changed);
+    let missing = |revision: &str| {
+        let ran = world.checks_the_pin(&told, &remote);
+        assert!(!ran.status.success(), "{}", said(&ran));
+        assert!(said(&ran).contains(revision), "{}", said(&ran));
+        assert!(!world.repo.join("harness/Cargo.lock").exists());
+    };
+    let resolves = |revision: &str| {
+        let ran = world.checks_the_pin(&told, &remote);
+        assert!(ran.status.success(), "{}", said(&ran));
+        let lock = world.read("harness/Cargo.lock");
+        assert_eq!(lock.matches(&format!("#{revision}\"")).count(), 2, "{lock}");
+        std::fs::remove_file(world.repo.join("harness/Cargo.lock")).unwrap();
+    };
+
+    missing(pinned);
+    world.put("harness/Cargo.toml", &manifest.replace(pinned, &offered));
+    resolves(&offered);
+
+    world.put("harness/Cargo.toml", &manifest.replace(pinned, &local));
+    missing(&local);
+    development.git(&["push", "-q", remote_address, "main"]);
+    resolves(&local);
+    assert_eq!(world.read("harness/src/main.rs"), changed);
 }
 
 #[test]
@@ -533,10 +785,6 @@ fn the_written_crate_builds_inside_a_rust_workspace_and_serves_a_session() {
     let told = world.writes_the_crate();
     let home = world.dir.path().canonicalize().unwrap().join("home");
     std::fs::create_dir(&home).unwrap();
-    let real_home = PathBuf::from(std::env::var_os("HOME").unwrap());
-    let tool_home = |variable: &str, default: &str| {
-        std::env::var_os(variable).map_or_else(|| real_home.join(default), PathBuf::from)
-    };
     let this_checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -547,22 +795,17 @@ fn the_written_crate_builds_inside_a_rust_workspace_and_serves_a_session() {
     )
     .unwrap();
     let as_a_person = |command: &str| {
-        let mut shell = world.command("sh", &["-c", command]);
+        let mut shell = world.redirected(world.command("sh", &["-c", command]), this_checkout);
         shell
             .env("CARGO_HOME", tool_home("CARGO_HOME", ".cargo"))
             .env("RUSTUP_HOME", tool_home("RUSTUP_HOME", ".rustup"))
-            .env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
-            .env("GIT_CONFIG_COUNT", "1")
-            .env(
-                "GIT_CONFIG_KEY_0",
-                format!("url.file://{}.insteadOf", this_checkout.display()),
-            )
-            .env("GIT_CONFIG_VALUE_0", REPOSITORY)
             .env("HOME", &home)
             .env("PATH", &path)
             .env_remove("CARGO_TARGET_DIR");
         shell
     };
+    let resolved = world.checks_the_pin(&told, this_checkout);
+    assert!(resolved.status.success(), "{}", said(&resolved));
     for command in told["run_next"].as_array().unwrap() {
         let command = command.as_str().unwrap();
         let ran = as_a_person(command).output().unwrap();

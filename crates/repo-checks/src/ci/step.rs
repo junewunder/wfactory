@@ -21,7 +21,7 @@ const STANDS_FOR_AN_EXPRESSION: &str = "$_";
 const BETWEEN_SETTINGS: &str = "\0";
 const FILE_FOR_LATER_STEPS: &str = "$GITHUB_ENV";
 
-fn is_like_sh(shell: &str) -> bool {
+pub fn is_like_sh(shell: &str) -> bool {
     let program = shell.split_whitespace().next().unwrap_or_default();
     SHELLS_LIKE_SH.contains(&paths::file_name(program))
 }
@@ -66,6 +66,32 @@ fn without_expressions(text: &str) -> String {
         };
         Some(stands_for_it.to_owned())
     })
+}
+
+#[derive(Default)]
+struct StoodFor(BTreeMap<String, String>);
+
+impl StoodFor {
+    fn taken_out_of(&mut self, text: &str) -> String {
+        let mut read = text.to_owned();
+        for expression in expression::each_as_written(text) {
+            if without_expressions(expression) != STANDS_FOR_AN_EXPRESSION {
+                continue;
+            }
+            let stands_for_it = format!("{STANDS_FOR_AN_EXPRESSION}{}_", self.0.len());
+            read = read.replacen(expression, &stands_for_it, 1);
+            self.0.insert(stands_for_it, expression.to_owned());
+        }
+        without_expressions(&read)
+    }
+
+    fn put_back_in(&self, text: &mut String) {
+        for (stands_for_it, expression) in &self.0 {
+            if text.contains(stands_for_it.as_str()) {
+                *text = text.replace(stands_for_it.as_str(), expression);
+            }
+        }
+    }
 }
 
 pub fn filled(text: &str, inputs: &Named, env: &Named) -> String {
@@ -359,12 +385,21 @@ impl Around<'_> {
                     .and_then(|directory| by_hand(&settings, &command, directory, &shell));
             }
             let followed = if is_like_sh(&shell) {
-                let read = without_expressions(&command);
+                let mut stood_for = StoodFor::default();
+                let read = stood_for.taken_out_of(&command);
                 let settings: Vec<String> = settings
                     .iter()
-                    .map(|setting| without_expressions(setting))
+                    .map(|setting| stood_for.taken_out_of(setting))
                     .collect();
-                Follower::new(self.scripts, self.files).step(&settings, &read, directory.as_deref())
+                let mut followed = Follower::new(self.scripts, self.files).step(
+                    &settings,
+                    &read,
+                    directory.as_deref(),
+                );
+                for one in &mut followed {
+                    one.change_each_text(&|text| stood_for.put_back_in(text));
+                }
+                followed
             } else {
                 vec![Followed::not_a_shells(&command)]
             };

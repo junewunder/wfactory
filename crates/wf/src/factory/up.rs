@@ -29,6 +29,12 @@ fn branch_rules_after_failed_preview(
     }
 }
 
+pub(super) fn kept_before(args: &UpArgs) -> Option<String> {
+    std::env::var(crate::up::KEPT_SETTINGS_ENV)
+        .ok()
+        .filter(|_| args.keep_settings || args.like_last)
+}
+
 fn was_taken_since_the_replay(error: &anyhow::Error) -> bool {
     let of_the_tracker =
         |error: &tracker::Error| matches!(error, tracker::Error::TakenSinceTheReplay { .. });
@@ -63,9 +69,7 @@ impl Factory {
             out.show(&line)?;
             return Ok(ExitCode::SUCCESS);
         }
-        let kept_before = std::env::var(crate::up::KEPT_SETTINGS_ENV)
-            .ok()
-            .filter(|_| args.keep_settings || args.like_last);
+        let kept_before = kept_before(args);
         if let Some(refused) = self.refused_in_this_shell(kept_before.is_some()) {
             anyhow::bail!(refused);
         }

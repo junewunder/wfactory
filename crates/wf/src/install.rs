@@ -41,7 +41,9 @@ pub(crate) use json_in_place::newline_of;
 pub(crate) use mcp_entry::session_entry;
 pub(crate) use pinned::{PINNED_LAUNCHER, Pinned, PinnedServer, write_pinned_launcher};
 pub use private_entries::OwnApp;
-pub(crate) use private_entries::{Edit, OwnSettings, PrivateLauncher, write_launcher};
+pub(crate) use private_entries::{
+    Edit, OwnSettings, PrivateLauncher, PrivateServer, write_launcher,
+};
 pub(crate) use taken_out::{TakenOut, What, take_out_of_a_checkout};
 pub(crate) use whose::withheld_from_a_session;
 pub use whose::without_a_sign_in;
@@ -58,6 +60,18 @@ pub const HOOK_LAUNCHER_MARK: &str =
 const BUILD_LOCK: &str = "wf-build/lock";
 pub(crate) const BUILD_AGAIN_TOOL: &str = "build_harness";
 
+pub(crate) fn is_a_launcher_wf_wrote(text: &str) -> bool {
+    text.lines().nth(1).is_some_and(|line| {
+        [
+            LAUNCHER_MARK,
+            HOOK_LAUNCHER_MARK,
+            pinned::PINNED_LAUNCHER_MARK,
+        ]
+        .iter()
+        .any(|mark| line.starts_with(mark))
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
     pub name: String,
@@ -67,6 +81,7 @@ pub struct Install {
     pub codex_homes: Vec<PathBuf>,
     pub own_app_folders: Vec<PathBuf>,
     pub job_variables: Vec<String>,
+    pub personal_variables: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -125,6 +140,7 @@ impl Install {
             codex_homes: Vec::new(),
             own_app_folders: Vec::new(),
             job_variables: Vec::new(),
+            personal_variables: Vec::new(),
         })
     }
 

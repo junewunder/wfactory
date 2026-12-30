@@ -632,7 +632,7 @@ fn goes_on_without_the_file(command: &FactoryCommand) -> bool {
         | FactoryCommand::Hook(_)
         | FactoryCommand::GitHook(_)
         | FactoryCommand::Verify
-        | FactoryCommand::Doctor
+        | FactoryCommand::Doctor(_)
         | FactoryCommand::Guards(_)
         | FactoryCommand::Down(_)
         | FactoryCommand::RunByPerson { .. }

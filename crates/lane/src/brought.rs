@@ -9,7 +9,7 @@ use tracker::{Brought, Cause, Unit, UnitId};
 
 use crate::git::{Git, ToolError};
 use crate::pull_request::is_ancestor;
-use crate::workspace::{TIP_STEP, WORKSPACE_STEP, holders, is_work_tree_root};
+use crate::workspace::{TIP_STEP, WORKSPACE_STEP, holders, is_whole_work_tree};
 use crate::{Error, Fence, Repo, Stop, WORK_DIR, unit_branch};
 
 pub const BROUGHT_REFS: &str = "refs/wf/brought/";
@@ -377,7 +377,10 @@ fn left_uncommitted(
     let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
     for holder in holders(&porcelain, local) {
         let tree = Path::new(&holder);
-        if !tree.starts_with(&own_trees) || !is_work_tree_root(git, tree) || git.is_clean(tree)? {
+        if !tree.starts_with(&own_trees)
+            || !is_whole_work_tree(git, root, tree)?
+            || git.is_clean(tree)?
+        {
             continue;
         }
         let files = crate::files_here::files_as_they_stand(tree, "brought")?;

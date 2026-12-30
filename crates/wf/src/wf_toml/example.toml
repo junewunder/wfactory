@@ -1,0 +1,36 @@
+format = 1
+guides = true
+
+[check.lint]
+command = ["npm", "run", "lint"]
+time = "5m"
+for = ["web/**"]
+not_for = ["**/*.md"]
+ready = { lock = "package-lock.json", installed = "node_modules/.package-lock.json", remedy = "npm ci" }
+
+[job.build]
+command = "npm ci && npm run build"
+time = "20m"
+memory = "4G"
+
+[tool.find_word]
+description = "Find the lines in docs that hold a word"
+command = 'grep -rnF -e "$INPUT_WORD" docs || test $? -eq 1'
+time = "10s"
+
+[tool.find_word.input.word]
+type = "string"
+description = "The word to look for"
+
+[[tool.find_word.example]]
+input = { word = "lamp" }
+contains = "a lamp"
+
+[[guard]]
+name = "no-pkill-by-pattern"
+commands = ["pkill -f"]
+answer = "refuse"
+reason = "It ends processes of other people too."
+instead = "End the job by its id."
+stops = ["cd x && pkill -f node"]
+lets_through = ["git log --grep pkill"]

@@ -196,7 +196,7 @@ fn another_session_of_the_unit_gets_the_body_again_and_a_continued_one_does_not(
 }
 
 #[test]
-fn an_edit_elsewhere_and_an_arm_that_places_no_guide_on_edit_print_and_log_nothing() {
+fn an_edit_elsewhere_and_an_arm_that_places_the_guide_up_front_print_and_log_nothing() {
     let on_edit = Worked::under(Some(ON_EDIT));
     for path in [
         "crates/harness/src/x.rs",
@@ -210,11 +210,9 @@ fn an_edit_elsewhere_and_an_arm_that_places_no_guide_on_edit_print_and_log_nothi
     assert_eq!(on_edit.finishes("7", "one", "Read", &machine), "");
     assert_eq!(on_edit.finishes("8", "one", "Edit", &machine), "");
     assert_eq!(on_edit.deliveries(), Vec::<Value>::new());
-    for arm in [None, Some("current"), Some(UP_FRONT)] {
-        let worked = Worked::under(arm);
-        assert_eq!(worked.edits("7", "one", MACHINE), "", "{arm:?}");
-        assert_eq!(worked.deliveries(), Vec::<Value>::new(), "{arm:?}");
-    }
+    let up_front = Worked::under(Some(UP_FRONT));
+    assert_eq!(up_front.edits("7", "one", MACHINE), "");
+    assert_eq!(up_front.deliveries(), Vec::<Value>::new());
 }
 
 #[test]
@@ -261,7 +259,7 @@ fn put(checkout: &Path, file: &str, text: &str) {
 }
 
 #[test]
-fn a_lane_under_the_current_arm_gets_each_guide_of_its_checkout_once_but_the_one_held_out() {
+fn a_lane_under_the_current_arm_gets_each_guide_of_its_checkout_once() {
     let checkout = fixture();
     let worked = Worked::under(None).in_a_checkout(checkout.path());
     assert_eq!(
@@ -269,7 +267,12 @@ fn a_lane_under_the_current_arm_gets_each_guide_of_its_checkout_once_but_the_one
         "Greet everyone."
     );
     assert_eq!(worked.edits("7", "one", "greetings/b.txt"), "");
-    assert_eq!(worked.edits("7", "one", MACHINE), "");
+    let machine_first = context(&worked.edits("7", "one", MACHINE));
+    assert!(
+        machine_first.contains("cargo xtask machines"),
+        "{machine_first}"
+    );
+    assert_eq!(worked.edits("7", "one", "machines/x.mmd"), "");
     assert_eq!(worked.edits("7", "one", "partings/a.txt"), "");
 
     put(
@@ -297,6 +300,7 @@ fn a_lane_under_the_current_arm_gets_each_guide_of_its_checkout_once_but_the_one
         worked.deliveries(),
         [
             given("greet", "greetings/a.txt", 2),
+            given("machine-first", MACHINE, words_of_machine_first()),
             given("part", "partings/a.txt", 3)
         ]
     );
@@ -342,7 +346,7 @@ fn a_guide_reaches_an_edit_however_the_session_spells_its_path() {
 }
 
 #[test]
-fn an_arm_that_places_the_held_out_guide_gives_it_too_and_minimal_gives_none() {
+fn an_arm_that_places_one_guide_on_edit_gives_the_others_too_and_minimal_gives_none() {
     let checkout = fixture();
     let on_edit = Worked::under(Some(ON_EDIT)).in_a_checkout(checkout.path());
     let printed = on_edit.edits("7", "one", MACHINE);

@@ -1,4 +1,6 @@
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -10,6 +12,7 @@ use super::{GUIDES, ServedBy, guides_in};
 use crate::install::{Install, PINNED_LAUNCHER, PrivateLauncher, write_launcher};
 use crate::output::{Output, Render};
 use crate::script_tools::{ToolsOfAFile, is_declared_as};
+use crate::setup::{has_setup, with_the_declined_of};
 
 pub(super) struct Share {
     top: PathBuf,
@@ -102,20 +105,57 @@ fn without_its_format(text: &str) -> anyhow::Result<String> {
         .span()
         .zip(value.span())
         .context("the place of format in it is not known")?;
-    let (above, after) = (&text[..key.start], &text[value.end..]);
+    Ok(without(text, key.start..value.end))
+}
+
+fn without(text: &str, place: Range<usize>) -> String {
+    let (above, after) = (&text[..place.start], &text[place.end..]);
     let (beside, below) = after.split_once('\n').unwrap_or((after, ""));
     let beside = match beside.trim() {
         "" => String::new(),
         comment => format!("{comment}\n"),
     };
-    Ok(format!("{above}{beside}{below}"))
+    format!("{above}{beside}{below}")
+}
+
+fn without_its_setup(text: &str) -> anyhow::Result<Option<String>> {
+    let document = toml_edit::Document::parse(text)?;
+    let setup = document.get("setup").and_then(toml_edit::Item::as_table);
+    let Some(setup) = setup.filter(|setup| !setup.is_dotted() && !setup.is_implicit()) else {
+        return Ok(None);
+    };
+    let header = setup
+        .span()
+        .context("the place of [setup] in it is not known")?;
+    let mut places = vec![header];
+    for (name, _) in setup {
+        let (key, value) = setup
+            .get_key_value(name)
+            .and_then(|(key, value)| key.span().zip(value.span()))
+            .with_context(|| format!("the place of {name} in it is not known"))?;
+        places.push(key.start..value.end);
+    }
+    places.sort_by_key(|place| place.start);
+    let left = places.into_iter().rev();
+    Ok(Some(left.fold(text.to_owned(), |text, place| {
+        without(&text, place)
+    })))
 }
 
 fn added(theirs: &str, ours: &str) -> anyhow::Result<String> {
+    let without_setup = if has_setup(theirs)? {
+        without_its_setup(ours)?
+    } else {
+        None
+    };
+    let (theirs, ours) = match without_setup {
+        Some(rest) => (with_the_declined_of(theirs, ours)?, rest),
+        None => (theirs.to_owned(), ours.to_owned()),
+    };
     let gap = if theirs.ends_with('\n') { "\n" } else { "\n\n" };
     Ok(format!(
         "{theirs}{gap}{}",
-        without_its_format(ours)?.trim_start()
+        without_its_format(&ours)?.trim_start()
     ))
 }
 
@@ -124,7 +164,7 @@ fn holds_all_of(whole: &HarnessFile, parts: [&HarnessFile; 2]) -> bool {
     let jobs: Vec<_> = parts.iter().flat_map(|part| &part.jobs).collect();
     let tools: Vec<_> = parts.iter().flat_map(|part| &part.tools).collect();
     let guards: Vec<_> = parts.iter().flat_map(|part| &part.guards).collect();
-    let declined: Vec<_> = parts.iter().flat_map(|part| &part.declined).collect();
+    let declined: BTreeSet<_> = parts.iter().flat_map(|part| &part.declined).collect();
     let mistaken: usize = parts.iter().map(|part| part.tool_mistakes.len()).sum();
     let mistaken_guards: usize = parts.iter().map(|part| part.guard_mistakes.len()).sum();
     let gives_guides = |part: &HarnessFile| part.guides_switched_on_line.is_some();
@@ -140,7 +180,7 @@ fn holds_all_of(whole: &HarnessFile, parts: [&HarnessFile; 2]) -> bool {
         && guards
             .iter()
             .all(|guard| whole.guards.iter().any(|now| is_the_guard(now, guard)))
-        && whole.declined.iter().eq(declined)
+        && whole.declined.iter().collect::<BTreeSet<_>>() == declined
         && checks.iter().all(|check| {
             whole.checks.iter().any(|now| {
                 let line = now.line;
@@ -360,6 +400,32 @@ mod tests {
         let told = clashes(&read(&theirs), file, &read(&guard_named_as(&theirs)), file);
         assert!(told.concat().contains("guard.Theirs"), "{told:?}");
         assert_eq!(clashes(&read(&theirs), file, &read(&ours), file), [""; 0]);
+    }
+
+    #[test]
+    fn what_both_files_decline_becomes_one_list_with_the_comments_of_both() {
+        let theirs = "format = 1\n\n[setup]\ndeclined = [\"make lint\"] # theirs\n\n[check.theirs]\ncommand = \"true\"\ntime = \"1m\"\n";
+        let ours = format!(
+            "{OURS}\n# above\n[setup] # beside\n# below\ndeclined = [\n    \"make lint\",\n    # slow\n    \"make b\", # later\n    \"make c\", # last\n] # after\n\n[job.mine]\ncommand = \"true\"\ntime = \"1m\"\n"
+        );
+        let whole = added(theirs, &ours).unwrap();
+        let read = |text: &str| HarnessFile::parse(text).unwrap();
+        assert!(
+            holds_all_of(&read(&whole), [&read(theirs), &read(&ours)]),
+            "{whole}"
+        );
+        assert_eq!(read(&whole).declined, ["make lint", "make b", "make c"]);
+        for comment in [
+            "theirs", "above", "beside", "below", "slow", "later", "last", "after",
+        ] {
+            let times = whole.matches(&format!("# {comment}\n")).count();
+            assert_eq!(times, 1, "{comment}: {whole}");
+        }
+        let empty = added(theirs, "format = 1\n\n[setup]\n").unwrap();
+        assert!(
+            holds_all_of(&read(&empty), [&read(theirs), &read("format = 1\n")]),
+            "{empty}"
+        );
     }
 
     fn guard_named_as(theirs: &str) -> String {

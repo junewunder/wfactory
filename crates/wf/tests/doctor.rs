@@ -1,13 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod terminal;
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
-use terminal::in_a_terminal;
-use test_services::command_in_world;
+use test_services::{command_in_world, in_a_terminal};
 
 const RUNS_NOTHING_MISSING: &str =
     "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\n";
@@ -56,7 +53,7 @@ impl World {
     fn a_person_types(&self, line: &str) {
         let mut command = self.command("sh");
         command.args(["-c", line]);
-        let ran = in_a_terminal(command, "yes");
+        let ran = in_a_terminal(command, "yes").unwrap();
         assert_eq!(ran.code, Some(0), "{line}: {}", ran.shown);
     }
 

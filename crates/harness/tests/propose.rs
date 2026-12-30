@@ -72,21 +72,11 @@ fn only_a_terminal_command_can_file_the_kept_draft_as_a_reader() {
 }
 
 fn in_terminal(github: &GitHub, kept: &str) -> std::process::Output {
-    use rustix::pty::{grantpt, ptsname, unlockpt};
-
-    let master = test_services::terminal_master().unwrap();
-    grantpt(&master).unwrap();
-    unlockpt(&master).unwrap();
-    let name = ptsname(&master, Vec::new()).unwrap();
-    let screen = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .open(name.to_str().unwrap())
-        .unwrap();
+    let terminal = test_services::Terminal::open().unwrap();
     github
         .runs(&["propose", "--from", kept])
-        .stdin(screen.try_clone().unwrap())
-        .stdout(screen)
+        .stdin(terminal.screen().unwrap())
+        .stdout(terminal.screen().unwrap())
         .output()
         .unwrap()
 }

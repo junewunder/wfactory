@@ -33,6 +33,25 @@ pub fn now() -> Timestamp {
     Timestamp::now()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test waiting on a real process measures its deadline on the clock"
+)]
+pub fn until_there(file: &Path) -> String {
+    let started = Instant::now();
+    loop {
+        if let Ok(text) = std::fs::read_to_string(file) {
+            return text;
+        }
+        assert!(
+            started.elapsed() < DEADLINE,
+            "{} never written",
+            file.display()
+        );
+        std::thread::sleep(POLL);
+    }
+}
+
 pub trait Runner: Os {
     fn apart_in(dir: &Path) -> Self;
 }

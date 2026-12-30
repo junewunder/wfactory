@@ -1632,6 +1632,37 @@ fn a_flake_of_the_branch_alone_stops_no_landing_in_the_next_round() {
 }
 
 #[test]
+fn one_that_fails_on_a_broken_branch_mended_before_its_own_check_starts_over_and_is_not_sent_back()
+{
+    let stacks = Stacks::new();
+    stacks.fails.set(|tree| !tree.join("mends.txt").exists());
+    let one = stacks.finishes("one.txt");
+    let mut lander = stacks.lander();
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            let gated = stacks.gate(asked);
+            if stacks.gates() == 1 {
+                assert_eq!(asked.pull_requests, [one]);
+                assert!(matches!(gated, Gated::Failed { .. }), "{gated:?}");
+                support::push_elsewhere(&stacks.harness.origin, "mends.txt", "by hand");
+            }
+            Ok::<_, lane::Error>(gated)
+        })
+        .unwrap();
+    let started_over = StackRound {
+        started_over: true,
+        ..StackRound::default()
+    };
+    assert_eq!(round, started_over);
+    assert_eq!((stacks.gates(), stacks.failures_posted()), (1, 0));
+    assert!(stacks.comments().is_empty());
+    stacks.assert_left(one);
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(landings(&round), [[one]], "{round:?}");
+    stacks.assert_merged(one);
+}
+
+#[test]
 fn one_whose_second_gate_is_stopped_is_judged_in_the_next_round() {
     let stacks = Stacks::new();
     stacks.finishes(BAD);

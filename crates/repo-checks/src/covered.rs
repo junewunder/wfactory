@@ -58,7 +58,7 @@ const ACTIONS_THAT_ONLY_SET_UP: &[&str] = &[
     "webfactory/ssh-agent",
 ];
 
-fn only_sets_up(action: &str) -> bool {
+pub fn only_sets_up(action: &str) -> bool {
     let name = action.split('@').next().unwrap_or(action);
     ACTIONS_THAT_ONLY_SET_UP.contains(&name.to_ascii_lowercase().as_str())
 }

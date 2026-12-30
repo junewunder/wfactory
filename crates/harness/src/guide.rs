@@ -25,25 +25,10 @@ pub enum Moment {
     OwnCue,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct HeldOut {
-    pub guide: &'static str,
-    pub why: &'static str,
-    pub until_closed: &'static str,
-}
-
-pub const HELD_OUT: &[HeldOut] = &[HeldOut {
-    guide: "machine-first",
-    why: "the experiment that measures when to give it needs a baseline that does not move",
-    until_closed: "junewunder/wfactory#654",
-}];
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Placed {
     pub guide: &'static Guide,
     pub moment: Moment,
-    #[serde(skip)]
-    pub held_out: Option<HeldOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,37 +118,24 @@ impl ForUnits for ByArm {
 
 impl Guides {
     pub fn all_at(moment: Moment) -> Guides {
-        let placed = GUIDES.iter().map(|guide| Placed {
-            guide,
-            moment,
-            held_out: None,
-        });
+        let placed = GUIDES.iter().map(|guide| Placed { guide, moment });
         Guides {
             placed: placed.collect(),
             others: Moment::Never,
         }
     }
 
-    pub fn at_their_own_cues_but(held_out: &[HeldOut]) -> Guides {
-        let mut guides = Guides::all_at(Moment::OwnCue);
-        guides.others = Moment::OwnCue;
-        for placed in &mut guides.placed {
-            placed.held_out = held_out
-                .iter()
-                .find(|held| held.guide == placed.guide.name)
-                .copied();
-            if placed.held_out.is_some() {
-                placed.moment = Moment::Never;
-            }
+    pub fn at_their_own_cues() -> Guides {
+        Guides {
+            others: Moment::OwnCue,
+            ..Guides::all_at(Moment::OwnCue)
         }
-        guides
     }
 
     pub fn none_given(&self) -> Guides {
         let placed = self.placed.iter().map(|placed| Placed {
             guide: placed.guide,
             moment: Moment::Never,
-            held_out: None,
         });
         Guides {
             placed: placed.collect(),
@@ -185,7 +157,6 @@ impl Guides {
             ),
             Some(placed) => {
                 placed.moment = moment;
-                placed.held_out = None;
                 Ok(())
             }
         }
@@ -329,15 +300,13 @@ enum Hashed<'a> {
     Placed(&'a Placed),
     Others {
         every_other_guide_of_the_checkout: Moment,
-        but: Vec<&'a str>,
     },
 }
 
 impl Serialize for Guides {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let others = (self.others != Moment::Never).then(|| Hashed::Others {
+        let others = (self.others != Moment::Never).then_some(Hashed::Others {
             every_other_guide_of_the_checkout: self.others,
-            but: self.at(Moment::Never).map(|it| it.name.as_str()).collect(),
         });
         serializer.collect_seq(self.given().map(Hashed::Placed).chain(others))
     }

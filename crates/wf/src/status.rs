@@ -2880,6 +2880,20 @@ pub fn read_news<'a>(
 ) -> anyhow::Result<NewsShown> {
     let settings = settings.into();
     let news = settings.reader().read(store.sql()?, after, now)?;
+    news.keep_told(store.sql()?)?;
+    Ok(in_tiers(news, settings.tiers))
+}
+
+pub(crate) fn read_news_for_wakes(
+    store: &Store,
+    after: Cursor,
+    now: Timestamp,
+    settings: NewsSettings<'_>,
+) -> anyhow::Result<NewsShown> {
+    let news = settings.reader().read(store.sql()?, after, now)?;
+    if tier_of(settings.tiers, NewsKind::WaitingOnPeople) == Tier::Wake {
+        news.keep_told(store.sql()?)?;
+    }
     Ok(in_tiers(news, settings.tiers))
 }
 
@@ -2908,6 +2922,7 @@ pub fn read_news_up_to<'a>(
         (None, None) => Cursor::START,
     };
     let news = settings.reader().up_to(store, after, upto, now)?;
+    news.keep_told(store.sql()?)?;
     Ok(in_tiers(news, settings.tiers))
 }
 
@@ -3009,11 +3024,13 @@ fn wait_until_news_or_superseded(
                     .is_some())
             || looked.has_a_person_to_tell_of(conn, after, now, posts_questions, wakes)?
         {
-            let shown = read_news(store, after, now, settings)?;
-            if shown.woke || left <= SignedDuration::ZERO {
-                return Ok(shown);
+            let news = settings.reader().read(conn, after, now)?;
+            let wakes_someone = news.items.iter().any(|item| wakes(item.kind));
+            if wakes_someone || left <= SignedDuration::ZERO {
+                news.keep_told(conn)?;
+                return Ok(in_tiers(news, settings.tiers));
             }
-            cursor = shown.cursor;
+            cursor = news.cursor;
             next_timed = cursor.next_timed_news(conn, wakes)?;
         }
         previous = Some(sources);

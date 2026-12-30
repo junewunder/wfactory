@@ -8,9 +8,18 @@ use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_own-runner");
 const SUPERVISED: &str = "WF_TEST_SUPERVISES_ITS_JOBS";
+const UNDER_SYSTEMD: &str = "WF_TEST_ASKS_THE_SERVICE_MANAGER";
 const NO_MANAGER: &str = "WF_TEST_HAS_NO_MANAGER";
 const MEMORY: &str = "MemTotal: 33554432 kB\nMemAvailable: 67108864 kB\n";
 const GIB: u64 = 1 << 30;
+const STARTS_IT_OUTSIDE_THE_SLICE: &str = r#"for word do
+shift
+case $word in --slice=*) echo "$word" > "$HOME/left-out-the-slice"; continue;; esac
+set -- "$@" "$word"
+done
+PATH=${PATH#*:}
+exec systemd-run "$@""#;
+const LONGEST_FOR_A_JOB_IN_SECS: &str = "120";
 
 struct World {
     dir: tempfile::TempDir,
@@ -81,6 +90,28 @@ impl World {
         let output = self.told(&[FACTORY, "hook", "claude-code"], runner, asked.into());
         self.nothing_broke();
         read(&output.stdout)
+    }
+
+    fn answer_inside(&self, starter: &[&str], runner: &str) -> Value {
+        let as_text = |path: &Path| path.display().to_string();
+        let answered = self.at("answered");
+        let set = |name: &str, value: &str| format!("{name}={value}");
+        let path = std::env::var("PATH").unwrap();
+        let variables = [
+            set(runner, "1"),
+            set(os::ADMISSION_DIR_ENV, &as_text(self.dir.path())),
+            set("WF_STATE_DIR", &as_text(&self.at("state"))),
+            set("HOME", &as_text(&self.at(""))),
+            set("PATH", &path),
+        ];
+        let asks = "answered=$1 asked=$2; shift 2; exec env \"$@\" < \"$asked\" > \"$answered\"";
+        let mut words: Vec<&str> = [starter, &["sh", "-c", asks, "sh"]].concat();
+        let files = [&answered, &self.asked("cargo build")].map(|file| as_text(file));
+        words.extend(files.iter().chain(&variables).map(String::as_str));
+        words.extend([FACTORY, "hook", "claude-code"]);
+        self.told(&words, runner, Stdio::null());
+        self.nothing_broke();
+        read(&std::fs::read(answered).unwrap())
     }
 
     fn nothing_broke(&self) {
@@ -190,6 +221,44 @@ fn earlier_runs_decide_whatever_the_factory_lists() {
 }
 
 #[test]
+fn while_the_store_is_upgraded_the_list_alone_decides_and_earlier_runs_count_again_after_it() {
+    let light = "cargo test one_small_test";
+    for last in ["run_environment", "opened_session"] {
+        let world = World::new();
+        world.ran_as_a_job(&["simulate", "all"], 5 * GIB);
+        world.ran_as_a_job(&["cargo", "test", "one_small_test"], GIB);
+        let database = world.at("state/state.db");
+        let id = store::identify(&database).unwrap().id;
+        store::rewrite_as_of(&database, last).unwrap();
+
+        let mut offered = None;
+        store::Store::open_to_move_the_run(&database, id, &mut |_| {
+            assert_eq!(world.refusal("simulate all"), None, "{last}");
+            offered = world.refusal(light);
+            Ok(())
+        })
+        .unwrap();
+        let offered = offered.unwrap();
+        assert!(
+            offered.contains("the factory lists it as heavy"),
+            "{offered}"
+        );
+
+        let refused = world.refusal("simulate all").unwrap();
+        assert!(refused.contains("it held 5.0 GiB"), "{refused}");
+        assert_eq!(world.refusal(light), None, "{last}");
+        typed(&world, line_offered(&offered));
+        let built = std::fs::read_to_string(world.at("built")).unwrap();
+        assert_eq!(
+            built.matches("with test one_small_test\n").count(),
+            2,
+            "{built}"
+        );
+        world.nothing_broke();
+    }
+}
+
+#[test]
 fn where_a_server_follows_in_the_background_the_job_line_goes_before_the_heavy_part_alone() {
     let world = World::new();
     let refused = world
@@ -213,25 +282,58 @@ fn where_a_server_follows_in_the_background_the_job_line_goes_before_the_heavy_p
 fn nothing_is_refused_inside_a_job() {
     let world = World::new();
     assert!(world.refusal("cargo build").is_some());
-    let asked = world.asked("cargo build");
-    let answered = world.at("answered");
-    let script = "WF_TEST_SUPERVISES_ITS_JOBS=1 WF_STATE_DIR=$1 exec \"$0\" hook claude-code < \"$2\" > \"$3\"";
-    let as_text = |path: &Path| path.display().to_string();
-    world.tells(&[
+    let in_a_job = [
+        "timeout",
+        LONGEST_FOR_A_JOB_IN_SECS,
         FACTORY,
         "job",
         "run",
         "--",
-        "sh",
-        "-c",
-        script,
-        FACTORY,
-        &as_text(&world.at("state")),
-        &as_text(&asked),
-        &as_text(&answered),
-    ]);
-    world.nothing_broke();
-    assert_eq!(read(&std::fs::read(answered).unwrap()), Value::Null);
+    ];
+    let answer = world.answer_inside(&in_a_job, SUPERVISED);
+    assert_eq!(answer, Value::Null, "{SUPERVISED}");
+    world.has_program("bin/systemd-run", STARTS_IT_OUTSIDE_THE_SLICE);
+    let answer = world.answer_inside(&in_a_job, UNDER_SYSTEMD);
+    assert_eq!(answer, Value::Null, "a job started without the slice");
+    assert!(
+        world.at("left-out-the-slice").exists(),
+        "the job was started by another systemd-run than the one that leaves out the slice"
+    );
+}
+
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts services under systemd")]
+fn a_service_wf_did_not_start_is_refused_as_outside_a_job_whatever_its_name_and_slice() {
+    let world = World::new();
+    let folder = world.at("").display().to_string();
+    let in_a_service = [
+        "systemd-run",
+        "--user",
+        "--quiet",
+        "--collect",
+        "--working-directory",
+        &folder,
+        "-p",
+        "Type=oneshot",
+    ];
+    let own = std::process::id();
+    let unrelated = format!("--unit=sample-agent-{own}");
+    let named_as_a_job = format!("--unit=wf-{own:08x}-7");
+    let among_jobs = format!("--slice={}", os::JOBS_SLICE);
+    let elsewhere = "--slice=app.slice";
+    for (runner, service, slice) in [
+        (SUPERVISED, &unrelated, elsewhere),
+        (UNDER_SYSTEMD, &unrelated, &among_jobs),
+        (UNDER_SYSTEMD, &named_as_a_job, elsewhere),
+        (UNDER_SYSTEMD, &named_as_a_job, &among_jobs),
+    ] {
+        let starter = [&in_a_service[..], &[service, slice]].concat();
+        let said = world.answer_inside(&starter, runner);
+        assert_eq!(
+            said["permissionDecision"], "deny",
+            "{runner}: wf reserved no room for {service} {slice}, so a heavy command in it must wait: {said}"
+        );
+    }
 }
 
 #[test]

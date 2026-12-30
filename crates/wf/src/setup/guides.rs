@@ -406,7 +406,12 @@ impl Existing {
     }
 }
 
-pub fn find(top: &Path, files: &ListedFiles, declined: &BTreeSet<String>) -> anyhow::Result<Found> {
+pub fn find(
+    top: &Path,
+    files: &ListedFiles,
+    declined: &BTreeSet<String>,
+    private: &[PathBuf],
+) -> anyhow::Result<Found> {
     let tree = WorkTree::around(top).context("setup needs a git checkout")?;
     let tracked = tree.tracked()?;
     let checkout = Checkout {
@@ -418,6 +423,15 @@ pub fn find(top: &Path, files: &ListedFiles, declined: &BTreeSet<String>) -> any
     let mut found = Found::default();
     let mut names = BTreeSet::new();
     let mut existing = Existing::default();
+    for file in private {
+        let Some(name) = file.file_stem().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        names.insert(name.to_owned());
+        if let Ok(text) = std::fs::read_to_string(file) {
+            existing.include(&Path::new(FOLDER).join(name), &text);
+        }
+    }
     let own = files.own();
     for file in own.iter().filter(|file| areas::markdown(file)) {
         let path = Path::new(file);

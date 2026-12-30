@@ -138,11 +138,12 @@ Leave the harness out where there are too few sessions for anything to recur.
 2. **Propose a file and ask.**
    Run `wf setup` and show the operator the proposals, what each script actually does and anything useful left out.
    Suggest checks that judge changes and jobs for heavy work that should wait for room.
-   If nothing fits, adapt the example to a command the operator trusts.
+   If nothing fits, adapt the example `wf wf-toml` prints to a command the operator trusts.
    Ask which numbers to keep, what time each needs, which app to use and whether to try privately or share.
    Never accept proposals or grant trust on the person's behalf.
-   For a trial, follow the README and put only the chosen tables in `.wf/private/wf.toml`.
-   For a shared file the person runs `wf setup --accept 1,3` with their own numbers, knowing the other proposals shown will be recorded as declined.
+   For a trial the person runs `wf setup --private --accept 1,3` with their own numbers.
+   For a shared file they leave out `--private`.
+   Either way the other proposals shown are recorded as declined.
    To share a trial instead, `wf setup --share` moves the private file and guides into the checkout.
    For a shared server, run `wf write-launcher SHA256SUMS` with the release's checksums and copy the wf server it prints into `.mcp.json`.
    Have the person review the launcher and run `sh wf.sh get` once per machine.

@@ -64,10 +64,11 @@ The command may have the project's name and live outside `harness/`.
 - Run `wf repo-checks --no-sessions` and `wf setup --all` from the checkout for a first inventory.
   Omit `--no-sessions` to include permitted local Claude Code history.
   Read the skipped and unrecognized entries.
-  Check standalone scripts separately, even when setup finds nothing.
+  Read the scripts `wf setup` lists to inspect. It finds them by a `#!` line or an entry point, so look for other helpers yourself.
   After inspecting a suggested command, use `wf try-checks NAME` with permission to time it in a clean worktree.
 - For an existing harness compare `<factory> --version`, `<factory> --help`, `<factory> describe --json` and the source of each relevant unit program.
-  Help shows the project's commands, describe shows what is registered, and a program can choose more checks, jobs and inputs at run time.
+  Describe shows what is registered, and a program can choose more checks, jobs and inputs at run time.
+  Older builds leave the project's own commands out of describe, so read those in help.
   Compare what a session someone opened gets with what a lane's session gets.
   If plain wf is waiting for trust, inspect the file and use `wf verify` to check references without executing it.
 - On an upgrade record the old wf revision and change note number first.
@@ -94,11 +95,11 @@ Keep sign-ins in the person's terminal. For a session with no unit, see the `run
 ## Build the smallest useful path through the real system
 
 **A repository with checks, jobs, tools, guards or guides can start with a file.**
-Use `examples/harness-files/` and `wf setup --help`.
+Use `examples/harness-files/` and `wf wf-toml`, which prints an entry of each kind to copy.
 Show the proposals and omissions.
 Leave accepting proposals and granting trust to the person.
-For shared setup, point out that `wf setup --all --accept NUMBERS` records the other displayed proposals as declined.
-For a private trial, `wf setup --private --app APP` sets up Claude Code or Codex and creates `.wf/private/wf.toml`.
+`wf setup --accept NUMBERS` writes the chosen proposals to the shared file and records the others shown as declined, so with `--all` it declines everything not chosen.
+For a private trial, `wf setup --private --app APP --accept NUMBERS` sets up Claude Code or Codex and writes them to `.wf/private/wf.toml` instead.
 It can change personal server settings and installs no hooks.
 Use only the agreed entries and check `wf remove` before undoing a trial, since removal can take the private file too.
 Sharing a trial with `wf setup --share` moves the file and guides.
@@ -144,7 +145,7 @@ It keeps reading the file.
 Inspect the new server entry and dependency pins before sharing.
 The generated manifest pins both wf and guides to the running build's commit in the public wfactory repository.
 A local build can name an unpublished commit. Use a revision everyone can fetch.
-Test resolution in a disposable checkout with a fresh Cargo cache, for example with `cargo generate-lockfile --manifest-path harness/Cargo.toml` on a new crate.
+Before committing, run the check `write-crate` prints, which resolves the pin with an empty Cargo cache.
 Review what the crate will execute, since the plain wf trust prompt does not protect a Rust program.
 In `examples/starter/src/main.rs` a CLI command and a session tool share one implementation.
 Use that pattern for actions people and agents both need.
@@ -179,7 +180,7 @@ An attractive image from yesterday's build is a failed rehearsal.
   For file-based guides put `guides = true` above the tables and follow `wf guides list --help`.
   Confirm the app actually invokes the hooks for guards and guides.
 - Only run `<factory> doctor` after inspecting and trusting the server it starts.
-  It probes the shared entry and can miss a private one.
+  It probes the shared entry. For a private one use `wf doctor --app claude-code` or `wf doctor --app codex`.
   If the client lists a server with no tools, check which directory it started in.
   The private Codex launcher offers nothing outside its registered checkouts. Try the same lookup from a session in the project.
   Without a systemd user session on Linux, wf's supervisor can run local checks and jobs.
