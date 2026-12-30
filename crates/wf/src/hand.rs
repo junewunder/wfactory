@@ -311,8 +311,8 @@ impl Hand<'_, ()> {
         self,
         run: impl FnOnce(&mut Hand<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
-        let store = crate::commands::open_store(self.state_dir, self.now())?;
-        self.over(store.reporting_moves(), run)
+        let store = crate::commands::open_store_reporting_moves(self.state_dir, self.now())?;
+        self.over(store, run)
     }
 
     fn over<T>(

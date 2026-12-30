@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::kept::KeptForSession;
 use super::{Answer, App, Event, Handler, Moment, sent_by_a_program};
-use crate::commands::open_store;
+use crate::commands::open_store_reporting_moves;
 use crate::hand::Hand;
 
 pub const NAME: &str = "what was checked";
@@ -111,7 +111,7 @@ fn line_at_a_stop(kept: &KeptForSession, hand: &Hand<'_, ()>) -> anyhow::Result<
     if scope.files_as_they_stand()? == before.tree {
         return Ok(Answer::Nothing);
     }
-    let mut store = open_store(hand.state_dir(), hand.now())?.reporting_moves();
+    let mut store = open_store_reporting_moves(hand.state_dir(), hand.now())?;
     let verified = scope.verified(
         &mut store,
         &*jobs::job_runner()?,

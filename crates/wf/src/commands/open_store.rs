@@ -15,6 +15,14 @@ pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
     listed(state_dir, now, open_store_with(state_dir, now, Store::open))
 }
 
+pub fn open_store_reporting_moves(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
+    listed(
+        state_dir,
+        now,
+        open_store_with(state_dir, now, Store::open_reporting_moves),
+    )
+}
+
 pub fn open_store_as_it_stands(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
     listed(
         state_dir,

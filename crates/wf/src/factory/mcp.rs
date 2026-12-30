@@ -11,7 +11,7 @@ use super::work_lane::SettledLine;
 use super::{Factory, SystemClock};
 use crate::asked_review::Reviewing;
 use crate::cli::{McpArgs, TryToolsArgs};
-use crate::commands::open_store;
+use crate::commands::{open_store, open_store_reporting_moves};
 use crate::guard::ways::Ways;
 use crate::mcp::{
     Ended, Explainers, GuardsHere, OwnerSession, OwnerText, Served, Server, SessionTool,
@@ -71,6 +71,10 @@ fn session_lock_of(
     Some(lock)
 }
 
+fn works_out_the_build_before_an_answer_is_waited_for() {
+    let _kept_for_later_asks = os::Build::running();
+}
+
 struct HandedCall<'a> {
     line: &'a str,
     refusal: &'a serde_json::Value,
@@ -124,7 +128,7 @@ impl Factory {
     ) -> anyhow::Result<ExitCode> {
         check_tools(&self.tools).map_err(anyhow::Error::msg)?;
         let clock = SystemClock;
-        let mut store = open_store(state_dir, clock.now())?.reporting_moves();
+        let mut store = open_store_reporting_moves(state_dir, clock.now())?;
         let os = jobs::job_runner_picked_at_each_use()?;
         let mut session = match (args.unit, args.attempt, args.effect) {
             (Some(unit), Some(attempt), Some(effect)) => Served::Lane(Box::new(
@@ -245,7 +249,7 @@ impl Factory {
         let room_waits = matches!(session, Served::Owner(_)).then(|| {
             let state_dir = state_dir.to_path_buf();
             RoomWaits::in_threads_that_open(move || {
-                let store = open_store(&state_dir, SystemClock.now())?.reporting_moves();
+                let store = open_store_reporting_moves(&state_dir, SystemClock.now())?;
                 Ok((store, jobs::job_runner_picked_at_each_use()?))
             })
         });
@@ -365,6 +369,7 @@ impl Factory {
         if let Some(from) = took_over_from {
             tracing::info!(name: "mcp.took_over", owner_session, from, "mcp.took_over");
         }
+        works_out_the_build_before_an_answer_is_waited_for();
         input.hear_stdin_and_signals()?;
         ends.close_when_a_call_outlasts(input.clone(), span.clone());
         server.stop_jobs_left_by_owner_sessions();
@@ -934,7 +939,7 @@ impl Factory {
                 let _entered = span.enter();
                 let clock = SystemClock;
                 let opened = || {
-                    let store = open_store(&state_dir, clock.now())?.reporting_moves();
+                    let store = open_store_reporting_moves(&state_dir, clock.now())?;
                     anyhow::Ok((store, jobs::job_runner_picked_at_each_use()?))
                 };
                 let (mut store, os) = match opened() {

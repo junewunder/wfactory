@@ -17,7 +17,7 @@ use super::hearing::{Ask, Asking, Failure, Surroundings, WaitForTheStore};
 use super::kept::KeptForSession;
 use super::still_held::served_as;
 use super::{Answer, Event, Handler, Moment, StateDir};
-use crate::commands::open_store;
+use crate::commands::open_store_reporting_moves;
 use crate::first_look::{ChangedBefore, WorkTree, changed_before_each, look_first};
 use crate::hand::Hand;
 use crate::session_server::ServedAs;
@@ -119,7 +119,7 @@ fn answer_in_time(event: &Event, own: OwnCalls, hand: &Hand<'_, ()>) -> anyhow::
 }
 
 fn left_unchecked(event: &Event, own: &OwnCalls, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
-    let mut store = open_store(hand.state_dir(), hand.now())?.reporting_moves();
+    let mut store = open_store_reporting_moves(hand.state_dir(), hand.now())?;
     let here = WorkTree::around(hand.root()?).context("cannot find the session's work tree")?;
     let ServedAs {
         servers, holder, ..

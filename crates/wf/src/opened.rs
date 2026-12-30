@@ -241,7 +241,7 @@ impl Opened {
         state_dir: &Path,
         now: Timestamp,
     ) -> anyhow::Result<Option<OpenedSessionId>> {
-        let mut store = crate::commands::open_store(state_dir, now)?.reporting_moves();
+        let mut store = crate::commands::open_store_reporting_moves(state_dir, now)?;
         if *moment == Moment::SessionEnds {
             self.ended(state_dir, |app, session| {
                 OpenedSessions::new(&mut store).end(app, session, now)

@@ -3900,7 +3900,6 @@ fn store::Store::migrated_on_open(&self) -> bool, in impl store::Store
 fn store::Store::moved(&self) -> Result<Option<store::Moved>, store::error::Error>, in impl store::Store
 fn store::Store::not_written(&self) -> Option<&str>, in impl store::Store
 fn store::Store::read_only(&self) -> Result<rusqlite::Connection, store::error::Error>, in impl store::Store
-fn store::Store::reporting_moves(self) -> store::Store, in impl store::Store
 fn store::Store::sessions_from(&self) -> uuid::Uuid, in impl store::Store
 fn store::Store::sql(&self) -> Result<&rusqlite::Connection, store::error::Error>, in impl store::Store
 fn store::Store::state_dir(&self) -> &std::path::Path, in impl store::Store

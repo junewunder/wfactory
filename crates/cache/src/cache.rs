@@ -77,7 +77,7 @@ impl Cache {
                 path: state_dir.to_path_buf(),
             });
         }
-        let store = Store::open(&path, uuid::Uuid::now_v7())?.reporting_moves();
+        let store = Store::open_reporting_moves(&path, uuid::Uuid::now_v7())?;
         Ok(Cache {
             store,
             entries: Entries::of(state_dir),

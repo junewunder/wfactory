@@ -151,7 +151,7 @@ const MOVED: Moved = Moved {
 fn a_store_reporting_moves_refuses_both_doors_once_its_version_moved_and_opens_them_when_it_is_back()
  {
     let db = Db::new();
-    let mut store = Store::open(&db.path, id(1)).unwrap().reporting_moves();
+    let mut store = Store::open_reporting_moves(&db.path, id(1)).unwrap();
     assert_eq!(store.moved().unwrap(), None);
     db.move_to(MOVED.found);
     assert_eq!(store.moved().unwrap(), Some(MOVED));

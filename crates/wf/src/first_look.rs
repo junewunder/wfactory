@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use tracker::{FirstLooks, Looked};
 
-use crate::commands::{DATABASE_FILE, open_store};
+use crate::commands::{DATABASE_FILE, open_store_reporting_moves};
 use crate::hand::Hand;
 use crate::hook::{Answer, App, Event, Handler, Moment, StartedBy};
 use crate::opened::{Opened, in_turn_with_this_hooks_other_threads};
@@ -76,7 +76,7 @@ pub(crate) fn look_first(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<A
 
 fn keep(set_aside: Vec<PathBuf>, opened: Opened, hand: &Hand<'_, ()>) -> anyhow::Result<()> {
     in_turn_with_this_hooks_other_threads(|| {
-        let mut store = open_store(hand.state_dir(), hand.now())?.reporting_moves();
+        let mut store = open_store_reporting_moves(hand.state_dir(), hand.now())?;
         let session = opened.recorded_in(&mut store, hand.root().ok(), hand.now())?;
         for file in set_aside {
             FirstLooks::new(&mut store).keep_the_first(session, &looked_in::read(&file)?)?;
@@ -153,7 +153,7 @@ fn ask_the_records<S, P: AsRef<Path>, T: Clone>(
     if trees.is_empty() || !hand.state_dir().join(DATABASE_FILE).exists() {
         return Ok(told);
     }
-    let store = open_store(hand.state_dir(), hand.now())?.reporting_moves();
+    let store = open_store_reporting_moves(hand.state_dir(), hand.now())?;
     let sql = store.sql()?;
     for (tree, places) in trees {
         let Some(look) = tracker::first_look(sql, &app.to_string(), session, &tree.top)? else {
@@ -177,7 +177,7 @@ pub fn anything_was_changed_before<S>(
     if !hand.state_dir().join(DATABASE_FILE).exists() {
         return Ok(false);
     }
-    let store = open_store(hand.state_dir(), hand.now())?.reporting_moves();
+    let store = open_store_reporting_moves(hand.state_dir(), hand.now())?;
     Ok(tracker::found_any_changed(
         store.sql()?,
         &app.to_string(),

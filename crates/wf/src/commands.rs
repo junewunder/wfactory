@@ -28,7 +28,8 @@ pub use log::since_micros;
 pub use open_store::open_a_store_of_a_test;
 pub use open_store::{
     DATABASE_FILE, open_store, open_store_as_it_stands, open_store_being_restored,
-    open_store_to_move_the_run, open_store_to_show, with_the_store_or_an_empty_one_aside,
+    open_store_reporting_moves, open_store_to_move_the_run, open_store_to_show,
+    with_the_store_or_an_empty_one_aside,
 };
 pub use reports::tools_in_transcripts;
 pub(crate) use reports::{show_heavy_commands, show_instructions};

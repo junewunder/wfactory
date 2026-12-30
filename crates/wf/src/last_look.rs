@@ -9,7 +9,7 @@ use os::Observed;
 use store::Store;
 use tracker::{Content, FirstLook, LastLook, LastLooks, Left, LeftBy, LeftChanged, OpenedSession};
 
-use crate::commands::{DATABASE_FILE, open_store};
+use crate::commands::{DATABASE_FILE, open_store_reporting_moves};
 use crate::first_look::ChangedBefore;
 use crate::first_look::content::{self, Listed};
 use crate::first_look::record::{Record, path_of};
@@ -63,7 +63,7 @@ fn look_last(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     let at = hand.now();
     let head = tree.head()?;
     let found = content::uncommitted_in(&tree, Listed::EachFile)?;
-    let mut store = open_store(hand.state_dir(), at)?.reporting_moves();
+    let mut store = open_store_reporting_moves(hand.state_dir(), at)?;
     let app = event.app.to_string();
     let session = match tracker::opened_session(store.sql()?, &app, &event.session)? {
         Some(known) => known,
@@ -232,7 +232,7 @@ pub(crate) fn left_here(
     if !asked_by.state_dir.join(DATABASE_FILE).exists() {
         return Ok(None);
     }
-    let store = open_store(&asked_by.state_dir, now)?.reporting_moves();
+    let store = open_store_reporting_moves(&asked_by.state_dir, now)?;
     let Some(kept) = Kept::of(&store, asked_by, &tree)? else {
         return Ok(None);
     };

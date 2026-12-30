@@ -459,10 +459,17 @@ impl Store {
         }
     }
 
+    pub fn open_reporting_moves(path: &Path, id_if_new: Uuid) -> Result<Store, Error> {
+        Ok(Store {
+            when_moved: WhenMoved::ReportAnError,
+            ..Store::open(path, id_if_new)?
+        })
+    }
+
     pub fn open_as_it_stands(path: &Path, id_if_new: Uuid) -> Result<Store, Error> {
-        match Store::open(path, id_if_new) {
+        match Store::open_reporting_moves(path, id_if_new) {
             Err(Error::RunOnAnotherBuild { .. }) => {}
-            opened => return Ok(opened?.reporting_moves()),
+            opened => return opened,
         }
         let conn = open_to_write(path)?;
         keep_statements_prepared(&conn)?;
@@ -540,13 +547,6 @@ impl Store {
 
     pub fn migrated_on_open(&self) -> bool {
         self.migrated
-    }
-
-    pub fn reporting_moves(self) -> Store {
-        Store {
-            when_moved: WhenMoved::ReportAnError,
-            ..self
-        }
     }
 
     pub fn id(&self) -> Uuid {
