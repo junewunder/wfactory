@@ -124,7 +124,7 @@ pub fn revision_in(version_line: &str) -> Option<&str> {
 #[command(
     name = "wf",
     version = version(),
-    about = "wfactory 2: a queue of units that agents claim, work and hand back",
+    about = "wfactory 2 builds a repository's own harness for agents, from checks and tools to a queue of work",
     after_help = "In a checkout with a wf.toml at its top, or a private one from setup --private, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks, jobs and tools the file names, and wf hook answers with its guards and guides.\n\nwf wf-toml --help shows how to write each entry of the file, with an example to copy: a check, a job, a tool, a guard and the guides switch.\n\nA linked worktree's own file counts there. None of the commands in the repository's file runs or is offered until a person has accepted it with wf trust, which wf trust --help explains; a private file needs no yes. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate: write-crate writes one that keeps the file.\n\nIn a checkout with a wf.sh that wf write-launcher wrote, wf hands over to the version its state needs: the one wf.sh pins, or the newest that has moved the state, if that is newer and reads the format of the wf.toml. It fetches nothing: a version that is not on this machine is named with the command that fetches it. write-launcher and update, which change the pin, are always run by the wf you started, and so is doctor while the version is not on this machine."
 )]
 pub struct Cli {
@@ -726,7 +726,13 @@ pub enum Command {
     )]
     TryChecks(TryChecksAsked),
     #[command(
+        about = "Print Harness Anything, the agent skill for building, auditing or upgrading a wfactory harness",
+        after_help = concat!("Give the output to an agent with a real task for the harness. It is a complete SKILL.md for a folder named harness-anything. With --json the same text is in skill. This works before setup and writes nothing.\n\nWhat sessions do by hand, and what to use instead:\n\n", include_str!("../by-hand.txt"))
+    )]
+    HarnessAnything,
+    #[command(
         about = "Propose checks, jobs and guides from this repository's commands and documents, and write those a person accepts. Or use a harness here without committing or changing any of its files, and share it later",
+        before_help = crate::setup::FOR_AN_AGENT,
         after_help = crate::setup::HELP.as_str()
     )]
     Setup(SetupAsked),
@@ -846,6 +852,7 @@ impl Command {
             Command::Checks(_) => "checks",
             Command::RepoChecks(_) => "repo-checks",
             Command::TryChecks(_) => "try-checks",
+            Command::HarnessAnything => "harness-anything",
             Command::WriteLauncher(_) => "write-launcher",
             Command::Setup(_) => "setup",
             Command::WfToml => crate::wf_toml::COMMAND,

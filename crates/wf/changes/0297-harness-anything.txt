@@ -1,0 +1,2 @@
+What changed: Plain wf and every factory can print Harness Anything, a skill for agents building or improving a harness, even before setup. Its --help maps work sessions do by hand to the parts wf already provides.
+What to do: Rename any command of the factory's own named `harness-anything` so the factory can start.

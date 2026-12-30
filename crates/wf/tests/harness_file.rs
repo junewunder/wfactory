@@ -920,6 +920,38 @@ fn names(tools: &[Value]) -> Vec<&str> {
 }
 
 #[test]
+fn harness_anything_gives_a_working_lookup_even_when_no_check_can_judge_the_work() {
+    let checkout = Checkout::without_the_file();
+    let answer = checkout.json(&["harness-anything"]);
+    let example = answer["skill"]
+        .as_str()
+        .and_then(|skill| skill.split_once("```toml\n"))
+        .and_then(|(_, rest)| rest.split_once("\n```"))
+        .expect("show a complete wf.toml for a lookup in Harness Anything")
+        .0;
+    assert!(
+        harness_file::HarnessFile::parse(example)
+            .unwrap()
+            .checks
+            .is_empty(),
+        "show how a lookup alone can help someone judge the work"
+    );
+    checkout.write(example);
+    checkout.put(
+        "tools/sign",
+        "#!/bin/sh\nif test \"$1\" = --id=track; then echo 'es: Vía'; else echo 'Unknown sign' >&2; exit 1; fi\n",
+    );
+    checkout.accepts();
+    let (code, said) = checkout.try_tools(&["--require-examples"]);
+    assert!(
+        code == Some(0) && said.contains("2 passed, 0 failed"),
+        "show a working lookup and a refusal in Harness Anything: {said}"
+    );
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    assert_eq!(mcp.call("sign", &json!({"id": "track"})), "es: Vía\n");
+}
+
+#[test]
 fn a_tool_of_the_file_is_the_tool_its_script_has_with_a_declaration_beside_it() {
     let tools = [
         in_the_file("words", "[\"lookups/say.sh\"]", ""),

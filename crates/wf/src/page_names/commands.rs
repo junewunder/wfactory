@@ -1,6 +1,6 @@
 use clap::{Arg, Command, CommandFactory};
 
-use crate::cli::FactoryCli;
+use crate::cli::{FactoryCli, TRUST, trust_command};
 
 pub const FACTORY: &str = "<factory>";
 
@@ -12,12 +12,20 @@ pub fn factory() -> Command {
 
 pub fn fault(factory: &Command, phrase: &str) -> Option<String> {
     let words = shell_words(phrase);
+    let mut command = factory;
+    let mut plain;
     let words = match words.split_first()? {
-        (&FACTORY, rest) => rest,
+        (&"wf", ["guides", ..]) => return None,
+        (&"wf", rest @ [TRUST, ..]) => {
+            plain = FactoryCli::command().subcommand(trust_command());
+            plain.build();
+            command = &plain;
+            rest
+        }
+        (&FACTORY | &"wf", rest) => rest,
         (first, _) if factory.find_subcommand(first).is_some() => &words,
         _ => return None,
     };
-    let mut command = factory;
     let mut said = Vec::new();
     let mut words = words.iter().copied().peekable();
     while let Some(word) = words.next() {
