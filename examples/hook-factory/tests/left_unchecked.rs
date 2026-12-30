@@ -14,6 +14,8 @@ const TYPES_NEVER_RAN: &str =
 const RUN_TYPES: &str = "Call run_check with check \"types\".";
 const LONG_BEFORE: &str = "2001-01-01T00:00:00Z";
 const RUNS_ON: &str = "sleep 60";
+const SHORTER_THAN_THE_LOOKUP_MAY_TAKE_MS: &str = "1000";
+const TRIES_ON_A_BUSY_MACHINE: usize = 5;
 
 struct World {
     services: StandIn,
@@ -454,6 +456,32 @@ fn a_lookup_that_fails_or_outlasts_two_seconds_lets_the_stop_through() {
     let failures = world.failures();
     assert_eq!(failures.len(), 2, "{failures:?}");
     assert!(failures[1].contains("took over 2s"), "{failures:?}");
+    world.is_told(&[TYPES_NEVER_RAN]);
+}
+
+#[test]
+fn a_state_that_stays_locked_is_named_as_the_failure_also_of_a_stop_with_a_short_limit() {
+    let world = World::begun();
+    world.edits("src/a", "second\n");
+    let holds = rusqlite::Connection::open(world.at("state/state.db")).unwrap();
+    holds.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let names_the_lock = (0..TRIES_ON_A_BUSY_MACHINE).any(|_| {
+        let mut hook = world.command(&["hook", "claude-code"], None);
+        hook.env("HOOK_LIMIT_MS", SHORTER_THAN_THE_LOOKUP_MAY_TAKE_MS);
+        let fields = json!({"stop_hook_active": false});
+        assert_eq!(world.answer_of(hook, "Stop", &fields), None);
+        let log = rusqlite::Connection::open(world.at("state/log.db")).unwrap();
+        log.query_row(
+            "SELECT count(*) > 0 FROM event WHERE name = 'hook.failed'
+             AND json_extract(fields, '$.handler') = 'what the session left unchecked'
+             AND json_extract(fields, '$.error') LIKE '%database is locked%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    });
+    assert!(names_the_lock, "{:?}", world.failures());
+    holds.execute_batch("COMMIT").unwrap();
     world.is_told(&[TYPES_NEVER_RAN]);
 }
 

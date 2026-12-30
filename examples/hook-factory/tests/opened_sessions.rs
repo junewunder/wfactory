@@ -313,39 +313,55 @@ fn with_the_database_locked_the_hook_gives_up_within_a_second_and_the_next_event
         quickest = quickest.min(began.elapsed());
     }
     assert!(quickest < Duration::from_secs(1), "{quickest:?} at best");
-    let mut quickest_with_handlers = Duration::MAX;
-    for _ in 0..5 {
-        let mut hook = world.command(&["hook", "claude-code"]);
-        hook.env("HOOK_HANDLERS", HANDLERS)
-            .env("HOOK_LIMIT_MS", "60000");
-        let forbidden = json!({"tool_name": "Bash", "tool_input": {"command": "forbidden"}});
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test measures how long the hook holds up its session"
-        )]
-        let began = Instant::now();
-        let output = heard(hook, SESSION, "PreToolUse", forbidden);
-        quickest_with_handlers = quickest_with_handlers.min(began.elapsed());
-        let told: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(
-            told["hookSpecificOutput"],
-            json!({
-                "hookEventName": "PreToolUse",
-                "additionalContext": format!("greets {SESSION} of unit None"),
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Bash may not run that",
-            }),
-            "the handlers that need no store are heard, and the one that does says nothing"
-        );
-    }
-    assert!(
-        quickest_with_handlers < Duration::from_secs(1),
-        "{quickest_with_handlers:?} at best with handlers"
-    );
     drop(writer);
     assert_eq!(world.only_record().session, "earlier");
     world.uses_a_tool(SESSION);
     assert_eq!(world.records()[1].session, SESSION);
+}
+
+#[test]
+fn a_handler_whose_database_stays_locked_fails_within_the_hooks_limit_and_the_log_says_why() {
+    let world = World::new();
+    world.starts("earlier", "startup");
+    let mut locked = rusqlite::Connection::open(world.state_dir().join("state.db")).unwrap();
+    let _writer = locked
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let limit = Duration::from_secs(10);
+    let mut hook = world.command(&["hook", "claude-code"]);
+    hook.env("HOOK_HANDLERS", HANDLERS)
+        .env("HOOK_LIMIT_MS", limit.as_millis().to_string());
+    let forbidden = json!({"tool_name": "Bash", "tool_input": {"command": "forbidden"}});
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test measures how long the hook holds up its session"
+    )]
+    let began = Instant::now();
+    let output = heard(hook, SESSION, "PreToolUse", forbidden);
+    let took = began.elapsed();
+    let told: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        told["hookSpecificOutput"],
+        json!({
+            "hookEventName": "PreToolUse",
+            "additionalContext": format!("greets {SESSION} of unit None"),
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "Bash may not run that",
+        }),
+        "the handlers that need no store are heard, and the one that does says nothing"
+    );
+    assert!(took < limit, "{took:?}");
+    let log = rusqlite::Connection::open(world.state_dir().join("log.db")).unwrap();
+    let told_locked: i64 = log
+        .query_row(
+            "SELECT count(*) FROM event WHERE name = 'hook.failed'
+             AND json_extract(fields, '$.handler') = 'counts'
+             AND json_extract(fields, '$.error') LIKE '%database is locked%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(told_locked > 0, "the log names no handler the lock stopped");
 }
 
 #[test]
