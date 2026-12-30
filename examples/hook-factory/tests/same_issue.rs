@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
@@ -11,6 +12,7 @@ const ONE: &str = "session-one";
 const TWO: &str = "session-two";
 const THREE: &str = "session-three";
 const LINK: &str = "Please work on https://github.com/acme/paper/issues/12";
+const HELD_FOR_A_MOMENT: Duration = Duration::from_millis(1500);
 const HOUR_MS: i64 = 3_600_000;
 
 struct World {
@@ -257,6 +259,29 @@ fn a_session_of_a_lane_neither_hears_nor_is_told_of() {
         })
         .unwrap();
     assert_eq!(named, 1);
+}
+
+#[test]
+fn a_store_another_process_holds_for_a_moment_is_waited_for_and_the_line_is_told() {
+    let world = World::where_one_works_on_12();
+    let writes = world.state();
+    writes.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let told = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| world.asked(TWO, "Work on #12"));
+        std::thread::sleep(HELD_FOR_A_MOMENT);
+        writes.execute_batch("COMMIT").unwrap();
+        asked.join().unwrap()
+    });
+    let log = rusqlite::Connection::open(world.at("state/log.db")).unwrap();
+    let failed: Option<String> = log
+        .query_row(
+            "SELECT group_concat(fields) FROM event WHERE name = 'hook.failed'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(failed, None);
+    assert!(told.unwrap().contains(ONE));
 }
 
 #[test]

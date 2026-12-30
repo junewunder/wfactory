@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use super::{Answer, Concerns, Event, Handler, StateDir, state_not_opened};
 use crate::hand::{DefaultBranch, Hand};
 use crate::mcp::ToolsOffered;
-use crate::opened::WAITS_FOR_THE_STORE;
 use crate::output::Output;
 use crate::panics::caught;
 
@@ -97,6 +96,30 @@ impl Surroundings {
 
 pub type Ask<T> = Box<dyn FnOnce() -> anyhow::Result<T> + Send>;
 
+const KEPT_TO_ANSWER_IN: Duration = Duration::from_millis(100);
+const PART_OF_A_SHORT_LIMIT_KEPT_TO_ANSWER_IN: u32 = 5;
+const LONGEST_WAIT_FOR_THE_STORE: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy)]
+pub struct WaitForTheStore {
+    until: Instant,
+}
+
+impl WaitForTheStore {
+    pub fn within(limit: Duration) -> WaitForTheStore {
+        let kept = KEPT_TO_ANSWER_IN.min(limit / PART_OF_A_SHORT_LIMIT_KEPT_TO_ANSWER_IN);
+        WaitForTheStore {
+            until: os::call_began() + (limit - kept),
+        }
+    }
+
+    pub fn bounds<T>(self, run: impl FnOnce() -> T) -> T {
+        os::busy_until(self.until, || {
+            os::busy_for_at_most(LONGEST_WAIT_FOR_THE_STORE, run)
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     Error(String),
@@ -154,8 +177,9 @@ pub fn hear(
         let ask: Ask<Answer> = Box::new(move || handler.call(&event, surroundings.hand()));
         (hooked.name.clone(), ask)
     });
+    let waits = WaitForTheStore::within(limit);
     let asked = handlers.chain(wfs_own).map(|(name, ask)| {
-        let ask: Ask<Answer> = Box::new(move || os::busy_for_at_most(WAITS_FOR_THE_STORE, ask));
+        let ask: Ask<Answer> = Box::new(move || waits.bounds(ask));
         (name, ask)
     });
     let asking = Asking::all_at_once(asked, limit);

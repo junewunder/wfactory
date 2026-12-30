@@ -11,10 +11,9 @@ use crate::factory::Factory;
 use crate::factory::harness_file::FILE;
 use crate::guard::at_git::GitAct;
 use crate::hook::Answer;
-use crate::hook::hearing::{Ask, Asking};
+use crate::hook::hearing::{Ask, Asking, WaitForTheStore};
 use crate::hook::left_unchecked::{has_passed, line_on};
 use crate::no_state::{StateDirFound, WhereNoStateIs};
-use crate::opened::WAITS_FOR_THE_STORE;
 
 const LOOKS_FOR_AT_MOST: Duration = Duration::from_secs(2);
 const NEVER_CHECKED: &str =
@@ -84,9 +83,8 @@ fn lies_in(folder: &Path, state_dir: &Path) -> bool {
 }
 
 fn looked_up_in_time(scope: OwnerScope, state_dir: StateDirFound) -> Result<Left, String> {
-    let ask: Ask<Left> = Box::new(move || {
-        os::busy_for_at_most(WAITS_FOR_THE_STORE, || without_a_pass(&scope, &state_dir))
-    });
+    let waits = WaitForTheStore::within(LOOKS_FOR_AT_MOST);
+    let ask: Ask<Left> = Box::new(move || waits.bounds(|| without_a_pass(&scope, &state_dir)));
     let name = String::from("checks of the staged files");
     let said = Asking::all_at_once([(name, ask)], LOOKS_FOR_AT_MOST).said();
     let answer = said.into_iter().next().map(|said| said.answer);
