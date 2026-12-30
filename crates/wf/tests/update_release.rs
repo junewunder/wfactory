@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use test_services::command_in_world;
 
 const WF: &str = env!("CARGO_BIN_EXE_wf-without-guides");
+const THIS_VERSION: &str = env!("CARGO_PKG_VERSION");
 const SYSTEMS: [&str; 4] = [
     "aarch64-apple-darwin",
     "aarch64-unknown-linux-musl",
@@ -79,6 +80,10 @@ struct World {
 
 impl World {
     fn with_the_old_wf_pinned() -> World {
+        World::with_a_wf_pinned("0.1.0")
+    }
+
+    fn with_a_wf_pinned(version: &'static str) -> World {
         let world = World {
             dir: tempfile::tempdir().unwrap(),
         };
@@ -92,7 +97,7 @@ impl World {
         std::fs::write(world.file(), LINT).unwrap();
         let sums = world.releases(&Released {
             note: latest_note() - 2,
-            ..Released::new("0.1.0")
+            ..Released::new(version)
         });
         let written = world.wf(&["write-launcher", sums.to_str().unwrap()]);
         assert!(written.status.success(), "{written:?}");
@@ -388,7 +393,7 @@ fn a_tool_left_out_already_does_not_hold_the_move_back_and_is_named() {
 
 #[test]
 fn a_wf_that_cannot_open_this_repositorys_state_is_refused_with_the_reason() {
-    let world = World::with_two_newer_released();
+    let world = World::with_a_wf_pinned(THIS_VERSION);
     world.releases(&Released {
         schema: newest_schema() - 1,
         ..Released::new("0.0.9")
