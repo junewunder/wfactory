@@ -47,15 +47,26 @@ impl AtBase {
         ))
     }
 
-    pub fn why_it_excuses_nothing(&self) -> Option<String> {
-        let why = if self.over_by().is_some() {
+    fn most_beside_a_lowered_budget(&self, allowed_with_the_change: Duration) -> Duration {
+        self.used
+            .mul_f64(allowed_with_the_change.div_duration_f64(self.allowed))
+            .max(allowed_with_the_change)
+    }
+
+    pub fn why_it_excuses_nothing(&self, allowed_with_the_change: Duration) -> Option<String> {
+        let why = if allowed_with_the_change < self.allowed {
+            let most = self.most_beside_a_lowered_budget(allowed_with_the_change);
+            (self.with_the_change > most).then(|| {
+                format!(
+                    "and this change lowers what a check lets it take from {} to {}, so it may take no more than {} there: make it that much cheaper, or lower its number by less",
+                    in_seconds(self.allowed),
+                    in_seconds(allowed_with_the_change),
+                    in_seconds(most)
+                )
+            })
+        } else if self.over_by().is_some() {
             self.is_cheaper_by_more_than_one_in(DEARER_THAN_A_BASE_OVER_ITS_BUDGET_BY_ONE_IN)
                 .then(|| String::from("over its budget there too, but this change makes it clearly dearer, by more than a fifth"))
-        } else if self.with_the_change <= self.allowed {
-            Some(format!(
-                "within its budget there, where a check lets it take {}: this change lowers its number further than its cost",
-                in_seconds(self.allowed)
-            ))
         } else {
             self.is_cheaper_by_more_than_one_in(DEARER_THAN_A_BASE_WITHIN_ITS_BUDGET_BY_ONE_IN)
                 .then(|| String::from("within its budget there"))
@@ -119,6 +130,7 @@ impl Base {
         &self,
         test: &str,
         with_the_change: &Executable,
+        jobs_are_counted: bool,
         run: impl Fn(&Executable) -> Ran<'_> + Sync,
     ) -> anyhow::Result<Option<AtBase>> {
         let source = self.workspace.root.join(test);
@@ -134,14 +146,25 @@ impl Base {
             .iter()
             .find(|executable| executable.source == source)
             .with_context(|| format!("cargo built no {test} at {}", self.commit))?;
-        let (at_base, changed) = std::thread::scope(|scope| {
-            let at_base = scope.spawn(|| run(executable));
-            let changed = run(with_the_change);
-            match at_base.join() {
-                Ok(at_base) => (at_base, changed),
-                Err(panicked) => std::panic::resume_unwind(panicked),
-            }
-        });
+        let at_the_same_time = || {
+            std::thread::scope(|scope| {
+                let at_base = scope.spawn(|| run(executable));
+                let changed = run(with_the_change);
+                match at_base.join() {
+                    Ok(at_base) => (at_base, changed),
+                    Err(panicked) => std::panic::resume_unwind(panicked),
+                }
+            })
+        };
+        let lacks_jobs = |(at_base, changed): &(Ran<'_>, Ran<'_>)| {
+            jobs_are_counted && !(at_base.counts_its_jobs && changed.counts_its_jobs)
+        };
+        let mut both = at_the_same_time();
+        if lacks_jobs(&both) {
+            both = at_the_same_time();
+        }
+        let without_all_jobs = lacks_jobs(&both);
+        let (at_base, changed) = both;
         for (ran, place) in [
             (&at_base, format!("at {}", self.commit)),
             (
@@ -152,6 +175,14 @@ impl Base {
             if ran.ended != Ended::Passed {
                 bail!("it does not pass {place}:\n{}", super::in_full(ran));
             }
+        }
+        if without_all_jobs {
+            bail!(
+                "in two tries, the jobs it started were not counted both at {} and with this change, so the two cannot be compared. Run the check again:\n{}{}",
+                self.commit,
+                super::in_full(&at_base),
+                super::in_full(&changed)
+            );
         }
         Ok(Some(AtBase {
             commit: self.commit.clone(),
@@ -207,6 +238,8 @@ fn check_out(root: &Path, commit: &str, tree: &Path) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use crate::files::tests::Checkout;
     use crate::test_run::Named;
@@ -294,14 +327,16 @@ exit 1
         let shape = Shape::of(2);
         let changed = with_the_change(&checkout, "passes", PASSES_WHILE_THE_BASE_RUNS);
         let beside = |test, changed| {
-            base.cost_beside(test, changed, |one| pool::run(one, &shape, &managers, &[]))
+            base.cost_beside(test, changed, false, |one| {
+                pool::run(one, &shape, &managers, &[])
+            })
         };
         let cost = |test| beside(test, &changed);
         let measured = cost(TEST).unwrap().unwrap();
         assert_eq!(measured.allowed, Duration::from_secs(80));
         assert!(measured.used < measured.allowed);
         assert_eq!(cost("a/tests/new.rs").unwrap(), None);
-        let base_fails = base.cost_beside(TEST, &changed, |one| {
+        let base_fails = base.cost_beside(TEST, &changed, false, |one| {
             pool::run(one, &shape, &managers, &["--no-such-flag"])
         });
         let why = base_fails.unwrap_err().to_string();
@@ -325,6 +360,54 @@ exit 1
         );
         drop(base);
         assert!(!tree.exists());
+    }
+
+    #[test]
+    fn readings_that_lack_the_jobs_of_either_run_are_taken_once_more_and_never_compared() {
+        let checkout = checkout();
+        let target_folder = checkout.root().join("target");
+        std::fs::create_dir_all(&target_folder).unwrap();
+        let base = Base::of(checkout.root(), &target_folder).unwrap();
+        let changed = with_the_change(&checkout, "changed", "");
+        let cost = |not_counted_at_base: &[usize], not_counted_with_the_change: &[usize]| {
+            let runs = [AtomicUsize::new(0), AtomicUsize::new(0)];
+            base.cost_beside(TEST, &changed, true, |one| {
+                let (runs, not_counted, all) = if one.path == changed.path {
+                    (&runs[1], not_counted_with_the_change, 100)
+                } else {
+                    (&runs[0], not_counted_at_base, 60)
+                };
+                let counted = !not_counted.contains(&runs.fetch_add(1, Ordering::Relaxed));
+                Ran {
+                    executable: one,
+                    ended: Ended::Passed,
+                    output: String::from(if counted { "" } else { "no manager started\n" }),
+                    took: Duration::ZERO,
+                    used: Duration::from_secs(if counted { all } else { 10 }),
+                    counts_its_jobs: counted,
+                    services: None,
+                    silences: Vec::new(),
+                }
+            })
+        };
+        for (at_base, with_the_change) in [(&[][..], &[0][..]), (&[0], &[]), (&[0], &[0])] {
+            let measured = cost(at_base, with_the_change).unwrap().unwrap();
+            assert_eq!(
+                [measured.used, measured.with_the_change],
+                [60, 100].map(Duration::from_secs)
+            );
+        }
+        for (at_base, with_the_change) in [
+            (&[][..], &[0, 1][..]),
+            (&[0, 1], &[]),
+            (&[0, 1], &[0, 1]),
+            (&[0], &[1]),
+        ] {
+            let why = cost(at_base, with_the_change).unwrap_err().to_string();
+            for part in ["cannot be compared", "no manager started"] {
+                assert!(why.contains(part), "{part}: {why}");
+            }
+        }
     }
 
     fn costing(milliseconds: u32) -> String {
@@ -399,9 +482,8 @@ exit 1
             (80, 84, None),
             (80, 85, Some("within its budget there")),
             (62, 94, Some("within its budget there")),
-            (62, 62, Some("lowers its number further than its cost")),
         ] {
-            let why = at_base(base, unit).why_it_excuses_nothing();
+            let why = at_base(base, unit).why_it_excuses_nothing(Duration::from_secs(80));
             assert_eq!(
                 why.is_some(),
                 refused_as.is_some(),
@@ -412,6 +494,35 @@ exit 1
                     .contains(refused_as.unwrap_or_default()),
                 "{base} {unit}"
             );
+        }
+        for (base, unit, allowed, is_refused) in [
+            (80, 81, 40, true),
+            (80, 80, 40, true),
+            (80, 41, 40, true),
+            (62, 62, 40, true),
+            (100, 90, 40, true),
+            (100, 51, 40, true),
+            (100, 50, 40, false),
+            (100, 120, 100, false),
+            (80, 101, 100, true),
+        ] {
+            let why = at_base(base, unit).why_it_excuses_nothing(Duration::from_secs(allowed));
+            assert_eq!(
+                why.is_some(),
+                is_refused,
+                "{base} {unit} {allowed}: {why:?}"
+            );
+            assert_eq!(
+                why.unwrap_or_default()
+                    .contains("lowers what a check lets it take from 80.0s to 40.0s"),
+                is_refused && allowed == 40,
+                "{base} {unit} {allowed}"
+            );
+        }
+        for (base, most) in [(62, "40.0s"), (100, "50.0s")] {
+            let why = at_base(base, 81).why_it_excuses_nothing(Duration::from_secs(40));
+            let told = format!("it may take no more than {most} there");
+            assert!(why.unwrap().contains(&told), "{base}");
         }
         assert_eq!(at_base(80, 90).told_if_over(TEST), None);
         assert_eq!(

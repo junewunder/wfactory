@@ -248,11 +248,12 @@ impl Budgets {
                         in_seconds(ran.used)
                     ));
                     let again = run_alone(ran.executable);
-                    let used = if again.ended == Ended::Passed {
+                    let lacks_jobs = ran.counts_its_jobs && !again.counts_its_jobs;
+                    let used = if again.ended == Ended::Passed && !lacks_jobs {
                         again.used
                     } else {
                         say(&format!(
-                            "run again alone, it did not pass, so its first reading stands:\n{}",
+                            "run again alone, it did not pass or the jobs it started were not counted, so its first reading stands:\n{}",
                             super::in_full(&again)
                         ));
                         ran.used
@@ -363,9 +364,10 @@ impl Budgets {
         if let Some(told) = at_base.told_if_over(test) {
             say(&told);
         }
-        let is_within_its_budget = at_base.with_the_change <= self.most_for(test);
+        let allowed = self.most_for(test);
+        let is_within_its_budget = at_base.with_the_change <= allowed;
         let dearer = at_base
-            .why_it_excuses_nothing()
+            .why_it_excuses_nothing(allowed)
             .filter(|_| !is_within_its_budget);
         if dearer.is_none() {
             let reason = if is_within_its_budget {
@@ -426,6 +428,16 @@ mod tests {
         alone: (Ended, u64),
         at_base: impl Fn() -> anyhow::Result<Option<AtBase>>,
     ) -> (Vec<String>, String) {
+        refused_after(test, first, alone, true, at_base)
+    }
+
+    fn refused_after(
+        test: &str,
+        first: u64,
+        alone: (Ended, u64),
+        alone_counts_its_jobs: bool,
+        at_base: impl Fn() -> anyhow::Result<Option<AtBase>>,
+    ) -> (Vec<String>, String) {
         let executable = Executable {
             path: test.into(),
             source: test.into(),
@@ -450,7 +462,10 @@ mod tests {
             Path::new(""),
             &[ran(Ended::Passed, first)],
             |_| true,
-            |_| ran(alone_ended.take().unwrap(), alone_used),
+            |_| Ran {
+                counts_its_jobs: alone_counts_its_jobs,
+                ..ran(alone_ended.take().unwrap(), alone_used)
+            },
             |_| at_base(),
             &mut |text| said.push_str(text),
         );
@@ -505,16 +520,17 @@ mod tests {
 
     #[test]
     fn a_unit_is_refused_only_for_what_it_adds_to_a_base_that_is_over_by_itself() {
-        let beside = |with_the_change, base| {
+        let beside_a_base_allowed = |allowed, with_the_change, base| {
             refused_beside(LISTED, 100, (Ended::Passed, 94), || {
                 Ok(Some(AtBase {
                     commit: String::from("c0"),
                     used: Duration::from_secs(base),
-                    allowed: Duration::from_secs(80),
+                    allowed: Duration::from_secs(allowed),
                     with_the_change: Duration::from_secs(with_the_change),
                 }))
             })
         };
+        let beside = |with_the_change, base| beside_a_base_allowed(80, with_the_change, base);
         let told_of_the_base = "over its budget at the base: a/tests/listed.rs: took 90.0s of processor time at c0, 10.0s more than the 80.0s";
         let (excused, said) = beside(91, 90);
         assert!(excused.is_empty(), "{excused:?}");
@@ -540,6 +556,15 @@ mod tests {
             let (load_fell_since, said) = beside(with_the_change, base);
             assert!(load_fell_since.is_empty(), "{load_fell_since:?}");
             assert!(said.contains(reason), "{said}");
+        }
+
+        for with_the_change in [160, 161] {
+            let (lowered, _) = beside_a_base_allowed(160, with_the_change, 160);
+            assert_eq!(lowered.len(), 1);
+            assert!(
+                lowered[0].contains("lowers what a check lets it take from 160.0s to 80.0s"),
+                "{lowered:?}"
+            );
         }
 
         let (unknown, said) = refused_beside(LISTED, 100, (Ended::Passed, 90), || {
@@ -623,6 +648,13 @@ mod tests {
     fn a_second_run_that_crashes_early_does_not_excuse_the_first() {
         let (refused, _) = refused(UNLISTED, 100, (Ended::Crashed("signal: 9".into()), 1));
         assert_eq!(refused.len(), 1);
+    }
+
+    #[test]
+    fn a_second_run_whose_jobs_are_not_counted_does_not_excuse_the_first() {
+        let (refused, said) = refused_after(LISTED, 100, (Ended::Passed, 10), false, || Ok(None));
+        assert_eq!(refused.len(), 1);
+        assert!(said.contains("were not counted"), "{said}");
     }
 
     #[test]
