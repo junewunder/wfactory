@@ -303,6 +303,46 @@ fn a_committed_transition_is_one_row_and_one_log_event_after_the_commit() {
     assert_eq!(fields["actor"], "jobs");
     assert_eq!(fields["note"], "running as pid 9");
     assert_eq!(fields["detail"], r#"{"pid":9}"#);
+    assert_eq!(
+        fields["row"],
+        db.count("SELECT id FROM transition").to_string()
+    );
+    assert_eq!(fields["saved_at"], at(1).as_millisecond().to_string());
+}
+
+#[test]
+fn the_last_row_before_rows_were_logged_is_saved_with_the_first_change_after_it_and_then_stays() {
+    let db = Db::new();
+    let mut store = Store::open(&db.path, id(1)).unwrap();
+    let start = |store: &mut Store, commits: bool| {
+        let mut change = store.change().unwrap();
+        let (launching, started) = (job::State::Launching, job::Event::Started);
+        change
+            .transition(4, launching, started, "jobs", "", json!({}), at(1))
+            .unwrap();
+        if commits {
+            change.commit().unwrap();
+        }
+    };
+    let last_before = |store: &Store| store.last_row_before_rows_were_logged().unwrap();
+
+    start(&mut store, false);
+    assert_eq!(last_before(&store), None);
+    for _ in 0..2 {
+        start(&mut store, true);
+        assert_eq!(last_before(&store), Some(0));
+    }
+
+    let as_an_older_build_left_it = "DELETE FROM meta WHERE key = 'rows_are_logged_after'";
+    store
+        .sql()
+        .unwrap()
+        .execute(as_an_older_build_left_it, [])
+        .unwrap();
+    for _ in 0..2 {
+        start(&mut store, true);
+        assert_eq!(last_before(&store), Some(2));
+    }
 }
 
 #[test]

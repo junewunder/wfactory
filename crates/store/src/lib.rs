@@ -41,6 +41,8 @@ pub use crate::schema::{
 pub use crate::untouched::{Untouched, opened_by_untouched};
 pub use crate::version_in_source::schema_version_in;
 
+const ROWS_ARE_LOGGED_AFTER_KEY: &str = "rows_are_logged_after";
+
 pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
 
 pub struct Store {
@@ -323,6 +325,8 @@ pub struct Transition {
 }
 
 struct Recorded {
+    row: i64,
+    saved_at: i64,
     machine: &'static str,
     subject: i64,
     from: String,
@@ -559,6 +563,17 @@ impl Store {
         }
     }
 
+    pub fn last_row_before_rows_were_logged(&self) -> Result<Option<i64>, Error> {
+        Ok(self
+            .sql()?
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?1",
+                [ROWS_ARE_LOGGED_AFTER_KEY],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn read_only(&self) -> Result<Connection, Error> {
         let path = self
             .sql()?
@@ -654,6 +669,7 @@ impl Change<'_> {
         now: Timestamp,
     ) -> Result<M, Error> {
         let to = step(from, event)?;
+        self.keep_the_last_row_before_rows_were_logged()?;
         self.tx.execute(
             "INSERT INTO transition (machine, subject, at, from_state, event, to_state, actor, note, detail)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -670,6 +686,8 @@ impl Change<'_> {
             ],
         )?;
         self.recorded.push(Recorded {
+            row: self.tx.last_insert_rowid(),
+            saved_at: now.as_millisecond(),
             machine: M::NAME,
             subject,
             from: from.to_string(),
@@ -680,6 +698,16 @@ impl Change<'_> {
             detail,
         });
         Ok(to)
+    }
+
+    fn keep_the_last_row_before_rows_were_logged(&self) -> Result<(), Error> {
+        self.tx
+            .prepare_cached(
+                "INSERT OR IGNORE INTO meta (key, value)
+                 SELECT ?1, coalesce(max(id), 0) FROM transition",
+            )?
+            .execute([ROWS_ARE_LOGGED_AFTER_KEY])?;
+        Ok(())
     }
 
     pub fn keep_out_of_the_log(&mut self, of_the_last_detail: Unlogged) {
@@ -701,6 +729,8 @@ impl Change<'_> {
                 actor = recorded.actor,
                 note = recorded.note,
                 detail = recorded.detail.to_string(),
+                row = recorded.row,
+                saved_at = recorded.saved_at,
                 "transition"
             );
         }

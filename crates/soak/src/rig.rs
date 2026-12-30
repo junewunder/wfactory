@@ -32,6 +32,7 @@ const STEP_POLL: Duration = Duration::from_millis(10);
 pub const WORKER_FAILS: &str = "worker-fails";
 const CLOSES_WITHIN: Duration = Duration::from_secs(120);
 const CLEARS_WITHIN: Duration = Duration::from_secs(60);
+const LOGS_FOR_THE_KILLED_WITHIN: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Deserialize)]
 pub struct Unit {
@@ -233,6 +234,15 @@ impl<'a> Rig<'a> {
 
     pub fn breaches(&self, remote: &Remote) -> anyhow::Result<Vec<Breach>> {
         let mut breaches = promises::breaches(&self.toy.state_dir())?;
+        until(self.clock.elapsing, LOGS_FOR_THE_KILLED_WITHIN, || {
+            let missing = |breach: &Breach| breach.title == promises::MISSING_FROM_THE_LOG;
+            if !breaches.iter().any(missing) {
+                return Ok(None);
+            }
+            self.toy.status()?;
+            breaches = promises::breaches(&self.toy.state_dir())?;
+            Ok(Some(POLL))
+        })?;
         breaches.extend(unchecked_landings(remote, &self.read_store()?)?);
         Ok(breaches)
     }

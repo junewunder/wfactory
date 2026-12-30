@@ -1,18 +1,24 @@
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::Context;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use store::Store;
 
+use crate::logging::log_path;
+
 pub const DATABASE_FILE: &str = "state.db";
+const A_LIVE_PROCESS_LOGS_WITHIN: SignedDuration = SignedDuration::from_secs(10);
+const WAITS_FOR_THE_LOG: Duration = Duration::from_millis(200);
 
 pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
-    listed(state_dir, open_store_with(state_dir, now, Store::open))
+    listed(state_dir, now, open_store_with(state_dir, now, Store::open))
 }
 
 pub fn open_store_as_it_stands(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
     listed(
         state_dir,
+        now,
         open_store_with(state_dir, now, Store::open_as_it_stands),
     )
 }
@@ -20,6 +26,7 @@ pub fn open_store_as_it_stands(state_dir: &Path, now: Timestamp) -> anyhow::Resu
 pub fn open_store_to_show(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
     listed(
         state_dir,
+        now,
         open_store_with(state_dir, now, Store::open_to_show),
     )
 }
@@ -41,10 +48,42 @@ pub fn open_store_being_restored(staging: &Path, now: Timestamp) -> anyhow::Resu
     open_store_with(staging, now, Store::open)
 }
 
-fn listed(state_dir: &Path, opened: anyhow::Result<Store>) -> anyhow::Result<Store> {
+fn listed(
+    state_dir: &Path,
+    now: Timestamp,
+    opened: anyhow::Result<Store>,
+) -> anyhow::Result<Store> {
     let store = opened?;
     crate::factories_here::enter(state_dir, &store);
+    log_what_a_killed_process_left_out(state_dir, now, &store);
     Ok(store)
+}
+
+fn log_what_a_killed_process_left_out(state_dir: &Path, now: Timestamp, store: &Store) {
+    let log = log_path(state_dir);
+    if !log.exists() {
+        return;
+    }
+    let compared = os::busy_for_at_most(WAITS_FOR_THE_LOG, || {
+        let Some(after_row) = store.last_row_before_rows_were_logged()? else {
+            return Ok(0);
+        };
+        let saved_before = now.checked_sub(A_LIVE_PROCESS_LOGS_WITHIN)?;
+        anyhow::Ok(logdb::add_left_out(
+            &log,
+            store.sql()?,
+            after_row,
+            saved_before,
+            store::detail_as_logged,
+        )?)
+    });
+    match compared {
+        Ok(0) => {}
+        Ok(added) => tracing::info!(name: "log.added_later", added, "log.added_later"),
+        Err(error) => {
+            tracing::info!(name: "log.not_compared", error = format!("{error:#}"), "log.not_compared");
+        }
+    }
 }
 
 pub fn open_store_to_move_the_run(
@@ -58,7 +97,7 @@ pub fn open_store_to_move_the_run(
                 .map_err(anyhow::Error::reallocate_into_boxed_dyn_error_without_backtrace)
         })
     });
-    listed(state_dir, opened)
+    listed(state_dir, now, opened)
 }
 
 fn open_store_with(
