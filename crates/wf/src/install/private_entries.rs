@@ -263,7 +263,7 @@ fn codex_script(serves: &[String]) -> String {
     ]
     .into_iter()
     .fold(
-        String::from(include_str!("private_codex.sh")),
+        git_places::filled_in(include_str!("private_codex.sh")),
         |script, (blank, filled)| script.replace(blank, filled),
     )
 }

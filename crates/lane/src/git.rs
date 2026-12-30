@@ -122,6 +122,8 @@ pub enum ToolError {
         code: String,
         stderr: String,
     },
+    #[error(transparent)]
+    UnclearTrees(#[from] git_places::UnclearTrees),
 }
 
 impl ToolError {
@@ -158,7 +160,7 @@ impl ToolError {
         | ToolError::RateLimited { program, args, .. }
         | ToolError::Failed { program, args, .. }) = self
         else {
-            return true;
+            return matches!(self, ToolError::SignIn { .. });
         };
         (program != "git" || crate::outage::asks_a_remote(args)) && !self.no_such_issue()
     }
@@ -289,6 +291,11 @@ impl Git<'_> {
         } else {
             Err(failed(dir, args, &ran))
         }
+    }
+
+    pub fn work_trees(&self, dir: &Path) -> Result<Vec<git_places::ListedTree>, ToolError> {
+        let listed = self.bytes(dir, &git_places::LISTS_TREES, None)?;
+        Ok(git_places::listed_trees(&listed)?)
     }
 
     pub fn bytes(

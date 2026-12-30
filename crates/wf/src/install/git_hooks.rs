@@ -136,11 +136,8 @@ fn asks_git(folder: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
 }
 
 fn where_git_keeps_hooks(folder: &Path) -> anyhow::Result<PathBuf> {
-    let store = asks_git(
-        folder,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?
-    .context("git does not say where this repository is")?;
+    let store = asks_git(folder, &git_places::absolute(&["--git-common-dir"]))?
+        .context("git does not say where this repository is")?;
     Ok(Path::new(&store).join("hooks"))
 }
 

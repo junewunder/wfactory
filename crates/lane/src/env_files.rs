@@ -58,15 +58,13 @@ fn trees_at(git: &Git, place: &Path) -> Result<Vec<PathBuf>, ToolError> {
     let Some(own) = top_of(git, folder)? else {
         return Ok(Vec::new());
     };
-    let listed = git.bytes(&own, &["worktree", "list", "--porcelain", "-z"], None)?;
-    let main = listed
-        .split(|byte| *byte == 0)
+    let main = git
+        .work_trees(&own)?
+        .into_iter()
         .next()
-        .and_then(|first| first.strip_prefix(b"worktree "))
-        .map(|path| Path::new(OsStr::from_bytes(path)))
-        .filter(|path| path.is_dir());
+        .filter(|first| first.path.is_dir());
     let main = match main {
-        Some(main) => top_of(git, main)?,
+        Some(main) => top_of(git, &main.path)?,
         None => None,
     };
     Ok([Some(own), main].into_iter().flatten().collect())

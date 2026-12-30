@@ -60,8 +60,8 @@ impl CheckedOut {
             )
         })?;
         let folder = |which: &str| {
-            git(&["rev-parse", "--path-format=absolute", which])
-                .map(PathBuf::from)
+            git(&["rev-parse", which])
+                .and_then(|shown| std::path::absolute(shown).map_err(|error| error.to_string()))
                 .map_err(|why| {
                     format!(
                         "git rev-parse {which} fails in {}: {why}",

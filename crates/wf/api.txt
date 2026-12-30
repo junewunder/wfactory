@@ -135,6 +135,7 @@ enum WfFrom<'a>, open
 enum WhenRedAtBase, open
 enum WordsFrom, open
 enum first_look::ChangedBefore, open
+enum git_places::UnclearTrees, unnamed
 enum guard::AfterTheCall, open
 enum guard::Answer, open
 enum guard::Example, open
@@ -870,6 +871,7 @@ field ToolError::TimedOut::args: String
 field ToolError::TimedOut::dir: std::path::PathBuf
 field ToolError::TimedOut::limit: std::time::Duration
 field ToolError::TimedOut::program: String
+field ToolError::UnclearTrees::0: git_places::UnclearTrees
 field ToolFn::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::InOpenedSessions::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::InParts::0: InParts
@@ -996,6 +998,8 @@ field Workspace::path: std::path::PathBuf
 field executable::ExecutableUnknown::why: String
 field first_look::WorkTree::repository: String
 field first_look::WorkTree::top: String
+field git_places::UnclearTrees::NamedLikeTheList::folder: std::path::PathBuf
+field git_places::UnclearTrees::NotRead::line: String
 field guard::Advice::instead: String
 field guard::Advice::reason: String
 field guard::AfterTheCall::Compares::0: guard::Compares
@@ -4167,6 +4171,7 @@ impl Clone for Workspace
 impl Clone for executable::ExecutableUnknown
 impl Clone for first_look::ChangedBefore
 impl Clone for first_look::WorkTree
+impl Clone for git_places::UnclearTrees
 impl Clone for guard::Advice
 impl Clone for guard::AfterTheCall
 impl Clone for guard::Answer
@@ -4857,6 +4862,7 @@ impl Eq for Workspace
 impl Eq for executable::ExecutableUnknown
 impl Eq for first_look::ChangedBefore
 impl Eq for first_look::WorkTree
+impl Eq for git_places::UnclearTrees
 impl Eq for guard::Advice
 impl Eq for guard::Answer
 impl Eq for guard::ChangedFile
@@ -5162,6 +5168,7 @@ impl From<ToolError> for lane::error::Error
 impl From<Transition> for Tried
 impl From<ValueMisfit> for Stop
 impl From<ValueRefused> for Stop
+impl From<git_places::UnclearTrees> for ToolError
 impl From<jobs::error::Error> for lane::error::Error
 impl From<jobs::error::Error> for tracker::error::Error
 impl From<jobs::machine::BadMachineFile> for jobs::error::Error
@@ -5405,6 +5412,7 @@ impl PartialEq for Workspace
 impl PartialEq for executable::ExecutableUnknown
 impl PartialEq for first_look::ChangedBefore
 impl PartialEq for first_look::WorkTree
+impl PartialEq for git_places::UnclearTrees
 impl PartialEq for guard::Advice
 impl PartialEq for guard::Answer
 impl PartialEq for guard::ChangedFile
@@ -6081,6 +6089,7 @@ impl std::error::Error for ToolError
 impl std::error::Error for ValueMisfit
 impl std::error::Error for ValueRefused
 impl std::error::Error for executable::ExecutableUnknown
+impl std::error::Error for git_places::UnclearTrees
 impl std::error::Error for jobs::error::Error
 impl std::error::Error for jobs::machine::BadMachineFile
 impl std::error::Error for lane::allowance::AllowanceUsedUp
@@ -6310,6 +6319,7 @@ impl std::fmt::Debug for Workspace
 impl std::fmt::Debug for executable::ExecutableUnknown
 impl std::fmt::Debug for first_look::ChangedBefore
 impl std::fmt::Debug for first_look::WorkTree
+impl std::fmt::Debug for git_places::UnclearTrees
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::AfterTheCall
 impl std::fmt::Debug for guard::Answer
@@ -6691,6 +6701,7 @@ impl std::fmt::Display for ValueMisfit
 impl std::fmt::Display for ValueRefused
 impl std::fmt::Display for executable::ExecutableUnknown
 impl std::fmt::Display for first_look::ChangedBefore
+impl std::fmt::Display for git_places::UnclearTrees
 impl std::fmt::Display for guard::Answer
 impl std::fmt::Display for hook::App
 impl std::fmt::Display for jobs::disk::DiskSpace
@@ -7587,6 +7598,7 @@ variant ToolError::RateLimited {}, open
 variant ToolError::SignIn {}, open
 variant ToolError::Spawn {}, open
 variant ToolError::TimedOut {}, open
+variant ToolError::UnclearTrees(), open
 variant ToolFn::Anywhere(), open
 variant ToolFn::InOpenedSessions(), open
 variant ToolFn::InParts(), open
@@ -7655,6 +7667,8 @@ variant first_look::ChangedBefore::AndSince, open
 variant first_look::ChangedBefore::AndUntouchedSince, open
 variant first_look::ChangedBefore::No, open
 variant first_look::ChangedBefore::NotKnown, open
+variant git_places::UnclearTrees::NamedLikeTheList {}
+variant git_places::UnclearTrees::NotRead {}
 variant guard::AfterTheCall::Compares(), open
 variant guard::AfterTheCall::Looks(), open
 variant guard::AfterTheCall::Tells(), open

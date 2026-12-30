@@ -212,8 +212,7 @@ pub fn told(work_tree: &Path) -> Result<Option<Told>, String> {
 pub fn in_the_git_dir(work_tree: &Path, file: &str) -> Result<PathBuf, String> {
     let asked = Command::new("git")
         .current_dir(work_tree)
-        .args(["rev-parse", "--path-format=absolute", "--git-path"])
-        .arg(file)
+        .args(git_places::absolute(&["--git-path", file]))
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !asked.status.success() {

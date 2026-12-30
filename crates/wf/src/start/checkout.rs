@@ -54,14 +54,12 @@ fn branch(start: &Start) -> anyhow::Result<Says> {
 }
 
 pub(super) fn rebase_of(start: &Start) -> anyhow::Result<Option<String>> {
-    let folders = start.git(&[
-        "rev-parse",
-        "--path-format=absolute",
+    let folders = start.git(&git_places::absolute(&[
         "--git-path",
         "rebase-merge/head-name",
         "--git-path",
         "rebase-apply/head-name",
-    ])?;
+    ]))?;
     Ok(folders
         .lines()
         .find_map(|file| std::fs::read_to_string(file).ok())
@@ -170,8 +168,7 @@ fn last_fetched(start: &Start, tracking: &str, tip: &str) -> anyhow::Result<Opti
         .find(|(_, what)| what.starts_with("clone:"))
         .map(|(at, _)| at);
     let url = start.git(&["remote", "get-url", &start.remote])?;
-    let shared =
-        PathBuf::from(start.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+    let shared = PathBuf::from(start.git(&git_places::absolute(&["--git-common-dir"]))?);
     let branch = DefaultBranch {
         remote: start.remote.clone(),
         name: start.branch.clone(),

@@ -107,7 +107,7 @@ whose() {
 }
 
 main_checkout() {
-  common=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return
+  common=$(git -C "$top" @REV_PARSE_ABSOLUTE@ --git-common-dir 2>/dev/null) || return
   if [ -f "$top/.git" ] && [ "$(git -C "$top" rev-parse --absolute-git-dir)" = "$common" ]; then
     printf '%s\n' "$top"
   else
@@ -150,7 +150,7 @@ in_quotes() {
 
 # The build goes where nothing looks for one, so nothing starts it again by itself.
 how_to_run_it() {
-  if ! git_dir=$(git -C "$top" rev-parse --path-format=absolute --git-dir 2>/dev/null); then
+  if ! git_dir=$(git -C "$top" @REV_PARSE_ABSOLUTE@ --git-dir 2>/dev/null); then
     printf '%s' "Run git status in $top to see why git cannot read it, and mend that first."
     return
   fi

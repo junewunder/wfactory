@@ -342,7 +342,7 @@ pub fn ignored(local: &Local, changes: &[Entry]) -> anyhow::Result<Vec<Finding>>
     }
     let committed = committed_ignores(local)?;
     let tree = committed.path().display().to_string();
-    let git_dir = local.run(&["rev-parse", "--path-format=absolute", "--git-dir"])?;
+    let git_dir = local.run(&git_places::absolute(&["--git-dir"]))?;
     let asked: String = added
         .iter()
         .map(|entry| format!("{TAKEN_AS_IT_IS}{}\0", entry.path))

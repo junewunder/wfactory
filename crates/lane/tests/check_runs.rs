@@ -906,7 +906,7 @@ fn a_repository_without_submodules_is_read_with_three_git_commands_each_time() {
             .collect()
     };
     let to_read_the_files = [
-        "rev-parse --show-object-format --path-format=absolute --git-path index",
+        "rev-parse --path-format=absolute --show-object-format --git-path index",
         "add -A -- :(top,glob,exclude)**/.DS_Store :(top,glob,exclude)**/._?*",
         "write-tree",
     ];

@@ -6,6 +6,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
+use git_places::{LISTS_TREES, ListedTree, OLDEST_GIT, UnclearTrees, absolute, listed_trees};
 use tracing::Level;
 use tracing_subscriber::filter::{FilterExt, LevelFilter, filter_fn};
 use tracing_subscriber::layer::{Filter, SubscriberExt};
@@ -194,9 +195,9 @@ pub enum NoMainCheckout {
     Unrecorded { store: PathBuf },
     #[error("{0}")]
     GitTooOld(GitTooOld),
+    #[error(transparent)]
+    UnclearTrees(#[from] UnclearTrees),
 }
-
-const OLDEST_GIT: (u32, u32) = (2, 36);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
@@ -238,13 +239,7 @@ pub fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
     let outside = || NoMainCheckout::NotInCheckout.unless_git_is_too_old(dir);
     let asked = git_lines(
         dir,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-dir",
-            "--git-common-dir",
-            "--show-toplevel",
-        ],
+        &absolute(&["--git-dir", "--git-common-dir", "--show-toplevel"]),
     )
     .ok_or_else(outside)?;
     let [own, common, top] = asked.as_slice() else {
@@ -254,7 +249,7 @@ pub fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
         return Ok(PathBuf::from(top));
     }
     let store = PathBuf::from(common);
-    listed_worktrees(dir)
+    listed_worktrees(dir)?
         .and_then(|listed| first_worktree(&listed))
         .filter(|main| *main != store && holds_its_files(main))
         .ok_or_else(|| NoMainCheckout::Unrecorded { store }.unless_git_is_too_old(dir))
@@ -285,44 +280,21 @@ fn holds_its_files(checkout: &Path) -> bool {
         })
 }
 
-fn listed_worktrees(dir: &Path) -> Option<Vec<ListedWorktree>> {
+fn listed_worktrees(dir: &Path) -> Result<Option<Vec<ListedTree>>, UnclearTrees> {
     Command::new("git")
-        .args(["worktree", "list", "--porcelain", "-z"])
+        .args(LISTS_TREES)
         .current_dir(dir)
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .map(|output| parse_worktrees(&output.stdout))
+        .map(|output| listed_trees(&output.stdout))
+        .transpose()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ListedWorktree {
-    path: PathBuf,
-    bare: bool,
-}
-
-fn parse_worktrees(porcelain: &[u8]) -> Vec<ListedWorktree> {
-    use std::os::unix::ffi::OsStrExt;
-    let mut listed: Vec<ListedWorktree> = Vec::new();
-    for field in porcelain.split(|byte| *byte == 0) {
-        if let Some(path) = field.strip_prefix(b"worktree ") {
-            listed.push(ListedWorktree {
-                path: PathBuf::from(std::ffi::OsStr::from_bytes(path)),
-                bare: false,
-            });
-        } else if field == b"bare"
-            && let Some(last) = listed.last_mut()
-        {
-            last.bare = true;
-        }
-    }
-    listed
-}
-
-fn first_worktree(listed: &[ListedWorktree]) -> Option<PathBuf> {
+fn first_worktree(listed: &[ListedTree]) -> Option<PathBuf> {
     listed
         .first()
-        .filter(|first| !first.bare)
+        .filter(|first| !first.is_bare)
         .map(|first| first.path.clone())
 }
 
@@ -341,9 +313,9 @@ pub struct Worktrees {
 
 pub fn worktrees_of(checkout: &Path) -> Result<Worktrees, NoMainCheckout> {
     let main = main_checkout_of(checkout);
-    let listed = listed_worktrees(checkout)
+    let listed = listed_worktrees(checkout)?
         .ok_or_else(|| NoMainCheckout::NotInCheckout.unless_git_is_too_old(checkout))?;
-    let bare = listed.first().is_some_and(|first| first.bare);
+    let bare = listed.first().is_some_and(|first| first.is_bare);
     let linked: Vec<PathBuf> = listed.into_iter().skip(1).map(|tree| tree.path).collect();
     let main = match main {
         Ok(main) => RepositoryMain::Checkout(main),
@@ -365,15 +337,7 @@ fn main_with_a_state_dir_around(linked: &[PathBuf], store: &Path) -> Option<Path
         .filter(|above| above.file_name().is_some_and(|name| name == STATE_DIR_NAME))
         .filter_map(Path::parent)
         .find_map(|holder| {
-            let asked = git_lines(
-                holder,
-                &[
-                    "rev-parse",
-                    "--path-format=absolute",
-                    "--git-dir",
-                    "--show-toplevel",
-                ],
-            )?;
+            let asked = git_lines(holder, &absolute(&["--git-dir", "--show-toplevel"]))?;
             match asked.as_slice() {
                 [own, top] if Path::new(own) == store => Some(PathBuf::from(top)),
                 _ => None,
@@ -643,14 +607,14 @@ fn install_subscriber(
 mod tests {
     #[test]
     fn a_git_before_the_oldest_that_works_is_named_with_the_version_to_install() {
-        for old in ["2.20.1", "2.35.8", "1.9"] {
+        for old in ["2.20.1", "2.33.8", "1.9"] {
             let why = super::GitTooOld::said_by(&format!("git version {old}"))
                 .unwrap()
                 .to_string();
-            assert!(why.contains(old) && why.contains("2.36 or newer"), "{why}");
+            assert!(why.contains(old) && why.contains("2.34 or newer"), "{why}");
         }
         for enough in [
-            "2.36.0",
+            "2.34.1",
             "2.39.5 (Apple Git-154)",
             "2.54.GIT",
             "3.0.1",
@@ -999,13 +963,13 @@ mod tests {
     #[test]
     fn a_bare_repository_has_no_main_checkout_in_its_worktree_list() {
         assert_eq!(
-            super::first_worktree(&super::parse_worktrees(b"worktree /store/x.git\0bare\0\0worktree /trees/a\0HEAD 1\0branch refs/heads/a\0\0")),
+            super::first_worktree(&super::listed_trees(b"worktree /store/x.git\nbare\n\nworktree /trees/a\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/a\n\n").unwrap()),
             None
         );
         assert_eq!(
-            super::first_worktree(&super::parse_worktrees(
-                b"worktree /repo\0HEAD 1\0branch refs/heads/main\0\0worktree /trees/a\0bare\0\0"
-            )),
+            super::first_worktree(&super::listed_trees(
+                b"worktree /repo\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n\nworktree /trees/a\nbare\n\n"
+            ).unwrap()),
             Some(std::path::PathBuf::from("/repo"))
         );
     }

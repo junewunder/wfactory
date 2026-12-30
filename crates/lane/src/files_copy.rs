@@ -257,10 +257,7 @@ impl FilesCopy {
     pub fn remove_tree(&self) -> Result<(), Error> {
         let tree = self.tree();
         if tree.exists() {
-            let repo = GIT.run(
-                &tree,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )?;
+            let repo = GIT.run(&tree, &git_places::absolute(&["--git-common-dir"]))?;
             self.remove_tree_of(Path::new(&repo))?;
         }
         let kept = self.kept();

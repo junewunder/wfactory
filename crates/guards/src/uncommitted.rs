@@ -21,7 +21,7 @@ use self::after::says_what_it_may_have_deleted;
 use self::committed::{Commit, CommittedFirst};
 use self::counted::Counted;
 use self::deleted::{Deleted, LostCommits, LostTree, deletes, deletes_a_tag};
-use crate::git::{Git, fields, path_of, what_git_would_do};
+use crate::git::{Git, fields, is_an_unclear_list, path_of, what_git_would_do};
 use crate::git_words::{NAMED_AT_MOST, subcommand};
 use crate::in_time::in_time;
 use crate::kept::{self, Before};
@@ -402,6 +402,7 @@ struct Lost {
     deleted: Deleted,
     somewhere_unknown: bool,
     a_commit_it_makes: bool,
+    unclear_trees: BTreeSet<String>,
 }
 
 enum Judged {
@@ -444,7 +445,8 @@ impl Call {
         let mut lost = self.lost()?;
         lost.in_checkouts.retain(|_, here| here.is_acted_on);
         let order_is_unknown = self.may_run_out_of_order();
-        let mut not_judged = Vec::new();
+        let unclear = std::mem::take(&mut lost.unclear_trees);
+        let mut not_judged: Vec<Found> = unclear.iter().map(|why| no_copy(why)).collect();
         let mut deleted = Vec::new();
         let copied_anyway: BTreeSet<PathBuf> = lost
             .in_checkouts
@@ -682,9 +684,13 @@ impl Call {
                 }
                 for ran in counted.each_time(ran) {
                     for folder in folders.git_may_run_in() {
-                        match lost.deleted.add(&ran, folder, &first)? {
-                            Some(taken) => lost.lose_commits(first.lose_to(taken)),
-                            None => lost.somewhere_unknown = true,
+                        match lost.deleted.add(&ran, folder, &first) {
+                            Ok(Some(taken)) => lost.lose_commits(first.lose_to(taken)),
+                            Ok(None) => lost.somewhere_unknown = true,
+                            Err(unclear) if is_an_unclear_list(&unclear) => {
+                                lost.unclear_trees.insert(unclear.to_string());
+                            }
+                            Err(error) => return Err(error),
                         }
                     }
                 }

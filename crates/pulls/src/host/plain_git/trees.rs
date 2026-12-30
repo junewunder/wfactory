@@ -1,18 +1,12 @@
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, bail};
+use git_places::ListedTree;
 use lane::{ToolError, TreesHeld};
 
 use crate::host::plain_git::{GIT, HEADS};
 use crate::text::one_line;
-
-struct ListedTree {
-    path: PathBuf,
-    on: Option<Vec<u8>>,
-}
 
 pub struct WorkTrees(Vec<ListedTree>);
 
@@ -25,21 +19,7 @@ fn names(listed: &[u8]) -> impl Iterator<Item = String> {
 
 impl WorkTrees {
     pub fn listed(_: &TreesHeld, root: &Path) -> Result<WorkTrees, ToolError> {
-        let listed = GIT.bytes(root, &["worktree", "list", "--porcelain", "-z"], None)?;
-        let mut trees: Vec<ListedTree> = Vec::new();
-        for field in listed.split(|byte| *byte == 0) {
-            if let Some(path) = field.strip_prefix(b"worktree ") {
-                trees.push(ListedTree {
-                    path: PathBuf::from(OsStr::from_bytes(path)),
-                    on: None,
-                });
-            } else if let (Some(on), Some(tree)) =
-                (field.strip_prefix(b"branch "), trees.last_mut())
-            {
-                tree.on = Some(on.to_vec());
-            }
-        }
-        Ok(WorkTrees(trees))
+        Ok(WorkTrees(GIT.work_trees(root)?))
     }
 
     pub fn main(&self) -> anyhow::Result<&Path> {
@@ -52,7 +32,7 @@ impl WorkTrees {
         let holding: Vec<&Path> = self
             .0
             .iter()
-            .filter(|tree| tree.on.as_deref() == Some(named.as_bytes()) && tree.path.exists())
+            .filter(|tree| tree.branch.as_ref() == Some(&named) && tree.path.exists())
             .map(|tree| tree.path.as_path())
             .collect();
         match holding.as_slice() {

@@ -173,7 +173,7 @@ fn place(
     for_git: &[String],
     what: &str,
 ) -> anyhow::Result<Result<PathBuf, Refused>> {
-    let args = ["rev-parse", "--path-format=absolute", what];
+    let args = git_places::absolute(&[what]);
     Ok(ask(asks, folder, for_git, &args, &[])?.map(|answer| one_path(&answer)))
 }
 
@@ -201,13 +201,7 @@ struct Places {
 
 impl Places {
     fn at_once(asks: AsksGit, folder: &Path, for_git: &[String]) -> anyhow::Result<Option<Places>> {
-        let all = [
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-dir",
-            "--show-toplevel",
-            "--show-prefix",
-        ];
+        let all = git_places::absolute(&["--git-dir", "--show-toplevel", "--show-prefix"]);
         let answers = ask(asks, folder, for_git, &all, &[])?.unwrap_or_default();
         let answers: Vec<&[u8]> = answers.split(|byte| *byte == b'\n').collect();
         let [git_dir, work_tree, inside, b""] = answers[..] else {
