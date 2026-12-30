@@ -223,6 +223,7 @@ fn maker<'t>(
         .collect();
     if matches!(on, On::Branch(_))
         && let [tree] = on_its_branch[..]
+        && tree.was_on(on, entry.at).as_ref() == Some(on)
     {
         return Ok(Some(tree));
     }

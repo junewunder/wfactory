@@ -265,9 +265,10 @@ fn a_pop_of_another_trees_entry_is_told_with_the_way_to_put_it_back() {
 fn a_pop_of_the_sessions_own_entry_above_another_trees_is_not_told_of() {
     let world = World::guarded_by("shared-stash").with_another_tree();
     world.stashes("theirs");
+    let theirs = world.git("mine", &["rev-parse", "stash@{0}"]);
     world.stashes("mine");
     assert_eq!(world.runs("git stash pop"), None);
-    assert!(world.git("mine", &["stash", "list"]).contains("fix/b"));
+    assert_eq!(world.git("mine", &["rev-parse", "stash@{0}"]), theirs);
 }
 
 #[test]

@@ -123,12 +123,11 @@ impl World {
         self.git(tree, &[&["stash", "push", "-q"], args].concat());
     }
 
-    fn stashes_as_git_before_2_36_says_it(&self, tree: &str, last_part_of_branch: &str) {
+    fn makes_an_entry_as_git_before_2_36_says_it(&self, tree: &str, last_part_of_branch: &str) {
         self.write(tree, "a", &format!("changed in {tree}\n"));
         let entry = self.git(tree, &["stash", "create"]);
         let says = format!("WIP on {last_part_of_branch}: 0123456 first");
         self.git(tree, &["stash", "store", "-m", &says, entry.trim()]);
-        self.git(tree, &["reset", "-q", "--hard"]);
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -498,10 +497,26 @@ fn the_entry_of_a_work_tree_that_is_gone_is_nobody_elses() {
 }
 
 #[test]
+fn the_entry_of_a_gone_work_tree_is_not_claimed_for_a_branch_that_ends_in_its_branchs_name() {
+    let world = World::new();
+    world.git("mine", &["checkout", "-q", "-b", "fix/b"]);
+    world.git("mine", &["worktree", "add", "-q", "-b", "b", "../theirs"]);
+    world.stashes("theirs", &[]);
+    world.git("mine", &["worktree", "remove", "../theirs"]);
+    for command in ["git stash pop", "git stash drop"] {
+        let said = world.refusal(command);
+        assert!(said.contains("- stash@{0}: on b, "), "{said}");
+        assert!(said.contains("wf cannot tell"), "{said}");
+    }
+}
+
+#[test]
 fn an_entry_that_names_only_the_last_part_of_its_branch_is_known_by_that_part() {
     let world = World::with_two_trees();
-    world.stashes_as_git_before_2_36_says_it("mine", "main");
-    world.stashes_as_git_before_2_36_says_it("theirs", "b");
+    for (tree, last_part_of_branch) in [("mine", "main"), ("theirs", "b")] {
+        world.makes_an_entry_as_git_before_2_36_says_it(tree, last_part_of_branch);
+        world.git_in_the_same_second(tree, &["reset", "-q", "--hard"]);
+    }
     assert_eq!(world.before_in("theirs", "git stash pop"), Said::Nothing);
     let said = world.refusal("git stash pop");
     assert!(said.contains("another work tree made"), "{said}");
@@ -513,7 +528,8 @@ fn an_entry_that_names_only_the_last_part_of_its_branch_is_known_by_that_part() 
 fn an_entry_whose_branch_may_be_either_trees_is_refused_until_it_is_named() {
     let world = World::with_two_trees();
     world.git("mine", &["checkout", "-q", "-b", "b"]);
-    world.stashes_as_git_before_2_36_says_it("theirs", "b");
+    world.makes_an_entry_as_git_before_2_36_says_it("theirs", "b");
+    world.git("theirs", &["checkout", "-q", "--", "a"]);
     for tree in ["mine", "theirs"] {
         let said = world.refusal_in(tree, "git stash pop");
         assert!(said.contains("wf cannot tell"), "{said}");
