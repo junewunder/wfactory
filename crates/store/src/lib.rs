@@ -82,6 +82,13 @@ impl std::fmt::Display for Moved {
                 "up --back shut the state database under this process, to move the run back to the wf build and store it had before"
             );
         }
+        if self.is_older() {
+            return write!(
+                f,
+                "the state database is at schema version {} and has not been upgraded yet to version {}, which this wf build understands: a command of this build that writes to the database upgrades it, or says why that must wait",
+                self.found, self.understood
+            );
+        }
         write!(
             f,
             "the state database moved to schema version {} under this process, whose wf build understands {}: a newer wf build is in use and picks up what this process held",
@@ -99,11 +106,17 @@ pub fn before_a_moved_store_ends(hook: fn()) {
 }
 
 impl Moved {
+    fn is_older(self) -> bool {
+        (0..self.understood).contains(&self.found)
+    }
+
     pub fn log_the_end(self) {
         let next = if self.found < 0 {
             String::from(
                 "The wf build the run goes back to picks up its work. If up --back stopped before it was done, run it again",
             )
+        } else if self.is_older() {
+            String::from("Start it again once the database is upgraded")
         } else {
             String::from(
                 "A run on this wf build stays down until up from the newer wf build moves it there: this build cannot open the database again, and status shows the run first under what waits on the operator",
