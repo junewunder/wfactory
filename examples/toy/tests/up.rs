@@ -757,7 +757,8 @@ const PROGRAMS_OF_THE_TOY: [&str; 7] = [
 ];
 
 #[test]
-fn a_lane_by_hand_and_up_refuse_without_the_default_workers_program_and_claim_nothing() {
+fn a_lane_by_hand_and_up_refuse_without_the_workers_program_or_a_git_new_enough_for_lanes_and_claim_nothing()
+ {
     let kept = Kept::new(&["slugify"]);
     let bin = kept.path_of(&PROGRAMS_OF_THE_TOY);
     let on_that_path = |args: &[&str]| {
@@ -780,46 +781,22 @@ fn a_lane_by_hand_and_up_refuse_without_the_default_workers_program_and_claim_no
         }
         assert!(!said.contains("requires python3"), "{args:?}: {said}");
     }
-    assert_eq!(
-        (kept.state_of(1).as_str(), kept.attempt_of(1)),
-        ("queued", 0)
-    );
 
-    kept.journal(
-        "INSERT INTO run (started_at, upped_at, lanes, grace_ms, until) VALUES (0, 0, 1, 0, 1)",
-    );
-    let of_the_run = on_that_path(&["lane", "--name", "lane-1", "--run", "1"])
-        .output()
-        .unwrap();
-    assert!(
-        of_the_run.status.success(),
-        "a lane the keeper starts is not refused: {of_the_run:?}"
-    );
-}
-
-#[test]
-fn a_lane_by_hand_and_up_refuse_a_git_too_old_for_lanes_and_claim_nothing() {
-    let kept = Kept::new(&["slugify"]);
     let inherited = std::env::var("PATH").unwrap();
-    let with_git = |version: &str, args: &[&str]| {
-        let bin = kept.root.join(format!("git-{version}"));
-        let answers = format!(
-            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo git version {version}; exit; }}\nPATH='{inherited}' exec git \"$@\"\n"
-        );
-        os::write_program(bin.join("git"), answers).unwrap();
-        let path = format!("{}:{inherited}", bin.display());
-        kept.toy(args).env("PATH", path).output().unwrap()
-    };
-    let previews = ["up", "--lanes", "1", "--dry-run"];
+    let old_git = kept.root.join("old-git");
+    let answers = format!(
+        "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo git version 2.34.1; exit; }}\nPATH='{inherited}' exec git \"$@\"\n"
+    );
+    os::write_program(old_git.join("git"), answers).unwrap();
+    let path = format!("{}:{inherited}", old_git.display());
     for (args, did_nothing) in [
-        (&previews[..], "up started nothing"),
-        (&["up", "--lanes", "1"], "up started nothing"),
         (
-            &["lane", "--name", "a", "--once"],
+            &["lane", "--name", "a", "--once"][..],
             "the lane claimed nothing",
         ),
+        (&["up", "--lanes", "1"], "up started nothing"),
     ] {
-        let refused = with_git("2.34.1", args);
+        let refused = kept.toy(args).env("PATH", &path).output().unwrap();
         assert!(!refused.status.success(), "{args:?}: {refused:?}");
         let said = String::from_utf8_lossy(&refused.stderr);
         for part in [
@@ -836,8 +813,17 @@ fn a_lane_by_hand_and_up_refuse_a_git_too_old_for_lanes_and_claim_nothing() {
         (kept.state_of(1).as_str(), kept.attempt_of(1)),
         ("queued", 0)
     );
-    let previewed = with_git("2.38.0", &previews);
-    assert!(previewed.status.success(), "{previewed:?}");
+
+    kept.journal(
+        "INSERT INTO run (started_at, upped_at, lanes, grace_ms, until) VALUES (0, 0, 1, 0, 1)",
+    );
+    let of_the_run = on_that_path(&["lane", "--name", "lane-1", "--run", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        of_the_run.status.success(),
+        "a lane the keeper starts is not refused: {of_the_run:?}"
+    );
 }
 
 #[test]

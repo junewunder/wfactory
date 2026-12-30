@@ -108,9 +108,13 @@ pub fn unfit_program(starting: Starting, why: &str) -> String {
 const GIT_ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 
 pub fn git_the_jobs_get(env: &BTreeMap<String, String>) -> Option<GitVersion> {
+    let git = Path::new("git");
+    let path = env.get(os::PATH).map(String::as_str);
+    if path.is_some() && os::find_program(git, path) != os::FoundProgram::Runnable {
+        return None;
+    }
     let asks = ["--version".into()];
-    let here = Path::new(".");
-    let ran = os::run_given_only(env, here, Path::new("git"), &asks, GIT_ANSWERS_WITHIN).ok()?;
+    let ran = os::run_given_only(env, Path::new("."), git, &asks, GIT_ANSWERS_WITHIN).ok()?;
     GitVersion::said_by(&ran.stdout)
 }
 

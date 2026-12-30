@@ -27,13 +27,13 @@ commands, checks or cached steps, and ask me before you add anything.
 <details>
 <summary>Or install it and try it yourself, without committing anything</summary>
 
-You need Git 2.34 or newer, and lanes need 2.38 or newer.
+You need Git 2.34 or newer; lanes need 2.38 or newer.
 On macOS, install wf with Rust 1.100 or newer,
 using `cargo install --git https://github.com/junewunder/wfactory --root ~/.local plain-wf`,
 then run `~/.local/bin/wf setup` at the top of your repo's main checkout.
 
-On Linux (x86_64 or aarch64) you don't need Rust. Run this there instead.
-It installs wf, then shows the checks wf found in your repo:
+On Linux (x86_64 or aarch64) you don't need Rust. Run this there.
+It installs wf, then shows the checks it found:
 
 ```bash
 (
@@ -62,7 +62,7 @@ settings:
 
 Open a new Claude Code session and ask it to run one with `run_check`.
 
-To undo all of it, close the session and see what wf will remove:
+To undo it, close the session and see what wf will remove:
 
 ```bash
 ~/.local/bin/wf remove
