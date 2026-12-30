@@ -1,0 +1,2 @@
+What changed: `Store::reporting_moves` is gone. `Store::open_reporting_moves` opens a state database that gives an error once a newer wf build has moved it. With the old call, a database that moved right after it was opened still ended the whole process.
+What to do: Replace `Store::open(path, id)?.reporting_moves()` with `Store::open_reporting_moves(path, id)?`. A factory that opens no database itself changes nothing.

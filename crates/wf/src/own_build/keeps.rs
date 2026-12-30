@@ -57,8 +57,7 @@ impl Keeps {
         turn.lock()?;
         let clock = SystemClock;
         let os = jobs::job_runner_picked_at_each_use()?;
-        let mut store =
-            crate::commands::open_store(&self.state_dir, clock.now())?.reporting_moves();
+        let mut store = crate::commands::open_store_reporting_moves(&self.state_dir, clock.now())?;
         let tag = format!("build-itself.{}", crate::uuid_v7(clock.now()).simple());
         let mut wait = WaitForRoom::new();
         let mut said = None;

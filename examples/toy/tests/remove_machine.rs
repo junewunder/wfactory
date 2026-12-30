@@ -1,12 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
-use test_services::{MadeOnce, command_in_world, until_the_digest_of_can_be_kept};
+use test_services::{MadeOnce, keep_the_digest_of};
+
+use support::apart_from_a_surrounding_factory;
 
 const TOY: &str = env!("CARGO_BIN_EXE_toy");
 const WF: &str = env!("CARGO_BIN_EXE_toy-wf");
@@ -52,17 +56,8 @@ impl World {
         let world = Self::empty();
         TOY_CACHE
             .put_in(&world.at("home/.cache"), |cache| {
-                until_the_digest_of_can_be_kept(Path::new(TOY)).unwrap();
-                let aside = Self::empty();
-                success(
-                    aside
-                        .command(TOY, "")
-                        .env("XDG_CACHE_HOME", cache)
-                        .env("WF_STATE_DIR", aside.at("state"))
-                        .args(["tracker", "add", "one"])
-                        .output()
-                        .unwrap(),
-                );
+                keep_the_digest_of(|world| apart_from_a_surrounding_factory(TOY, world), cache)
+                    .unwrap();
             })
             .unwrap();
         world
@@ -79,7 +74,7 @@ impl World {
     }
 
     fn command(&self, program: &str, here: &str) -> Command {
-        let mut command = command_in_world(program, self.0.path());
+        let mut command = apart_from_a_surrounding_factory(program, self.0.path());
         for var in [
             os::ADMISSION_DIR_ENV,
             "XDG_CACHE_HOME",
@@ -131,6 +126,7 @@ impl World {
 fn a_temporary_home_reuses_the_toy_digest_and_removes_its_own_copy() {
     let world = World::new();
     world.repository("first", None);
+    success(world.run(TOY, "first", &["status"]));
     let log = rusqlite::Connection::open(world.at("first/.wf/log.db")).unwrap();
     let hashed: bool = log
         .query_row(

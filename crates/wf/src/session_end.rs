@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use store::Store;
 
 use crate::SystemClock;
-use crate::commands::open_store;
+use crate::commands::open_store_reporting_moves;
 use crate::mcp::OwnerSession;
 use crate::opened::Opened;
 use crate::room_waits::RoomWaits;
@@ -261,8 +261,7 @@ impl EndsOnce {
                 return;
             };
             span.in_scope(|| {
-                let mut store =
-                    open_store(&end.state_dir, SystemClock.now()).map(Store::reporting_moves);
+                let mut store = open_store_reporting_moves(&end.state_dir, SystemClock.now());
                 let store = store.as_mut().map_err(|error| anyhow::anyhow!("{error:#}"));
                 let os = jobs::job_runner();
                 let os = match &os {

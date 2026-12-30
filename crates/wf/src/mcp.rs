@@ -580,13 +580,16 @@ impl<'a> Server<'a> {
             .to_owned();
         let store = match calls.idle_store() {
             Some(store) => store,
-            None => match crate::commands::open_store(&self.state_dir, self.clock.now()) {
-                Ok(store) => store.reporting_moves(),
-                Err(error) => {
-                    let why = format!("Nothing was done: {error:#}. Make the same call again.");
-                    return Ok(send_in_turn(output, &refusal(id, &why))?);
+            None => {
+                match crate::commands::open_store_reporting_moves(&self.state_dir, self.clock.now())
+                {
+                    Ok(store) => store,
+                    Err(error) => {
+                        let why = format!("Nothing was done: {error:#}. Make the same call again.");
+                        return Ok(send_in_turn(output, &refusal(id, &why))?);
+                    }
                 }
-            },
+            }
         };
         self.instructions_unheard |= calls.left_instructions_unheard();
         let offered = self.offers(&tool);

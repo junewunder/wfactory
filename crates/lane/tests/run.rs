@@ -37,7 +37,9 @@ fn a_settle_that_could_not_be_written_leaves_the_work_tree_and_the_session_as_th
     harness
         .clock
         .on_sleep(move |_| moves(store::SCHEMA_VERSION + 1));
-    let mut store = harness.store().reporting_moves();
+    let mut store =
+        store::Store::open_reporting_moves(&harness.db, uuid::Uuid::from_u128(support::STORE_ID))
+            .unwrap();
     let settled = lane::run(
         &mut harness.setup(&mut store, &harness.worker),
         fix_and_check,

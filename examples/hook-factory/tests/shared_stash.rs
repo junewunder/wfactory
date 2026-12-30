@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use test_services::{MadeOnce, command_in_world, until_the_digest_of_can_be_kept};
+use test_services::{MadeOnce, command_in_world};
 
 const HOOK_FACTORY: &str = env!("CARGO_BIN_EXE_hook-factory");
 const STATE: &str = "state";
@@ -42,14 +42,13 @@ impl World {
         }
         world.git("mine", &["add", "."]);
         world.git("mine", &["commit", "-q", "-m", "first"]);
-        world.has_a_store_and_the_digest_of_the_program();
+        world.has_a_store();
         world
     }
 
-    fn has_a_store_and_the_digest_of_the_program(&self) {
+    fn has_a_store(&self) {
         static MADE: MadeOnce = MadeOnce::new();
         MADE.put_in(self.dir.path(), |home| {
-            until_the_digest_of_can_be_kept(Path::new(HOOK_FACTORY)).unwrap();
             let made = self
                 .command(&["job", "sweep"])
                 .env("HOME", home)
