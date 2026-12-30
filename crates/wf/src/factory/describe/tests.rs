@@ -117,6 +117,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("env", |f| f.env("FOLD_MODE", "tight")),
     ("prepare", |f| f.prepare(|_| Ok(()))),
     ("memory_reserve", |f| f.memory_reserve(78 << 30)),
+    ("lands_in_stacks_of", |f| f.lands_in_stacks_of(76)),
     ("poll", |f| {
         f.looks_at_jobs_every(SignedDuration::from_secs(79))
     }),

@@ -16,7 +16,7 @@ use crate::first_look::record::{Record, path_of};
 use crate::first_look::work_tree::{Made, WorkTree};
 use crate::hand::Hand;
 use crate::hook::{Answer, App, Event, Handler, Moment};
-use crate::opened::{Opened, WAITS_FOR_THE_STORE};
+use crate::opened::Opened;
 
 pub const HANDLER: Handler = Handler::WithoutStore(look_last);
 
@@ -232,11 +232,8 @@ pub(crate) fn left_here(
     if !asked_by.state_dir.join(DATABASE_FILE).exists() {
         return Ok(None);
     }
-    let read = os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
-        let store = open_store(&asked_by.state_dir, now)?.reporting_moves();
-        Kept::of(&store, asked_by, &tree)
-    })?;
-    let Some(kept) = read else {
+    let store = open_store(&asked_by.state_dir, now)?.reporting_moves();
+    let Some(kept) = Kept::of(&store, asked_by, &tree)? else {
         return Ok(None);
     };
     let left = kept.still_so(&tree)?;

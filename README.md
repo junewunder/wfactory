@@ -15,25 +15,29 @@ lines. wfactory's own harness is built with wfactory too.
 
 ## Set it up
 
-You don't need to read or write any Rust. Paste this to your coding agent:
+Give your agent [Harness Anything](.agents/skills/harness-anything/SKILL.md),
+the skill for building or improving a harness. Try this prompt.
 
 ```text
-Set up wfactory in this repo. Read
-https://github.com/junewunder/wfactory/blob/main/docs/harness.md first.
-Look at the scripts we already have, show me which ones should become
-commands, checks or cached steps, and ask me before you add anything.
+Set up wfactory here using Harness Anything from
+https://github.com/junewunder/wfactory/blob/main/.agents/skills/harness-anything/SKILL.md
+Study our scripts and recent fixes. Show me one task you'd make easier
+and how you'd catch a past mistake. Ask before adding anything.
 ```
 
+Save the output of `wf harness-anything` as `harness-anything/SKILL.md` in your
+app's skills folder.
+
 <details>
-<summary>Or install it and try it yourself, without committing anything</summary>
+<summary>Or try it yourself without committing anything</summary>
 
 You need Git 2.34 or newer; lanes need 2.38 or newer.
-On macOS, install wf with Rust 1.100 or newer,
-using `cargo install --git https://github.com/junewunder/wfactory --root ~/.local plain-wf`,
-then run `~/.local/bin/wf setup` at the top of your repo's main checkout.
+On macOS with Rust 1.100+, run
+`cargo install --git https://github.com/junewunder/wfactory --root ~/.local plain-wf`,
+then `~/.local/bin/wf setup` from your repo's main checkout root.
 
-On Linux (x86_64 or aarch64) you don't need Rust. Run this there.
-It installs wf, then shows the checks it found:
+On Linux (x86_64 or aarch64), run this from the checkout root to install wf
+without Rust and see the checks it finds.
 
 ```bash
 (
@@ -181,8 +185,8 @@ Not built yet:
 
 ## Look closer
 
-- [The harness guide](docs/harness.md) is what your agent reads to set wfactory
-  up. It also lists what wfactory promises.
+- [The harness guide](docs/harness.md) explains how the pieces fit together
+  and what wfactory promises.
 - [`examples/starter`](examples/starter/src/main.rs) is the smallest harness
   with a command of its own.
 - [`examples`](examples) has more, like a harness with two trackers and one that

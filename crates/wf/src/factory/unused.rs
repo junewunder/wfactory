@@ -115,6 +115,7 @@ impl Factory {
             "personal" => !self.personal.is_empty(),
             "job_variables" => !self.job_variables.is_empty(),
             "dev_server" => !self.dev_servers.is_empty(),
+            "lands_in_stacks_of" => by_factory(&self.lands_in_stacks_of),
             "left_to_ci" => !self.left_to_ci.is_empty(),
             "deciding_files" => self.deciding_files.is_some(),
             "builds_make_again" => self.builds_make_again.is_some(),
@@ -317,6 +318,7 @@ mod tests {
         ("dev_server", |f| {
             f.dev_server(lane::DevServer::new("web", ["serve"], 1))
         }),
+        ("lands_in_stacks_of", |f| f.lands_in_stacks_of(8)),
         ("left_to_ci", |f| {
             f.left_to_ci(lane::LeftToCi::new("glow", "It needs a dark room.").unwrap())
         }),

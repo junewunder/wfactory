@@ -1,3 +1,5 @@
+pub(crate) mod stack;
+
 use machines::Machine;
 use machines::landing::{Event, State, after_rebase};
 use serde::{Deserialize, Serialize};
@@ -44,6 +46,7 @@ pub enum Refusal {
     Broken { why: String },
     BranchBroken { base: String, findings: Findings },
     BringsBack { why: String },
+    LeftTheStack { why: String },
 }
 
 impl Refusal {
@@ -60,6 +63,7 @@ impl Refusal {
             Refusal::Broken { .. } => Cause::Harness,
             Refusal::BranchBroken { .. } => Cause::broken_base(),
             Refusal::BringsBack { .. } => Cause::brings_back(),
+            Refusal::LeftTheStack { .. } => EndedBy::LeftTheStack.into(),
         }
     }
 
@@ -77,7 +81,7 @@ impl Refusal {
             Refusal::KeptMoving { rounds } => {
                 format!("the branch moved {rounds} times while it landed")
             }
-            Refusal::BringsBack { why } => why.clone(),
+            Refusal::BringsBack { why } | Refusal::LeftTheStack { why } => why.clone(),
             Refusal::Broken { why } => format!("the lander could not finish: {why}"),
             Refusal::BranchBroken { base, findings } => format!(
                 "the landing check {} fails at the branch's tip {base} too, so the branch is broken, not the work",
@@ -95,6 +99,7 @@ impl Refusal {
             Refusal::Broken { .. } => "broken",
             Refusal::BranchBroken { .. } => "branch_broken",
             Refusal::BringsBack { .. } => "brings_back",
+            Refusal::LeftTheStack { .. } => "left_the_stack",
         }
     }
 }
@@ -204,6 +209,7 @@ fn event_of_refusal(refusal: &Refusal) -> Event {
         Refusal::NoVerdict { .. } | Refusal::Broken { .. } | Refusal::BringsBack { .. } => {
             Event::NoVerdict
         }
+        Refusal::LeftTheStack { .. } => Event::StackSplits,
     }
 }
 

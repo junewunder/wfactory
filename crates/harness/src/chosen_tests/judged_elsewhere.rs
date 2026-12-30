@@ -31,8 +31,28 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         ],
     },
     Judged {
-        files: &["README.md", "docs/harness.md"],
+        files: &[
+            "README.md",
+            "docs/harness.md",
+            "crates/wf/by-hand.txt",
+            ".agents/skills/harness-anything/SKILL.md",
+        ],
         by: &[only("-p wf --lib", "page_names::")],
+    },
+    Judged {
+        files: &[
+            "crates/wf/by-hand.txt",
+            ".agents/skills/harness-anything/SKILL.md",
+            ".claude/skills/harness-anything/SKILL.md",
+        ],
+        by: &[only("-p wf --test setup", "harness_anything")],
+    },
+    Judged {
+        files: &[".agents/skills/harness-anything/SKILL.md"],
+        by: &[
+            only("-p wf --test harness_file", "harness_anything"),
+            only("-p plain-wf --test guides", "harness_anything"),
+        ],
     },
     Judged {
         files: &[

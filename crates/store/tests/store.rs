@@ -181,6 +181,39 @@ fn a_store_reporting_moves_refuses_both_doors_once_its_version_moved_and_opens_t
 }
 
 #[test]
+fn a_store_older_than_the_build_is_said_to_wait_for_its_upgrade_and_not_to_be_in_use_by_a_newer_build()
+ {
+    let db = Db::new();
+    let last = "run_environment";
+    store::create_as_of(&db.path, id(1), last).unwrap();
+    let Some(Error::Moved(older)) = Store::open_to_read(&db.path).err() else {
+        panic!("a store that is not upgraded yet was opened to read");
+    };
+    assert_eq!(
+        older,
+        Moved {
+            found: store::schema_with(last).unwrap(),
+            understood: store::SCHEMA_VERSION,
+        }
+    );
+    let capture = Capture::default();
+    test_log::captured_by(capture.clone(), || older.log_the_end());
+    let events = capture.0.lock().unwrap();
+    let (name, fields) = &events[0];
+    assert_eq!(name, "store.moved");
+    for said in [Error::Moved(older).to_string(), fields["why"].clone()] {
+        assert!(
+            said.starts_with(&format!(
+                "the state database is at schema version {} and has not been upgraded yet to version {}",
+                older.found, older.understood
+            )),
+            "{said}"
+        );
+        assert!(!said.contains("newer wf build"), "{said}");
+    }
+}
+
+#[test]
 fn a_store_asked_whether_it_moved_answers_without_ending_the_process() {
     let db = Db::new();
     let store = Store::open(&db.path, id(1)).unwrap();

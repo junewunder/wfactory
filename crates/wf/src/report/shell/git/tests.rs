@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::process::{Command, Stdio};
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, ExitStatus, Stdio};
 
 use test_services::MadeOnce;
 
@@ -1084,6 +1085,54 @@ fn outside_a_checkout_nothing_is_claimed() {
     let reset = call("git reset --hard").unwrap();
     assert_eq!((reset.checkout, reset.does), (None, Does::Unknown));
     assert_eq!(call("cargo test"), None);
+}
+
+fn does_not_know(option: &str) -> Output {
+    Output {
+        status: ExitStatus::from_raw(129 << 8),
+        stdout: Vec::new(),
+        stderr: format!("unknown option: {option}\nusage: git [--version]\n").into_bytes(),
+    }
+}
+
+fn git_2_34(command: &mut Command) -> std::io::Result<Output> {
+    const CAME_LATER: [&str; 3] = ["--attr-source", "--no-lazy-fetch", "--no-advice"];
+    let newer = CAME_LATER
+        .into_iter()
+        .find(|option| command.get_args().any(|arg| arg == *option));
+    newer.map_or_else(|| command.output(), |option| Ok(does_not_know(option)))
+}
+
+#[test]
+fn the_oldest_git_wf_supports_is_asked_only_what_it_knows() {
+    let fixture = Fixture::dirty();
+    for command in [
+        "git stash pop",
+        "git -C . stash",
+        "git --no-advice reset --hard",
+        "git clean -fd",
+        "git commit -am all",
+    ] {
+        let ran = everything_ran(&pipelines(command), Variables::new());
+        let asking = |asks| {
+            what_git_would_do_asking(asks, &ran[0], &fixture.a())
+                .unwrap()
+                .unwrap()
+        };
+        let call = asking(git_2_34);
+        assert!(matches!(call.does, Does::Acts(_)), "{command}: {call:?}");
+        assert_eq!(call, asking(Command::output), "{command}");
+    }
+}
+
+#[test]
+fn a_git_that_does_not_know_what_wf_asks_is_no_folder_outside_a_checkout() {
+    let fixture = Fixture::dirty();
+    let ran = everything_ran(&pipelines("git stash pop"), Variables::new());
+    let knows_nothing = |_: &mut Command| Ok(does_not_know("--newer"));
+    let refused = what_git_would_do_asking(knows_nothing, &ran[0], &fixture.a()).unwrap_err();
+    let said = refused.to_string();
+    assert!(said.contains("unknown option: --newer"), "{said}");
 }
 
 #[test]

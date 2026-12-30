@@ -512,6 +512,7 @@ pub struct Watched {
     pub(crate) refs: Option<crate::unit_refs::NothingToDelete>,
     pub(crate) check_kept_tips_at: Option<Timestamp>,
     pub(crate) found_nothing: bool,
+    pub(crate) stacks: crate::lander::stacks::Sizes,
 }
 
 impl Watched {

@@ -284,6 +284,13 @@ impl Mcp {
         let mut listed = self.request("tools/list", &json!({}));
         serde_json::from_value(listed["tools"].take()).unwrap()
     }
+
+    fn ends_with_its_log_written(mut self) {
+        drop(self.stdin.take());
+        let ended = self.child.wait_timeout(Duration::from_secs(60)).unwrap();
+        let ended = ended.expect("the server to end once its input is closed");
+        assert!(ended.success(), "{ended:?}");
+    }
 }
 
 impl Drop for Mcp {
@@ -917,6 +924,38 @@ fn in_the_file(name: &str, command: &str, more: &str) -> String {
 fn names(tools: &[Value]) -> Vec<&str> {
     let names = tools.iter().map(|tool| tool["name"].as_str().unwrap());
     names.collect()
+}
+
+#[test]
+fn harness_anything_gives_a_working_lookup_even_when_no_check_can_judge_the_work() {
+    let checkout = Checkout::without_the_file();
+    let answer = checkout.json(&["harness-anything"]);
+    let example = answer["skill"]
+        .as_str()
+        .and_then(|skill| skill.split_once("```toml\n"))
+        .and_then(|(_, rest)| rest.split_once("\n```"))
+        .expect("show a complete wf.toml for a lookup in Harness Anything")
+        .0;
+    assert!(
+        harness_file::HarnessFile::parse(example)
+            .unwrap()
+            .checks
+            .is_empty(),
+        "show how a lookup alone can help someone judge the work"
+    );
+    checkout.write(example);
+    checkout.put(
+        "tools/sign",
+        "#!/bin/sh\nif test \"$1\" = --id=track; then echo 'es: Vía'; else echo 'Unknown sign' >&2; exit 1; fi\n",
+    );
+    checkout.accepts();
+    let (code, said) = checkout.try_tools(&["--require-examples"]);
+    assert!(
+        code == Some(0) && said.contains("2 passed, 0 failed"),
+        "show a working lookup and a refusal in Harness Anything: {said}"
+    );
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    assert_eq!(mcp.call("sign", &json!({"id": "track"})), "es: Vía\n");
 }
 
 #[test]
@@ -1707,7 +1746,14 @@ fn a_command_still_listing_targets_when_its_session_closes_ends_with_its_child()
 #[test]
 fn the_log_says_which_command_listed_targets_and_why_a_tool_shows_no_examples() {
     let checkout = Checkout::with_packages(&["api"]);
-    checkout.mcp_in(&checkout.root).tools();
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let mut log = rusqlite::Connection::open(checkout.root.join(".wf/log.db")).unwrap();
+    let log_held_up = log
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    mcp.tools();
+    drop(log_held_up);
+    mcp.ends_with_its_log_written();
     let logged = |name: &str| {
         let shown = checkout.wf(&["--json", "log", "--name", name]);
         assert!(shown.status.success(), "{shown:?}");
@@ -1719,7 +1765,6 @@ fn the_log_says_which_command_listed_targets_and_why_a_tool_shows_no_examples() 
         "{left_out}"
     );
     assert!(logged("targets.not_listed").contains("No such file"));
-    let log = rusqlite::Connection::open(checkout.root.join(".wf/log.db")).unwrap();
     let mut lists = log
         .prepare("SELECT span.fields FROM span JOIN event ON event.span = span.id WHERE span.name = 'list_targets' AND event.name = ?1")
         .unwrap();

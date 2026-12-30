@@ -15,6 +15,7 @@ pub use checkout::{BRANCH, DISTANCE, UNCOMMITTED};
 pub use left::LEFT;
 pub use work::WORK;
 
+use crate::hook::hearing::WaitForTheStore;
 use crate::last_look::AskedBy;
 use crate::unit_stands::AskingSession;
 use git::{GitTime, OutOfTime};
@@ -133,10 +134,11 @@ pub(crate) fn ask(lines: &[StartLine], start: &Start, wait: Duration) -> Asked {
     let mut lines = lines.to_vec();
     lines.sort_by_key(|line| std::cmp::Reverse(line.rank));
     let (sender, answers) = mpsc::channel();
+    let waits = WaitForTheStore::within(wait);
     for (at, line) in lines.iter().enumerate() {
         let (says, start, sender) = (line.says, start.clone(), sender.clone());
         std::thread::spawn(move || {
-            let _ = sender.send((at, says(&start)));
+            let _ = sender.send((at, waits.bounds(|| says(&start))));
         });
     }
     Asked {

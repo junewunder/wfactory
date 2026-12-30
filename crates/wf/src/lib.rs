@@ -309,6 +309,10 @@ fn run_command(
         Output::of(global.json).show(&asked.listing(global.state_dir.as_deref())?)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::HarnessAnything = command {
+        Output::of(global.json).show_if_still_reading(&commands::HARNESS_ANYTHING)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Command::WfToml = command {
         Output::of(global.json).show(&wf_toml::HowToWriteIt::shown())?;
         return Ok(ExitCode::SUCCESS);

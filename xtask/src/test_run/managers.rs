@@ -108,6 +108,10 @@ impl Managers {
         )
     }
 
+    pub fn count_jobs(&self) -> bool {
+        self.why_none.is_none()
+    }
+
     pub fn told(&self) -> String {
         self.why_none.as_ref().map_or_else(String::new, |why| {
             format!(

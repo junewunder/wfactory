@@ -11,6 +11,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use tracker::{Candidate, Claim, LanderTakes, Taken, Tracker, Unit, UnitId};
 
+use crate::land::stack::Stack;
 use crate::lander::unserved_in_landing;
 use crate::review::REVIEW_STEP;
 use crate::session::SESSION_STEP;
@@ -165,12 +166,16 @@ pub fn preview(
     }
     in_flight.retain(|unit| !unit.holder.as_deref().is_some_and(held_by_a_session));
     let landings = Tracker::new(setup.store).landing(&LanderTakes::Every)?;
+    let mut stacks = Vec::new();
+    for taken in &landings {
+        stacks.extend(stack_led_by(setup, taken)?);
+    }
     let mut previews = Vec::new();
     for unit in in_flight {
         previews.push(preview_one(setup, programs, unit)?);
     }
     for taken in landings {
-        previews.push(preview_landing(setup, lander, taken)?);
+        previews.push(preview_landing(setup, lander, &stacks, taken)?);
     }
     previews.sort_by_key(|preview| preview.unit);
     Ok(previews)
@@ -210,7 +215,24 @@ fn preview_one(setup: &mut Setup<'_>, programs: &Programs, unit: Unit) -> Result
     previewed(setup, claim, 0, None, fate)
 }
 
-fn preview_landing(setup: &mut Setup<'_>, lander: Lander, taken: Taken) -> Result<Preview, Error> {
+fn stack_led_by(setup: &Setup<'_>, taken: &Taken) -> Result<Option<Stack>, Error> {
+    let candidate = &taken.candidate;
+    candidate.steps_from.map_or(Ok(None), |steps_from| {
+        Stack::led_by(
+            setup.store.sql()?,
+            taken.unit.id,
+            candidate.attempt,
+            steps_from,
+        )
+    })
+}
+
+fn preview_landing(
+    setup: &mut Setup<'_>,
+    lander: Lander,
+    stacks: &[Stack],
+    taken: Taken,
+) -> Result<Preview, Error> {
     let span = tracing::info_span!(
         "preview",
         unit = taken.unit.id.0,
@@ -224,6 +246,8 @@ fn preview_landing(setup: &mut Setup<'_>, lander: Lander, taken: Taken) -> Resul
     };
     let candidate = taken.candidate.clone();
     let steps_from = taken.candidate.steps_from.unwrap_or_default();
+    let led = stack_led_by(setup, &taken)?;
+    let in_a_stack = stacks.iter().any(|stack| stack.holds(candidate.id));
     let entry = Entry::of(taken, setup.scopes.as_ref()).and_then(|entry| {
         let of = LanderOf::chosen(setup.scopes.as_ref(), entry.scope.as_deref())?;
         Ok((entry, of))
@@ -232,10 +256,16 @@ fn preview_landing(setup: &mut Setup<'_>, lander: Lander, taken: Taken) -> Resul
         Err(error) => Fate::Stops {
             why: error.to_string(),
         },
+        Ok(_) if in_a_stack && led.is_none() => fate_of_end(None),
         Ok((entry, of)) => {
             let mut desk = Desk::previewing(setup, &of);
-            let ended = catch_unwind(AssertUnwindSafe(|| {
-                lander(&mut desk, std::slice::from_ref(&entry))
+            let ended = catch_unwind(AssertUnwindSafe(|| match &led {
+                Some(stack) => {
+                    let _ = desk.land(&entry, |cx| cx.land_stack(stack));
+                }
+                None => {
+                    lander(&mut desk, std::slice::from_ref(&entry));
+                }
             }));
             match (desk.into_fate(), ended) {
                 (Some(fate), Ok(_)) => fate,
