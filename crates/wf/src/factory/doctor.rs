@@ -2,6 +2,7 @@ mod agent_apps;
 mod checkout;
 mod files;
 mod fix;
+mod git;
 mod github;
 mod jobs_start;
 mod private;
@@ -33,6 +34,7 @@ const FINDINGS: &[&dyn Finding] = &[
     &server::Server,
     &state::StateDirectory,
     &programs::Programs,
+    &git::Git,
     &jobs_start::JobsStart,
     &agent_apps::AgentApps,
     &github::GitHub,
@@ -157,7 +159,8 @@ impl Render for Diagnosis {
                 .findings
                 .iter()
                 .map(|shown| {
-                    if [session::ABOUT, private::ABOUT_THE_SESSION].contains(&shown.about)
+                    if [git::ABOUT, session::ABOUT, private::ABOUT_THE_SESSION]
+                        .contains(&shown.about)
                         && let Stands::Working { evidence } = &shown.stands
                     {
                         format!("{} ({evidence})", shown.about)

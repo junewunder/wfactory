@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
+use git_places::{GitVersion, OLDEST_GIT, OLDEST_GIT_FOR_LANES};
 use os::{NoManager, Os};
 
 use crate::cli::FactoryCommand;
@@ -100,6 +103,43 @@ pub fn unrunnable_requirement(
 
 pub fn unfit_program(starting: Starting, why: &str) -> String {
     format!("{}: {why}", starting.did_nothing())
+}
+
+const GIT_ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+
+pub fn git_the_jobs_get(env: &BTreeMap<String, String>) -> Option<GitVersion> {
+    let asks = ["--version".into()];
+    let here = Path::new(".");
+    let ran = os::run_given_only(env, here, Path::new("git"), &asks, GIT_ANSWERS_WITHIN).ok()?;
+    GitVersion::said_by(&ran.stdout)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "git is {found} on the PATH that lanes get, and lanes and wf's own merges need git {}.{} or newer. Setup, trust and checks work without it, with git {}.{} or newer",
+    OLDEST_GIT_FOR_LANES.0,
+    OLDEST_GIT_FOR_LANES.1,
+    OLDEST_GIT.0,
+    OLDEST_GIT.1
+)]
+pub struct GitTooOldForLanes {
+    found: GitVersion,
+}
+
+impl GitTooOldForLanes {
+    pub fn of(found: GitVersion) -> Option<GitTooOldForLanes> {
+        found
+            .is_before(OLDEST_GIT_FOR_LANES)
+            .then_some(GitTooOldForLanes { found })
+    }
+
+    pub fn refuses(&self, starting: Starting) -> String {
+        format!(
+            "{}: {self}. Install a newer git, then run {} again",
+            starting.did_nothing(),
+            starting.command()
+        )
+    }
 }
 
 const BRANCHES_NAMED: usize = 10;

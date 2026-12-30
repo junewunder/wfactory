@@ -104,11 +104,13 @@ impl Factory {
         let path = env.get(os::PATH).map(String::as_str);
         let gh = self.gh.program.to_string_lossy();
         let asks_gh = self.needs_github_sign_in && !required.contains(&&*gh);
+        let old_git = crate::up::git_the_jobs_get(&env).and_then(crate::up::GitTooOldForLanes::of);
         let refusals: Vec<String> = required
             .iter()
             .copied()
             .chain(asks_gh.then_some(&*gh))
             .filter_map(|program| crate::up::unrunnable_requirement(starting, program, path))
+            .chain(old_git.map(|old| old.refuses(starting)))
             .collect();
         (!refusals.is_empty()).then(|| refusals.join("\n"))
     }

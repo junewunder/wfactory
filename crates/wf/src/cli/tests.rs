@@ -103,11 +103,26 @@ fn every_help_that_names_the_hook_handlers_names_the_guards_start_lines_and_issu
     assert_eq!(naming, ["hook", "mcp"]);
 }
 
+#[test]
+fn the_help_of_up_and_of_doctor_names_the_git_that_lanes_need_and_the_one_checks_need() {
+    let shown = |(major, minor): (u32, u32)| format!("{major}.{minor}");
+    for command in ["up", "doctor"] {
+        let help = help_below(command);
+        for needed in [git_places::OLDEST_GIT, git_places::OLDEST_GIT_FOR_LANES] {
+            assert!(help.contains(&shown(needed)), "{command}: {needed:?}");
+        }
+    }
+}
+
 fn news_help() -> String {
+    help_below("news")
+}
+
+fn help_below(command: &str) -> String {
     use clap::CommandFactory;
 
     super::FactoryCli::command()
-        .find_subcommand("news")
+        .find_subcommand(command)
         .and_then(clap::Command::get_after_help)
         .unwrap()
         .to_string()

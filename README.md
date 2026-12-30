@@ -27,7 +27,8 @@ commands, checks or cached steps, and ask me before you add anything.
 <details>
 <summary>Or install it and try it yourself, without committing anything</summary>
 
-You need Git 2.34 or newer. On macOS, install wf with Rust 1.100 or newer,
+You need Git 2.34 or newer, and lanes need 2.38 or newer.
+On macOS, install wf with Rust 1.100 or newer,
 using `cargo install --git https://github.com/junewunder/wfactory --root ~/.local plain-wf`,
 then run `~/.local/bin/wf setup` at the top of your repo's main checkout.
 

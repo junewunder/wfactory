@@ -6,7 +6,9 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
-use git_places::{LISTS_TREES, ListedTree, OLDEST_GIT, UnclearTrees, absolute, listed_trees};
+use git_places::{
+    GitVersion, LISTS_TREES, ListedTree, OLDEST_GIT, UnclearTrees, absolute, listed_trees,
+};
 use tracing::Level;
 use tracing_subscriber::filter::{FilterExt, LevelFilter, filter_fn};
 use tracing_subscriber::layer::{Filter, SubscriberExt};
@@ -206,7 +208,7 @@ pub enum NoMainCheckout {
     OLDEST_GIT.1
 )]
 pub struct GitTooOld {
-    found: String,
+    found: GitVersion,
 }
 
 impl GitTooOld {
@@ -216,12 +218,11 @@ impl GitTooOld {
     }
 
     fn said_by(answer: &str) -> Option<GitTooOld> {
-        let found = answer.strip_prefix("git version ")?.split(' ').next()?;
-        let mut numbers = found.split('.').map_while(|part| part.parse::<u32>().ok());
-        let version = (numbers.next()?, numbers.next()?);
-        (version < OLDEST_GIT).then(|| GitTooOld {
-            found: found.to_owned(),
-        })
+        GitTooOld::of(GitVersion::said_by(answer)?)
+    }
+
+    pub(crate) fn of(found: GitVersion) -> Option<GitTooOld> {
+        found.is_before(OLDEST_GIT).then_some(GitTooOld { found })
     }
 }
 

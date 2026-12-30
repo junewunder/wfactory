@@ -798,6 +798,49 @@ fn a_lane_by_hand_and_up_refuse_without_the_default_workers_program_and_claim_no
 }
 
 #[test]
+fn a_lane_by_hand_and_up_refuse_a_git_too_old_for_lanes_and_claim_nothing() {
+    let kept = Kept::new(&["slugify"]);
+    let inherited = std::env::var("PATH").unwrap();
+    let with_git = |version: &str, args: &[&str]| {
+        let bin = kept.root.join(format!("git-{version}"));
+        let answers = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo git version {version}; exit; }}\nPATH='{inherited}' exec git \"$@\"\n"
+        );
+        os::write_program(bin.join("git"), answers).unwrap();
+        let path = format!("{}:{inherited}", bin.display());
+        kept.toy(args).env("PATH", path).output().unwrap()
+    };
+    let previews = ["up", "--lanes", "1", "--dry-run"];
+    for (args, did_nothing) in [
+        (&previews[..], "up started nothing"),
+        (&["up", "--lanes", "1"], "up started nothing"),
+        (
+            &["lane", "--name", "a", "--once"],
+            "the lane claimed nothing",
+        ),
+    ] {
+        let refused = with_git("2.34.1", args);
+        assert!(!refused.status.success(), "{args:?}: {refused:?}");
+        let said = String::from_utf8_lossy(&refused.stderr);
+        for part in [
+            did_nothing,
+            "git is 2.34.1",
+            "need git 2.38 or newer",
+            "Setup, trust and checks work without it",
+        ] {
+            assert!(said.contains(part), "{args:?}: {part}: {said}");
+        }
+    }
+    assert!(kept.closed(), "a refused up opens no run");
+    assert_eq!(
+        (kept.state_of(1).as_str(), kept.attempt_of(1)),
+        ("queued", 0)
+    );
+    let previewed = with_git("2.38.0", &previews);
+    assert!(previewed.status.success(), "{previewed:?}");
+}
+
+#[test]
 fn up_lane_and_lander_refuse_without_the_branch_they_land_on_and_start_while_nobody_can_tell() {
     const COMMANDS: [(&[&str], &str); 4] = [
         (&["up", "--lanes", "1", "--dry-run"], "up started nothing"),
