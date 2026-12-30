@@ -293,6 +293,7 @@ struct Going<'a> {
     kept_schema: i64,
     live: PathBuf,
     keeper: JobName,
+    keepers_env: BTreeMap<String, String>,
 }
 
 impl Going<'_> {
@@ -391,16 +392,13 @@ impl Going<'_> {
 
     fn install(&self, image: &mut crate::run_image::RunImage) -> anyhow::Result<PathBuf> {
         let os = self.ground.os;
-        let env = os
-            .service_env(&self.keeper)?
-            .unwrap_or_else(|| self.ground.passed_env.clone());
         let exe = image.publish()?.to_path_buf();
         let mut service = crate::up::KeeperService {
             factory: self.ground.factory,
             exe: &exe.to_string_lossy(),
             state_dir: self.ground.state_dir,
             root: &self.ground.repo.root,
-            env,
+            env: self.keepers_env.clone(),
         }
         .service(self.keeper.clone());
         if self.kept_schema < store::schema_with(RUN_ENVIRONMENT)? {
@@ -489,6 +487,23 @@ impl Going<'_> {
     }
 }
 
+impl Ground<'_> {
+    fn env_for_the_kept_keeper(
+        &self,
+        keeper: &JobName,
+    ) -> anyhow::Result<BTreeMap<String, String>> {
+        let installed = self.os.service_env(keeper)?;
+        Ok(installed.unwrap_or_else(|| self.passed_env.clone()))
+    }
+
+    fn git_too_old_for_the_kept_lanes(&self, env: &BTreeMap<String, String>) -> Option<String> {
+        let mut env = env.clone();
+        let path = self.os.path_for_a_job(&env).path;
+        env.extend(path.map(|path| (os::PATH.to_owned(), path)));
+        crate::up::git_too_old_to_start(crate::up::Starting::Back, &env)
+    }
+}
+
 fn already_swapped(found: &Found, kept: &WayBack, kept_store: &Found) -> bool {
     !found.shut
         && found.schema == kept_store.schema
@@ -512,6 +527,10 @@ pub fn move_back(ground: &Ground<'_>, dry_run: bool) -> anyhow::Result<BackLine>
         .context("up --back changed nothing: no run is open, so there is none to move back")?;
     let keeper = crate::up::open_runs_keeper(ground.state_dir)?
         .context("up --back changed nothing: the open run has no keeper to name")?;
+    let keepers_env = ground.env_for_the_kept_keeper(&keeper)?;
+    if let Some(refused) = ground.git_too_old_for_the_kept_lanes(&keepers_env) {
+        anyhow::bail!(refused);
+    }
     let span = tracing::info_span!("up_goes_back", run = run.id, onto = %kept.build);
     let _entered = span.enter();
     let mut moves = Moves {
@@ -527,6 +546,7 @@ pub fn move_back(ground: &Ground<'_>, dry_run: bool) -> anyhow::Result<BackLine>
         kept_schema: kept_store.schema,
         live,
         keeper,
+        keepers_env,
     };
     let dir = tempfile::Builder::new()
         .prefix(PREPARED_PREFIX)
@@ -555,8 +575,9 @@ pub fn move_back(ground: &Ground<'_>, dry_run: bool) -> anyhow::Result<BackLine>
     let mut image = going.image()?;
     anyhow::ensure!(
         crate::way_back::newest(ground.state_dir)?.as_ref() == Some(&going.kept)
-            && store::find(&going.live)? == found,
-        "up --back changed nothing: another up moved the run meanwhile. Look at status, then run it again if it is still needed"
+            && store::find(&going.live)? == found
+            && ground.env_for_the_kept_keeper(&going.keeper)? == going.keepers_env,
+        "up --back changed nothing: another up moved or changed the run meanwhile. Look at status, then run it again if it is still needed"
     );
     if found.shut {
         moves.on(Event::FindShut)?;

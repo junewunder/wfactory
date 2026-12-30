@@ -29,7 +29,13 @@ impl World {
         for program in ["claude", "lint"] {
             os::write_program(world.bin().join(program), "#!/bin/sh\n").unwrap();
         }
+        world.has_git("2.40.0");
         world
+    }
+
+    fn has_git(&self, version: &str) {
+        let answers = format!("#!/bin/sh\necho git version {version}\n");
+        os::write_program(self.bin().join("git"), answers).unwrap();
     }
 
     fn git(&self, args: &[&str]) {
@@ -181,7 +187,7 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"run_check"}]}}'
         let found = world.diagnosis(&["lint"]);
         let said = found.human();
         assert_eq!(said.lines().count(), 1, "{said}");
-        assert!(said.starts_with("x: this harness works here: checkout, server, state directory, programs, jobs, agent apps, session ("), "{found:?}");
+        assert!(said.starts_with("x: this harness works here: checkout, server, state directory, programs, git (2.40.0), jobs, agent apps, session ("), "{found:?}");
         assert!(said.contains("run_check"), "{said}");
         assert!(found.works);
         assert!(world.every_file() == before, "a file changed");
@@ -653,12 +659,70 @@ fn what_cannot_be_found_out_is_unknown_and_never_working() {
         let why = evidence_of_unknown(shown.stands);
         assert!(!why.is_empty(), "{}", shown.about);
     }
-    for shown in Diagnosis::by(&FINDINGS[5..], &here).findings {
+    for shown in Diagnosis::by(&FINDINGS[6..], &here).findings {
         evidence_of_unknown(shown.stands);
     }
     let unsaid = Factory::new("x");
     let why = evidence_of_unknown(only(&super::server::Server, &world.here(&unsaid)));
     assert!(why.contains("add .built_from("), "{why}");
+}
+
+#[test]
+fn a_git_too_old_for_lanes_is_broken_where_there_are_lanes_and_one_too_old_for_wf_everywhere() {
+    let world = World::new();
+    let path = world.bin().display().to_string();
+    let with_lanes = world.factory(&["lint"]);
+    let without = Factory::plain_wf().env("PATH", &path);
+    let seen = |factory: &Factory, version: &str| {
+        world.has_git(version);
+        only(&super::git::Git, &world.here(factory))
+    };
+    let by_hand = |stands: Stands| match stands {
+        Stands::Broken {
+            evidence,
+            fix: Fix::ByHand(what),
+        } => (evidence, what),
+        other => panic!("{other:?}"),
+    };
+
+    for version in ["2.34.1", "2.39.5"] {
+        let (evidence, fix) = by_hand(seen(&with_lanes, version));
+        for part in [
+            &*format!("git is {version}"),
+            "need git 2.40 or newer",
+            "Setup, trust and checks work without it",
+        ] {
+            assert!(evidence.contains(part), "{part}: {evidence}");
+        }
+        assert_eq!(fix, "install git 2.40 or newer");
+    }
+    match seen(&without, "2.34.1") {
+        Stands::Working { evidence } => {
+            assert!(evidence.contains("need git 2.40 or newer"), "{evidence}");
+            assert!(evidence.contains("has no lanes"), "{evidence}");
+        }
+        other => panic!("{other:?}"),
+    }
+    for factory in [&with_lanes, &without] {
+        assert_eq!(seen(factory, "2.40.0"), Stands::working("2.40.0"));
+    }
+    let (evidence, fix) = by_hand(seen(&with_lanes, "2.33.8"));
+    for part in [
+        "git is 2.33.8",
+        "merges need git 2.40 or newer",
+        "Setup, trust and checks need git 2.34 or newer",
+    ] {
+        assert!(evidence.contains(part), "{part}: {evidence}");
+    }
+    assert_eq!(
+        fix, "install git 2.40 or newer",
+        "up still refuses a factory with lanes on git 2.34"
+    );
+    let (evidence, fix) = by_hand(seen(&without, "2.33.8"));
+    assert!(evidence.contains("needs git 2.34 or newer"), "{evidence}");
+    assert_eq!(fix, "install git 2.34 or newer");
+    std::fs::remove_file(world.bin().join("git")).unwrap();
+    evidence_of_unknown(only(&super::git::Git, &world.here(&with_lanes)));
 }
 
 struct Panics;

@@ -291,6 +291,24 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
+    fn json_with_path(&self, path: &str, args: &[&str]) -> Value {
+        let mut command = self.toy(&["--json"]);
+        let output = command.args(args).env("PATH", path).output().unwrap();
+        assert!(output.status.success(), "toy {args:?}: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn puts_git_in(&self, folder: &Path, version: &str) {
+        let inherited = std::env::var("PATH").unwrap();
+        let partial = self.root.join("git.partial");
+        let answers = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo git version {version}; exit; }}\nPATH='{inherited}' exec git \"$@\"\n"
+        );
+        os::write_program(&partial, answers).unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::rename(&partial, folder.join("git")).unwrap();
+    }
+
     fn status(&self) -> Value {
         self.json(&["status"])
     }
@@ -757,7 +775,8 @@ const PROGRAMS_OF_THE_TOY: [&str; 7] = [
 ];
 
 #[test]
-fn a_lane_by_hand_and_up_refuse_without_the_default_workers_program_and_claim_nothing() {
+fn a_lane_by_hand_and_up_refuse_without_the_workers_program_or_a_git_new_enough_for_lanes_and_claim_nothing()
+ {
     let kept = Kept::new(&["slugify"]);
     let bin = kept.path_of(&PROGRAMS_OF_THE_TOY);
     let on_that_path = |args: &[&str]| {
@@ -780,6 +799,55 @@ fn a_lane_by_hand_and_up_refuse_without_the_default_workers_program_and_claim_no
         }
         assert!(!said.contains("requires python3"), "{args:?}: {said}");
     }
+
+    let inherited = std::env::var("PATH").unwrap();
+    let old_git = kept.root.join("old-git");
+    kept.puts_git_in(&old_git, "2.34.1");
+    let old_first = format!("{}:{inherited}", old_git.display());
+    let by_hand = ["lane", "--name", "a", "--once"];
+    let up = ["up", "--lanes", "1"];
+    let refused_on = |args: &[&str], own_path: &str, keeper_path: Option<&str>| {
+        let mut command = kept.toy(args);
+        command
+            .env("PATH", own_path)
+            .envs(keeper_path.map(|path| (toy::KEEPER_PATH_ENV, path)));
+        let refused = command.output().unwrap();
+        assert!(!refused.status.success(), "{args:?}: {refused:?}");
+        String::from_utf8(refused.stderr).unwrap()
+    };
+    for (args, own_path, keeper_path, did_nothing) in [
+        (&by_hand[..], &old_first, None, "the lane claimed nothing"),
+        (
+            &by_hand,
+            &old_first,
+            Some(&*inherited),
+            "the lane claimed nothing",
+        ),
+        (&up, &old_first, None, "up started nothing"),
+        (&up, &inherited, Some(&*old_first), "up started nothing"),
+    ] {
+        let said = refused_on(args, own_path, keeper_path);
+        for part in [
+            did_nothing,
+            "git is 2.34.1",
+            "need git 2.40 or newer",
+            "Setup, trust and checks work without it",
+        ] {
+            assert!(said.contains(part), "{args:?}: {part}: {said}");
+        }
+    }
+    let for_its_worker = {
+        let mut command = kept.toy(&by_hand);
+        command
+            .env(toy::KEEPER_PATH_ENV, &old_first)
+            .env(toy::REQUIRES_ENV, "no-such-program");
+        String::from_utf8(command.output().unwrap().stderr).unwrap()
+    };
+    assert!(
+        for_its_worker.contains("requires no-such-program") && !for_its_worker.contains("git is"),
+        "a lane by hand runs the git on its own PATH: {for_its_worker}"
+    );
+    assert!(kept.closed(), "a refused up opens no run");
     assert_eq!(
         (kept.state_of(1).as_str(), kept.attempt_of(1)),
         ("queued", 0)
@@ -1285,7 +1353,13 @@ fn a_run_keeps_its_build_when_all_of_it_is_killed_moves_to_another_under_its_ses
 {
     let kept = Kept::installed(&["slugify", "clamp"]);
     let before = kept.landed();
-    let first = kept.json(&["up", "--lanes", "1"]);
+    let first_on_the_path = kept.root.join("first-on-the-path");
+    let path = format!(
+        "{}:{}",
+        first_on_the_path.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let first = kept.json_with_path(&path, &["up", "--lanes", "1"]);
     works_its_first_session(&kept, &first);
     until(&kept, "the lander runs", || {
         kept.member(THE_LANDERS_SEAT).is_some()
@@ -1337,7 +1411,7 @@ fn a_run_keeps_its_build_when_all_of_it_is_killed_moves_to_another_under_its_ses
     );
 
     let held = kept.running_member(1);
-    let moved = kept.json(&["up", "--lanes", "1"]);
+    let moved = kept.json_with_path(&path, &["up", "--lanes", "1"]);
     assert_eq!(
         (&moved["moves"], &moved["installed"], &moved["build"]),
         (&true.into(), &"changed".into(), &apart["installed"]),
@@ -1363,7 +1437,7 @@ fn a_run_keeps_its_build_when_all_of_it_is_killed_moves_to_another_under_its_ses
         session,
         "the session runs on as the same job through the kill and the move"
     );
-    let again = kept.json(&["up", "--lanes", "1"]);
+    let again = kept.json_with_path(&path, &["up", "--lanes", "1"]);
     assert_eq!(again["moves"], false, "{again}");
     assert!(image.exists(), "the session still needs its submit command");
 
@@ -1416,6 +1490,33 @@ fn a_run_keeps_its_build_when_all_of_it_is_killed_moves_to_another_under_its_ses
             .collect()
     };
     let expected = [(1, String::from("done")), (2, String::from("queued"))];
+
+    let service_file = runtime_service_dir().join(format!("{keeper}.service"));
+    let service = std::fs::read_to_string(&service_file).unwrap();
+    kept.puts_git_in(&first_on_the_path, "2.39.5");
+    for args in [&["up", "--back", "--dry-run"][..], &["up", "--back"]] {
+        let refused = kept.toy(args).output().unwrap();
+        assert!(!refused.status.success(), "{args:?}: {refused:?}");
+        let said = String::from_utf8(refused.stderr).unwrap();
+        for part in [
+            "up --back changed nothing",
+            "git is 2.39.5",
+            "need git 2.40 or newer",
+            "then run up --back again",
+        ] {
+            assert!(said.contains(part), "{args:?}: {part}: {said}");
+        }
+    }
+    assert!(kept.on_build(&moved["build"]));
+    assert_eq!(kept.status()["way_back"], moved["way_back"]);
+    assert_eq!(std::fs::read_to_string(&service_file).unwrap(), service);
+    assert_eq!(
+        kept.running_member(1),
+        of_the_new_build,
+        "a refused up --back stops no lane"
+    );
+    std::fs::remove_file(first_on_the_path.join("git")).unwrap();
+
     let preview = kept.json(&["up", "--back", "--dry-run"]);
     assert_eq!(states(&preview), expected, "{preview}");
     assert!(kept.on_build(&moved["build"]));
