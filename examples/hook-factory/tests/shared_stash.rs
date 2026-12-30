@@ -8,8 +8,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{MadeOnce, command_in_world, until_the_digest_of_can_be_kept};
 
+const HOOK_FACTORY: &str = env!("CARGO_BIN_EXE_hook-factory");
+const STATE: &str = "state";
 const SESSION: &str = "0193b3c4-stash";
 const FIRST_SECOND: i64 = 1_700_000_000;
 const SECONDS_BETWEEN_COMMANDS: i64 = 100;
@@ -40,9 +42,23 @@ impl World {
         }
         world.git("mine", &["add", "."]);
         world.git("mine", &["commit", "-q", "-m", "first"]);
-        let made = world.command(&["job", "sweep"]).output().unwrap();
-        assert!(made.status.success(), "{made:?}");
+        world.has_a_store_and_the_digest_of_the_program();
         world
+    }
+
+    fn has_a_store_and_the_digest_of_the_program(&self) {
+        static MADE: MadeOnce = MadeOnce::new();
+        MADE.put_in(self.dir.path(), |home| {
+            until_the_digest_of_can_be_kept(Path::new(HOOK_FACTORY)).unwrap();
+            let made = self
+                .command(&["job", "sweep"])
+                .env("HOME", home)
+                .env("WF_STATE_DIR", home.join(STATE))
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        })
+        .unwrap();
     }
 
     fn with_two_trees() -> World {
@@ -116,12 +132,12 @@ impl World {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
+        let mut command = command_in_world(HOOK_FACTORY, self.dir.path());
         command
             .args(args)
             .current_dir(self.at("mine"))
             .env("HOME", self.dir.path())
-            .env("WF_STATE_DIR", self.dir.path().join("state"))
+            .env("WF_STATE_DIR", self.dir.path().join(STATE))
             .env("HOOK_HANDLERS", "looks-first")
             .env("HOOK_PACKS", "ready=shared-stash")
             .env("HOOK_LIMIT_MS", "60000")
