@@ -30,6 +30,7 @@ pub enum Event {
     Failed,
     FailsAtTheTipToo,
     NoVerdict,
+    StackSplits,
     Pushed,
     Moved,
     KeptMoving,
@@ -59,6 +60,7 @@ impl Machine for State {
         (S::Rebasing, E::Conflict, S::Refused),
         (S::Rebasing, E::RebasedOntoWhatItsChecksRead, S::Checking),
         (S::Rebasing, E::RebasedAroundWhatItsChecksRead, S::Pushing),
+        (S::Rebasing, E::StackSplits, S::PutBack),
         (S::Rebasing, E::Recall, S::Stopped),
         (S::Rebasing, E::Lost, S::Stopped),
         (S::Rebasing, E::Broke, S::PutBack),
@@ -66,6 +68,7 @@ impl Machine for State {
         (S::Checking, E::Failed, S::Refused),
         (S::Checking, E::FailsAtTheTipToo, S::PutBack),
         (S::Checking, E::NoVerdict, S::PutBack),
+        (S::Checking, E::StackSplits, S::PutBack),
         (S::Checking, E::Recall, S::Stopped),
         (S::Checking, E::Lost, S::Stopped),
         (S::Checking, E::Broke, S::PutBack),
@@ -156,6 +159,14 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn a_stack_that_fails_is_put_back_to_be_split_and_never_refused() {
+        for state in [State::Rebasing, State::Checking] {
+            assert_eq!(state.on(Event::StackSplits), Some(State::PutBack));
+        }
+        assert_eq!(State::Pushing.on(Event::StackSplits), None);
     }
 
     #[test]

@@ -1,0 +1,2 @@
+What changed: The enum `Refusal` has a new variant, `Refusal::LeftTheStack`. The lander gives it to a change whose stack failed, moved or could not hold it. The change is put back without counting, and is checked again in a smaller stack or alone.
+What to do: Nothing unless the factory matches every variant of `Refusal`. Where it does, treat this one as no verdict on the work. Candidates still land one at a time unless the factory calls `.lands_in_stacks_of(n)`.

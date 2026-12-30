@@ -15,6 +15,7 @@ use crate::check_again::CHECK_PAUSE_STEP;
 use crate::command::RUN_STEP;
 use crate::gather::GATHER_STEP;
 use crate::land::LANDING_REBASE_STEP;
+use crate::land::stack::{STACK_PUSH_STEP, STACK_REBASE_STEP, STACK_STEP};
 use crate::measure::{CHECK_OUT_STEP, MEASURE_HEAD_STEP};
 use crate::observe::OBSERVE_STEP;
 use crate::open_failure::RUN_AGAIN_STEP;
@@ -341,6 +342,9 @@ fn name_of_another_step(row: &Row, step: &TimedStep) -> String {
         REBASE_STEP => String::from("rebase onto the branch's tip"),
         LANDING_REBASE_STEP => String::from("rebase to land"),
         LANDING_PUSH_STEP => String::from("push to land"),
+        STACK_STEP => String::from("choose the changes to land together"),
+        STACK_REBASE_STEP => String::from("stack the changes on the branch"),
+        STACK_PUSH_STEP => String::from("push the stack to land"),
         PULL_REQUEST_STEP => String::from("open the pull request"),
         PULL_REQUEST_SYNC_STEP => String::from("take in the pull request's branch"),
         BASE_SYNC_STEP => String::from("merge the base branch in"),
