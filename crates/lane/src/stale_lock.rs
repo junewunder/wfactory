@@ -118,12 +118,7 @@ impl<'g> Git<'g> {
     }
 
     fn git_dirs(&self, dir: &Path) -> Option<GitDirs> {
-        let asked = [
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-dir",
-            "--git-common-dir",
-        ];
+        let asked = git_places::absolute(&["--git-dir", "--git-common-dir"]);
         let ran = self.ran_with(dir, &asked, &[]).ok()?;
         let mut lines = ran.stdout.lines();
         Some(GitDirs {

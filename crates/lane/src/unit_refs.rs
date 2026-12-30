@@ -8,7 +8,7 @@ use tracker::{Unit, UnitId};
 use crate::git::Git;
 use crate::lander::delete_ref;
 use crate::work::unit_of_ref;
-use crate::workspace::{TreesHeld, holders};
+use crate::workspace::{TreesHeld, holders_among};
 use crate::{BROUGHT_REFS, CANDIDATE_REFS, Error, PR_REFS, Repo, START_REFS, Setup, UNDO_REFS};
 
 const HEAD: &str = "HEAD";
@@ -140,16 +140,17 @@ pub(crate) fn delete_of_finished(
             Some((name, finished.iter().find(|found| found.unit == owner)?))
         })
         .collect();
-    let porcelain = if of_finished.is_empty() {
-        String::new()
+    let listed = if of_finished.is_empty() {
+        Vec::new()
     } else {
-        git.run(root, &["worktree", "list", "--porcelain"])?
+        git.bytes(root, &git_places::LISTS_TREES, None)?
     };
     drop(trees);
     let mut deleted = Vec::new();
     let mut kept = BTreeSet::new();
     for (name, owner) in of_finished {
-        if !holders(&porcelain, name).is_empty() || keeps_finished_work(setup, git, owner, name)? {
+        if !holders_among(&listed, name).is_empty() || keeps_finished_work(setup, git, owner, name)?
+        {
             kept.insert(name.to_owned());
             continue;
         }

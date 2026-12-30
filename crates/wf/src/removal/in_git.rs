@@ -42,7 +42,7 @@ pub(super) struct InGit {
 struct Tree {
     path: PathBuf,
     moved_to: Option<PathBuf>,
-    head: String,
+    head: Option<String>,
     branch: Option<String>,
 }
 
@@ -51,29 +51,21 @@ pub(super) fn common_dir(top: &Path) -> anyhow::Result<PathBuf> {
 }
 
 fn git_dir(git: &Git<'_>, top: &Path, which: &str) -> anyhow::Result<PathBuf> {
-    let found = PathBuf::from(git.run(top, &["rev-parse", "--path-format=absolute", which])?);
+    let found = PathBuf::from(git.run(top, &git_places::absolute(&[which]))?);
     Ok(found.canonicalize()?)
 }
 
 fn trees_of(git: &Git<'_>, main: &Path) -> anyhow::Result<Vec<Tree>> {
-    let mut trees: Vec<Tree> = Vec::new();
-    for line in git.run(main, &["worktree", "list", "--porcelain"])?.lines() {
-        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
-        if key == "worktree" {
-            let path = PathBuf::from(value);
-            trees.push(Tree {
-                path: path.canonicalize().unwrap_or(path),
-                ..Tree::default()
-            });
-        } else if let Some(tree) = trees.last_mut() {
-            match key {
-                "HEAD" => value.clone_into(&mut tree.head),
-                "branch" => tree.branch = Some(value.to_owned()),
-                _ => {}
-            }
-        }
-    }
-    Ok(trees)
+    let listed = git.bytes(main, &git_places::LISTS_TREES, None)?;
+    let trees = git_places::listed_trees(&listed)
+        .into_iter()
+        .map(|tree| Tree {
+            path: tree.path.canonicalize().unwrap_or(tree.path),
+            moved_to: None,
+            head: tree.head,
+            branch: tree.branch,
+        });
+    Ok(trees.collect())
 }
 
 impl Tree {
@@ -211,8 +203,8 @@ impl InGit {
                 continue;
             }
             let path = place.display().to_string();
-            if branch.is_none() {
-                lost.note_commits(&path, &tree.head, shown)?;
+            if let (None, Some(head)) = (branch, &tree.head) {
+                lost.note_commits(&path, head, shown)?;
             }
             if tree.moved_to.is_some() || !place.is_dir() {
                 continue;
@@ -311,8 +303,7 @@ impl InGit {
             outside
                 .iter()
                 .filter(|tree| tree.branch.is_none())
-                .map(|tree| tree.head.clone())
-                .filter(|head| head.bytes().any(|digit| digit != b'0')),
+                .filter_map(|tree| tree.head.clone()),
         );
         Ok(staying)
     }

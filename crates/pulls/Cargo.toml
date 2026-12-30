@@ -11,6 +11,7 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 failures.workspace = true
+git-places.workspace = true
 issue-reading.workspace = true
 jiff.workspace = true
 lane.workspace = true

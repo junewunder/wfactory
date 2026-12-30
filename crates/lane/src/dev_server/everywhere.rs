@@ -148,12 +148,8 @@ struct TreesGitLists {
 impl TreesGitLists {
     fn read(checkout: &Path) -> Result<TreesGitLists, ToolError> {
         let git = Git::limited_to(DEFAULT_GIT_LIMIT);
-        let listed = git.bytes(checkout, &["worktree", "list", "--porcelain", "-z"], None)?;
-        let common = git.bytes(
-            checkout,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            None,
-        )?;
+        let listed = git.bytes(checkout, &git_places::LISTS_TREES, None)?;
+        let common = git.bytes(checkout, &git_places::absolute(&["--git-common-dir"]), None)?;
         let common = common.strip_suffix(b"\n").unwrap_or(&common);
         Ok(TreesGitLists::parse(
             &listed,
@@ -162,25 +158,18 @@ impl TreesGitLists {
     }
 
     fn parse(listed: &[u8], common_dir: &Path) -> TreesGitLists {
-        let mut branches = BTreeMap::new();
-        let mut names_the_main_checkout = true;
-        let mut tree: Option<PathBuf> = None;
-        for field in listed.split(|byte| *byte == 0) {
-            if let Some(path) = field.strip_prefix(b"worktree ") {
-                let path = PathBuf::from(OsStr::from_bytes(path));
-                if branches.is_empty() {
-                    names_the_main_checkout = real(&path) != real(common_dir);
-                }
-                branches.insert(real(&path), None);
-                tree = Some(real(&path));
-            } else if let (Some(branch), Some(tree)) = (field.strip_prefix(b"branch "), &tree) {
-                let branch = String::from_utf8_lossy(branch);
-                let branch = branch.strip_prefix(BRANCHES).unwrap_or(&branch).to_owned();
-                branches.insert(tree.clone(), Some(branch));
-            } else if field == b"bare" {
-                names_the_main_checkout = true;
-            }
-        }
+        let trees = git_places::listed_trees(listed);
+        let names_the_main_checkout = trees.iter().any(|tree| tree.is_bare)
+            || trees
+                .first()
+                .is_none_or(|first| real(&first.path) != real(common_dir));
+        let branches = trees
+            .into_iter()
+            .map(|tree| {
+                let plain = |name: String| name.strip_prefix(BRANCHES).unwrap_or(&name).to_owned();
+                (real(&tree.path), tree.branch.map(plain))
+            })
+            .collect();
         TreesGitLists {
             branches,
             names_the_main_checkout,
@@ -394,7 +383,7 @@ mod tests {
     #[test]
     fn no_checkout_is_gone_where_git_lists_its_store_in_place_of_the_main_checkout() {
         let gone = Path::new("/no/tree");
-        let listed = b"worktree /no/store\0HEAD 1\0branch refs/heads/main\0\0worktree /no/b\0HEAD 1\0detached\0\0";
+        let listed = b"worktree /no/store\nHEAD 1\nbranch refs/heads/main\n\nworktree /no/b\nHEAD 1\ndetached\n\n";
         let apart = TreesGitLists::parse(listed, Path::new("/no/store"));
         assert!(!apart.surely_leaves_out(gone));
         let beside = TreesGitLists::parse(listed, Path::new("/no/store/.git"));
@@ -404,7 +393,7 @@ mod tests {
             beside.branches[Path::new("/no/store")].as_deref(),
             Some("main")
         );
-        let bare = b"worktree /no/bare\0bare\0\0worktree /no/b\0HEAD 1\0detached\0\0";
+        let bare = b"worktree /no/bare\nbare\n\nworktree /no/b\nHEAD 1\ndetached\n\n";
         assert!(TreesGitLists::parse(bare, Path::new("/no/bare")).surely_leaves_out(gone));
     }
 }

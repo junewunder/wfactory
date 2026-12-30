@@ -468,19 +468,12 @@ impl Restore<'_> {
 
     fn checked_out_elsewhere(&self, git: &Git<'_>) -> anyhow::Result<BTreeMap<String, PathBuf>> {
         let of_the_state = self.state_dir.canonicalize()?;
-        let listed = git.run(self.root, &["worktree", "list", "--porcelain"])?;
-        let mut found = BTreeMap::new();
-        let mut tree = PathBuf::new();
-        for line in listed.lines() {
-            if let Some(path) = line.strip_prefix("worktree ") {
-                tree = PathBuf::from(path);
-            } else if let Some(branch) = line.strip_prefix("branch ")
-                && !tree.starts_with(&of_the_state)
-            {
-                found.insert(branch.to_owned(), tree.clone());
-            }
-        }
-        Ok(found)
+        let listed = git.bytes(self.root, &git_places::LISTS_TREES, None)?;
+        Ok(git_places::listed_trees(&listed)
+            .into_iter()
+            .filter(|tree| !tree.path.starts_with(&of_the_state))
+            .filter_map(|tree| Some((tree.branch?, tree.path)))
+            .collect())
     }
 
     fn remove_timers(&self, prepared: &Prepared, planned: &[NotKept]) -> anyhow::Result<()> {

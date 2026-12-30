@@ -141,13 +141,7 @@ impl Repository<'_> {
 
     fn trees(&self, submodules: &mut Option<Submodules>) -> Result<Trees, Error> {
         let answer = self.line(
-            &[
-                "rev-parse",
-                "--show-object-format",
-                "--path-format=absolute",
-                "--git-path",
-                "index",
-            ],
+            &git_places::absolute(&["--show-object-format", "--git-path", "index"]),
             None,
         )?;
         let (format, real) = answer.split_once('\n').unwrap_or(("", &answer));

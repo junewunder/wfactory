@@ -179,27 +179,22 @@ impl Files {
 }
 
 pub fn trees_of(here: &WorkTree) -> anyhow::Result<Vec<Tree>> {
-    let answer = here.git(&["worktree", "list", "--porcelain", "-z"], None, None)?;
-    let mut trees = Vec::new();
-    let mut top: Option<WorkTree> = None;
-    let mut head = None;
-    let mut branch = None;
-    for field in answer.split(|byte| *byte == 0) {
-        if let Some(path) = field.strip_prefix(b"worktree ") {
-            top = Some(path_of(path))
-                .filter(|path| path.is_dir())
-                .and_then(|path| WorkTree::around(&path).filter(|tree| is_at(tree, &path)))
-                .filter(|tree| tree.repository == here.repository);
-        } else if let Some(id) = field.strip_prefix(b"HEAD ") {
-            head = (!is_no_object(id)).then(|| String::from_utf8_lossy(id).into_owned());
-        } else if let Some(name) = field.strip_prefix(b"branch ") {
-            let name = String::from_utf8_lossy(name);
-            branch = Some(name.strip_prefix(BRANCHES).unwrap_or(&name).to_owned());
-        } else if field.is_empty() {
-            let (head, branch) = (head.take(), branch.take());
-            trees.extend(top.take().map(|tree| Tree { tree, branch, head }));
-        }
-    }
+    let answer = here.git(&git_places::LISTS_TREES, None, None)?;
+    let mut trees: Vec<Tree> = git_places::listed_trees(&answer)
+        .into_iter()
+        .filter(|listed| listed.path.is_dir())
+        .filter_map(|listed| {
+            let tree = WorkTree::around(&listed.path)
+                .filter(|tree| is_at(tree, &listed.path))
+                .filter(|tree| tree.repository == here.repository)?;
+            let plain = |name: String| name.strip_prefix(BRANCHES).unwrap_or(&name).to_owned();
+            Some(Tree {
+                tree,
+                branch: listed.branch.map(plain),
+                head: listed.head,
+            })
+        })
+        .collect();
     if !trees.iter().any(|known| known.tree == *here) {
         trees.push(Tree {
             tree: here.clone(),

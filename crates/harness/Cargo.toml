@@ -12,6 +12,7 @@ cases.workspace = true
 change-notes.workspace = true
 facts.workspace = true
 follow-ups.workspace = true
+git-places.workspace = true
 goals.workspace = true
 guards.workspace = true
 guides.workspace = true

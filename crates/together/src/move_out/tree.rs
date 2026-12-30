@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::fs::Permissions;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -78,10 +77,10 @@ pub fn make_again_what_is_gone(moved: &Move) -> anyhow::Result<()> {
 }
 
 fn is_registered(moved: &Move) -> anyhow::Result<bool> {
-    let listed =
-        Git::in_folder(&moved.checkout).bytes(&["worktree", "list", "--porcelain", "-z"])?;
-    let line = [b"worktree ", moved.folder.as_os_str().as_bytes()].concat();
-    Ok(parts(&listed).any(|part| part == line))
+    let listed = Git::in_folder(&moved.checkout).bytes(&git_places::LISTS_TREES)?;
+    Ok(git_places::listed_trees(&listed)
+        .iter()
+        .any(|tree| tree.path == moved.folder))
 }
 
 fn holds_what_nobody_else_has(moved: &Move) -> anyhow::Result<bool> {

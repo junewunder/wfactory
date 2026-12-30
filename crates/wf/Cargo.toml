@@ -17,6 +17,7 @@ anyhow.workspace = true
 change-notes.workspace = true
 checked-out.workspace = true
 failures.workspace = true
+git-places.workspace = true
 globset.workspace = true
 harness-file.workspace = true
 instructions.workspace = true

@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Instant;
 
 use anyhow::{Context, bail};
+use git_places::ListedTree;
 use wf::report::shell::Ran;
 use wf::report::shell::git::{AsksGit, GitCall, what_git_would_do_asking};
 use wf::without_a_sign_in;
@@ -247,10 +248,19 @@ pub fn path_of(bytes: &[u8]) -> PathBuf {
 }
 
 pub fn git_folder_of(folder: &Path, which: &str) -> anyhow::Result<PathBuf> {
-    let answer = Git::new(folder, &["rev-parse", "--path-format=absolute", which])
+    let answer = Git::new(folder, &git_places::absolute(&[which]))
         .bytes()
         .with_context(|| format!("{} is in no git repository", folder.display()))?;
     Ok(path_of(answer.strip_suffix(b"\n").unwrap_or(&answer)))
+}
+
+pub fn shared_folder_of(folder: &Path) -> anyhow::Result<PathBuf> {
+    git_folder_of(folder, "--git-common-dir")
+}
+
+pub fn trees_of(folder: &Path) -> anyhow::Result<Vec<ListedTree>> {
+    let listed = Git::new(folder, &git_places::LISTS_TREES).bytes()?;
+    Ok(git_places::listed_trees(&listed))
 }
 
 pub fn top_or_git_folder_of(folder: &Path) -> anyhow::Result<PathBuf> {

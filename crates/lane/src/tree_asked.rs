@@ -112,16 +112,13 @@ impl OwnerScope {
     fn other_trees(&self, state_dir: &Path) -> Result<Vec<PathBuf>, Error> {
         let git = Git::limited_to(DEFAULT_GIT_LIMIT);
         let held = hold_trees(state_dir)?;
-        let listed = git.bytes(
-            &self.checkout,
-            &["worktree", "list", "--porcelain", "-z"],
-            None,
-        )?;
+        let listed = git.bytes(&self.checkout, &git_places::LISTS_TREES, None)?;
         drop(held);
         let (own, state_dir) = (real(&self.checkout), real(state_dir));
-        Ok(with_files_checked_out(&listed)
+        Ok(git_places::listed_trees(&listed)
             .into_iter()
-            .filter_map(|tree| tree.canonicalize().ok())
+            .filter(|tree| !tree.is_bare)
+            .filter_map(|tree| tree.path.canonicalize().ok())
             .filter(|tree| tree.is_dir() && *tree != own && !tree.starts_with(&state_dir))
             .collect())
     }
@@ -140,18 +137,6 @@ impl OwnerScope {
         }
         Ok(later)
     }
-}
-
-fn with_files_checked_out(listed: &[u8]) -> Vec<PathBuf> {
-    let mut trees = Vec::new();
-    for field in listed.split(|byte| *byte == 0) {
-        if let Some(path) = field.strip_prefix(b"worktree ") {
-            trees.push(PathBuf::from(OsStr::from_bytes(path)));
-        } else if field == b"bare" {
-            trees.pop();
-        }
-    }
-    trees
 }
 
 fn last_change(tree: &Path) -> Result<Option<SystemTime>, Error> {

@@ -201,10 +201,7 @@ impl Borrowed {
 
 impl SavedIndex {
     fn read(top: &Path) -> anyhow::Result<SavedIndex> {
-        let at = git::path(
-            top,
-            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-        )?;
+        let at = git::path(top, &git_places::absolute(&["--git-path", "index"]))?;
         let read = || {
             let metadata = at.metadata()?;
             Ok::<_, std::io::Error>((

@@ -532,7 +532,7 @@ impl Install {
 
 pub(crate) fn is_being_built(top: &Path) -> bool {
     let found = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-dir"])
+        .args(git_places::absolute(&["--git-dir"]))
         .current_dir(top)
         .output();
     let Some(git_dir) = found
@@ -653,7 +653,7 @@ fn differs_from(checkout: &Path, revision: &str) -> Option<bool> {
 
 fn main_of(checkout: &Path) -> Option<PathBuf> {
     let asked = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .args(git_places::absolute(&["--git-common-dir"]))
         .current_dir(checkout)
         .stderr(Stdio::null())
         .output()

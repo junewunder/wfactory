@@ -491,14 +491,11 @@ impl Cx<'_> {
         let brings = crate::brought::without_those_in_another(&git, root, brings)?;
         git.run(root, &["worktree", "prune"])?;
         let own_trees = self.state_dir.join(WORK_DIR);
-        let held = holders(
-            &git.run(root, &["worktree", "list", "--porcelain"])?,
-            &local,
-        );
+        let held = holders(&git, root, &local)?;
         if let Some(taken) = self.taken_by
             && held
                 .iter()
-                .any(|holder| os::is_same_folder(Path::new(holder), &taken.checkout))
+                .any(|holder| os::is_same_folder(holder, &taken.checkout))
         {
             return Err(Error::OwnersCheckoutOnTheUnitsBranch {
                 unit: self.unit.id,
@@ -507,7 +504,7 @@ impl Cx<'_> {
             });
         }
         for holder in held {
-            let holder = Path::new(&holder);
+            let holder = holder.as_path();
             if holder.starts_with(&own_trees) {
                 if remove_half_made(&trees, &git, root, holder)? {
                     continue;
@@ -784,19 +781,21 @@ pub(crate) fn on_branch(git: &Git, path: &Path, branch: &str) -> bool {
             .is_ok_and(|current| current == branch)
 }
 
-pub(crate) fn holders(porcelain: &str, local: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut current: Option<&str> = None;
-    for line in porcelain.lines() {
-        if let Some(path) = line.strip_prefix("worktree ") {
-            current = Some(path);
-        } else if line.strip_prefix("branch ") == Some(local)
-            && let Some(path) = current
-        {
-            found.push(path.to_owned());
-        }
-    }
-    found
+pub(crate) fn holders(
+    git: &Git<'_>,
+    dir: &Path,
+    local: &str,
+) -> Result<Vec<PathBuf>, crate::ToolError> {
+    let listed = git.bytes(dir, &git_places::LISTS_TREES, None)?;
+    Ok(holders_among(&listed, local))
+}
+
+pub(crate) fn holders_among(listed: &[u8], local: &str) -> Vec<PathBuf> {
+    git_places::listed_trees(listed)
+        .into_iter()
+        .filter(|tree| tree.branch.as_deref() == Some(local))
+        .map(|tree| tree.path)
+        .collect()
 }
 
 #[derive(Debug)]
@@ -856,11 +855,16 @@ pub(crate) fn remove_work_tree(
 
 #[cfg(test)]
 mod tests {
-    use super::holders;
+    use std::path::Path;
+
+    use super::holders_among;
 
     #[test]
     fn only_work_trees_on_the_branch_hold_it() {
-        let porcelain = "worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2\nbranch refs/heads/topic-1\n\nworktree /w/other\nHEAD 3\nbranch refs/heads/topic-12\n\nworktree /w/detached\nHEAD 4\ndetached\n";
-        assert_eq!(holders(porcelain, "refs/heads/topic-1"), vec!["/w/a1"]);
+        let listed = b"worktree /repo\nHEAD 1\nbranch refs/heads/main\n\nworktree /w/a1\nHEAD 2\nbranch refs/heads/topic-1\n\nworktree /w/other\nHEAD 3\nbranch refs/heads/topic-12\n\nworktree /w/detached\nHEAD 4\ndetached\n\n";
+        assert_eq!(
+            holders_among(listed, "refs/heads/topic-1"),
+            [Path::new("/w/a1")]
+        );
     }
 }

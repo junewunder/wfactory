@@ -150,10 +150,7 @@ impl FilesCopy {
 }
 
 fn name_of_copies(checkout: &Path, check: &str) -> Result<String, Error> {
-    let repository = GIT.run(
-        checkout,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
+    let repository = GIT.run(checkout, &git_places::absolute(&["--git-common-dir"]))?;
     let digest = Sha256::digest(format!("{repository}\0{check}").as_bytes());
     let mark: String = digest[..MARK_BYTES]
         .iter()

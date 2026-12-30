@@ -166,10 +166,7 @@ fn check_out(root: &Path, commit: &str, tree: &Path) -> anyhow::Result<()> {
             .with_context(|| format!("cannot remove {}", tree.display()))?;
     }
     std::fs::create_dir_all(tree)?;
-    let shared = read_git(
-        root,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
+    let shared = read_git(root, &git_places::absolute(&["--git-common-dir"]))?;
     let shared = String::from_utf8(shared)?;
     read_git(tree, &["init", "-q"])?;
     std::fs::write(

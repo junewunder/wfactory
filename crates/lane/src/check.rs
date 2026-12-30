@@ -902,13 +902,7 @@ impl Cx<'_> {
     ) -> Result<Result<String, String>, Error> {
         let git = self.git();
         let path = &workspace.path;
-        let to_ask = [
-            "rev-parse",
-            "HEAD",
-            "--path-format=absolute",
-            "--git-path",
-            "index",
-        ];
+        let to_ask = git_places::absolute(&["HEAD", "--git-path", "index"]);
         let answer = git.run(path, &to_ask)?;
         let (head, index) = answer.split_once('\n').unwrap_or((&answer, ""));
         if head != candidate.commit() {

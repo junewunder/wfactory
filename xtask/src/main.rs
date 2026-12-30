@@ -15,6 +15,7 @@ mod endless_wait_lint;
 mod experiment_records;
 mod feature_lint;
 mod files;
+mod git_places_lint;
 mod job_runner_lint;
 mod ledger;
 mod linux_only_lint;
@@ -93,6 +94,7 @@ const STEPS: &[Step] = &[
     Step::reads("job runner lint", job_runner_lint::check),
     Step::reads("Linux-only names lint", linux_only_lint::check),
     Step::reads("query name lint", query_lint::check),
+    Step::reads("git places lint", git_places_lint::check),
     Step::reads("checked-out commit lint", revision_lint::check),
     Step::reads("dependency features lint", feature_lint::check),
     Step::reads_commits_too("store migration lint", migration_lint::check),
