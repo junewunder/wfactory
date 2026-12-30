@@ -100,6 +100,7 @@ Show the proposals and omissions.
 Leave accepting proposals and granting trust to the person.
 `wf setup --accept NUMBERS` writes the chosen proposals to the shared file and records the others shown as declined, so with `--all` it declines everything not chosen.
 For a private trial, `wf setup --private --app APP --accept NUMBERS` sets up Claude Code or Codex and writes them to `.wf/private/wf.toml` instead.
+Give `--all` with `--accept` if the numbers came from `wf setup --all`.
 It can change personal server settings and installs no hooks.
 Use only the agreed entries and check `wf remove` before undoing a trial, since removal can take the private file too.
 Sharing a trial with `wf setup --share` moves the file and guides.
@@ -178,14 +179,15 @@ An attractive image from yesterday's build is a failed rehearsal.
   For a Rust factory review `<factory> install --help` and `<factory> mcp --install --help` for the chosen app.
   Check `<factory> guards list` and the relevant guide cues separately.
   For file-based guides put `guides = true` above the tables and follow `wf guides list --help`.
+  In a shared file that command appears only after the person has run `wf trust`.
   Confirm the app actually invokes the hooks for guards and guides.
 - Only run `<factory> doctor` after inspecting and trusting the server it starts.
   It probes the shared entry. For a private one use `wf doctor --app claude-code` or `wf doctor --app codex`.
   If the client lists a server with no tools, check which directory it started in.
   The private Codex launcher offers nothing outside its registered checkouts. Try the same lookup from a session in the project.
-  Without a systemd user session on Linux, wf's supervisor can run local checks and jobs.
-  The jobs finding shows where to put `job_runner = "supervisor"` in `machine.toml`, which affects every factory for that account.
-  Get permission and make sure no jobs are running first.
+  On Linux without a systemd user manager wf picks its supervisor for checks and jobs by itself.
+  If doctor's jobs finding is broken, follow the fix it prints there.
+  Setting `job_runner` in `machine.toml` affects every factory for that account, so get permission and make sure no jobs are running first.
   In a new session in the intended app, list and actually call the domain tool.
   Where offered, run a check with `run_check`, start a job with `start_job` and follow it to completion.
   Exercise a matching and a nonmatching edit or call.
