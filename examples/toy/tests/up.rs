@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use test_services::command_in_world;
-use test_services::{OwnedServices, own_services};
+use test_services::{OwnedServices, own_services, until_the_digest_of_can_be_kept};
 
 const WAIT: Duration = Duration::from_secs(120);
 const LANES_POLL_MS: &str = "250";
+const LANES_IDLE_MS: &str = "1000";
 const POLL: Duration = Duration::from_millis(100);
 const A_ROUND_OF_THE_KEEPER: Duration = Duration::from_secs(2);
 const THE_LANDERS_SEAT: u32 = 0;
@@ -45,6 +46,7 @@ struct Kept {
     repo: PathBuf,
     exe: PathBuf,
     scoped: bool,
+    whole_reads_before_any_run: i64,
 }
 
 fn runtime_service_dir() -> PathBuf {
@@ -64,38 +66,84 @@ fn planned_files(tail: &str, id: i64) -> [PathBuf; 3] {
     ]
 }
 
+const LANDING_TESTS: &str = env!("CARGO_BIN_EXE_toy-landing-tests");
+const WITHOUT_SYMBOLS: &str = "toy-without-symbols";
+
+fn image_shared_by_the_tests(folder: &str, make: impl FnOnce(&Path)) -> PathBuf {
+    let built = Path::new(env!("CARGO_BIN_EXE_toy"));
+    let shared = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let bin = shared.join(folder);
+    let made = bin.join("toy");
+    let modified = |file: &Path| std::fs::metadata(file).and_then(|found| found.modified());
+    let built_at = modified(built).unwrap();
+    if !modified(&made).is_ok_and(|at| at == built_at) {
+        std::fs::create_dir_all(&bin).unwrap();
+        let partial = tempfile::tempdir_in(shared).unwrap();
+        let image = partial.path().join("toy");
+        make(&image);
+        std::fs::File::open(&image)
+            .and_then(|image| image.set_modified(built_at))
+            .unwrap();
+        std::fs::rename(&image, &made).unwrap();
+    }
+    until_the_digest_of_can_be_kept(&made).unwrap();
+    made
+}
+
 fn toy_without_symbols() -> &'static Path {
     static STRIPPED: OnceLock<PathBuf> = OnceLock::new();
     STRIPPED.get_or_init(|| {
-        let built = Path::new(env!("CARGO_BIN_EXE_toy"));
-        let shared = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        let bin = shared.join("toy-without-symbols");
-        let made = bin.join("toy");
-        let modified = |file: &Path| std::fs::metadata(file).and_then(|found| found.modified());
-        if modified(&made).is_ok_and(|at| at == modified(built).unwrap()) {
-            return made;
-        }
-        std::fs::create_dir_all(&bin).unwrap();
-        let partial = tempfile::tempdir_in(shared).unwrap();
-        let [stripped, landing_tests] =
-            ["toy", "toy-landing-tests"].map(|name| partial.path().join(name));
-        let strip = Command::new("strip")
-            .args(["--preserve-dates", "-o"])
-            .arg(&stripped)
-            .arg(built)
-            .output()
-            .unwrap();
-        assert!(strip.status.success(), "{strip:?}");
-        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_toy-landing-tests"), &landing_tests)
-            .unwrap();
-        std::fs::rename(&landing_tests, bin.join("toy-landing-tests")).unwrap();
-        std::fs::rename(&stripped, &made).unwrap();
-        made
+        image_shared_by_the_tests(WITHOUT_SYMBOLS, |stripped| {
+            let strip = Command::new("strip")
+                .arg("-o")
+                .arg(stripped)
+                .arg(env!("CARGO_BIN_EXE_toy"))
+                .output()
+                .unwrap();
+            assert!(strip.status.success(), "{strip:?}");
+            let landing_tests = stripped.with_file_name(toy::LANDING_TESTS_BIN);
+            std::os::unix::fs::symlink(LANDING_TESTS, &landing_tests).unwrap();
+            let beside = Path::new(env!("CARGO_TARGET_TMPDIR")).join(WITHOUT_SYMBOLS);
+            std::fs::rename(&landing_tests, beside.join(toy::LANDING_TESTS_BIN)).unwrap();
+        })
     })
+}
+
+fn another_build_of_toy() -> &'static Path {
+    static ANOTHER: OnceLock<PathBuf> = OnceLock::new();
+    ANOTHER.get_or_init(|| {
+        image_shared_by_the_tests("toy-of-another-build", |another| {
+            let mut image = std::fs::read(toy_without_symbols()).unwrap();
+            image.extend_from_slice(b"another build");
+            os::write_program(another, image).unwrap();
+        })
+    })
+}
+
+fn build_without_symbols() -> &'static os::Build {
+    static BUILD: OnceLock<os::Build> = OnceLock::new();
+    BUILD.get_or_init(|| os::Build::of_file(toy_without_symbols()).unwrap())
 }
 
 impl Kept {
     fn new(functions: &[&str]) -> Kept {
+        let mut kept = Kept::with_no_copy_yet(functions);
+        kept.has_the_runs_copy_already();
+        kept
+    }
+
+    fn has_the_runs_copy_already(&mut self) {
+        let copies = self.repo.join(".wf/run");
+        std::fs::create_dir_all(&copies).unwrap();
+        std::os::unix::fs::symlink(
+            toy_without_symbols().parent().unwrap(),
+            copies.join(build_without_symbols().hex()),
+        )
+        .unwrap();
+        self.whole_reads_before_any_run = self.logged("build.hashed");
+    }
+
+    fn with_no_copy_yet(functions: &[&str]) -> Kept {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let seeded = toy::seed(&root.join("world"), functions).unwrap();
@@ -131,6 +179,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             repo: seeded.repo,
             exe: toy_without_symbols().to_path_buf(),
             scoped: false,
+            whole_reads_before_any_run: 0,
         };
         kept.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
         kept.own_its_services();
@@ -215,6 +264,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             repo: seeded.repo,
             exe: toy_without_symbols().to_path_buf(),
             scoped: true,
+            whole_reads_before_any_run: 0,
         };
         let payload = format!(r#"{{"function":"{strays}"}}"#);
         kept.json(&[
@@ -230,28 +280,20 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         ]);
         kept.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
         kept.own_its_services();
+        kept.has_the_runs_copy_already();
         kept
     }
 
     fn installed(functions: &[&str]) -> Kept {
-        let mut kept = Kept::new(functions);
-        let bin = kept.root.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::os::unix::fs::symlink(
-            env!("CARGO_BIN_EXE_toy-landing-tests"),
-            bin.join("toy-landing-tests"),
-        )
-        .unwrap();
-        kept.exe = bin.join("toy");
-        kept.install(b"");
+        let mut kept = Kept::with_no_copy_yet(functions);
+        kept.exe = kept.root.join("toy");
+        kept.install(toy_without_symbols());
         kept
     }
 
-    fn install(&self, marked: &[u8]) {
-        let mut image = std::fs::read(toy_without_symbols()).unwrap();
-        image.extend_from_slice(marked);
+    fn install(&self, image: &Path) {
         let partial = self.exe.with_file_name(".toy.partial");
-        os::write_program(&partial, image).unwrap();
+        std::os::unix::fs::symlink(image, &partial).unwrap();
         std::fs::rename(&partial, &self.exe).unwrap();
     }
 
@@ -271,7 +313,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
             .env(toy::POLL_MS_ENV, LANES_POLL_MS)
-            .env(toy::IDLE_MS_ENV, "250")
+            .env(toy::IDLE_MS_ENV, LANES_IDLE_MS)
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .env_remove(toy::REQUIRES_ENV)
             .env_remove(toy::KEEPER_PATH_ENV);
@@ -279,6 +321,9 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             command.env(toy::SCOPES_ENV, "1");
         } else {
             command.env_remove(toy::SCOPES_ENV);
+        }
+        if self.exe != toy_without_symbols() {
+            command.env(SET_BY_THE_CODE, LANDING_TESTS);
         }
         command
     }
@@ -415,6 +460,29 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             "SELECT json_extract(spec, '$.output') FROM job WHERE name = '{job}'"
         ));
         std::fs::read_to_string(output).unwrap()
+    }
+
+    fn logged(&self, event: &str) -> i64 {
+        let mut log = rusqlite::Connection::open(self.repo.join(".wf").join("log.db")).unwrap();
+        log.busy_handler(Some(os::retry_while_busy)).unwrap();
+        log.query_row(
+            "SELECT count(*) FROM event WHERE name = ?1",
+            [event],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn started_all_without_reading_an_image_whole(&self) {
+        assert!(self.logged("keeper.started") > 0, "{}", self.outputs());
+        assert_eq!(
+            (
+                self.logged("build.hashed") - self.whole_reads_before_any_run,
+                self.logged("up.copied")
+            ),
+            (0, 0),
+            "each process that hashes its image of 100 MB takes half a second of processor time or more: let up find the copy that has_the_runs_copy_already makes, whose digest is kept"
+        );
     }
 
     fn looks_since_it_said_claims_are_held(&self, lane: &str) -> i64 {
@@ -657,11 +725,12 @@ fn an_open_run_gains_and_loses_lanes_leaves_down_one_that_keeps_dying_and_down_n
         std::fs::symlink_metadata(&enabled).is_err(),
         "a keeper with no open run does not start at the next login"
     );
+    kept.started_all_without_reading_an_image_whole();
 }
 
 #[test]
 fn a_refused_first_up_leaves_no_copy_for_a_keeper_that_never_starts() {
-    let kept = Kept::new(&["slugify"]);
+    let kept = Kept::with_no_copy_yet(&["slugify"]);
     let refused = kept.toy(&["up"]).output().unwrap();
     assert!(!refused.status.success());
     assert!(
@@ -1338,7 +1407,7 @@ fn up_like_the_last_run_from_an_empty_shell_has_its_kinds_labels_and_variables_a
     let environment = environment_of(&kept.running_member(1));
     for (name, value) in [
         ("PATH", other_path.as_str()),
-        (toy::IDLE_MS_ENV, "250"),
+        (toy::IDLE_MS_ENV, LANES_IDLE_MS),
         (toy::POLL_MS_ENV, LANES_POLL_MS),
         ("TOY_WORKER", kept.root.join("worker.sh").to_str().unwrap()),
     ] {
@@ -1367,7 +1436,7 @@ fn a_run_keeps_its_build_when_all_of_it_is_killed_moves_to_another_under_its_ses
     let session = kept.session_job();
     assert!(kept.status()["on_another_build"].is_null());
 
-    kept.install(b"another build");
+    kept.install(another_build_of_toy());
     let apart = kept.status()["on_another_build"].clone();
     assert_eq!(apart["run"], first["build"], "{apart}");
     assert_ne!(apart["installed"], first["build"], "{apart}");
@@ -1571,7 +1640,7 @@ fn up_hands_a_session_back_only_when_told_and_one_killed_while_it_holds_claims_l
         kept.member(2).is_some()
     });
 
-    kept.install(b"another build");
+    kept.install(another_build_of_toy());
     let session_step =
         kept.sql("SELECT seq FROM effect WHERE unit = 1 AND attempt = 1 AND kind = 'session'");
     kept.journal(
@@ -2011,6 +2080,7 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
     assert!(kept.scope_lander_jobs("is_palindrome").is_empty());
     let status = kept.status();
     assert_eq!(status["lander"]["running"], true, "{status}");
+    kept.started_all_without_reading_an_image_whole();
 }
 
 #[test]
