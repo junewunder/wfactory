@@ -259,7 +259,7 @@ impl Budgets {
                     };
                     if matches!(self.breach(&test, used), Some(Breach::Over(_))) {
                         let why = self.told_of_a_cost(&test, budget, ran.used, used);
-                        over_twice.push((ran.executable, test, used, why));
+                        over_twice.push((ran.executable, test, why));
                     } else {
                         say(&format!(
                             "alone, {test} took {}, within its budget\n",
@@ -271,8 +271,8 @@ impl Budgets {
         }
         over_twice
             .into_iter()
-            .filter_map(|(executable, test, used, why)| {
-                refused_beside_its_base(&test, used, why, at_base(executable), say)
+            .filter_map(|(executable, test, why)| {
+                self.refused_beside_its_base(&test, why, at_base(executable), say)
             })
             .collect()
     }
@@ -342,36 +342,44 @@ impl Budgets {
             in_seconds(budget),
         )
     }
-}
 
-fn refused_beside_its_base(
-    test: &str,
-    used: Duration,
-    why: String,
-    at_base: anyhow::Result<Option<AtBase>>,
-    say: &mut dyn FnMut(&str),
-) -> Option<String> {
-    let at_base = match at_base {
-        Ok(Some(at_base)) => at_base,
-        Ok(None) => return Some(why),
-        Err(error) => {
-            say(&format!(
-                "{test} could not be measured at the commit this change starts from, so it is refused: {error:#}\n"
-            ));
-            return Some(why);
+    fn refused_beside_its_base(
+        &self,
+        test: &str,
+        why: String,
+        at_base: anyhow::Result<Option<AtBase>>,
+        say: &mut dyn FnMut(&str),
+    ) -> Option<String> {
+        let at_base = match at_base {
+            Ok(Some(at_base)) => at_base,
+            Ok(None) => return Some(why),
+            Err(error) => {
+                say(&format!(
+                    "{test} could not be compared with the commit this change starts from, so it is refused: {error:#}\n"
+                ));
+                return Some(why);
+            }
+        };
+        if let Some(told) = at_base.told_if_over(test) {
+            say(&told);
         }
-    };
-    if let Some(told) = at_base.told_if_over(test) {
-        say(&told);
+        let is_within_its_budget = at_base.with_the_change <= self.most_for(test);
+        let dearer = at_base
+            .why_it_excuses_nothing()
+            .filter(|_| !is_within_its_budget);
+        if dearer.is_none() {
+            let reason = if is_within_its_budget {
+                "The change keeps it within its budget"
+            } else {
+                "The change does not make it clearly dearer"
+            };
+            say(&format!(
+                "{test} is not refused. {}. {reason}\n",
+                at_base.told()
+            ));
+        }
+        dearer.map(|dearer| format!("{why}. {dearer}"))
     }
-    let beside = at_base.why_it_excuses_nothing(used);
-    if beside.is_none() {
-        say(&format!(
-            "{test} is not refused: it took {} with this change, which is not clearly more than at the base\n",
-            in_seconds(used)
-        ));
-    }
-    beside.map(|beside| format!("{why}. {beside}"))
 }
 
 fn seconds_of(number: u32) -> Duration {
@@ -390,6 +398,7 @@ pub fn in_seconds(time: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_run::at_base::OVER_AT_THE_BASE;
 
     const LISTED: &str = "a/tests/listed.rs";
     const UNLISTED: &str = "a/tests/unlisted.rs";
@@ -496,12 +505,13 @@ mod tests {
 
     #[test]
     fn a_unit_is_refused_only_for_what_it_adds_to_a_base_that_is_over_by_itself() {
-        let beside = |used, base: u64| {
-            refused_beside(LISTED, 100, (Ended::Passed, used), || {
+        let beside = |with_the_change, base| {
+            refused_beside(LISTED, 100, (Ended::Passed, 94), || {
                 Ok(Some(AtBase {
                     commit: String::from("c0"),
                     used: Duration::from_secs(base),
                     allowed: Duration::from_secs(80),
+                    with_the_change: Duration::from_secs(with_the_change),
                 }))
             })
         };
@@ -518,10 +528,19 @@ mod tests {
         let (taken_over, said) = beside(91, 70);
         assert_eq!(taken_over.len(), 1);
         assert!(
-            taken_over[0].contains("it took 70.0s, within its budget"),
+            taken_over[0].contains("it took 91.0s with this change and 70.0s at c0"),
             "{taken_over:?}"
         );
-        assert!(!said.contains("at the base"), "{said}");
+        assert!(!said.contains(OVER_AT_THE_BASE), "{said}");
+
+        for (with_the_change, base, reason) in [
+            (62, 62, "The change keeps it within its budget"),
+            (81, 80, "The change does not make it clearly dearer"),
+        ] {
+            let (load_fell_since, said) = beside(with_the_change, base);
+            assert!(load_fell_since.is_empty(), "{load_fell_since:?}");
+            assert!(said.contains(reason), "{said}");
+        }
 
         let (unknown, said) = refused_beside(LISTED, 100, (Ended::Passed, 90), || {
             bail!("the tests do not build")

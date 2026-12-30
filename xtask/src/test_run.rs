@@ -241,8 +241,8 @@ fn settle(
             base.get_or_init(|| Base::of(root, &kept.folder))
                 .as_ref()
                 .map_err(|error| anyhow!("{error:#}"))?
-                .cost_of(&in_the_workspace(root, executable), |there| {
-                    pool::run(there, shape_of_the_check, managers, &words)
+                .cost_beside(&in_the_workspace(root, executable), executable, |one| {
+                    pool::run(one, shape_of_the_check, managers, &words)
                 })
         },
         say,

@@ -14,13 +14,15 @@ pub const OVER_AT_THE_BASE: &str = "over its budget at the base: ";
 pub const SET_AT_THE_BASE_OF_A_CHANGE: &str = "WF_BASE_OF";
 const TREE: &str = "base-of-a-refused-file";
 const SHOWN_OF_A_COMMIT: usize = 12;
-const PARTS_OF_ITS_COST: u32 = 5;
+const DEARER_THAN_A_BASE_OVER_ITS_BUDGET_BY_ONE_IN: u32 = 5;
+const DEARER_THAN_A_BASE_WITHIN_ITS_BUDGET_BY_ONE_IN: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtBase {
     pub commit: String,
     pub used: Duration,
     pub allowed: Duration,
+    pub with_the_change: Duration,
 }
 
 impl AtBase {
@@ -30,8 +32,8 @@ impl AtBase {
             .filter(|over| !over.is_zero())
     }
 
-    fn is_clearly_cheaper_than(&self, used: Duration) -> bool {
-        used > self.used + self.used / PARTS_OF_ITS_COST
+    fn is_cheaper_by_more_than_one_in(&self, parts: u32) -> bool {
+        self.with_the_change > self.used + self.used / parts
     }
 
     pub fn told_if_over(&self, test: &str) -> Option<String> {
@@ -45,20 +47,29 @@ impl AtBase {
         ))
     }
 
-    pub fn why_it_excuses_nothing(&self, used: Duration) -> Option<String> {
-        let AtBase { commit, .. } = self;
-        let at_base = in_seconds(self.used);
-        if self.over_by().is_none() {
+    pub fn why_it_excuses_nothing(&self) -> Option<String> {
+        let why = if self.over_by().is_some() {
+            self.is_cheaper_by_more_than_one_in(DEARER_THAN_A_BASE_OVER_ITS_BUDGET_BY_ONE_IN)
+                .then(|| String::from("over its budget there too, but this change makes it clearly dearer, by more than a fifth"))
+        } else if self.with_the_change <= self.allowed {
             Some(format!(
-                "At {commit}, which this change starts from, it took {at_base}, within its budget"
-            ))
-        } else if self.is_clearly_cheaper_than(used) {
-            Some(format!(
-                "It is over its budget at {commit} too, which this change starts from, but took {at_base} there: this change makes it clearly dearer, by more than a fifth"
+                "within its budget there, where a check lets it take {}: this change lowers its number further than its cost",
+                in_seconds(self.allowed)
             ))
         } else {
-            None
-        }
+            self.is_cheaper_by_more_than_one_in(DEARER_THAN_A_BASE_WITHIN_ITS_BUDGET_BY_ONE_IN)
+                .then(|| String::from("within its budget there"))
+        };
+        why.map(|why| format!("{}, {why}", self.told()))
+    }
+
+    pub fn told(&self) -> String {
+        format!(
+            "Run at the same time, it took {} with this change and {} at {}, which this change starts from",
+            in_seconds(self.with_the_change),
+            in_seconds(self.used),
+            self.commit
+        )
     }
 }
 
@@ -104,10 +115,11 @@ impl Base {
         })
     }
 
-    pub fn cost_of(
+    pub fn cost_beside(
         &self,
         test: &str,
-        run: impl FnOnce(&Executable) -> Ran<'_>,
+        with_the_change: &Executable,
+        run: impl Fn(&Executable) -> Ran<'_> + Sync,
     ) -> anyhow::Result<Option<AtBase>> {
         let source = self.workspace.root.join(test);
         let mut targets = self.workspace.targets.iter();
@@ -122,18 +134,30 @@ impl Base {
             .iter()
             .find(|executable| executable.source == source)
             .with_context(|| format!("cargo built no {test} at {}", self.commit))?;
-        let ran = run(executable);
-        if ran.ended != Ended::Passed {
-            bail!(
-                "it does not pass at {}:\n{}",
-                self.commit,
-                super::in_full(&ran)
-            );
+        let (at_base, changed) = std::thread::scope(|scope| {
+            let at_base = scope.spawn(|| run(executable));
+            let changed = run(with_the_change);
+            match at_base.join() {
+                Ok(at_base) => (at_base, changed),
+                Err(panicked) => std::panic::resume_unwind(panicked),
+            }
+        });
+        for (ran, place) in [
+            (&at_base, format!("at {}", self.commit)),
+            (
+                &changed,
+                format!("with this change while {} runs too", self.commit),
+            ),
+        ] {
+            if ran.ended != Ended::Passed {
+                bail!("it does not pass {place}:\n{}", super::in_full(ran));
+            }
         }
         Ok(Some(AtBase {
             commit: self.commit.clone(),
-            used: ran.used,
+            used: at_base.used,
             allowed: self.budgets.most_for(test),
+            with_the_change: changed.used,
         }))
     }
 }
@@ -190,7 +214,28 @@ mod tests {
     use crate::test_run::pool::{self, Shape};
 
     const TEST: &str = "a/tests/costs.rs";
-    const PASSES_ONLY_WITH_ITS_OWN_FILES: &str = "#[test]\nfn reads() { assert_eq!(std::fs::read_to_string(\"word.txt\").unwrap(), \"base\") }\n";
+    const PASSES_ONLY_WITH_ITS_OWN_FILES_WHILE_THE_CHANGE_RUNS: &str = r#"
+#[test]
+fn reads() {
+    assert_eq!(std::fs::read_to_string("word.txt").unwrap(), "base");
+    std::fs::write("../../base-runs", "").unwrap();
+    for _ in 0..1000 {
+        if std::fs::exists("../../change-runs").unwrap() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the change did not run at the same time");
+}
+"#;
+    const PASSES_WHILE_THE_BASE_RUNS: &str = "#!/bin/sh
+touch ../target/change-runs
+for _ in $(seq 1000); do
+  [ -e ../target/base-runs ] && exit 0
+  sleep 0.01
+done
+exit 1
+";
 
     const CALLS_WHAT_ONLY_THE_UNIT_HAS: &str = "#[test]\nfn calls() { a::added() }\n";
 
@@ -210,7 +255,7 @@ mod tests {
             ),
             (".gitignore", "target\n"),
             ("a/src/lib.rs", ""),
-            (TEST, PASSES_ONLY_WITH_ITS_OWN_FILES),
+            (TEST, PASSES_ONLY_WITH_ITS_OWN_FILES_WHILE_THE_CHANGE_RUNS),
             ("a/word.txt", "base"),
             (
                 "xtask/test_budgets.toml",
@@ -225,6 +270,18 @@ mod tests {
         checkout
     }
 
+    fn with_the_change(checkout: &Checkout, name: &str, script: &str) -> Executable {
+        let path = checkout.root().join("target").join(name);
+        os::write_program(&path, script).unwrap();
+        Executable {
+            path,
+            source: checkout.root().join(TEST),
+            manifest: checkout.root().join("a/Cargo.toml"),
+            title: String::from(name),
+            programs: Vec::new(),
+        }
+    }
+
     #[test]
     fn a_file_is_measured_as_its_base_has_it_and_the_unit_builds_its_own_while_the_base_is_there() {
         let checkout = checkout();
@@ -235,16 +292,23 @@ mod tests {
         let base = Base::of(checkout.root(), &target_folder).unwrap();
         let managers = Managers::none(String::from("this test needs none"));
         let shape = Shape::of(2);
-        let cost = |test| base.cost_of(test, |there| pool::run(there, &shape, &managers, &[]));
+        let changed = with_the_change(&checkout, "passes", PASSES_WHILE_THE_BASE_RUNS);
+        let beside = |test, changed| {
+            base.cost_beside(test, changed, |one| pool::run(one, &shape, &managers, &[]))
+        };
+        let cost = |test| beside(test, &changed);
         let measured = cost(TEST).unwrap().unwrap();
         assert_eq!(measured.allowed, Duration::from_secs(80));
         assert!(measured.used < measured.allowed);
         assert_eq!(cost("a/tests/new.rs").unwrap(), None);
-        let failed = base.cost_of(TEST, |there| {
-            pool::run(there, &shape, &managers, &["--no-such-flag"])
+        let base_fails = base.cost_beside(TEST, &changed, |one| {
+            pool::run(one, &shape, &managers, &["--no-such-flag"])
         });
-        let why = failed.unwrap_err().to_string();
+        let why = base_fails.unwrap_err().to_string();
         assert!(why.contains("does not pass at"), "{why}");
+        let fails = with_the_change(&checkout, "fails", "#!/bin/sh\nexit 1\n");
+        let why = beside(TEST, &fails).unwrap_err().to_string();
+        assert!(why.contains("does not pass with this change"), "{why}");
         let tree = base.tree.clone();
         assert!(tree.exists());
         assert!(
@@ -319,25 +383,39 @@ mod tests {
     }
 
     #[test]
-    fn a_base_over_its_budget_excuses_what_is_not_clearly_dearer() {
-        let at_base = |used| AtBase {
+    fn a_base_excuses_what_is_not_clearly_dearer_when_both_run_at_the_same_time() {
+        let at_base = |used, with_the_change| AtBase {
             commit: String::from("c0"),
             used: Duration::from_secs(used),
             allowed: Duration::from_secs(80),
+            with_the_change: Duration::from_secs(with_the_change),
         };
-        for (base, unit, excused) in [
-            (100, 90, true),
-            (100, 120, true),
-            (100, 121, false),
-            (80, 81, false),
-            (81, 82, true),
+        for (base, unit, refused_as) in [
+            (100, 90, None),
+            (100, 120, None),
+            (100, 121, Some("clearly dearer")),
+            (81, 82, None),
+            (80, 81, None),
+            (80, 84, None),
+            (80, 85, Some("within its budget there")),
+            (62, 94, Some("within its budget there")),
+            (62, 62, Some("lowers its number further than its cost")),
         ] {
-            let why = at_base(base).why_it_excuses_nothing(Duration::from_secs(unit));
-            assert_eq!(why.is_none(), excused, "{base} {unit}: {why:?}");
+            let why = at_base(base, unit).why_it_excuses_nothing();
+            assert_eq!(
+                why.is_some(),
+                refused_as.is_some(),
+                "{base} {unit}: {why:?}"
+            );
+            assert!(
+                why.unwrap_or_default()
+                    .contains(refused_as.unwrap_or_default()),
+                "{base} {unit}"
+            );
         }
-        assert_eq!(at_base(80).told_if_over(TEST), None);
+        assert_eq!(at_base(80, 90).told_if_over(TEST), None);
         assert_eq!(
-            at_base(136).told_if_over(TEST).unwrap(),
+            at_base(136, 90).told_if_over(TEST).unwrap(),
             format!(
                 "{OVER_AT_THE_BASE}{TEST}: took 136.0s of processor time at c0, 56.0s more than the 80.0s a check lets it take\n"
             )
