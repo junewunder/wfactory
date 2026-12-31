@@ -1,40 +1,21 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/stacking.rs"]
+mod stacking;
 mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use lane::{Clock, LanderSettled, Mode, Programs, Refusal, Settings};
+use lane::{Clock, LanderSettled, Mode, Refusal};
 use machines::unit::State;
-use support::crash_points::{at_every_chosen_point, every_one_resumed, interrupted, resumed};
+use stacking::{hands_off, hands_off_in, hands_off_more, land_on, state, suite_fails_beside};
 use support::{
-    Harness, SessionPlan, captured, exited, fix_and_hand_off, fixes_and_writes, push_elsewhere,
-    remote_head, remote_holds, starts_of,
+    Harness, SessionPlan, captured, exited, fixes_and_writes, push_elsewhere, remote_head,
+    remote_holds, starts_of, takes_the_next_push_and_goes_away,
+    takes_the_next_push_and_never_answers,
 };
 use tracker::{Tracker, UnitId};
-
-fn hands_off(plans: Vec<SessionPlan>) -> Harness {
-    let harness = Harness::new();
-    harness.check_ends("suite", vec![exited(0)]);
-    for (at, plan) in plans.into_iter().enumerate() {
-        Tracker::new(&mut harness.store())
-            .add(
-                &format!("change {at}"),
-                "Make the greeting say hello, world.",
-                "unit",
-                harness.clock.now(),
-            )
-            .unwrap();
-        harness.plan(plan);
-        let mut store = harness.store();
-        let mut setup = harness.setup(&mut store, &harness.worker);
-        let programs = Programs::new().with("unit", fix_and_hand_off);
-        let settled = lane::work(&mut setup, &programs, Mode::Once).unwrap();
-        assert_eq!(settled[0].outcome_name(), "handed_off", "{settled:?}");
-    }
-    harness
-}
 
 fn four_files() -> Harness {
     hands_off(
@@ -44,15 +25,11 @@ fn four_files() -> Harness {
     )
 }
 
-fn land_on(harness: &Harness, clock: &dyn Clock, mode: Mode, most: u32) -> Vec<LanderSettled> {
-    let mut store = harness.store();
-    let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
-    setup.settings = Settings {
-        holder: String::from(lane::LANDER_HOLDER),
-        lands_in_stacks_of: most,
-        ..setup.settings
-    };
-    lane::land_queue(&mut setup, lane::serial, &lane::LanderOf::Branch, mode).unwrap()
+fn four_files_and_nothing_shared() -> Harness {
+    let harness = Harness::new();
+    push_elsewhere(&harness.origin, support::GREETING, "hello, world");
+    let plans = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|file| SessionPlan::writes(file, file));
+    hands_off_in(harness, plans.into())
 }
 
 fn land(harness: &Harness) -> Vec<LanderSettled> {
@@ -76,25 +53,11 @@ fn land_rounds(harness: &Harness, rounds: usize) -> Vec<Vec<LanderSettled>> {
     (0..rounds).map(|_| round()).collect()
 }
 
-fn state(harness: &Harness, unit: i64) -> State {
-    Tracker::new(&mut harness.store())
-        .show(UnitId(unit))
-        .unwrap()
-        .0
-        .state
-}
-
 fn outcomes(settled: &[LanderSettled]) -> Vec<(i64, &'static str)> {
     settled
         .iter()
         .map(|one| (one.unit.0, one.outcome_name()))
         .collect()
-}
-
-fn suite_fails_beside(harness: &Harness, file: &'static str) {
-    harness.check_does("suite", move |spec| {
-        vec![exited(i32::from(spec.dir.join(file).exists()))]
-    });
 }
 
 #[test]
@@ -123,6 +86,16 @@ fn changes_that_pass_together_land_after_one_run_of_a_check_they_share() {
     for file in ["a.txt", "b.txt", "c.txt", "d.txt"] {
         assert!(remote_holds(&harness, file), "{file}");
     }
+    assert_eq!(capture.named("land.ended").len(), 4);
+    let mut landed: Vec<_> = capture
+        .named("landing.moved")
+        .iter()
+        .filter(|moved| moved["to"] == "landed")
+        .map(|moved| moved["unit"].to_string())
+        .collect();
+    landed.sort();
+    landed.dedup();
+    assert_eq!(landed.len(), 4, "each change logs its own way to landed");
     let ended = capture.named("stack.ended");
     assert_eq!(
         (ended[0]["members"].as_str(), ended[0]["outcome"].as_str()),
@@ -236,49 +209,6 @@ fn a_lander_told_to_check_one_at_a_time_makes_no_stack() {
 }
 
 #[test]
-fn a_crash_at_every_clock_read_of_a_stack_resumes_to_the_same_landing_and_one_check() {
-    let points = at_every_chosen_point(
-        |points| points,
-        || {
-            let harness = hands_off(["a.txt", "b.txt", "c.txt"].map(fixes_and_writes).into());
-            support::crash_points::watch(&harness);
-            harness
-        },
-        |harness, clock| {
-            land_on(harness, clock, Mode::Once, 8);
-        },
-        |harness, at| {
-            let step = interrupted(harness);
-            let checked = resumed(
-                at,
-                || {
-                    land_on(harness, &*harness.clock, Mode::UntilEmpty, 8);
-                    Ok::<_, lane::Error>(3)
-                },
-                || {
-                    for unit in 1..=3 {
-                        if state(harness, unit) != State::Done {
-                            return Err(format!("unit {unit} is {}", state(harness, unit)));
-                        }
-                    }
-                    let suites = starts_of(harness, "suite").len();
-                    if suites != 1 {
-                        return Err(format!("the suite ran {suites} times"));
-                    }
-                    Ok(())
-                },
-            );
-            (step, checked)
-        },
-    );
-    every_one_resumed(
-        "stack crash sweep",
-        &points,
-        &["stack", "stack_rebase", "check", "stack_push", "push"],
-    );
-}
-
-#[test]
 fn a_change_git_cannot_place_counts_against_no_other_change_of_its_stack() {
     let harness = four_files();
     let missing = "0123456789012345678901234567890123456789";
@@ -317,4 +247,169 @@ fn a_stack_whose_branch_moves_during_every_check_is_not_checked_without_end() {
     land(&harness);
     assert!(seen.load(Ordering::SeqCst) < 100);
     assert_ne!(state(&harness, 1), State::Landing);
+}
+
+fn each_is_undone_by_what_it_landed(harness: &Harness) {
+    let asked = lane::Undoing {
+        commits: &lane::Commits::Wf,
+        root: &harness.root,
+        remote: Some("origin"),
+        branch: "origin/main",
+        git_limit: lane::DEFAULT_GIT_LIMIT,
+    };
+    for (unit, file) in (1..).zip(["a.txt", "b.txt", "c.txt", "d.txt"]) {
+        let (unit, _) = Tracker::new(&mut harness.store())
+            .show(UnitId(unit))
+            .unwrap();
+        let undone = lane::undo(&harness.store(), &asked, &unit, "it broke").unwrap();
+        let lane::Revert::Made { commit, .. } = &undone.revert else {
+            panic!("{undone:?}");
+        };
+        let changed = support::git(
+            &harness.root,
+            &["diff", "--name-status", "origin/main", commit],
+        );
+        assert!(changed.contains(&format!("D\t{file}")), "{changed}");
+        assert_eq!(changed.matches("D\t").count(), 1, "{changed}");
+    }
+}
+
+#[test]
+fn a_stack_whose_push_landed_unanswered_is_found_on_the_branch_and_lands_once() {
+    let harness = four_files_and_nothing_shared();
+    takes_the_next_push_and_never_answers(&harness.origin);
+    let settled = land(&harness);
+    assert_eq!(
+        outcomes(&settled),
+        [(2, "landed"), (3, "landed"), (4, "landed"), (1, "landed")]
+    );
+    each_is_undone_by_what_it_landed(&harness);
+}
+
+#[test]
+fn a_stack_that_landed_as_its_remote_went_away_lands_again_and_each_change_can_be_undone() {
+    let harness = four_files_and_nothing_shared();
+    let away = harness.origin.with_extension("away");
+    takes_the_next_push_and_goes_away(&harness.origin, &away);
+    let first = land_rounds(&harness, 1).remove(0);
+    assert!(
+        first.iter().all(|one| one.outcome_name() == "put_back"),
+        "{first:?}"
+    );
+    std::fs::rename(&away, &harness.origin).unwrap();
+    land(&harness);
+    for unit in 1..=4 {
+        assert_eq!(state(&harness, unit), State::Done, "unit {unit}");
+    }
+    each_is_undone_by_what_it_landed(&harness);
+}
+
+#[test]
+fn a_stack_that_landed_and_could_not_be_recorded_lands_again_and_each_change_can_be_undone() {
+    let harness = four_files_and_nothing_shared();
+    let sql = harness.sql();
+    sql.execute_batch(
+        "CREATE TRIGGER disk_full BEFORE UPDATE OF result ON effect WHEN NEW.kind = 'push'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .unwrap();
+    land_rounds(&harness, 1);
+    for file in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        assert!(remote_holds(&harness, file), "{file}");
+    }
+    sql.execute_batch("DROP TRIGGER disk_full").unwrap();
+    land(&harness);
+    for unit in 1..=4 {
+        assert_eq!(state(&harness, unit), State::Done, "unit {unit}");
+    }
+    each_is_undone_by_what_it_landed(&harness);
+}
+
+#[test]
+fn a_change_that_landed_in_a_stack_is_undone_without_the_changes_that_landed_with_it() {
+    let harness = four_files_and_nothing_shared();
+    land(&harness);
+    each_is_undone_by_what_it_landed(&harness);
+}
+
+#[test]
+fn a_change_built_on_a_commit_the_branch_dropped_stays_out_of_a_stack_led_by_another() {
+    let harness = hands_off(vec![fixes_and_writes("a.txt")]);
+    let dropped = support::lands_what_will_be_dropped(&harness);
+    hands_off_more(&harness, vec![fixes_and_writes("b.txt")]);
+    support::moves_the_branch_back(&harness.origin);
+    hands_off_more(&harness, vec![fixes_and_writes("c.txt")]);
+    support::git(
+        &harness.root,
+        &["reflog", "expire", "--expire=now", "--all"],
+    );
+    land(&harness);
+    for unit in [1, 3] {
+        assert_eq!(state(&harness, unit), State::Done, "unit {unit}");
+    }
+    support::stuck_for(&harness, UnitId(2), &dropped);
+    assert!(!remote_holds(&harness, support::DROPPED));
+}
+
+#[test]
+fn a_change_that_cannot_be_stacked_waits_in_the_queue_while_the_stack_before_it_is_checked() {
+    let harness = four_files();
+    let sql = harness.sql();
+    sql.execute("UPDATE candidate SET checks = '[]' WHERE unit = 3", [])
+        .unwrap();
+    let db = harness.db.clone();
+    harness.check_does("suite", move |_| {
+        let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
+        let (third, _) = Tracker::new(&mut store).show(UnitId(3)).unwrap();
+        assert_ne!(third.state, State::Landing);
+        vec![exited(0)]
+    });
+    let rounds: Vec<_> = land_rounds(&harness, 1)
+        .iter()
+        .map(|round| outcomes(round))
+        .collect();
+    assert_eq!(rounds, [[(2, "landed"), (1, "landed")]]);
+    assert_eq!(state(&harness, 3), State::ReadyToLand);
+    assert_eq!(state(&harness, 4), State::ReadyToLand);
+}
+
+#[test]
+fn until_the_factory_asks_for_more_only_changes_with_keyed_checks_are_stacked() {
+    let harness = four_files();
+    let keyed = harness
+        .sql()
+        .execute(
+            "UPDATE candidate SET checks = json_set(checks, '$[0].keyed', json(?1), '$[1].keyed', json(?1))
+             WHERE unit IN (1, 2)",
+            [r#"{"reads":["**"]}"#],
+        )
+        .unwrap();
+    assert_eq!(keyed, 2);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    setup.settings.lands_in_stacks_of = 4;
+    setup.settings.stacks_unkeyed_checks = false;
+    let mut round = || {
+        let of = lane::LanderOf::Branch;
+        outcomes(&lane::land_queue(&mut setup, lane::serial, &of, Mode::Once).unwrap())
+    };
+    let rounds = [round(), round(), round()];
+    assert_eq!(
+        rounds,
+        [
+            vec![(2, "landed"), (1, "landed")],
+            vec![(3, "landed")],
+            vec![(4, "landed")]
+        ]
+    );
+    let store = harness.store();
+    let unchecked = lane::landed_unchecked(store.sql().unwrap()).unwrap();
+    assert_eq!(unchecked.len(), 1, "{unchecked:?}");
+    assert_eq!(unchecked[0].unit, UnitId(1));
+    let above = format!("{}^", unchecked[0].checked_at);
+    assert_eq!(
+        support::git(&harness.origin, &["rev-parse", &above]),
+        unchecked[0].commit
+    );
 }

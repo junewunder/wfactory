@@ -1097,6 +1097,25 @@ pub fn push_deletion_elsewhere(origin: &Path, file: &str) {
     push_change_elsewhere(origin, file, &format!("D {file}\n"));
 }
 
+pub fn takes_the_next_push_and_never_answers(origin: &Path) {
+    takes_the_next_push_then(origin, "");
+}
+
+pub fn takes_the_next_push_and_goes_away(origin: &Path, to: &Path) {
+    let away = format!("mv -- '{}' '{}'\n", origin.display(), to.display());
+    takes_the_next_push_then(origin, &away);
+}
+
+fn takes_the_next_push_then(origin: &Path, then: &str) {
+    let hooks = origin.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    os::write_program(
+        hooks.join("reference-transaction"),
+        format!("#!/bin/sh\n[ \"$1\" = committed ] || exit 0\nrm -- \"$0\"\n{then}kill -9 $PPID\n"),
+    )
+    .unwrap();
+}
+
 pub fn cloned_elsewhere(origin: &Path) -> PathBuf {
     let clone = origin.with_file_name("elsewhere");
     if !clone.exists() {

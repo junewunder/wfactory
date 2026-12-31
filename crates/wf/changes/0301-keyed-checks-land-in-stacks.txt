@@ -1,0 +1,2 @@
+What changed: The lander checks up to 4 waiting candidates together when the landing checks of each are all keyed. If they pass, only the last commit has been checked by itself: `tracker unchecked` lists those beneath it. `lane::Settings` has a new field, `stacks_unkeyed_checks`.
+What to do: Nothing, unless every commit on the branch has to pass by itself: then call `.lands_in_stacks_of(1)`. A factory with a `.lander(..)` of its own, scopes, a fork or issue fences lands one candidate at a time as before.

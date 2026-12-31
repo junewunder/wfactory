@@ -89,24 +89,30 @@ fn begun(setup: &Setup<'_>, taken: &Taken) -> Result<Begun, Error> {
     Ok(any.map_or(Begun::Nothing, |_| Begun::Something))
 }
 
-fn can_stack(setup: &Setup<'_>, taken: &Taken) -> Result<Option<Entry>, Error> {
+pub(super) fn can_stack(setup: &Setup<'_>, taken: &Taken) -> Result<bool, Error> {
     if setup.settings.lands_in_stacks_of < 2
         || setup.scopes.is_some()
         || setup.repo.fork.is_some()
-        || taken.unit.state != machines::unit::State::Landing
-        || !matches!(begun(setup, taken)?, Begun::Nothing)
         || tracker::fence_of(setup.store.sql()?, taken.unit.id)?.is_some()
+    {
+        return Ok(false);
+    }
+    let checks = super::handed_off_checks(&taken.candidate).unwrap_or_default();
+    let judges_a_stack = |check: &Check| match check {
+        Check::Run(run) => setup.settings.stacks_unkeyed_checks || run.keyed.is_some(),
+        Check::MayChange(_) => false,
+    };
+    Ok(!checks.is_empty() && checks.iter().all(judges_a_stack))
+}
+
+fn joins(setup: &Setup<'_>, taken: &Taken) -> Result<Option<Entry>, Error> {
+    if taken.unit.state != machines::unit::State::Landing
+        || !matches!(begun(setup, taken)?, Begun::Nothing)
+        || !can_stack(setup, taken)?
     {
         return Ok(None);
     }
-    let Ok(entry) = Entry::of(taken.clone(), None) else {
-        return Ok(None);
-    };
-    let only_commands = entry
-        .checks
-        .iter()
-        .all(|check| matches!(check, Check::Run(_)));
-    Ok((only_commands && !entry.checks.is_empty()).then_some(entry))
+    Ok(Entry::of(taken.clone(), None).ok())
 }
 
 pub(super) fn arrange(setup: &Setup<'_>, batch: Vec<Taken>) -> Result<Arranged, Error> {
@@ -126,7 +132,7 @@ pub(super) fn arrange(setup: &Setup<'_>, batch: Vec<Taken>) -> Result<Arranged, 
     let mut present = Vec::new();
     let mut alone = Vec::new();
     for taken in &batch {
-        match can_stack(setup, taken)? {
+        match joins(setup, taken)? {
             Some(entry) => present.push(entry),
             None => alone.push(taken.clone()),
         }
@@ -208,19 +214,15 @@ impl Together {
         };
         let ended = desk.land(&lead, |cx| {
             let ended = cx.land_stack(&self.stack)?;
-            let own = match ended.landed(lead.candidate) {
-                Some(placed) => cx.landed_in_a_stack(placed)?,
-                None => Err(ended.why_not(lead.candidate)),
-            };
+            let own = cx.ends_in_a_stack(&ended, lead.candidate, began);
             Ok((ended, own))
         });
         let mut landings: Vec<(Entry, Landing)> = Vec::new();
         for entry in self.present {
             let landing = match &ended {
-                Ok((ended, _)) => match ended.landed(entry.candidate) {
-                    Some(placed) => desk.land(&entry, |cx| cx.landed_in_a_stack(placed)),
-                    None => Ok(Err(ended.why_not(entry.candidate))),
-                },
+                Ok((ended, _)) => desk.land(&entry, |cx| {
+                    cx.ends_in_a_stack(ended, entry.candidate, began)
+                }),
                 Err(stop) => Ok(Err(Refusal::LeftTheStack {
                     why: format!("the stack it was in stopped: {stop}"),
                 })),
@@ -230,7 +232,7 @@ impl Together {
         let members = self.stack.members.len();
         plans_the_next(&mut setup.watched.stacks, members, ended.as_ref());
         says_how_it_ended(&lead, members, ended.as_ref());
-        landings.push((lead, ended.map(|(_, own)| own)));
+        landings.push((lead, ended.and_then(|(_, own)| own)));
         landings
             .into_iter()
             .map(|(entry, landing)| {
@@ -256,7 +258,7 @@ impl Together {
     }
 }
 
-type Ended<'e> = Result<&'e (StackEnded, Result<crate::Landed, Refusal>), &'e Stop>;
+type Ended<'e> = Result<&'e (StackEnded, Landing), &'e Stop>;
 
 fn plans_the_next(sizes: &mut Sizes, members: usize, ended: Ended<'_>) {
     match ended {

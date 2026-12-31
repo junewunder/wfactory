@@ -254,7 +254,17 @@ impl Cx<'_> {
         if self.previewing {
             return Ok(ended);
         }
-        let (commit, refusal) = match &ended {
+        self.says_the_landing_ended(&ended, rounds.rounds, started)?;
+        Ok(ended)
+    }
+
+    fn says_the_landing_ended(
+        &self,
+        ended: &Result<Landed, Refusal>,
+        rounds: u32,
+        started: jiff::Timestamp,
+    ) -> Result<(), Error> {
+        let (commit, refusal) = match ended {
             Ok(landed) => {
                 crate::pull_request::close_original(
                     self.store,
@@ -275,12 +285,12 @@ impl Cx<'_> {
             landed = ended.is_ok(),
             commit,
             refusal,
-            rounds = rounds.rounds,
+            rounds,
             further_findings = self.further_findings_filed()?,
             ms = self.clock.now().duration_since(started).as_millis(),
             "land.ended"
         );
-        Ok(ended)
+        Ok(())
     }
 
     fn walk_the_landing(

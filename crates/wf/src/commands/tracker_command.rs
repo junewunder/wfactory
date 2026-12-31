@@ -23,6 +23,7 @@ mod sessions;
 mod show;
 mod steps;
 mod tell;
+mod unchecked;
 mod undo;
 mod units;
 mod wait;
@@ -200,6 +201,7 @@ pub(super) fn execute_tracker(
             wait,
         }) => park(id, *length, note, *wait, call),
         TrackerCommand::Unpark(UnparkArgs { id, note }) => unpark(id, note, call),
+        TrackerCommand::Unchecked => unchecked::unchecked(call),
         TrackerCommand::Undo(UndoArgs { id, note }) => undo(call.unit(id)?, note, call),
         TrackerCommand::Done(DoneArgs {
             id,

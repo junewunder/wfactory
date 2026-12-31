@@ -1253,6 +1253,7 @@ field lane::Settings::resolvers: Vec<Resolver>
 field lane::Settings::room_poll: jiff::SignedDuration
 field lane::Settings::run: Option<tracker::runs::RunId>
 field lane::Settings::session_path: Option<String>
+field lane::Settings::stacks_unkeyed_checks: bool
 field lane::Settings::stop_timeout: std::time::Duration
 field lane::Settings::submit_command: Vec<String>
 field lane::Settings::submit_grace: jiff::SignedDuration
@@ -3414,6 +3415,7 @@ fn Tracker::need(&mut self, UnitId, &On, jiff::Timestamp) -> Result<Vec<tracker:
 fn Tracker::needed_by(&self, UnitId) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::needs(&self, UnitId, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::new(&'store mut store::Store) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::next_to_take(&self, Option<&str>, &tracker::lander_takes::LanderTakes) -> Result<Option<tracker::types::Taken>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::note(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::on_its_way(&self, jiff::Timestamp) -> Result<u32, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::open_under_prefix(&self, &str) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>

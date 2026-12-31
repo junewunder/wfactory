@@ -1,3 +1,3 @@
-What it gives: The lander checks several candidates at once and halves the stack when they fail.
-Worth it for: slow landing checks that judge only the files. One that reads WF_UNIT or compares with the branch takes the whole stack for its first unit's work.
+What it gives: The lander checks up to that many candidates at once, not only up to 4 with keyed checks, and halves the stack when they fail.
+Worth it for: slow landing checks that judge only the files and have no key. One that reads WF_UNIT or the branch judges the whole stack as one unit.
 Shortest call: .lands_in_stacks_of(8)

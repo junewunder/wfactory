@@ -149,6 +149,11 @@ pub enum TrackerCommand {
     )]
     Undo(UndoArgs),
     #[command(
+        about = "List the commits that landed beneath the last one of a stack, whose checks ran only on that last one",
+        after_help = "Such a commit can fail a check that the branch passes. To keep a bisect from stopping at one: git bisect skip $(FACTORY tracker unchecked). Only landings of this store's lander are listed."
+    )]
+    Unchecked,
+    #[command(
         about = "Operator: mark a stuck or parked unit done because its change has already landed",
         after_help = "wf fetches the factory's branch and looks for proof: a merged pull request of the unit, squashed or not, or the commit the unit last tried to land being on the branch. With proof it records the commit that landed, and the units that need this one are freed as after any landing. Without it the unit stays as it is, unless --on-my-word is given."
     )]
@@ -206,6 +211,7 @@ impl TrackerCommand {
             TrackerCommand::Recall(_) => "tracker recall",
             TrackerCommand::Unpark(_) => "tracker unpark",
             TrackerCommand::Undo(_) => "tracker undo",
+            TrackerCommand::Unchecked => "tracker unchecked",
             TrackerCommand::Done(_) => "tracker done",
             TrackerCommand::Drop(_) => "tracker drop",
             TrackerCommand::Need(_) => "tracker need",
