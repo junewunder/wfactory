@@ -506,7 +506,7 @@ impl Factory {
             ),
             limit(
                 "lands_in_stacks_of",
-                "most candidates the lander checks together, split in halves when they fail",
+                "most candidates the lander checks together, split in halves when they fail: when wf chose it, only those whose landing checks are all keyed",
                 &self.lands_in_stacks_of,
                 count,
             ),

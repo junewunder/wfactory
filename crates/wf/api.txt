@@ -1253,6 +1253,7 @@ field lane::Settings::resolvers: Vec<Resolver>
 field lane::Settings::room_poll: jiff::SignedDuration
 field lane::Settings::run: Option<tracker::runs::RunId>
 field lane::Settings::session_path: Option<String>
+field lane::Settings::stacks_unkeyed_checks: bool
 field lane::Settings::stop_timeout: std::time::Duration
 field lane::Settings::submit_command: Vec<String>
 field lane::Settings::submit_grace: jiff::SignedDuration

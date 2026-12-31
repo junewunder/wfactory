@@ -98,7 +98,11 @@ pub(super) fn can_stack(setup: &Setup<'_>, taken: &Taken) -> Result<bool, Error>
         return Ok(false);
     }
     let checks = super::handed_off_checks(&taken.candidate).unwrap_or_default();
-    Ok(!checks.is_empty() && checks.iter().all(|check| matches!(check, Check::Run(_))))
+    let judges_a_stack = |check: &Check| match check {
+        Check::Run(run) => setup.settings.stacks_unkeyed_checks || run.keyed.is_some(),
+        Check::MayChange(_) => false,
+    };
+    Ok(!checks.is_empty() && checks.iter().all(judges_a_stack))
 }
 
 fn joins(setup: &Setup<'_>, taken: &Taken) -> Result<Option<Entry>, Error> {

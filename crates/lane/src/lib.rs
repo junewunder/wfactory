@@ -202,6 +202,7 @@ mod tree_at_start;
 mod trees;
 mod tries;
 mod unapproved;
+mod under_stacks;
 mod undo;
 mod unfinished_checks;
 mod unit_of_commit;
@@ -624,6 +625,7 @@ pub use crate::trees::{
 };
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
+pub use crate::under_stacks::{LandedUnchecked, landed_unchecked};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unfinished_checks::{CheckInTree, UnfinishedChecks};
 pub use crate::unit_of_commit::{UnitsOfCommit, units_of_commit};
@@ -745,6 +747,7 @@ pub struct Settings {
     pub checks_run_again: u32,
     pub queue_cap: u32,
     pub lands_in_stacks_of: u32,
+    pub stacks_unkeyed_checks: bool,
     pub tools_command: Option<Vec<String>>,
     pub session_path: Option<String>,
     pub submit_grace: SignedDuration,
@@ -796,6 +799,7 @@ impl Settings {
             checks_run_again: DEFAULT_CHECKS_RUN_AGAIN,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
             lands_in_stacks_of: 1,
+            stacks_unkeyed_checks: true,
             tools_command: None,
             session_path: None,
             submit_grace: DEFAULT_SUBMIT_GRACE,

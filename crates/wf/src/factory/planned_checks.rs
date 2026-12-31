@@ -823,6 +823,7 @@ impl Factory {
             | TrackerCommand::Show(_)
             | TrackerCommand::Steps(_)
             | TrackerCommand::When(_)
+            | TrackerCommand::Unchecked
             | TrackerCommand::Wait(_)
             | TrackerCommand::Claim(_)
             | TrackerCommand::Renew(_)

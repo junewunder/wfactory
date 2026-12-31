@@ -372,3 +372,44 @@ fn a_change_that_cannot_be_stacked_waits_in_the_queue_while_the_stack_before_it_
     assert_eq!(state(&harness, 3), State::ReadyToLand);
     assert_eq!(state(&harness, 4), State::ReadyToLand);
 }
+
+#[test]
+fn until_the_factory_asks_for_more_only_changes_with_keyed_checks_are_stacked() {
+    let harness = four_files();
+    let keyed = harness
+        .sql()
+        .execute(
+            "UPDATE candidate SET checks = json_set(checks, '$[0].keyed', json(?1), '$[1].keyed', json(?1))
+             WHERE unit IN (1, 2)",
+            [r#"{"reads":["**"]}"#],
+        )
+        .unwrap();
+    assert_eq!(keyed, 2);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    setup.settings.lands_in_stacks_of = 4;
+    setup.settings.stacks_unkeyed_checks = false;
+    let mut round = || {
+        let of = lane::LanderOf::Branch;
+        outcomes(&lane::land_queue(&mut setup, lane::serial, &of, Mode::Once).unwrap())
+    };
+    let rounds = [round(), round(), round()];
+    assert_eq!(
+        rounds,
+        [
+            vec![(2, "landed"), (1, "landed")],
+            vec![(3, "landed")],
+            vec![(4, "landed")]
+        ]
+    );
+    let store = harness.store();
+    let unchecked = lane::landed_unchecked(store.sql().unwrap()).unwrap();
+    assert_eq!(unchecked.len(), 1, "{unchecked:?}");
+    assert_eq!(unchecked[0].unit, UnitId(1));
+    let above = format!("{}^", unchecked[0].checked_at);
+    assert_eq!(
+        support::git(&harness.origin, &["rev-parse", &above]),
+        unchecked[0].commit
+    );
+}

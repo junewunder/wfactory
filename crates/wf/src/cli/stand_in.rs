@@ -206,6 +206,7 @@ impl TrackerCommand {
             | TrackerCommand::Show(_)
             | TrackerCommand::Steps(_)
             | TrackerCommand::When(_)
+            | TrackerCommand::Unchecked
             | TrackerCommand::Wait(_) => true,
             TrackerCommand::Question(command) => match command {
                 QuestionCommand::List | QuestionCommand::Show { .. } => true,

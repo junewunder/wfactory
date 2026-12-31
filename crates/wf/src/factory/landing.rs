@@ -13,9 +13,20 @@ use crate::output::{Output, Render};
 use crate::said_once::said_once;
 use crate::steps::LANDER_IDLES_EVENT;
 
+pub(super) const STACKS_OF: u32 = 4;
+
 impl Factory {
+    pub(super) fn stack_size(&self) -> u32 {
+        let own_lander = self.lander.by() == ChosenBy::Factory;
+        if own_lander && self.lands_in_stacks_of.by() == ChosenBy::Wf {
+            1
+        } else {
+            *self.lands_in_stacks_of
+        }
+    }
+
     pub(super) fn refused_stacks(&self) -> Result<(), String> {
-        if *self.lands_in_stacks_of > 1 && self.lander.by() == ChosenBy::Factory {
+        if self.stack_size() > 1 && self.lander.by() == ChosenBy::Factory {
             return Err(format!(
                 "{}: .lands_in_stacks_of({}) lands changes together without calling the factory's own .lander(..), so what that one checks or does would be skipped for them: remove one of the two",
                 self.name, *self.lands_in_stacks_of
@@ -58,11 +69,7 @@ impl Factory {
             state_dir: state_dir.to_path_buf(),
             settings: Settings {
                 build: os::Build::running()?.into(),
-                lands_in_stacks_of: if args.once {
-                    1
-                } else {
-                    *self.lands_in_stacks_of
-                },
+                lands_in_stacks_of: if args.once { 1 } else { self.stack_size() },
                 ..self.settings(&of.holder(), Vec::new())
             },
             passed_env: self.passed_env(),
@@ -159,5 +166,17 @@ mod tests {
         ] {
             assert_eq!(fits.refused_stacks(), Ok(()));
         }
+    }
+
+    #[test]
+    fn wf_stacks_only_keyed_checks_until_the_factory_gives_a_number() {
+        let stacks = |factory: Factory| {
+            let settings = factory.settings("lander", Vec::new());
+            (settings.lands_in_stacks_of, settings.stacks_unkeyed_checks)
+        };
+        assert_eq!(stacks(Factory::new("f")), (super::STACKS_OF, false));
+        assert_eq!(stacks(Factory::new("f").lands_in_stacks_of(8)), (8, true));
+        assert_eq!(stacks(Factory::new("f").lands_in_stacks_of(1)).0, 1);
+        assert_eq!(stacks(Factory::new("f").lander(lane::serial)).0, 1);
     }
 }
