@@ -111,7 +111,7 @@ use crate::attempts_left::{ATTEMPTS, event_after_attempt};
 use crate::grants::drop_grants_used;
 use crate::held_by_level::NOT_HELD_BY_LEVEL;
 use crate::labels::set_labels;
-use crate::lander_takes::{NOT_ON_A_BROKEN_BASE, TAKES};
+use crate::lander_takes::{NOT_ON_A_BROKEN_BASE, TAKES, TakesParams};
 use crate::needs::{CLAIMABLE, OPEN_TO_LANES, WAITING_ON_BROKEN_BASE};
 use crate::run_move::held_for_a_move;
 use crate::waits::{moving_without_the_owner, waiting_taken};
@@ -929,6 +929,23 @@ impl<'store> Tracker<'store> {
         Ok(self.take_or_wait(now, tip, takes)?.ok())
     }
 
+    pub fn next_to_take(
+        &self,
+        tip: Option<&str>,
+        takes: &LanderTakes,
+    ) -> Result<Option<Taken>, Error> {
+        let conn = self.store.sql()?;
+        let held = self.held_by_level.units_held(conn)?;
+        first_ready_to_land(conn, &takes.params(), tip, &held)?
+            .map(|(unit, _, candidate)| {
+                Ok(Taken {
+                    unit: load(conn, UnitId(unit))?,
+                    candidate: load_candidate(conn, CandidateId(candidate))?,
+                })
+            })
+            .transpose()
+    }
+
     pub fn take_or_wait(
         &mut self,
         now: Timestamp,
@@ -944,22 +961,7 @@ impl<'store> Tracker<'store> {
         }
         let takes = takes.params();
         let held = held_by_level.units_held(change.sql())?;
-        let mut values = takes.named().to_vec();
-        values.push((":tip", &tip));
-        values.push((":held_by_level", &held));
-        let next: Option<(i64, i64, i64)> = change
-            .sql()
-            .query_row(
-                &format!(
-                    "SELECT unit.id, unit.attempt, candidate.id FROM unit JOIN candidate ON candidate.id = unit.candidate
-                     WHERE unit.state = 'ready_to_land' AND {TAKES} AND {NOT_HELD_BY_LEVEL}
-                       AND {NOT_ON_A_BROKEN_BASE}
-                     ORDER BY candidate.id LIMIT 1"
-                ),
-                values.as_slice(),
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
+        let next = first_ready_to_land(change.sql(), &takes, tip, &held)?;
         let Some((id, attempt, candidate)) = next else {
             let passed_over = held_by_level.candidates_held(change.sql(), &takes, tip)?;
             change.commit()?;
@@ -1825,6 +1827,29 @@ pub fn called_off(conn: &Connection, id: UnitId, attempt: u32) -> Result<Option<
         }
         None => format!("it is {}", unit.state),
     }))
+}
+
+fn first_ready_to_land(
+    conn: &Connection,
+    takes: &TakesParams,
+    tip: Option<&str>,
+    held: &str,
+) -> Result<Option<(i64, i64, i64)>, Error> {
+    let mut values = takes.named().to_vec();
+    values.push((":tip", &tip));
+    values.push((":held_by_level", &held));
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT unit.id, unit.attempt, candidate.id FROM unit JOIN candidate ON candidate.id = unit.candidate
+                 WHERE unit.state = 'ready_to_land' AND {TAKES} AND {NOT_HELD_BY_LEVEL}
+                   AND {NOT_ON_A_BROKEN_BASE}
+                 ORDER BY candidate.id LIMIT 1"
+            ),
+            values.as_slice(),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?)
 }
 
 fn landed_in(conn: &Connection, id: UnitId, attempt: u32) -> Result<bool, Error> {

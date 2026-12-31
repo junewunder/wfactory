@@ -15,6 +15,7 @@ use serde_json::json;
 use support::fake_gh::FakeGh;
 use support::{
     GREETING, Harness, SessionPlan, ask, check, exited, git, outcome_of_land, ref_of, remote_head,
+    takes_the_next_push_and_never_answers,
 };
 use tracker::{Ensured, NewUnit, Tracker, Unit, UnitId};
 
@@ -331,16 +332,6 @@ fn lander_takes_one(harness: &Harness) -> lane::LanderSettled {
     .unwrap();
     assert_eq!(settled.len(), 1, "{settled:?}");
     settled.remove(0)
-}
-
-fn takes_the_next_push_and_never_answers(origin: &Path) {
-    let hooks = origin.join("hooks");
-    std::fs::create_dir_all(&hooks).unwrap();
-    os::write_program(
-        hooks.join("reference-transaction"),
-        "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\nrm -- \"$0\"\nkill -9 $PPID\n",
-    )
-    .unwrap();
 }
 
 #[test]

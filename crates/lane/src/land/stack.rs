@@ -1,3 +1,4 @@
+use jiff::Timestamp;
 use machines::landing::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,7 @@ use tracker::{CandidateId, LANDING_PUSH_STEP, TurnId, UnitId};
 use super::{Landed, LandingWalk, PushInput, Pushed, Refusal, event_of};
 use crate::check::{Check, Judging, Verdict};
 use crate::git::failed;
+use crate::journal::{Began, insert_effect};
 use crate::session::Candidate;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -59,6 +61,18 @@ impl Stack {
         }))
     }
 
+    fn placed_members<'s>(
+        &'s self,
+        placed: &'s [Placed],
+    ) -> impl Iterator<Item = (&'s Member, &'s Placed)> {
+        self.members.iter().filter_map(|member| {
+            placed
+                .iter()
+                .find(|placed| placed.candidate == member.candidate)
+                .map(|placed| (member, placed))
+        })
+    }
+
     pub(crate) fn holds(&self, candidate: CandidateId) -> bool {
         self.members
             .iter()
@@ -71,6 +85,37 @@ pub(crate) struct Placed {
     candidate: CandidateId,
     onto: String,
     head: String,
+}
+
+impl Placed {
+    fn pushes(&self) -> PushInput<'_> {
+        PushInput {
+            commit: &self.head,
+            onto: &self.onto,
+        }
+    }
+}
+
+impl Member {
+    fn first_step(&self, conn: &Connection) -> Result<u32, Error> {
+        tracker::load_candidate(conn, self.candidate)?
+            .steps_from
+            .ok_or_else(|| Error::CorruptCandidate {
+                candidate: self.candidate.0,
+                column: "steps_from",
+                value: String::from("NULL"),
+            })
+    }
+}
+
+fn step_in(conn: &Connection, member: &Member, seq: u32) -> Result<Option<i64>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3",
+            params![member.unit.0, member.attempt, seq],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,26 +185,60 @@ impl StackEnded {
     }
 }
 
+struct Walks(Vec<LandingWalk>);
+
+impl Walks {
+    fn of(stack: &Stack, previewing: bool) -> Walks {
+        let walks = stack.members.iter().map(|member| LandingWalk {
+            state: State::Taken,
+            unit: member.unit,
+            attempt: member.attempt,
+            candidate: Some(member.candidate),
+            previewing,
+        });
+        Walks(walks.collect())
+    }
+
+    fn on(&mut self, event: Event) -> Result<(), Error> {
+        self.0.iter_mut().try_for_each(|walk| walk.on(event))
+    }
+
+    fn of_one_and_the_rest(&mut self, one: UnitId, event: Event, rest: Event) -> Result<(), Error> {
+        self.0
+            .iter_mut()
+            .try_for_each(|walk| walk.on(if walk.unit == one { event } else { rest }))
+    }
+
+    fn leaves(&mut self, candidate: CandidateId) -> Result<(), Error> {
+        self.ends_for(candidate, Event::StackSplits)
+    }
+
+    fn is_recalled(&mut self, candidate: CandidateId) -> Result<(), Error> {
+        self.ends_for(candidate, Event::Recall)
+    }
+
+    fn ends_for(&mut self, candidate: CandidateId, event: Event) -> Result<(), Error> {
+        for walk in &mut self.0 {
+            if walk.candidate == Some(candidate) {
+                walk.on(event)?;
+            }
+        }
+        self.0.retain(|walk| walk.candidate != Some(candidate));
+        Ok(())
+    }
+}
+
 impl Cx<'_> {
     pub(crate) fn land_stack(&mut self, stack: &Stack) -> Result<StackEnded, Stop> {
-        let mut walk = LandingWalk {
-            state: State::Taken,
-            unit: self.unit.id,
-            attempt: self.attempt,
-            candidate: match self.fence {
-                crate::Fence::Candidate(candidate) => Some(candidate),
-                crate::Fence::Claim => None,
-            },
-            previewing: self.previewing,
-        };
-        walk.on(Event::SharedScope)?;
+        let mut walks = Walks::of(stack, self.previewing);
+        walks.on(Event::SharedScope)?;
         let mut turn = None;
-        let ended = self.walk_the_stack(stack, &mut walk, &mut turn);
+        let ended = self.walk_the_stack(stack, &mut walks, &mut turn);
         if let Some(turn) = turn {
             self.give_back_the_branch(turn);
         }
         if let Err(stop) = &ended {
-            walk.on(event_of(stop))?;
+            walks.of_one_and_the_rest(self.unit.id, event_of(stop), Event::Broke)?;
         }
         ended
     }
@@ -167,11 +246,11 @@ impl Cx<'_> {
     fn walk_the_stack(
         &mut self,
         stack: &Stack,
-        walk: &mut LandingWalk,
+        walks: &mut Walks,
         turn: &mut Option<TurnId>,
     ) -> Result<StackEnded, Stop> {
         self.wait_for_the_branch(turn)?;
-        walk.on(Event::BranchHeld)?;
+        walks.on(Event::BranchHeld)?;
         self.step(STACK_STEP, stack, |_, _| {
             Ok(Begun {
                 members: stack.members.len(),
@@ -185,6 +264,9 @@ impl Cx<'_> {
         let stacked: Stacked = self.step(STACK_REBASE_STEP, &input, |cx, _| {
             Ok(cx.stack_onto_the_branch(&workspace, stack)?)
         })?;
+        for left_out in &stacked.left_out {
+            walks.leaves(left_out.candidate)?;
+        }
         let ends = |fate: StackFate, why: String, stacked: Stacked| StackEnded {
             fate,
             why,
@@ -192,11 +274,10 @@ impl Cx<'_> {
             left_out: stacked.left_out,
         };
         let Some(head) = stacked.placed.last().map(|top| top.head.clone()) else {
-            walk.on(Event::StackSplits)?;
             let why = String::from("none of the changes stacked together could be placed");
             return Ok(ends(StackFate::Splits, why, stacked));
         };
-        walk.on(Event::RebasedOntoWhatItsChecksRead)?;
+        walks.on(Event::RebasedOntoWhatItsChecksRead)?;
         let candidate = Candidate::of(head.clone());
         let failed =
             match self.check_with(&workspace, &candidate, &stack.checks, Judging::Landing)? {
@@ -209,40 +290,55 @@ impl Cx<'_> {
                 }
             };
         if let Some(failed) = failed {
-            walk.on(Event::StackSplits)?;
+            walks.on(Event::StackSplits)?;
             let why = format!(
                 "the landing check {failed} on {} changes stacked together, so they are split and checked again",
                 stacked.placed.len()
             );
             return Ok(ends(StackFate::Splits, why, stacked));
         }
-        walk.on(Event::Passed)?;
+        walks.on(Event::Passed)?;
         let input = PushInput {
             commit: &head,
             onto: &stacked.onto,
         };
         let pushed: Pushed = self.step(STACK_PUSH_STEP, &input, |cx, in_flight| {
-            if cx.a_member_is_recalled(stack)? && !cx.is_on_the_branch(&workspace, &head)? {
+            if !cx.recalled_members(stack)?.is_empty() && !cx.is_on_the_branch(&workspace, &head)? {
                 return Ok(Pushed::Moved);
             }
-            cx.push(&workspace, &head, in_flight.resuming)
+            cx.begin_each_landing(stack, &stacked.placed)?;
+            match cx.push(&workspace, &head, in_flight.resuming) {
+                Err(Stop::Broken(error)) => {
+                    if cx.is_on_the_branch(&workspace, &head).unwrap_or(false) {
+                        Ok(Pushed::Landed { already: true })
+                    } else {
+                        Err(Stop::Broken(error))
+                    }
+                }
+                pushed => pushed,
+            }
         })?;
+        self.answer_each_landing(stack, &stacked.placed, &pushed)?;
         match pushed {
             Pushed::Landed { .. } => {
-                walk.on(Event::Pushed)?;
+                walks.on(Event::Pushed)?;
                 Ok(ends(StackFate::Landed, String::new(), stacked))
             }
             Pushed::Moved => {
-                walk.on(Event::KeptMoving)?;
-                let (fate, why) = if self.a_member_is_recalled(stack)? {
-                    (
-                        StackFate::Recalled,
-                        "a stacked change was recalled while the stack was checked, so the rest are stacked again",
-                    )
-                } else {
+                let recalled = self.recalled_members(stack)?;
+                for candidate in &recalled {
+                    walks.is_recalled(*candidate)?;
+                }
+                walks.on(Event::KeptMoving)?;
+                let (fate, why) = if recalled.is_empty() {
                     (
                         StackFate::Moved,
                         "the branch moved while the stack was checked, so its changes are checked again",
+                    )
+                } else {
+                    (
+                        StackFate::Recalled,
+                        "a stacked change was recalled while the stack was checked, so the rest are stacked again",
                     )
                 };
                 Ok(ends(fate, String::from(why), stacked))
@@ -269,7 +365,8 @@ impl Cx<'_> {
         for member in &stack.members {
             let candidate = member.candidate;
             git.restore(path, &member.commit)?;
-            match self.refuse_to_bring_back(path, &member.commit) {
+            let whose = (member.unit, member.attempt);
+            match self.refuse_that_a_unit_brings_back(whose, path, &member.commit, None) {
                 Ok(()) => {}
                 Err(Error::BringsBack { why }) => {
                     left_out.push(LeftOut { candidate, why });
@@ -301,12 +398,74 @@ impl Cx<'_> {
         })
     }
 
-    fn a_member_is_recalled(&self, stack: &Stack) -> Result<bool, Error> {
+    fn recalled_members(&self, stack: &Stack) -> Result<Vec<CandidateId>, Error> {
         let conn = self.store.sql()?;
-        Ok(stack.members.iter().any(|member| {
+        let recalled = stack.members.iter().filter(|member| {
             tracker::fence_candidate(conn, member.unit, member.candidate)
                 .is_ok_and(|unit| unit.state == machines::unit::State::Recalling)
-        }))
+        });
+        Ok(recalled.map(|member| member.candidate).collect())
+    }
+
+    fn begin_each_landing(&mut self, stack: &Stack, placed: &[Placed]) -> Result<(), Stop> {
+        let now = self.clock.now();
+        let build = self.settings.build.build().map_err(Error::from)?;
+        let (lead, its_seq) = (self.unit.id, self.next_seq);
+        let change = self.store.change().map_err(Error::from)?;
+        for (member, placed) in stack.placed_members(placed) {
+            tracker::fence_candidate(change.sql(), member.unit, member.candidate)
+                .map_err(Error::from)?;
+            let seq = if member.unit == lead {
+                its_seq
+            } else {
+                member.first_step(change.sql())?
+            };
+            if step_in(change.sql(), member, seq)?.is_some() {
+                continue;
+            }
+            let began = Began {
+                unit: member.unit,
+                attempt: member.attempt,
+                seq,
+                kind: LANDING_PUSH_STEP,
+                build: &build,
+            };
+            let input = serde_json::to_value(placed.pushes()).map_err(Error::from)?;
+            insert_effect(change.sql(), &began, &input, now)?;
+        }
+        change.commit().map_err(Error::from)?;
+        Ok(())
+    }
+
+    fn answer_each_landing(
+        &mut self,
+        stack: &Stack,
+        placed: &[Placed],
+        pushed: &Pushed,
+    ) -> Result<(), Stop> {
+        let now = self.clock.now();
+        let answer = serde_json::to_string(pushed).map_err(Error::from)?;
+        let change = self.store.change().map_err(Error::from)?;
+        for (member, placed) in stack.placed_members(placed) {
+            change
+                .sql()
+                .execute(
+                    "UPDATE effect SET result = ?1, ended_at = ?2
+                     WHERE unit = ?3 AND attempt = ?4 AND kind = ?5 AND result IS NULL
+                       AND json_extract(input, '$.commit') = ?6",
+                    params![
+                        answer,
+                        now.as_millisecond(),
+                        member.unit.0,
+                        member.attempt,
+                        LANDING_PUSH_STEP,
+                        placed.head
+                    ],
+                )
+                .map_err(Error::from)?;
+        }
+        change.commit().map_err(Error::from)?;
+        Ok(())
     }
 
     fn is_on_the_branch(&self, workspace: &Workspace, commit: &str) -> Result<bool, Error> {
@@ -327,14 +486,22 @@ impl Cx<'_> {
         }
     }
 
-    pub(crate) fn landed_in_a_stack(
+    pub(crate) fn ends_in_a_stack(
         &mut self,
-        placed: &Placed,
+        ended: &StackEnded,
+        candidate: CandidateId,
+        began: Timestamp,
     ) -> Result<Result<Landed, Refusal>, Stop> {
-        let input = PushInput {
-            commit: &placed.head,
-            onto: &placed.onto,
+        let own = match ended.landed(candidate) {
+            Some(placed) => self.landed_in_a_stack(placed)?,
+            None => Err(ended.why_not(candidate)),
         };
+        self.says_the_landing_ended(&own, 1, began)?;
+        Ok(own)
+    }
+
+    fn landed_in_a_stack(&mut self, placed: &Placed) -> Result<Result<Landed, Refusal>, Stop> {
+        let input = placed.pushes();
         let recorded: Result<Pushed, Stop> = self.step(LANDING_PUSH_STEP, &input, |cx, _| {
             Ok(if cx.is_in_the_branch_as_fetched(&placed.head)? {
                 Pushed::Landed { already: true }
@@ -350,16 +517,6 @@ impl Cx<'_> {
                 }));
             }
             Err(stop) => return Err(stop),
-        }
-        if !self.previewing {
-            crate::pull_request::close_original(
-                self.store,
-                &self.unit,
-                &self.settings.gh,
-                self.repo,
-                &placed.head,
-                None,
-            );
         }
         Ok(Ok(Landed {
             commit: placed.head.clone(),

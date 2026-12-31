@@ -74,6 +74,12 @@ impl Points {
         points
     }
 
+    pub fn only_the_first_in_every_step(self) -> Points {
+        let steps: Vec<String> = self.last_begun.clone();
+        let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+        self.only_the_first_in_each(&steps)
+    }
+
     pub fn and_the_first_in_each(mut self, steps: &[&str]) -> Points {
         let named = &self.named;
         let first_in = |step: &str| (0..).zip(named).find(|(_, at)| **at == step);

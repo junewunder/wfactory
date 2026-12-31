@@ -559,15 +559,15 @@ impl Cx<'_> {
     }
 }
 
-struct Began<'a> {
-    unit: tracker::UnitId,
-    attempt: u32,
-    seq: u32,
-    kind: &'a str,
-    build: &'a os::Build,
+pub(crate) struct Began<'a> {
+    pub(crate) unit: tracker::UnitId,
+    pub(crate) attempt: u32,
+    pub(crate) seq: u32,
+    pub(crate) kind: &'a str,
+    pub(crate) build: &'a os::Build,
 }
 
-fn insert_effect(
+pub(crate) fn insert_effect(
     conn: &rusqlite::Connection,
     began: &Began<'_>,
     input: &Value,

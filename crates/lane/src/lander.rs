@@ -57,8 +57,7 @@ impl Entry {
         };
         let checked: CheckedRecord = serde_json::from_value(candidate.checked.clone())
             .map_err(|_| corrupt("checked", candidate.checked.to_string()))?;
-        let handed_off: Vec<Check> = serde_json::from_value(candidate.checks.clone())
-            .map_err(|_| corrupt("checks", candidate.checks.to_string()))?;
+        let handed_off = handed_off_checks(&candidate)?;
         let scope = LanderOf::taking(scopes, candidate.scope.as_deref())
             .scope()
             .map(String::from);
@@ -81,6 +80,14 @@ impl Entry {
             steps_from,
         })
     }
+}
+
+fn handed_off_checks(candidate: &tracker::Candidate) -> Result<Vec<Check>, Error> {
+    serde_json::from_value(candidate.checks.clone()).map_err(|_| Error::CorruptCandidate {
+        candidate: candidate.id.0,
+        column: "checks",
+        value: candidate.checks.to_string(),
+    })
 }
 
 pub type Landing = Result<Result<Landed, Refusal>, Stop>;
@@ -288,20 +295,27 @@ pub fn land_queue(
             };
             let now = setup.clock.now();
             let works_on = setup.settings.build.build()?;
-            let mut tracker = Tracker::new(setup.store)
-                .working_on(Some(works_on))
-                .with_held_by_level(&levels);
-            let taken = tracker.take_or_wait(now, tip.as_deref(), &takes)?;
+            let taken =
+                queue_of(setup, &works_on, &levels).take_or_wait(now, tip.as_deref(), &takes)?;
             let taken = match taken {
                 Ok(first) => {
-                    let size = if setup.scopes.is_some() || setup.repo.fork.is_some() {
-                        1
-                    } else {
+                    let size = if stacks::can_stack(setup, &first)? {
                         setup.watched.stacks.take(setup.settings.lands_in_stacks_of)
+                    } else {
+                        1
                     };
                     let mut batch = vec![first];
                     while batch.len() < size {
-                        match tracker.take_or_wait(now, tip.as_deref(), &takes)? {
+                        let next = queue_of(setup, &works_on, &levels)
+                            .next_to_take(tip.as_deref(), &takes)?;
+                        if !matches!(next, Some(next) if stacks::can_stack(setup, &next)?) {
+                            break;
+                        }
+                        match queue_of(setup, &works_on, &levels).take_or_wait(
+                            now,
+                            tip.as_deref(),
+                            &takes,
+                        )? {
                             Ok(next) => batch.push(next),
                             Err(_) => break,
                         }
@@ -310,7 +324,8 @@ pub fn land_queue(
                 }
                 Err(wait) => Err(wait),
             };
-            let passed_over = tracker.candidates_passed_over_for_level(&takes, tip.as_deref())?;
+            let passed_over = queue_of(setup, &works_on, &levels)
+                .candidates_passed_over_for_level(&takes, tip.as_deref())?;
             passed_over_for_level(setup, &by_name(passed_over));
             match taken {
                 Ok(taken) => {
@@ -349,6 +364,16 @@ pub fn land_queue(
             return Ok(settled);
         }
     }
+}
+
+fn queue_of<'s>(
+    setup: &'s mut Setup<'_>,
+    works_on: &os::Build,
+    levels: &tracker::HeldByLevel,
+) -> Tracker<'s> {
+    Tracker::new(setup.store)
+        .working_on(Some(works_on.clone()))
+        .with_held_by_level(levels)
 }
 
 struct BranchWatch {

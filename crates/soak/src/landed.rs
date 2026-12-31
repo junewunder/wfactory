@@ -174,12 +174,21 @@ struct Rebase {
     seq: i64,
 }
 
+struct StackedOn {
+    unit: i64,
+    attempt: i64,
+    seq: i64,
+    commit: String,
+    top: String,
+}
+
 struct Journal {
     units: BTreeMap<i64, Unit>,
     pushes: Vec<Push>,
     candidates: Vec<Candidate>,
     checks: Vec<CheckStep>,
     rebases: Vec<Rebase>,
+    stacked: Vec<StackedOn>,
 }
 
 struct Landing<'j> {
@@ -366,12 +375,29 @@ impl Journal {
                 })
             },
         )?;
+        let stacked = rows(
+            store,
+            "SELECT effect.unit, effect.attempt, effect.seq, json_extract(placed.value, '$.head'),
+               json_extract(effect.result, '$.placed[#-1].head')
+             FROM effect, json_each(effect.result, '$.placed') AS placed
+             WHERE effect.kind = 'stack_rebase' AND effect.result IS NOT NULL ORDER BY effect.id",
+            |row| {
+                Ok(StackedOn {
+                    unit: row.get(0)?,
+                    attempt: row.get(1)?,
+                    seq: row.get(2)?,
+                    commit: row.get(3)?,
+                    top: row.get(4)?,
+                })
+            },
+        )?;
         Ok(Journal {
             units: units.into_iter().collect(),
             pushes,
             candidates,
             checks,
             rebases,
+            stacked,
         })
     }
 
@@ -481,7 +507,31 @@ impl Journal {
             .transpose()
     }
 
+    fn unproven_in_its_stack(&self, landing: &Landing<'_>, on: &StackedOn) -> Option<String> {
+        let candidate = self.candidate_of(landing.unit, landing.attempt)?;
+        let missed = candidate.landing_checks.iter().find(|name| {
+            !self.checks.iter().any(|check| {
+                (check.unit, check.attempt) == (on.unit, on.attempt)
+                    && check.seq > on.seq
+                    && check.name == **name
+                    && check.commit == on.top
+                    && check.verdict == "pass"
+            })
+        })?;
+        Some(format!(
+            "it landed in the stack of unit {}, and its check {missed} did not pass on the top of that stack, {}",
+            on.unit, on.top
+        ))
+    }
+
     fn unproven(&self, landing: &Landing<'_>) -> Option<String> {
+        let stacked = self
+            .stacked
+            .iter()
+            .rfind(|stacked| stacked.commit == landing.commit);
+        if let Some(on) = stacked {
+            return self.unproven_in_its_stack(landing, on);
+        }
         let of_the_attempt = |unit: i64, attempt: i64, seq: i64| {
             (unit, attempt) == (landing.unit, landing.attempt) && seq < landing.pushed_at
         };
@@ -604,4 +654,93 @@ fn commits(origin: &Path, args: &[&str]) -> anyhow::Result<Vec<String>> {
 fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     let said = said_by(Command::new("git").arg("-C").arg(dir).args(args))?;
     Ok(String::from_utf8(said)?.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stacked_pair(checked_the_top: bool) -> Vec<Breach> {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin");
+        std::fs::create_dir(&origin).unwrap();
+        let git = |args: &[&str]| git(&origin, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        let commit = |title: &str| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            let what = [
+                "commit",
+                "-q",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                title,
+            ];
+            git(&[&who[..], &what[..]].concat());
+            git(&["rev-parse", "HEAD"])
+        };
+        let seed = commit("seed");
+        let remote = Remote::just_seeded(&origin).unwrap();
+        let (below, top) = (commit("below"), commit("top"));
+        let store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let sql = store.sql().unwrap();
+        let begins = |unit: i64, seq: i64, kind: &str, input: String, result: String| {
+            sql.execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                 VALUES (?1, 1, ?2, ?3, ?4, 0)",
+                rusqlite::params![unit, seq, kind, input],
+            )
+            .unwrap();
+            sql.execute(
+                "UPDATE effect SET result = ?1, ended_at = 0 WHERE id = last_insert_rowid()",
+                [result],
+            )
+            .unwrap();
+        };
+        for (unit, landed) in [(1, &below), (2, &top)] {
+            sql.execute(
+                "INSERT INTO unit (id, title, state, attempt, created_at) VALUES (?1, 'x', 'done', 1, 0)",
+                [unit],
+            )
+            .unwrap();
+            sql.execute(
+                "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks, landed)
+                 VALUES (?1, 1, ?2, ?3, 0, '{\"checks\":[]}', '[{\"name\":\"suite\"}]', ?2)",
+                rusqlite::params![unit, landed, seed],
+            )
+            .unwrap();
+        }
+        let placed = format!(r#"{{"placed":[{{"head":"{below}"}},{{"head":"{top}"}}]}}"#);
+        begins(1, 0, "stack_rebase", String::from("{}"), placed);
+        let checked = if checked_the_top { &top } else { &below };
+        begins(
+            1,
+            1,
+            "check",
+            format!(r#"{{"name":"suite","commit":"{checked}"}}"#),
+            String::from(r#"{"check":"suite","verdict":"pass"}"#),
+        );
+        for (unit, seq, commit, onto) in [(1, 2, &below, &seed), (2, 0, &top, &below)] {
+            begins(
+                unit,
+                seq,
+                "push",
+                format!(r#"{{"commit":"{commit}","onto":"{onto}"}}"#),
+                String::from(r#"{"push":"landed"}"#),
+            );
+        }
+        unchecked_landings(&remote, sql).unwrap()
+    }
+
+    #[test]
+    fn a_stack_is_proven_by_the_checks_on_its_top_and_by_no_others() {
+        assert!(stacked_pair(true).is_empty(), "{:?}", stacked_pair(true));
+        let breaches = stacked_pair(false);
+        assert_eq!(breaches.len(), 2, "{breaches:?}");
+        assert!(
+            breaches[0].said.contains("the top of that stack"),
+            "{breaches:?}"
+        );
+    }
 }

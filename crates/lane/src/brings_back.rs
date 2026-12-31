@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use tracker::UnitId;
+
 use crate::git::{Git, ToolError};
 use crate::needed_checks::changed_files;
 use crate::old_spelling::shell_word;
@@ -288,11 +290,17 @@ impl Cx<'_> {
             return Ok(None);
         }
         let tip = tip.stdout.trim().to_owned();
-        let dropped = dropped_from(&git, root, self.repo, &tip, self.bases_it_had()?)?;
+        let dropped = dropped_from(
+            &git,
+            root,
+            self.repo,
+            &tip,
+            self.bases_it_had(self.unit.id)?,
+        )?;
         Ok((!dropped.is_empty()).then_some((tip, dropped)))
     }
 
-    fn bases_it_had(&self) -> Result<Vec<String>, Error> {
+    fn bases_it_had(&self, unit: UnitId) -> Result<Vec<String>, Error> {
         Ok(self
             .store
             .sql()?
@@ -300,7 +308,7 @@ impl Cx<'_> {
                 "SELECT DISTINCT json_extract(result, '$.base') FROM effect WHERE unit = ?1
                  AND kind IN ('workspace', 'workspace_at_tip') AND result IS NOT NULL",
             )?
-            .query_map([self.unit.id.0], |row| row.get(0))?
+            .query_map([unit.0], |row| row.get(0))?
             .collect::<Result<_, _>>()?)
     }
 
@@ -314,6 +322,16 @@ impl Cx<'_> {
         head: &str,
         unpushed_fix: Option<&str>,
     ) -> Result<(), Error> {
+        self.refuse_that_a_unit_brings_back((self.unit.id, self.attempt), dir, head, unpushed_fix)
+    }
+
+    pub(crate) fn refuse_that_a_unit_brings_back(
+        &self,
+        (unit, attempt): (UnitId, u32),
+        dir: &Path,
+        head: &str,
+        unpushed_fix: Option<&str>,
+    ) -> Result<(), Error> {
         let heads: Vec<&str> = unpushed_fix.into_iter().chain([head]).collect();
         let git = self.git();
         let Repo {
@@ -323,15 +341,22 @@ impl Cx<'_> {
             ..
         } = self.repo;
         let pushes_to = self.repo.pushes_to();
-        let branch = unit_branch(self.store, self.unit.id)?;
-        let Some(lost) = lost_in(&git, dir, self.repo, &branch, &heads, self.bases_it_had()?)?
+        let branch = unit_branch(self.store, unit)?;
+        let Some(lost) = lost_in(
+            &git,
+            dir,
+            self.repo,
+            &branch,
+            &heads,
+            self.bases_it_had(unit)?,
+        )?
         else {
             return Ok(());
         };
         tracing::warn!(
             name: "land.would_bring_back",
-            unit = self.unit.id.0,
-            attempt = self.attempt,
+            unit = unit.0,
+            attempt,
             head,
             commits = lost.ids_named(),
             "land.would_bring_back"
