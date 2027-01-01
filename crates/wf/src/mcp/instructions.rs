@@ -319,8 +319,8 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
             "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone.",
         ));
     } else if has_programs {
-        used_first.push(String::from(
-            "Ask the operator before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.",
+        used_first.push(format!(
+            "Run a heavy command as `{command} job run -- COMMAND` rather than on its own in Bash: it waits for room, limits its memory and outlives the shell. This factory names no job for one."
         ));
     }
     if has_programs {
@@ -494,7 +494,7 @@ mod tests {
 
     const OPENING: &str =
         "This is the repo of the wfactory factory plain, in a session someone opened.";
-    const NO_JOB: &str = "Ask the operator before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.";
+    const NO_JOB: &str = "Run a heavy command as `plain job run -- COMMAND` rather than on its own in Bash: it waits for room, limits its memory and outlives the shell. This factory names no job for one.";
     const START_JOB: &str = "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone.";
     const LANES: &str = "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.";
     const GITHUB: &str = "Read GitHub with `github_read`: issues and pull requests, lists of both, a pull request's changes and failed checks, and job logs. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
