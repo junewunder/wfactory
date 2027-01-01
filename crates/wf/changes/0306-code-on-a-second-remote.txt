@@ -1,0 +1,2 @@
+What changed: `Factory::code_also_on("origin")` names a remote that holds the project's own code beside the one work lands on, which `.remote(..)` names. Until now a checkout on a branch of any other remote counted as a stranger's, so a harness that lands on a local remote had no tools and no hooks in the checkout its own code is written in. `Install` has the field `code_also_on`.
+What to do: Nothing for a factory whose code is on the remote its work lands on. Otherwise name the other one and run `mcp --install`.

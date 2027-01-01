@@ -1,0 +1,3 @@
+What it gives: A checkout on a branch of this remote counts as the project's own code, so its hooks run and its server starts there. Forks and pull requests stay a stranger's.
+Worth it for: a harness whose work lands on one remote while its own code lives on another.
+Shortest call: .code_also_on("origin")

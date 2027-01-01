@@ -450,6 +450,7 @@ field Input::kind: InputKind
 field Input::name: String
 field Input::shown: Option<String>
 field Install::bin: String
+field Install::code_also_on: std::collections::BTreeSet<String>
 field Install::codex_homes: Vec<std::path::PathBuf>
 field Install::job_variables: Vec<String>
 field Install::manifest: String
@@ -2896,6 +2897,7 @@ fn Factory::check_by_eye(self, CheckByEye) -> Factory, in impl Factory
 fn Factory::checkout_job(self, Run) -> Factory, in impl Factory
 fn Factory::checks_merge_method(self, MergeMethod) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
+fn Factory::code_also_on(self, &str) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
 fn Factory::command_with_subcommands(self, clap::Command, u8, Handler, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory

@@ -174,6 +174,7 @@ impl Factory {
                     .contains(&hooked.name.as_str())
             }),
             "commits_as_operator" => self.operator_sign_off.is_some(),
+            "code_also_on" => !self.code_also_on.is_empty(),
             "pushes_to_fork" => self.fork.is_some(),
             "posts_questions_every" => self.posts_questions(),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
@@ -393,6 +394,7 @@ mod tests {
             f.keeps_the_choice_of_worker("ask")
         }),
         ("commits_as_operator", |f| f.commits_as_operator(false)),
+        ("code_also_on", |f| f.code_also_on("origin")),
         ("pushes_to_fork", |f| f.pushes_to_fork("mine")),
         ("max_session_time", |f| {
             f.max_session_time(SignedDuration::from_hours(1))

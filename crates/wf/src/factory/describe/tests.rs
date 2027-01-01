@@ -29,6 +29,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("remote", |f| f.remote("upstream", "main")),
     ("branch", |f| f.remote("origin", "trunk")),
     ("operator_sign_off", |f| f.commits_as_operator(true)),
+    ("code_also_on", |f| f.code_also_on("shelf")),
     ("fork", |f| f.pushes_to_fork("mine")),
     ("max_attempts", |f| f.max_attempts(71)),
     ("max_sessions", |f| f.max_sessions(72)),

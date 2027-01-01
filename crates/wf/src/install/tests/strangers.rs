@@ -340,6 +340,33 @@ fn a_factory_on_another_remote_counts_that_one_as_the_projects() {
 }
 
 #[test]
+fn a_remote_named_as_holding_the_projects_code_too_is_trusted_and_no_other_is() {
+    let launched = Launched::of_a_project_with_a_pull_request("notes.md");
+    let main = launched.main();
+    launched.fetches_a_fork_as("alice");
+    let mut lands_elsewhere = gbaa();
+    lands_elsewhere.remote = String::from("edits");
+    let trusts = |remotes: &[&str]| {
+        let mut install = lands_elsewhere.clone();
+        install.code_also_on = remotes.iter().map(|one| (*one).to_owned()).collect();
+        install
+    };
+    let both = trusts(&["attic", "origin"]);
+    assert!(lands_elsewhere.strangers(&main).is_some());
+    assert!(trusts(&["attic"]).strangers(&main).is_some());
+    assert_eq!(both.strangers(&main), None);
+    launched.git(&["checkout", "-q", "--detach", "origin/main"]);
+    assert_eq!(both.strangers(&main), None);
+
+    launched.git(&["checkout", "-q", "--track", "alice/feature"]);
+    assert!(both.strangers(&main).is_some());
+    launched.git(&["checkout", "-q", "main"]);
+    launched.checks_the_pull_request_out();
+    assert!(both.strangers(&main).is_some());
+    assert!(!gbaa().launcher().contains("for its in"));
+}
+
+#[test]
 fn the_projects_own_branches_and_local_ones_run_their_own_harness() {
     let launched = Launched::of_a_project_with_a_pull_request("harness/Cargo.toml");
     let main = launched.main();
