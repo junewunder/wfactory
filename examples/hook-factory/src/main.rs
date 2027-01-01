@@ -68,6 +68,15 @@ fn main() -> ExitCode {
         Ok(names) => with_handlers(factory, &names),
         Err(_) => factory,
     };
+    let factory = match std::env::var("HOOK_REFUSES_A_STOP_AT_MOST") {
+        Ok(times) => factory.refuses_a_stop_at_most(times.parse().unwrap_or(1)),
+        Err(_) => factory,
+    };
+    let factory = if std::env::var_os("HOOK_DROPS_WHAT_WF_HAS").is_some() {
+        factory.drops_hook(wf::hook::WHAT_WF_ALREADY_HAS)
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_CHECKED_LINE").is_some() {
         ["types", "browser tests"]
             .map(check_of_the_checkout)
@@ -432,6 +441,7 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("tells", Handler::WithoutStore(tells)),
     ("sleeps", Handler::WithoutStore(sleeps)),
     ("dawdles", Handler::WithoutStore(dawdles)),
+    ("holds", Handler::WithoutStore(holds)),
     ("panics", Handler::WithoutStore(panics)),
     ("starts", Handler::WithoutStore(starts)),
     ("leaves", Handler::WithoutStore(leaves)),
@@ -455,6 +465,13 @@ fn sleeps(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
         std::thread::sleep(std::time::Duration::from_mins(1));
     }
     Ok(Answer::Nothing)
+}
+
+fn holds(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    Ok(match event.moment {
+        Moment::Stops { .. } => Answer::Refusal(String::from("the lamp is still broken")),
+        _ => Answer::Nothing,
+    })
 }
 
 fn dawdles(_: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {

@@ -1,6 +1,6 @@
 ---
 name: harness-anything
-description: Build, audit or upgrade a wfactory harness for a repository or a kind of work. Use for wf setup, moving scripts into a project's own command, giving agents domain tools and checks, or making a workflow run unattended.
+description: "Use in any repository built on wfactory (wf), or about to be, before you write one of these yourself: a cache of slow results, hooks or a watcher that tells or stops an agent while it works, a memory limit, lock, queue or wait for heavy commands, a runner for agents, a style guide or rules for agents. wf has them. Also for building, auditing or upgrading a harness: wf setup, moving scripts into a project's own command, giving agents domain tools and checks, or making a workflow run unattended."
 ---
 
 # Harness Anything
@@ -8,6 +8,28 @@ description: Build, audit or upgrade a wfactory harness for a repository or a ki
 Build a wfactory harness that lets the next agent do one real piece of work, inspect the result and correct it.
 Put the project's knowledge in its tools and checks.
 Use wf to coordinate work and record evidence, and leave room for judgment where a command cannot decide.
+
+**Look in wf before you write a mechanism.**
+`<factory> harness-anything --help` maps what gets made by hand to the call that does it, and works from any project's own command.
+These are made by hand most often.
+
+- Results kept under a hash of their inputs: `wf::Cache`. Many small ones, such as one for each function or file: its `get_or_build_each`, or `kept_results::Results` in a crate that does not depend on wf.
+- Something said to an agent after an edit, or a call or a stop refused: `Factory::on_hook_where`, `Factory::guard` and `Factory::refuses_a_stop_at_most`, not an agent app's own hooks.
+- `systemd-run`, `flock`, a look at free memory or a loop around `sleep`: jobs, with slots and `memory_needed`.
+- A style guide, a template or rules in AGENTS.md: a check for each rule that code can judge, with a message that names the fix. Write prose only for what no check can judge.
+
+**Where wf does not fit, extend it in the repo you are in.**
+Ideas from projects are how wf grows, so a misfit is worth as much as a fit.
+
+1. Tell the person what does not fit, with the case that shows it.
+2. Look for a way to get there through wf's public calls. Keep using the parts that do fit.
+3. Put what is missing in a module of the harness with `pub fn register(factory: Factory) -> Factory`. Keep the project's own names, paths and rules out of it and pass them in, so that another repo could take the file as it is.
+4. Register it with `Factory::extends_wf(name, what wf lacks, register)`, and give it a test.
+5. If it cannot be built from outside wf, say which call wf would need, and build the smallest thing that works until then.
+6. Once it has worked on a real task, offer the person to bring it to wfactory. wfactory's repository is public, so leave out anything private.
+
+`<factory> unused` lists a repo's extensions. On an upgrade, drop each one that wf has by now.
+Say this in the brief of every agent you start, since it sees only what you write there.
 
 Start from the requested outcome.
 For an audit, return findings with reproductions and leave the project as it is.
@@ -163,8 +185,8 @@ Choose by what went wrong.
 | Tests pass while the defect remains | Run the new test against the old behavior. See `Factory::proves_new_tests` for doing this in a session. Check that the test fails for the right reason. A test written with the fix can share its misunderstanding, so take the expected result from the person's request and compare everything the action could change, not only the field it was meant to change. |
 | Work gets handed back unchecked | Inspect `Factory::tells_a_session_what_it_left_unchecked`, `Factory::deciding_files` and `Factory::left_to_ci`. Test a change to the checks themselves. Make the policy for blocking commits explicit before installing any Git hook. |
 | A command can do damage immediately | Use a guard that names the safe alternative. Test both harmful and legitimate calls. Warn on ambiguous cases. Use a scoped guide for judgment and context, and keep always-loaded rules short. |
-| Builds, analyses or renders compete | Measure a job with `job show` and inspect `job room`. A named slot needs a capacity to limit work. Consider `Factory::job_target`, `Factory::checkout_job`, `Factory::dev_server` and `Factory::job_variables`. Check readiness, cancellation and cleanup. |
-| Expensive work repeats | Separate check reuse from artifact caching. Use `wf::Cache` as in `examples/cache-factory` for deterministic steps. Include source, tools, settings, dependencies and relevant environment. Prove a hit and a miss after changing an input. Keep timeouts and incomplete runs out of reusable successes. |
+| Builds, analyses or renders compete | Measure a job with `job show` and inspect `job room`. A named slot limits nothing until it has a number: give it one with `Factory::slot`. Consider `Factory::job_target`, `Factory::checkout_job`, `Factory::dev_server` and `Factory::job_variables`. Check readiness, cancellation and cleanup. |
+| Expensive work repeats | Separate check reuse from artifact caching. Use `wf::Cache` as in `examples/cache-factory` for deterministic steps. Where one change touches a few of many results, each slow to make, use `Cache::get_or_build_each`, or `kept_results::Results` in a crate that does not depend on wf. Where it changes them all, keep one entry. Include source, tools, settings, dependencies and relevant environment. Prove a hit and a miss after changing an input. Keep timeouts and incomplete runs out of reusable successes. |
 | Sessions lose context or collide | Inspect the registrations in `crates/recaps`, `crates/together`, `crates/plans` and `crates/pulls` before building handoffs, coordination or PR polling. |
 
 For example, a preview command should identify the build, open a clean scene, play the requested steps and return the frames around the first mismatch.

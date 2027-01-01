@@ -62,6 +62,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("ground_rules", |f| f.ground_rules("Fold by hand.")),
     ("hooks", |f| f.on_hook("greets", greets())),
     ("guards", |f| f.guard(guard("no-fold"))),
+    ("refuses_a_stop_at_most", |f| f.refuses_a_stop_at_most(3)),
     ("hook_limits", |f| {
         f.hook_limits(Limits {
             stops: SignedDuration::from_secs(88),
@@ -91,6 +92,10 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.deciding_files(lane::DecidingFiles::new(["fold/**"]).unwrap())
     }),
     ("checks_by_eye", |f| f.check_by_eye(by_eye("unfolded"))),
+    ("slot_limits", |f| f.slot("kiln", 2)),
+    ("extensions", |f| {
+        f.extends_wf("lanterns", "a light for each lane", |f| f)
+    }),
     ("left_to_ci", |f| {
         f.left_to_ci(lane::LeftToCi::new("fold it", "It needs a press.").unwrap())
     }),

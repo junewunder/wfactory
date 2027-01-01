@@ -43,6 +43,7 @@ harness-file = { path = "crates/harness-file" }
 improve = { path = "crates/improve" }
 instructions = { path = "crates/instructions" }
 issue-reading = { path = "crates/issue-reading" }
+kept-results = { path = "crates/kept-results" }
 jiff = { version = "1.1.0", features = ["serde"] }
 libproc = "0.15.0"
 logdb = { path = "crates/logdb" }

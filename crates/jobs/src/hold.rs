@@ -146,7 +146,9 @@ impl Jobs<'_> {
 
     fn refuse_a_hold_nobody_heeds(&self, request: &Request, now: Timestamp) -> Result<(), Error> {
         let limits = self.machine_limits(now)?.in_effect;
-        let unlimited = |slot: &&String| !limits.slots.contains_key(*slot);
+        let unlimited = |slot: &&String| {
+            !limits.slots.contains_key(*slot) && !self.policy.slots.contains_key(*slot)
+        };
         match request.slots.iter().find(unlimited) {
             Some(slot) => Err(Error::NoLimitToHold {
                 slot: slot.clone(),

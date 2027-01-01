@@ -107,6 +107,17 @@ fn named_in_the_patch_of(call: &Call) -> Named<'_> {
     .unwrap_or_default()
 }
 
+pub fn added_by_the_patch_of(call: &Call) -> Option<String> {
+    let patch = call.input["command"]
+        .as_str()
+        .filter(|_| call.tool == PATCH)?;
+    let added: Vec<&str> = patch
+        .lines()
+        .filter_map(|line| line.strip_prefix('+'))
+        .collect();
+    Some(added.join("\n"))
+}
+
 pub fn named_in(patch: &str) -> Named<'_> {
     let mut named = Named::default();
     let mut updated_until_here = None;

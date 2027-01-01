@@ -257,6 +257,18 @@ pub fn edited_file(call: &Call) -> Option<&Path> {
     call.input[field].as_str().map(Path::new)
 }
 
+pub fn written_text(call: &Call) -> Vec<String> {
+    if names_the_edited_file(&call.tool).is_none() {
+        return Vec::new();
+    }
+    let edits = call.input["edits"].as_array().into_iter().flatten();
+    std::iter::once(&call.input)
+        .chain(edits)
+        .flat_map(|input| ["content", "new_string", "new_source"].map(|field| &input[field]))
+        .filter_map(|text| Some(text.as_str()?.to_owned()))
+        .collect()
+}
+
 pub fn says_what_it_does_in(tool: &str) -> Option<&'static str> {
     match tool {
         SHELL => Some("command"),

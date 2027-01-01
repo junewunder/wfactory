@@ -119,6 +119,7 @@ impl Factory {
             state_dir: state_dir.to_path_buf(),
             passed_env: self.passed_env(),
             memory_reserve: settings.memory_reserve,
+            slot_limits: settings.slot_limits.clone(),
             machine_file: settings.machine_file,
             stop_timeout: settings.stop_timeout,
             poll: settings.poll,

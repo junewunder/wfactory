@@ -18,11 +18,30 @@ impl Factory {
                 "this harness is the repository's {}, run by a wf that was not built here, so there is no crate to install, start or update it from: that needs a factory in a Rust crate, and `wf write-crate NAME` writes one that keeps the file",
                 harness_file::FILE
             ),
+            Built::OnThePath { program } => anyhow::bail!(
+                "this harness is the program {program} on the PATH, so no repository it serves has a crate to build, update or install it from: do that where {program} is made"
+            ),
             Built::NotSaid => anyhow::bail!(
-                "the factory does not say how it is built: add .built_from(manifest, env!(\"CARGO_BIN_NAME\")) with its Cargo.toml relative to the repo's top, such as .built_from(\"harness/Cargo.toml\", env!(\"CARGO_BIN_NAME\"))"
+                "the factory does not say how it is built: add .built_from(manifest, env!(\"CARGO_BIN_NAME\")) with its Cargo.toml relative to the repo's top, such as .built_from(\"harness/Cargo.toml\", env!(\"CARGO_BIN_NAME\")), or .installed_as(program) if it is a program on the PATH that serves other repositories"
             ),
         };
-        let mut install = crate::install::Install::new(&self.name, manifest, bin)?;
+        Ok(self.with_its_variables(crate::install::Install::new(&self.name, manifest, bin)?))
+    }
+
+    pub(super) fn entries(&self) -> anyhow::Result<crate::install::Install> {
+        match &self.built {
+            Built::OnThePath { program } => {
+                Ok(self.with_its_variables(crate::install::Install::on_the_path(program)?))
+            }
+            Built::From { .. } | Built::NotHere | Built::NotSaid => self.install(),
+        }
+    }
+
+    pub fn set_up(&self, top: &Path) -> anyhow::Result<crate::install::McpInstalled> {
+        self.entries()?.write_entries(top, &[])
+    }
+
+    fn with_its_variables(&self, mut install: crate::install::Install) -> crate::install::Install {
         install.remote.clone_from(&self.remote);
         install.job_variables = self
             .job_variables
@@ -35,11 +54,11 @@ impl Factory {
             .iter()
             .map(|setting| setting.variable.clone())
             .collect();
-        Ok(install.beside_this_persons_own_settings())
+        install.beside_this_persons_own_settings()
     }
 
     pub(super) fn hooks_written_by(&self) -> HooksWrittenBy {
-        match self.install() {
+        match self.entries() {
             Ok(install) => HooksWrittenBy::Install(Box::new(install)),
             Err(_) if self.is_plain_wf() => HooksWrittenBy::APerson,
             Err(_) => HooksWrittenBy::NotSaid,
@@ -48,7 +67,7 @@ impl Factory {
 
     pub(super) fn knows_for_its_removal(&self) -> OfTheFactory {
         OfTheFactory {
-            install: self.install().ok(),
+            install: self.entries().ok(),
             has_guides: self.gives_guides_already(),
         }
     }
@@ -57,11 +76,11 @@ impl Factory {
         &self,
         top: Option<&Path>,
     ) -> Option<crate::install::McpJsonDrift> {
-        self.install().ok()?.mcp_json_drift(top?)
+        self.entries().ok()?.mcp_json_drift(top?)
     }
 
     pub(super) fn codex_drift(&self, top: Option<&Path>) -> Option<crate::install::CodexDrift> {
-        self.install().ok()?.codex_drift(top?)
+        self.entries().ok()?.codex_drift(top?)
     }
 
     pub(super) fn write_mcp_json(
@@ -73,8 +92,8 @@ impl Factory {
     ) -> anyhow::Result<ExitCode> {
         let top = crate::logging::git_toplevel()
                         .context("mcp --install writes the .mcp.json of the checkout it runs in, and this directory is not in one")?;
-        let install = self.install()?;
-        self.owner_text(&top, state_dir, &install.cargo_run(), true, None)
+        let install = self.entries()?;
+        self.owner_text(&top, state_dir, &install.own_command(), true, None)
             .refuse_if_cut()?;
         let mut installed =
             install.write_entries_and_keep(&top, apps, Some(&BeforeInstall::kept_in(state_dir)))?;

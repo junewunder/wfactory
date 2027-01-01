@@ -10,6 +10,7 @@
 - a heavy command → a `Run` in `Ask::may_start`, and `Factory::operator_job` for a session someone opened (one that must outlive the session: `Factory::checkout_job`; one that needs a token, a display or a virtual environment: `Factory::job_variables`);
 - one test file run in the shell → `Factory::job_target` with the function of `crates/test-targets` for Cargo, pytest, Vitest, Jest or a `go test` with no flag of its own;
 - a slow command whose result depends only on its inputs → `wf::Cache`, as in `examples/cache-factory`;
+- a file of hashes with the verdict on each function, file or case → `Cache::get_or_build_each`, or `kept_results::Results` of `crates/kept-results` in a crate that does not depend on wf;
 - a mistake sessions repeat → a check whose message names the fix;
 - one kind of command or edit to stop before it runs → `Factory::guard_pack` with a pack of `guards::packs`, or `Factory::guard` for one of the repo's own;
 - what a session must know when it touches certain files, commands or libraries → a guide, with `guides::register` of `crates/guides`;
@@ -25,5 +26,6 @@
 - work that must go on in another session or another app → `recaps::register`, whose `sessions hand-over` prints what the next session needs;
 - what units cost and what sessions stumble over → `crates/cost` and `crates/mining`, as in `examples/toy`;
 - steps of a plan ticked and since broken, or done and never ticked → `plans::register` of `crates/plans`;
+- something of wf's that nearly fits, or that wf lacks → an extension in the repository, with `Factory::extends_wf`;
 - a rule no check can hold → a line of `Factory::ground_rules`.
   Every session pays for those, so keep them few.

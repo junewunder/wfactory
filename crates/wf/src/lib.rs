@@ -121,7 +121,7 @@ pub use crate::factory::{
     set_by_an_agent_app,
 };
 pub use crate::hand::{DefaultBranch, Hand};
-pub use crate::install::{Install, MCP_SERVER, without_a_sign_in};
+pub use crate::install::{Install, MCP_SERVER, McpInstalled, without_a_sign_in};
 pub use crate::job_variables::JobVariables;
 pub use crate::kept_answers::KeptAnswers;
 pub use crate::lines_named::{LinesNamed, TellsOfLines};
@@ -142,8 +142,8 @@ pub use crate::verified::{CheckRecord, VerifiedHere};
 pub use crate::wish::{AlreadyOpen, Wished, WishedIn, Wishes};
 pub use anyhow;
 pub use cache::{
-    COPIED_KEY_FILE, Cache, Entry, Error as CacheError, Got, Hit, Input, InputKind, Key,
-    KeyBuilder, Trust, Writer,
+    COPIED_KEY_FILE, Cache, Each, EachProblem, Entry, Error as CacheError, Got, Hit, Input,
+    InputKind, Key, KeyBuilder, Trust, Writer,
 };
 #[doc(hidden)]
 pub use checked_out;

@@ -7,6 +7,7 @@ use serde_json::json;
 use store::Change;
 
 use crate::Error;
+use crate::key::PAGE_INPUT;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,6 +117,22 @@ pub struct EntryRow {
     pub builder: Option<Builder>,
     pub used_at: Option<Timestamp>,
     pub recorded: Option<Recorded>,
+}
+
+impl EntryRow {
+    #[doc = "The number of the page, for an entry that holds a page of many small results."]
+    pub fn page(&self) -> Option<&str> {
+        let last = self.recorded.as_ref()?.inputs.last()?;
+        (last.name == PAGE_INPUT).then_some(last.shown.as_deref())?
+    }
+
+    pub(crate) fn beside_its_page(&self) -> Option<&[Input]> {
+        let inputs = self.recorded.as_ref()?.inputs.as_slice();
+        match self.page() {
+            Some(_) => inputs.split_last().map(|(_, rest)| rest),
+            None => Some(inputs),
+        }
+    }
 }
 
 pub const ENTRY_COLUMNS: &str = "id, key, state, builder, writer, used_at, name, inputs";

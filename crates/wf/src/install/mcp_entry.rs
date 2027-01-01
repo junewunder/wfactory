@@ -101,6 +101,10 @@ fn starts_a_plain_wf(entry: &Value) -> bool {
     says_nothing_more && (runs_wf || starts_pinned(entry))
 }
 
+fn starts_a_repositorys_harness(entry: &Value) -> bool {
+    starts_a_plain_wf(entry) || entry["args"][1].as_str().is_some_and(is_a_start_line)
+}
+
 impl Install {
     pub(crate) fn that_wrote_the_entry_in(top: &Path) -> Option<Install> {
         let text = std::fs::read_to_string(top.join(MCP_JSON)).ok()?;
@@ -124,7 +128,22 @@ impl Install {
         self.entry_for_submodules(true)
     }
 
+    fn entry_on_the_path(&self) -> Value {
+        json!({ "command": self.name, "args": ["mcp"] })
+    }
+
+    pub(super) fn entry_that_names_its_launcher(&self, top: &str) -> Value {
+        if self.is_on_the_path() {
+            return self.entry_on_the_path();
+        }
+        let launcher = format!("{top}{}", self.launcher_path().display());
+        json!({ "command": "sh", "args": [launcher] })
+    }
+
     fn entry_for_submodules(&self, submodules: bool) -> Value {
+        if self.is_on_the_path() {
+            return self.entry_on_the_path();
+        }
         let launcher = self.launcher_path().display().to_string();
         json!({ "command": "sh", "args": ["-c", start_line(&self.name, &launcher, submodules)] })
     }
@@ -140,6 +159,10 @@ impl Install {
     }
 
     pub(super) fn wrote(&self, top: &Path, entry: &Value) -> bool {
+        if self.is_on_the_path() {
+            let ours = self.entry_on_the_path();
+            return entry["command"] == ours["command"] && entry["args"] == ours["args"];
+        }
         let args: Option<Vec<&str>> = entry["args"]
             .as_array()
             .and_then(|args| args.iter().map(Value::as_str).collect());
@@ -167,6 +190,10 @@ impl Install {
             ) => *manifest == self.manifest || *bin == self.bin,
             _ => false,
         }
+    }
+
+    fn may_replace(&self, top: &Path, entry: &Value) -> bool {
+        self.wrote(top, entry) || !self.is_on_the_path() && starts_a_plain_wf(entry)
     }
 
     pub(super) fn says_to_install(&self) -> String {
@@ -204,7 +231,14 @@ impl Install {
         let done = match held {
             None => Written::Added,
             Some(found) if found == entry => Written::Unchanged,
-            Some(found) if self.wrote(top, &found) || starts_a_plain_wf(&found) => Written::Updated,
+            Some(found) if self.may_replace(top, &found) => Written::Updated,
+            Some(found) if self.is_on_the_path() && starts_a_repositorys_harness(&found) => {
+                anyhow::bail!(
+                    "{} starts a harness of this repository's own, so it leaves it: have that harness's factory call what {} registers, so that one server gives both",
+                    path.display(),
+                    self.name
+                );
+            }
             Some(found) => {
                 return Err(self.not_ours(&path, found["command"].as_str(), run_again));
             }
@@ -241,16 +275,15 @@ impl Install {
                     Found::NoEntry
                 }
                 Ok(Some(entry)) if entry == self.entry_for_checkout(top, &entry) => {
-                    if std::fs::read(top.join(self.launcher_path()))
-                        .is_ok_and(|held| held == self.launcher().as_bytes())
+                    if self.is_on_the_path()
+                        || std::fs::read(top.join(self.launcher_path()))
+                            .is_ok_and(|held| held == self.launcher().as_bytes())
                     {
                         return None;
                     }
                     Found::OtherLauncher
                 }
-                Ok(Some(entry)) if self.wrote(top, &entry) || starts_a_plain_wf(&entry) => {
-                    Found::Differs
-                }
+                Ok(Some(entry)) if self.may_replace(top, &entry) => Found::Differs,
                 Ok(Some(_)) => Found::NotOurs,
             },
         };

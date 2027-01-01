@@ -2,6 +2,7 @@ mod apps;
 mod asks;
 mod codex_config;
 mod mcp_json;
+mod on_the_path;
 mod pinned;
 mod strangers;
 

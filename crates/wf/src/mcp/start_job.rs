@@ -303,6 +303,7 @@ impl Server<'_> {
             state_dir: self.state_dir.clone(),
             passed_env,
             memory_reserve: self.memory_reserve,
+            slot_limits: self.slot_limits.clone(),
             machine_file: self.machine_file.clone(),
             stop_timeout: self.stop_timeout,
             poll: self.poll,

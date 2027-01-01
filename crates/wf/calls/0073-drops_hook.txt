@@ -1,0 +1,3 @@
+What it gives: One hook handler is left out by its name, such as the one every factory begins with, which tells an agent when code it wrote does what wf already has.
+Worth it for: a repository whose work is itself caches, hooks or job runners.
+Shortest call: .drops_hook(wf::hook::WHAT_WF_ALREADY_HAS)

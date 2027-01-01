@@ -14,6 +14,8 @@ pub enum Error {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error(transparent)]
+    Each(#[from] kept_results::Problem),
     #[error("a kept file's path {path} leaves the folder it is copied into through {through}")]
     WritesOutsideTree { path: String, through: String },
     #[error(

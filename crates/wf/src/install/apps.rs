@@ -155,7 +155,7 @@ impl Install {
             hooks: Some(HooksInstalled {
                 path,
                 done: hooks_done,
-                launcher: self.hook_launcher_path(),
+                launcher: self.hooks_are_answered_by(),
             }),
         })
     }

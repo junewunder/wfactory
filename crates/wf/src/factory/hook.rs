@@ -29,11 +29,13 @@ use crate::hook::hidden_by_a_pipe;
 use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::job_ended;
 use crate::hook::left_unchecked;
+use crate::hook::made_by_hand;
 use crate::hook::missing_tools;
 use crate::hook::reply::{Given, Reply};
 use crate::hook::standing::Standings;
 use crate::hook::state_not_opened;
 use crate::hook::still_held;
+use crate::hook::stop_held_again;
 use crate::hook::told::Untold;
 use crate::hook::tools_heard;
 use crate::hook::unread::why_unread;
@@ -70,6 +72,25 @@ impl Factory {
 
     pub fn has_hook(&self, name: &str) -> bool {
         self.hooks.iter().any(|hooked| hooked.name == name)
+    }
+
+    pub fn drops_hook(mut self, name: &str) -> Factory {
+        assert!(
+            self.has_hook(name),
+            "drops_hook({name:?}) names no handler registered before it: name one that is, such as {:?}, which every factory begins with",
+            made_by_hand::NAME
+        );
+        self.hooks.retain(|hooked| hooked.name != name);
+        self
+    }
+
+    pub fn refuses_a_stop_at_most(mut self, times: u32) -> Factory {
+        assert!(
+            times > 0,
+            "refuses_a_stop_at_most(0) would hold no session at its stop: register no handler that refuses one instead"
+        );
+        self.refuses_a_stop_at_most = Chosen::by_factory(times);
+        self
     }
 
     fn add_hook(mut self, name: &str, concerns: Option<Concerns>, handler: Handler) -> Factory {
@@ -124,7 +145,7 @@ impl Factory {
     pub(super) fn tools_offered(&self) -> ToolsOffered {
         ToolsOffered {
             factory: self.name.clone(),
-            install: self.install().ok(),
+            install: self.entries().ok(),
             ground_rules: self.ground_rules.clone(),
             tools: self.tools.iter().map(|tool| tool.name.clone()).collect(),
             script_tools: self.script_tool_names(),
@@ -288,7 +309,11 @@ impl Factory {
     }
 
     fn only_guards(&self) -> bool {
-        self.hooks.is_empty() && self.start_lines.is_empty()
+        self.start_lines.is_empty()
+            && self
+                .hooks
+                .iter()
+                .all(|hooked| hooked.name == made_by_hand::NAME)
     }
 
     fn hear(
@@ -468,7 +493,9 @@ impl Factory {
                 .chain(told_at_the_start)
                 .chain(hearing.answers())
                 .collect();
-            let told = event.tell(&answers);
+            let held_again =
+                stop_held_again::counted(&event, *self.refuses_a_stop_at_most, state_dir, clock());
+            let told = event.tell_at_a_stop(&answers, held_again);
             let is_refused = event.is_refused_by(&answers);
             let mut watched = judged.watched_call(is_refused && !is_over, clock());
             if let Some(watched) = watched.as_ref().filter(|watched| watched.may_run()) {
@@ -618,7 +645,7 @@ impl Factory {
         asked_as == App::ClaudeCode
             && sent_by == App::Cursor
             && self
-                .install()
+                .entries()
                 .ok()
                 .zip(crate::logging::toplevel_by_files_or_git())
                 .is_some_and(|(install, top)| install.has_cursors_own_hooks(&top))
@@ -678,6 +705,7 @@ impl Factory {
         let starts = self.starts_by();
         let issue_queues = self.issue_queues();
         let memory_reserve = *self.memory_reserve;
+        let slot_limits = self.slot_limits.clone();
         let offers = self.tools_offered();
         let guards = self.guards.in_force().to_vec();
         move |state_dir| Surroundings {
@@ -691,6 +719,7 @@ impl Factory {
             default_branch: default_branch.clone(),
             starts,
             memory_reserve,
+            slot_limits: slot_limits.clone(),
             offers: offers.clone(),
             guards: guards.clone(),
             answer_by: None,

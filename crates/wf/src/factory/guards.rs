@@ -386,7 +386,7 @@ impl Factory {
         let seen = self.guards.note_what_is_new(state_dir, now)?;
         let top = crate::logging::toplevel_by_files_or_git();
         let hooked = top
-            .zip(self.install().ok())
+            .zip(self.entries().ok())
             .map(|(top, install)| install.apps_asked_before_a_tool(&top))
             .unwrap_or_default();
         let in_files = self.read_from_files().guards;

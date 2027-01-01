@@ -4020,6 +4020,24 @@ fn the_machine_file_sets_the_reserve_and_slot_capacities_over_the_factorys() {
     assert_eq!(refused.room.slot("heavy").capacity, Some(1));
 }
 
+#[test]
+fn a_machines_number_for_a_slot_wins_over_the_factorys() {
+    let fixture = Fixture::new();
+    let machine_file = fixture.dir.path().join("machine.toml");
+    std::fs::write(&machine_file, "[slots]\nheavy = 2\n").unwrap();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(jobs::Policy {
+        machine_file: Some(machine_file),
+        ..heavy_slots(1)
+    });
+    for second in 0..2 {
+        jobs.launch(&fixture.taking(&["heavy"]), "lane", at(second))
+            .unwrap();
+    }
+    let refused = no_room(jobs.launch(&fixture.taking(&["heavy"]), "lane", at(2)));
+    assert_eq!(refused.room.slot("heavy").capacity, Some(2));
+}
+
 const HOUR: i64 = 3_600;
 
 struct Limited {

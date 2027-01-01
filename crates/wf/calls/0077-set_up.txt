@@ -1,0 +1,3 @@
+What it gives: The server and hooks that `mcp --install` writes, put into a folder you name by a command of your own, with what it did as a value.
+Worth it for: an installed harness whose `init` prepares somebody's repository in one step.
+Shortest call: factory().set_up(&top)?.in_words()

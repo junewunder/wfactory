@@ -35,14 +35,11 @@ impl AgentApp for Cursor {
     }
 
     fn shapes(&self, install: &Install, _file: &Value) -> Vec<Shape> {
-        let launcher = install.launcher_path();
+        let mut entry = install.entry_that_names_its_launcher(TOP);
+        entry["type"] = json!("stdio");
         vec![Shape {
             servers: &["mcpServers"],
-            entry: json!({
-                "type": "stdio",
-                "command": "sh",
-                "args": [format!("{TOP}{}", launcher.display())],
-            }),
+            entry,
         }]
     }
 
