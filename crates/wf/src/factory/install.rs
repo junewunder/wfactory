@@ -43,6 +43,7 @@ impl Factory {
 
     fn with_its_variables(&self, mut install: crate::install::Install) -> crate::install::Install {
         install.remote.clone_from(&self.remote);
+        install.code_also_on.clone_from(&self.code_also_on);
         install.job_variables = self
             .job_variables
             .iter()

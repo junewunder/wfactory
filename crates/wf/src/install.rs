@@ -13,6 +13,7 @@ mod taken_out;
 mod toml_in_place;
 mod whose;
 
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
@@ -85,6 +86,7 @@ pub struct Install {
     pub manifest: String,
     pub bin: String,
     pub remote: String,
+    pub code_also_on: BTreeSet<String>,
     pub codex_homes: Vec<PathBuf>,
     pub own_app_folders: Vec<PathBuf>,
     pub job_variables: Vec<String>,
@@ -145,6 +147,7 @@ impl Install {
             manifest: manifest.to_owned(),
             bin: bin.to_owned(),
             remote: String::from("origin"),
+            code_also_on: BTreeSet::new(),
             codex_homes: Vec::new(),
             own_app_folders: Vec::new(),
             job_variables: Vec::new(),
@@ -222,7 +225,7 @@ impl Install {
 
     fn filled(&self, script: &str) -> String {
         let filled = [
-            ("@WHOSE@", include_str!("install/whose.sh")),
+            ("@WHOSE@", self.whose_script().as_str()),
             ("@REMOTE@", &self.remote_in_quotes()),
             ("@OF_THIS@", &self.releases_under("top")),
             ("@OF_MAIN@", &self.releases_under("main")),

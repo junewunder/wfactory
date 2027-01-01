@@ -102,6 +102,7 @@ pub struct Factory {
     keeps_the_choice_of_worker: Chosen<Option<String>>,
     remote: Chosen<String>,
     branch: Chosen<String>,
+    code_also_on: BTreeSet<String>,
     fork: Option<String>,
     operator_sign_off: Option<bool>,
     max_attempts: Chosen<u32>,
@@ -215,6 +216,7 @@ impl Factory {
             keeps_the_choice_of_worker: Chosen::by_wf(None),
             remote: Chosen::by_wf(String::from("origin")),
             branch: Chosen::by_wf(String::from("main")),
+            code_also_on: BTreeSet::new(),
             fork: None,
             operator_sign_off: None,
             max_attempts: Chosen::by_wf(tracker::DEFAULT_MAX_ATTEMPTS),
@@ -1338,6 +1340,15 @@ A declaration that cannot be used is named as the server starts, and the other t
     pub fn remote(mut self, remote: &str, branch: &str) -> Factory {
         self.remote = Chosen::by_factory(remote.to_owned());
         self.branch = Chosen::by_factory(branch.to_owned());
+        self
+    }
+
+    pub fn code_also_on(mut self, remote: &str) -> Factory {
+        assert!(
+            !remote.trim().is_empty(),
+            "code_also_on(\"\") names no remote: give the one that holds this project's own code beside the one work lands on, such as origin"
+        );
+        self.code_also_on.insert(remote.to_owned());
         self
     }
 

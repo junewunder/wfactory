@@ -3,6 +3,8 @@ use std::process::{Command, Stdio};
 
 use super::Install;
 
+const IS_ON_THE_REMOTE: &str = r#"[ "$address" = "$(git ls-remote --get-url -- "$project")" ]"#;
+
 pub(super) const ON_PURPOSE: &str = "wf-build/on-purpose";
 
 pub(crate) fn withheld_from_a_session(holds: &str) -> String {
@@ -31,8 +33,28 @@ impl Install {
         lane::shell_join(&[without_a_sign_in(&self.remote)])
     }
 
+    pub(super) fn whose_script(&self) -> String {
+        let script = include_str!("whose.sh");
+        if self.code_also_on.is_empty() {
+            return script.to_owned();
+        }
+        let also: Vec<String> = self
+            .code_also_on
+            .iter()
+            .map(|remote| lane::shell_join(&[without_a_sign_in(remote)]))
+            .collect();
+        let is_on_one_of_them = format!(
+            r#"for its in "$project" {}; do
+      [ "$address" != "$(git ls-remote --get-url -- "$its")" ] || break
+      false
+    done"#,
+            also.join(" ")
+        );
+        script.replace(IS_ON_THE_REMOTE, &is_on_one_of_them)
+    }
+
     fn asks_the_scripts(&self, question: &str, checkout: &Path) -> Option<String> {
-        let functions = self.filled(include_str!("whose.sh"));
+        let functions = self.filled(&self.whose_script());
         let asked = Command::new("sh")
             .args(["-c", &format!("{functions}\n{question} \"$1\""), "sh"])
             .arg(checkout)

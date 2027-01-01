@@ -293,6 +293,8 @@ pub struct Landing {
     pub remote: Printable,
     pub branch: Printable,
     pub branch_chosen_by: ChosenBy,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub code_also_on: Vec<Printable>,
     pub pushes_to_fork: Option<Printable>,
     pub operator_sign_off: Option<bool>,
     pub lander_chosen_by: ChosenBy,
@@ -890,6 +892,12 @@ impl Landing {
             ),
             fact("lander", lander),
         ];
+        if !self.code_also_on.is_empty() {
+            rows.push(fact(
+                "the project's code also on",
+                listed(&self.code_also_on),
+            ));
+        }
         if let Some(sign_off) = self.operator_sign_off {
             let trailer = if sign_off { " and Signed-off-by" } else { "" };
             rows.push(fact(
