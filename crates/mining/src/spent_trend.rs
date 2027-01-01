@@ -279,7 +279,7 @@ pub(crate) fn median(mut figures: Vec<i64>) -> Option<i64> {
     reason = "counts of runs and milliseconds of a period stay far below 2^52"
 )]
 fn share(part: i64, whole: i64) -> Option<f64> {
-    (whole > 0).then(|| part as f64 / whole as f64)
+    (whole > 0).then_some(part as f64 / whole as f64)
 }
 
 fn count(figure: usize) -> i64 {

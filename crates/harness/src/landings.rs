@@ -193,7 +193,7 @@ impl Report {
             since,
             gate_time_trend,
             wasted_gate_runs_per_landed_change: (!landed.is_empty())
-                .then(|| wasted as f64 / landed.len() as f64),
+                .then_some(wasted as f64 / landed.len() as f64),
             landed,
             stuck,
         })

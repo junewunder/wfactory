@@ -411,7 +411,7 @@ impl Factory {
             tracker::grants_used(plan.acting, run.id, &needed, &grants)?;
             Ok(())
         };
-        let once_changed = look.run.the_open_one().map(&refused);
+        let once_changed = look.run.the_open_one().map(refused);
         look.refused_by_the_open_run(refused(&run), once_changed)?;
         if look.run.the_open_one().is_some()
             && !args.hand_back

@@ -64,7 +64,7 @@ pub struct LookBacks {
 
 impl ArmSessions {
     pub fn rate(&self) -> Option<f64> {
-        (self.judged > 0).then(|| self.matching as f64 / self.judged as f64)
+        (self.judged > 0).then_some(self.matching as f64 / self.judged as f64)
     }
 }
 
