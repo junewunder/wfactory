@@ -194,7 +194,7 @@ pub fn check_own_names(
         for name in names_of(&own.command) {
             if let Some(taken_by) = builtin_names.get(name) {
                 return Err(format!(
-                    "the factory's command {:?} has the name {name:?}, which the built-in command {taken_by:?} answers to: rename the factory's command",
+                    "the factory's command {:?} has the name {name:?}, which the built-in command {taken_by:?} answers to: if that command already does this, build on it, and `harness-anything --help` lists the calls that do, or else rename the factory's command",
                     own.command.get_name()
                 ));
             }

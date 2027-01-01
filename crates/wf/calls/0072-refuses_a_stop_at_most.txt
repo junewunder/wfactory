@@ -1,0 +1,3 @@
+What it gives: A handler that answers a stop with Answer::Refusal keeps the session going up to this many times in a row, not once. Answer::ForAgent still holds it once.
+Worth it for: a handler that looks at the work at each stop and refuses until it is right.
+Shortest call: .refuses_a_stop_at_most(3)

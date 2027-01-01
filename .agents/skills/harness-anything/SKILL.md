@@ -1,6 +1,6 @@
 ---
 name: harness-anything
-description: Build, audit or upgrade a wfactory harness for a repository or a kind of work. Use for wf setup, moving scripts into a project's own command, giving agents domain tools and checks, or making a workflow run unattended.
+description: "Use in any repository built on wfactory (wf), or about to be, before you write one of these yourself: a cache of slow results, hooks or a watcher that tells or stops an agent while it works, a memory limit, lock, queue or wait for heavy commands, a runner for agents, a style guide or rules for agents. wf has them. Also for building, auditing or upgrading a harness: wf setup, moving scripts into a project's own command, giving agents domain tools and checks, or making a workflow run unattended."
 ---
 
 # Harness Anything
@@ -8,6 +8,18 @@ description: Build, audit or upgrade a wfactory harness for a repository or a ki
 Build a wfactory harness that lets the next agent do one real piece of work, inspect the result and correct it.
 Put the project's knowledge in its tools and checks.
 Use wf to coordinate work and record evidence, and leave room for judgment where a command cannot decide.
+
+**Look in wf before you write a mechanism.**
+`<factory> harness-anything --help` maps what gets made by hand to the call that does it, and works from any project's own command.
+These are made by hand most often.
+
+- Results kept under a hash of their inputs: `wf::Cache`.
+- Something said to an agent after an edit, or a call or a stop refused: `Factory::on_hook_where`, `Factory::guard` and `Factory::refuses_a_stop_at_most`, not an agent app's own hooks.
+- `systemd-run`, `flock`, a look at free memory or a loop around `sleep`: jobs, with slots and `memory_needed`.
+- A style guide, a template or rules in AGENTS.md: a check for each rule that code can judge, with a message that names the fix. Write prose only for what no check can judge.
+
+If wf's part does not fit, name what is missing and report it on wfactory's repository. Then build the smallest thing that fills the gap.
+Say this in the brief of every agent you start, since it sees only what you write there.
 
 Start from the requested outcome.
 For an audit, return findings with reproductions and leave the project as it is.

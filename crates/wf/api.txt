@@ -39,6 +39,7 @@ const guard::HOOK_LAUNCHER: &str
 const guard::HOOK_LAUNCHER_MARK: &str
 const guard::REFUSALS_DIR: &str
 const guard::WAYS_DIR: &str
+const hook::WHAT_WF_ALREADY_HAS: &str
 const last_look::HANDLER: hook::Handler
 const report::BASH_TOOL: &str
 const report::EDIT_TOOLS: [&str; _]
@@ -2890,6 +2891,7 @@ fn Factory::deciding_files(self, DecidingFiles) -> Factory, in impl Factory
 fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::dev_server(self, DevServer) -> Factory, in impl Factory
 fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
+fn Factory::drops_hook(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
@@ -2957,6 +2959,7 @@ fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
 fn Factory::reads_replies_with(self, impl Fn(Option<&str>) -> Result<Replies, String> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::reads_wf_toml(self) -> Factory, in impl Factory
+fn Factory::refuses_a_stop_at_most(self, u32) -> Factory, in impl Factory
 fn Factory::refuses_commits_left_unchecked(self) -> Factory, in impl Factory
 fn Factory::refuses_up_when(self, fn() -> Option<String>) -> Factory, in impl Factory
 fn Factory::rehearsed(self) -> Result<Rehearsed, String>, in impl Factory
@@ -3827,11 +3830,13 @@ fn report::shell::Scope::sets(&self, &report::shell::Simple) -> Vec<report::shel
 fn report::shell::Scope::value(&self, &str) -> Option<&str>, in impl report::shell::Scope
 fn report::shell::Scope::words_from_the_first_wrapper_to_the_program(&self, &report::shell::Simple) -> Vec<String>, in impl report::shell::Scope
 fn report::shell::Simple::changes_directory_to(&self) -> Option<String>, in impl report::shell::Simple
+fn report::shell::Simple::code_in_its_heredoc(&self) -> Option<&str>, in impl report::shell::Simple
 fn report::shell::Simple::inline_script(&self) -> Option<report::shell::InlineScript>, in impl report::shell::Simple
 fn report::shell::Simple::is_only_data(&self) -> bool, in impl report::shell::Simple
 fn report::shell::Simple::only_sets_variables(&self) -> bool, in impl report::shell::Simple
 fn report::shell::Simple::program_and_arguments(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::program_and_arguments_after_keywords_and_assignments(&self) -> Vec<&str>, in impl report::shell::Simple
+fn report::shell::Simple::redirects_to(&self) -> impl Iterator<Item = &std::path::Path>, in impl report::shell::Simple
 fn report::shell::Simple::shape(&self) -> String, in impl report::shell::Simple
 fn report::shell::Simple::shape_without_paths(&self) -> String, in impl report::shell::Simple
 fn report::shell::Simple::substitutions(&self) -> Vec<report::shell::Pipeline>, in impl report::shell::Simple

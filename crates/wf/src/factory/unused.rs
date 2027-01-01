@@ -6,7 +6,8 @@ use super::remote_branches::REMOTE_BRANCHES_FUNCTION;
 use super::{Chosen, ChosenBy, Factory, OwnRun};
 use crate::checks::short;
 use crate::hook::{
-    checked_line, hidden_by_a_pipe, job_ended, left_unchecked, missing_tools, still_held,
+    checked_line, hidden_by_a_pipe, job_ended, left_unchecked, made_by_hand, missing_tools,
+    still_held,
 };
 use crate::output::Render;
 use crate::update::Earlier;
@@ -145,6 +146,7 @@ impl Factory {
                         left_unchecked::NAME,
                         hidden_by_a_pipe::NAME,
                         job_ended::NAME,
+                        made_by_hand::NAME,
                     ]
                     .contains(&hooked.name.as_str())
             }),
@@ -203,6 +205,8 @@ impl Factory {
                 .iter()
                 .any(|declared| !declared.is_of_a_pack()),
             "hook_limits" => by_factory(&self.hook_limits),
+            "refuses_a_stop_at_most" => by_factory(&self.refuses_a_stop_at_most),
+            "drops_hook" => !self.has_hook(made_by_hand::NAME),
             "program_with_lander" => !self.programs_with_lander.is_empty(),
             "prepare" => self.prepare.is_some(),
             "proves_new_tests" => self.proves_new_tests,
@@ -383,6 +387,8 @@ mod tests {
         }),
         ("reads_wf_toml", Factory::reads_wf_toml),
         ("refuses_up_when", |f| f.refuses_up_when(|| None)),
+        ("refuses_a_stop_at_most", |f| f.refuses_a_stop_at_most(3)),
+        ("drops_hook", |f| f.drops_hook(made_by_hand::NAME)),
         ("softens_guard", |f| f.softens_guard("no-fold")),
         ("starts_without_a_draft", Factory::starts_without_a_draft),
         ("takes_wishes", |f| {

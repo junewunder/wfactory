@@ -653,6 +653,12 @@ impl Factory {
                 |limits| time(&limits.session_ends),
             ),
             limit(
+                "refuses_a_stop_at_most",
+                "times in a row a handler's refusal keeps a session from stopping",
+                &self.refuses_a_stop_at_most,
+                |times| Amount::Count(*times),
+            ),
+            limit(
                 "start_text_bytes",
                 "bytes of the text a session is told at its start",
                 &self.start_text_bytes,

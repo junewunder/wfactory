@@ -13,11 +13,13 @@ pub(crate) mod job_ended;
 pub(crate) mod kept;
 pub(crate) mod left_unchecked;
 mod limits;
+pub(crate) mod made_by_hand;
 pub(crate) mod missing_tools;
 pub(crate) mod reply;
 pub(crate) mod standing;
 pub(crate) mod state_not_opened;
 pub(crate) mod still_held;
+pub(crate) mod stop_held_again;
 pub(crate) mod told;
 pub(crate) mod tools_heard;
 pub(crate) mod unread;
@@ -36,7 +38,10 @@ use crate::report::shell::command_only_reads;
 
 pub use self::kept::KeptForSession;
 pub use self::limits::Limits;
+use self::stop_held_again::StopHeldAgain;
 use self::told::{Heard, Told};
+
+pub use self::made_by_hand::NAME as WHAT_WF_ALREADY_HAS;
 
 const CLAUDE_PROCESS_VAR: &str = "CLAUDE_PID";
 const CODEX_PROGRAM: &str = "codex";
@@ -354,6 +359,13 @@ impl App {
         }
     }
 
+    pub(crate) fn written_text(self, call: &Call) -> Vec<String> {
+        codex::added_by_the_patch_of(call)
+            .into_iter()
+            .chain(claude_code::written_text(call))
+            .collect()
+    }
+
     pub fn removed_files(self, call: &Call) -> Vec<&Path> {
         match self {
             App::ClaudeCode | App::Gemini => Vec::new(),
@@ -518,7 +530,11 @@ impl Event {
     }
 
     pub(crate) fn tell(&self, answers: &[Answer]) -> Told {
-        let heard = Heard::of(answers, self);
+        self.tell_at_a_stop(answers, StopHeldAgain::No)
+    }
+
+    pub(crate) fn tell_at_a_stop(&self, answers: &[Answer], held_again: StopHeldAgain) -> Told {
+        let heard = Heard::of(answers, self, held_again);
         match self.app {
             App::ClaudeCode => Told::all_in(claude_code::reply(&self.moment, &heard)),
             App::Codex => Told::all_in(codex::reply(&self.moment, &heard)),
@@ -530,10 +546,16 @@ impl Event {
 }
 
 impl Heard {
-    fn of(answers: &[Answer], event: &Event) -> Heard {
+    fn of(answers: &[Answer], event: &Event, held_again: StopHeldAgain) -> Heard {
         let mut heard = Heard::default();
         for answer in answers {
             match answer {
+                Answer::Refusal(why)
+                    if held_again == StopHeldAgain::Yes
+                        && matches!(event.moment, Moment::Stops { .. }) =>
+                {
+                    heard.refusals.push(why.clone());
+                }
                 Answer::Ask(why) if event.asks_a_person_by(answer) => heard.asks.push(why.clone()),
                 answer => heard.add(answer, &event.moment),
             }

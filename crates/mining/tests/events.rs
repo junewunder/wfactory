@@ -201,6 +201,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "hook.orphans_not_adopted",
     "hook.refusal_not_heard",
     "hook.standing_not_kept",
+    "hook.stops_not_counted",
     "hook.tool_heard_not_kept",
     "hook.untold_not_kept",
     "hook.standing_unread",

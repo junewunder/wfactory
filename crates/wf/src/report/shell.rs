@@ -1203,6 +1203,17 @@ impl Simple {
         parts.join(" ")
     }
 
+    pub fn code_in_its_heredoc(&self) -> Option<&str> {
+        self.heredoc.as_ref().map(|body| body.text.as_str())
+    }
+
+    pub fn redirects_to(&self) -> impl Iterator<Item = &Path> {
+        self.redirects
+            .iter()
+            .filter(|(op, _)| op.contains('>'))
+            .filter_map(|(_, target)| Some(Path::new(target.as_ref()?.text.as_str())))
+    }
+
     pub fn inline_script(&self) -> Option<InlineScript> {
         let (program, args) = self.command_words().split_first()?;
         let args: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
