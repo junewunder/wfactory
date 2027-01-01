@@ -58,6 +58,12 @@ pub enum Problem {
     Count { asked: usize, made: usize },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AFew {
+    AreMade,
+    WaitForAnother,
+}
+
 #[derive(Debug)]
 pub enum Failed<S, E> {
     Shelf(S),
@@ -113,6 +119,7 @@ impl<T: DeserializeOwned> Filled<T> {
 pub fn each<S, I, T, E>(
     shelf: &mut S,
     items: &[I],
+    a_few: AFew,
     mut make: impl FnMut(Vec<I>) -> Result<Vec<T>, E>,
 ) -> Result<Each<T>, Failed<S::Error, E>>
 where
@@ -152,7 +159,7 @@ where
                 break;
             }
             match shelf
-                .claim(missing.len() > FIRST_BATCH)
+                .claim(a_few == AFew::WaitForAnother || missing.len() > FIRST_BATCH)
                 .map_err(Failed::Shelf)?
             {
                 Turn::ThereIsMore => continue,

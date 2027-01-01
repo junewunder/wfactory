@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 
 use jiff::{SignedDuration, Timestamp};
-use kept_results::{Each, Failed, Shelf, Turn};
+use kept_results::{AFew, Each, Failed, Shelf, Turn};
 use rusqlite::params;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -33,10 +33,12 @@ impl Cache {
         E: From<Error>,
     {
         let mut pages = Pages::of(self, shared);
-        let got = kept_results::each(&mut pages, items, make).map_err(|failed| match failed {
-            Failed::Shelf(error) => E::from(error),
-            Failed::Problem(problem) => E::from(Error::from(problem)),
-            Failed::Make(error) => error,
+        let got = kept_results::each(&mut pages, items, AFew::AreMade, make).map_err(|failed| {
+            match failed {
+                Failed::Shelf(error) => E::from(error),
+                Failed::Problem(problem) => E::from(Error::from(problem)),
+                Failed::Make(error) => error,
+            }
         })?;
         pages.keeps_what_was_wanted();
         drop(pages);

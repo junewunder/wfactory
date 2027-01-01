@@ -5,8 +5,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::harness::Harness;
 use crate::wire::{self, Answers, Asks, Shared};
 
+const STATE_DIR_ENV: &str = "WF_STATE_DIR";
 const LOOKS_EVERY: Duration = Duration::from_millis(50);
 const LOOKS_FOR_ITS_END_EVERY: Duration = Duration::from_millis(2);
 const LOOKS_BEFORE_IT_IS_KILLED: usize = 500;
@@ -41,13 +43,17 @@ fn gather(from: &mut impl Read, into: &Mutex<Vec<u8>>) {
 impl Talk {
     pub(crate) fn start(
         program: &Path,
-        checkout: &Path,
+        harness: &Harness,
         name: &str,
         shared: &[Shared],
     ) -> Result<Talk, String> {
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        if let Some(state_dir) = &harness.state_dir {
+            command.env(STATE_DIR_ENV, state_dir);
+        }
+        let mut child = command
             .args(wire::COMMAND)
-            .current_dir(checkout)
+            .current_dir(&harness.checkout)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
