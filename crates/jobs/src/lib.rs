@@ -632,6 +632,11 @@ impl<'a> Jobs<'a> {
             return Err(Error::NoRoom(no_room));
         }
         took_up_its_rested_place(&admission, &room.line, &asking);
+        for slot in &request.slots {
+            if room.slot(slot).capacity.is_none() {
+                tracing::warn!(name: "job.slot_has_no_limit", slot, mend = format!("machine set slots.{slot} 1 lets one job at a time take it"), "job.slot_has_no_limit");
+            }
+        }
         let is_counted = size.expected().is_some() || takes_slots;
         Ok(Admitted {
             admission: is_counted.then_some(admission),

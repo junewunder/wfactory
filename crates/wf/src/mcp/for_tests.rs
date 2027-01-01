@@ -152,6 +152,7 @@ pub(crate) fn serving<'a>(
         dev_servers: &DEV_SERVERS,
         passed_env: BTreeMap::new(),
         memory_reserve: 0,
+        slot_limits: Default::default(),
         machine_file: None,
         stop_timeout: Duration::from_secs(1),
         poll: SignedDuration::from_secs(1),

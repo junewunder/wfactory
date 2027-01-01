@@ -239,6 +239,7 @@ pub struct CheckRunner<'a> {
     pub state_dir: &'a Path,
     pub passed_env: &'a BTreeMap<String, String>,
     pub memory_reserve: u64,
+    pub slot_limits: &'a BTreeMap<String, u32>,
     pub machine_file: Option<&'a Path>,
     pub stop_timeout: Duration,
     pub poll: SignedDuration,
@@ -266,6 +267,7 @@ impl CheckRunner<'_> {
     fn admitting(&mut self, request: &Request) -> Jobs<'_> {
         let policy = Policy {
             memory_reserve: self.memory_reserve,
+            slots: self.slot_limits.clone(),
             machine_file: self.machine_file.map(Path::to_path_buf),
             ..Policy::default()
         };

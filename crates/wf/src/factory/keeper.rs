@@ -64,6 +64,7 @@ impl Factory {
                 starts: self.starts_by(),
                 default_branch: self.default_branch(),
                 memory_reserve: *self.memory_reserve,
+                slot_limits: self.slot_limits.clone(),
                 runs_checks_with: Some(self.runner_parts(state_dir)),
                 offers: self.tools_offered(),
                 answer_by: None,

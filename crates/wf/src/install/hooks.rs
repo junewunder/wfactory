@@ -42,6 +42,15 @@ const GEMINI_EVENTS: [&str; 6] = [
     "SessionEnd",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HooksFound {
+    All,
+    None,
+    NothingAsks,
+    NoLauncher,
+    Differ,
+}
+
 pub(super) struct HookFile {
     pub(super) path: &'static str,
     launchers: Vec<String>,
@@ -98,6 +107,23 @@ impl Install {
             hooks: CLAUDE_EVENTS
                 .map(|event| (event, self.claude_hook()))
                 .to_vec(),
+        }
+    }
+
+    pub(crate) fn hooks_in(&self, top: &Path) -> HooksFound {
+        let claude = self.claude_hooks();
+        let asked = CLAUDE_EVENTS
+            .iter()
+            .filter(|event| claude.is_asked_at(event, top))
+            .count();
+        let launcher = std::fs::read(top.join(self.hook_launcher_path())).ok();
+        let as_written = launcher.as_deref() == Some(self.hook_launcher().as_bytes());
+        match (asked, launcher) {
+            (0, None) => HooksFound::None,
+            (asked, Some(_)) if asked == CLAUDE_EVENTS.len() && as_written => HooksFound::All,
+            (0, Some(_)) => HooksFound::NothingAsks,
+            (_, None) => HooksFound::NoLauncher,
+            _ => HooksFound::Differ,
         }
     }
 

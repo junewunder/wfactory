@@ -38,7 +38,7 @@ pub enum MachineCommand {
     },
     #[command(
         about = "Take one limit out of this machine's file",
-        after_help = "Without memory_reserve in the file, each factory keeps back its own reserve. A slot the file does not name admits every job. Comments stay, also the one behind the limit on its line."
+        after_help = "Without memory_reserve in the file, each factory keeps back its own reserve. A slot the file does not name admits as many jobs as the factory says with Factory::slot, or every job where it says nothing. Comments stay, also the one behind the limit on its line."
     )]
     Unset {
         #[arg(value_name = "LIMIT", help = LIMIT_HELP)]

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -21,7 +22,7 @@ pub fn execute(
     machine_file: &Path,
     state_dir: &Path,
     now: Timestamp,
-    memory_reserve: u64,
+    (memory_reserve, slot_limits): (u64, BTreeMap<String, u32>),
     acting: &Acting,
     out: Output,
 ) -> anyhow::Result<()> {
@@ -29,7 +30,12 @@ pub fn execute(
         changed(machine_file, limit, (action, new), acting, now)
     };
     match command {
-        MachineCommand::Show => out.show(&shown(machine_file, state_dir, now, memory_reserve)?),
+        MachineCommand::Show => out.show(&shown(
+            machine_file,
+            state_dir,
+            now,
+            (memory_reserve, slot_limits),
+        )?),
         MachineCommand::Set {
             limit,
             value,
@@ -209,7 +215,7 @@ fn shown(
     file: &Path,
     state_dir: &Path,
     now: Timestamp,
-    memory_reserve: u64,
+    (memory_reserve, slot_limits): (u64, BTreeMap<String, u32>),
 ) -> anyhow::Result<Shown> {
     let limits = LimitsNow::read(file, now)?;
     let mut last_changes = jobs::last_changes(file)?;
@@ -223,6 +229,7 @@ fn shown(
     let os = jobs::job_runner()?;
     let policy = Policy {
         memory_reserve,
+        slots: slot_limits,
         machine_file: Some(file.to_path_buf()),
         ..Policy::default()
     };
@@ -372,7 +379,7 @@ impl Render for Shown {
                 "does not exist"
             };
             lines.push(format!(
-                "there are no limits every factory on this machine shares: {file} {why}. A slot admits every job until machine set gives it a limit"
+                "there are no limits every factory on this machine shares: {file} {why}. A slot admits as many jobs as the factory says with Factory::slot, or every job, until machine set gives it a limit"
             ));
         }
         if !self.limits.is_empty() {

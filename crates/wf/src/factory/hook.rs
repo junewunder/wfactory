@@ -705,6 +705,7 @@ impl Factory {
         let starts = self.starts_by();
         let issue_queues = self.issue_queues();
         let memory_reserve = *self.memory_reserve;
+        let slot_limits = self.slot_limits.clone();
         let offers = self.tools_offered();
         let guards = self.guards.in_force().to_vec();
         move |state_dir| Surroundings {
@@ -718,6 +719,7 @@ impl Factory {
             default_branch: default_branch.clone(),
             starts,
             memory_reserve,
+            slot_limits: slot_limits.clone(),
             offers: offers.clone(),
             guards: guards.clone(),
             answer_by: None,

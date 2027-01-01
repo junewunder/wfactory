@@ -346,6 +346,7 @@ pub struct Setup {
     pub prepares_work_trees: bool,
     pub deciding_files: Option<Vec<Printable>>,
     pub builds_make_again: Option<Vec<Printable>>,
+    pub slots: Vec<SlotShown>,
     pub extensions: Vec<ExtensionShown>,
     pub left_to_ci: Vec<LeftToCiShown>,
     pub test_files: Option<Vec<Printable>>,
@@ -364,6 +365,12 @@ pub struct Setup {
     pub sends_messages: bool,
     pub holds_messages: bool,
     pub reads_replies: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SlotShown {
+    pub name: Printable,
+    pub at_once: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -1056,6 +1063,15 @@ impl Setup {
         if let Some(ignored) = &self.builds_make_again {
             rows.push(fact("ignored files a build makes again", listed(ignored)));
         }
+        rows.extend(self.slots.iter().map(|slot| {
+            fact(
+                "slot",
+                format!(
+                    "{}: {} at once, where the machine sets no number",
+                    slot.name, slot.at_once
+                ),
+            )
+        }));
         rows.extend(self.extensions.iter().map(|extension| {
             fact(
                 "extends wf",

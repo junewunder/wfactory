@@ -187,7 +187,7 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"run_check"}]}}'
         let found = world.diagnosis(&["lint"]);
         let said = found.human();
         assert_eq!(said.lines().count(), 1, "{said}");
-        assert!(said.starts_with("x: this harness works here: checkout, server, state directory, programs, git (2.40.0), jobs, agent apps, session ("), "{found:?}");
+        assert!(said.starts_with("x: this harness works here: checkout, server, hooks, state directory, programs, git (2.40.0), jobs, agent apps, session ("), "{found:?}");
         assert!(said.contains("run_check"), "{said}");
         assert!(found.works);
         assert!(world.every_file() == before, "a file changed");
@@ -626,6 +626,58 @@ fn a_manager_that_refuses_breaks_jobs_and_one_that_is_silent_leaves_them_unknown
 }
 
 #[test]
+fn a_slot_nobody_gave_a_number_is_named_until_the_factory_or_the_machine_gives_it_one() {
+    let world = World::new();
+    let asks = |factory: Factory| {
+        let check = factory.owner_checks[0].clone();
+        let mut render = lane::Run::from(&check.run);
+        render.name = String::from("render");
+        render.slots = vec![String::from("kiln")];
+        factory.operator_job(render)
+    };
+    let look = |factory: &Factory| super::jobs_start::JobsStart.look(&world.here(factory));
+    let unlimited = asks(world.factory(&["lint"]));
+    let seen = look(&unlimited);
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    let said = evidence_of_unknown(seen[1].clone());
+    assert!(said.contains(".slot(\"kiln\", 1)"), "{said}");
+    assert!(said.contains("x machine set slots.kiln 1"), "{said}");
+    assert_eq!(
+        look(&asks(world.factory(&["lint"]).slot("kiln", 1))).len(),
+        1
+    );
+    std::fs::write(world.here(&unlimited).machine_file, "[slots]\nkiln = 1\n").unwrap();
+    assert_eq!(look(&unlimited).len(), 1);
+}
+
+#[test]
+fn hooks_that_ask_the_factory_nothing_are_told_and_half_of_them_is_broken() {
+    let world = World::new();
+    let factory = world.factory(&["lint"]);
+    let hooks = || only(&super::hooks::Hooks, &world.here(&factory));
+    let none = evidence_of_unknown(hooks());
+    assert!(none.contains("mcp --install"), "{none}");
+    world.write_the_server();
+    assert!(matches!(hooks(), Stands::Working { .. }), "{:?}", hooks());
+
+    let settings = world.top().join(crate::install::CLAUDE_SETTINGS);
+    let launcher = world.top().join("f").join(crate::install::HOOK_LAUNCHER);
+    let written = std::fs::read(&settings).unwrap();
+    std::fs::remove_file(&settings).unwrap();
+    let (evidence, fix) = fix_of(hooks());
+    assert!(evidence.contains("does not ask it"), "{evidence}");
+    assert!(fix.contains("mcp --install"), "{fix}");
+
+    std::fs::write(&settings, written).unwrap();
+    std::fs::remove_file(&launcher).unwrap();
+    let (evidence, _) = fix_of(hooks());
+    assert!(evidence.contains("which is missing"), "{evidence}");
+
+    world.write_the_server();
+    assert!(matches!(hooks(), Stands::Working { .. }), "{:?}", hooks());
+}
+
+#[test]
 fn gh_is_looked_at_only_where_the_factory_uses_it() {
     let world = World::new();
     let plain = world.factory(&["lint"]);
@@ -655,11 +707,11 @@ fn what_cannot_be_found_out_is_unknown_and_never_working() {
     here.top = None;
     here.state_dir = Err(String::from("git gave no answer"));
     here.path = None;
-    for shown in Diagnosis::by(&FINDINGS[1..4], &here).findings {
+    for shown in Diagnosis::by(&FINDINGS[1..5], &here).findings {
         let why = evidence_of_unknown(shown.stands);
         assert!(!why.is_empty(), "{}", shown.about);
     }
-    for shown in Diagnosis::by(&FINDINGS[6..], &here).findings {
+    for shown in Diagnosis::by(&FINDINGS[7..], &here).findings {
         evidence_of_unknown(shown.stands);
     }
     let unsaid = Factory::new("x");

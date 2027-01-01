@@ -97,6 +97,7 @@ impl<'a> OwnerSession<'a> {
             state_dir: &self.harness.state_dir,
             passed_env: &env,
             memory_reserve: 0,
+            slot_limits: const { &std::collections::BTreeMap::new() },
             machine_file: None,
             stop_timeout: std::time::Duration::from_secs(10),
             poll: SignedDuration::from_secs(1),

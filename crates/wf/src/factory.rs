@@ -144,6 +144,7 @@ pub struct Factory {
     prepare: Option<Prepare>,
     starts_without_a_draft: bool,
     memory_reserve: Chosen<u64>,
+    slot_limits: std::collections::BTreeMap<String, u32>,
     poll: Chosen<SignedDuration>,
     idle: Chosen<SignedDuration>,
     commands: Vec<OwnCommand>,
@@ -256,6 +257,7 @@ impl Factory {
             prepare: None,
             starts_without_a_draft: false,
             memory_reserve: Chosen::by_wf(jobs::DEFAULT_MEMORY_RESERVE),
+            slot_limits: std::collections::BTreeMap::new(),
             poll: Chosen::by_wf(lane::DEFAULT_POLL),
             idle: Chosen::by_wf(DEFAULT_IDLE),
             commands: Vec::new(),
@@ -830,6 +832,21 @@ impl Factory {
 
     pub fn memory_reserve(mut self, bytes: u64) -> Factory {
         self.memory_reserve = Chosen::by_factory(bytes);
+        self
+    }
+
+    #[track_caller]
+    pub fn slot(mut self, name: &str, at_once: u32) -> Factory {
+        assert!(
+            jobs::is_slot_name(name),
+            "slot({name:?}, ..) {}",
+            jobs::SLOT_NAME_RULE
+        );
+        assert!(
+            at_once > 0,
+            "slot({name:?}, 0) would let no job with this slot start: give how many may run at once, which is 1 or more"
+        );
+        self.slot_limits.insert(name.to_owned(), at_once);
         self
     }
 
@@ -1470,6 +1487,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             lands_in_stacks_of: self.stack_size(),
             stacks_unkeyed_checks: self.lands_in_stacks_of.by() == ChosenBy::Factory,
             memory_reserve: *self.memory_reserve,
+            slot_limits: self.slot_limits.clone(),
             poll: *self.poll,
             machine_file: Some(jobs::machine_file()),
             usage_file: lane::usage_file(),

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use jobs::{BadMachineFile, MachineLimits};
 use os::NoManager;
 
@@ -13,14 +15,38 @@ impl Finding for JobsStart {
     }
 
     fn look(&self, here: &Here<'_>) -> Vec<Stands> {
-        vec![match &here.runner {
-            Err(bad) => of_a_bad_file(bad),
+        match &here.runner {
+            Err(bad) => vec![of_a_bad_file(bad)],
             Ok(runner) => match MachineLimits::read(&here.machine_file, crate::now()) {
-                Err(bad) => of_a_bad_file(&bad),
-                Ok(_) => under(here, &**runner),
+                Err(bad) => vec![of_a_bad_file(&bad)],
+                Ok(limits) => std::iter::once(under(here, &**runner))
+                    .chain(slots_with_no_number(here, &limits))
+                    .collect(),
             },
-        }]
+        }
     }
+}
+
+fn slots_with_no_number(here: &Here<'_>, limits: &MachineLimits) -> Option<Stands> {
+    let factory = here.factory;
+    let has_a_number =
+        |slot: &str| limits.slots.contains_key(slot) || factory.slot_limits.contains_key(slot);
+    let of_checks = factory
+        .owner_checks
+        .iter()
+        .flat_map(|check| &check.run.slots);
+    let of_jobs = factory.owner_jobs.iter().flat_map(|job| &job.slots);
+    let without: BTreeSet<&str> = of_checks
+        .chain(of_jobs)
+        .map(String::as_str)
+        .filter(|slot| !has_a_number(slot))
+        .collect();
+    let first = without.first()?;
+    Some(Stands::unknown(format!(
+        "nothing says how many jobs may take a slot at once, so it holds none back: {}. Give it a number in the factory, as in .slot({first:?}, 1), or on this machine, as in {} machine set slots.{first} 1",
+        without.iter().copied().collect::<Vec<_>>().join(", "),
+        factory.name
+    )))
 }
 
 fn of_a_bad_file(bad: &BadMachineFile) -> Stands {

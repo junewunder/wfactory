@@ -1254,6 +1254,7 @@ field lane::Settings::resolvers: Vec<Resolver>
 field lane::Settings::room_poll: jiff::SignedDuration
 field lane::Settings::run: Option<tracker::runs::RunId>
 field lane::Settings::session_path: Option<String>
+field lane::Settings::slot_limits: std::collections::BTreeMap<String, u32>
 field lane::Settings::stacks_unkeyed_checks: bool
 field lane::Settings::stop_timeout: std::time::Duration
 field lane::Settings::submit_command: Vec<String>
@@ -2971,6 +2972,7 @@ fn Factory::scope_of(self, ScopeOf) -> Factory, in impl Factory
 fn Factory::script_tools(self, impl Into<std::path::PathBuf>) -> Factory, in impl Factory
 fn Factory::sends_messages_with(self, impl Fn(&Message) -> Result<(), String> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::session_tools(self, bool) -> Factory, in impl Factory
+fn Factory::slot(self, &str, u32) -> Factory, in impl Factory
 fn Factory::softens_guard(self, &str) -> Factory, in impl Factory
 fn Factory::stack_lander(self, RunCheck, &str) -> Factory, in impl Factory
 fn Factory::stack_lander_checks_reused_conflicts_with(self, RunCheck) -> Factory, in impl Factory

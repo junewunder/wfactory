@@ -228,6 +228,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "job.forget_failed",
     "job.no_builds_given_back",
     "job.outputs_not_cut",
+    "job.slot_has_no_limit",
     "job.place_in_line_not_kept",
     "job.read_unrecorded",
     "job.reservation_not_cleared",

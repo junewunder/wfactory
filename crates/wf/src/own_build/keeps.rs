@@ -27,6 +27,7 @@ pub struct Keeps {
     pub exe: String,
     pub env: BTreeMap<String, String>,
     pub memory_reserve: u64,
+    pub slot_limits: std::collections::BTreeMap<String, u32>,
     pub machine_file: Option<PathBuf>,
     pub stop_timeout: Duration,
     pub room_poll: SignedDuration,
@@ -79,6 +80,7 @@ impl Keeps {
     ) -> anyhow::Result<Next> {
         let mut jobs = Jobs::new(store, os).with_policy(Policy {
             memory_reserve: self.memory_reserve,
+            slots: self.slot_limits.clone(),
             machine_file: self.machine_file.clone(),
             cpu_weight: Some(jobs::CPU_WEIGHT_THAT_GIVES_WAY),
             ..Policy::default()

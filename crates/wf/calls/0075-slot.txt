@@ -1,0 +1,3 @@
+What it gives: A slot that jobs and checks name has a number of its own, so only so many run at once where the machine sets none. The machine's number wins.
+Worth it for: work that must not run beside itself, such as an encoder, a device or a large model.
+Shortest call: .slot("encoder", 1)
