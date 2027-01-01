@@ -6,6 +6,7 @@ use std::process::Command;
 pub struct Harness {
     pub(crate) programs: Vec<PathBuf>,
     pub(crate) checkout: PathBuf,
+    pub(crate) state_dir: Option<PathBuf>,
 }
 
 impl Harness {
@@ -25,6 +26,7 @@ impl Harness {
         Harness {
             programs,
             checkout: checkout.to_path_buf(),
+            state_dir: None,
         }
     }
 
@@ -33,7 +35,15 @@ impl Harness {
         Harness {
             programs: vec![program.as_ref().to_path_buf()],
             checkout: checkout.as_ref().to_path_buf(),
+            state_dir: None,
         }
+    }
+
+    #[doc = "Keeps results in this state directory, and not in the one the harness finds from the checkout."]
+    #[must_use]
+    pub fn state_dir(mut self, state_dir: impl AsRef<Path>) -> Harness {
+        self.state_dir = Some(state_dir.as_ref().to_path_buf());
+        self
     }
 
     #[doc = "No harness: every result is made, and none is kept."]
@@ -41,6 +51,7 @@ impl Harness {
         Harness {
             programs: Vec::new(),
             checkout: PathBuf::from("."),
+            state_dir: None,
         }
     }
 }

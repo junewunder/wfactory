@@ -1,0 +1,2 @@
+What changed: kept_results::Results::waits_for_another() is for a few large results: a run that misses only a few then waits for the run that makes them, in place of making them as well. Harness::state_dir(path) names the state directory the started harness keeps results in.
+What to do: Nothing, or call state_dir where a tool started in one work tree keeps its results in the state of another.

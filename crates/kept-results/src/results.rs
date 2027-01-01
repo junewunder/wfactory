@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::content::{Unread, content_of};
-use crate::each::{Each, Failed, Problem, Shelf, Turn, each};
+use crate::each::{AFew, Each, Failed, Problem, Shelf, Turn, each};
 use crate::harness::Harness;
 use crate::talk::Talk;
 use crate::wire::{Answers, Asks, Shared};
@@ -34,6 +34,7 @@ pub enum Error<E> {
 pub struct Results {
     name: String,
     shared: Vec<Shared>,
+    a_few: AFew,
 }
 
 impl Results {
@@ -41,6 +42,7 @@ impl Results {
         Results {
             name: name.to_owned(),
             shared: Vec::new(),
+            a_few: AFew::AreMade,
         }
     }
 
@@ -60,6 +62,13 @@ impl Results {
             name: name.to_owned(),
             bytes: value.as_ref().to_vec(),
         });
+        self
+    }
+
+    #[doc = "For large results, such as one analysis of a whole program: whoever finds another process making results of this name waits for it, however few are missing. Without this, few are made at once and not kept."]
+    #[must_use]
+    pub fn waits_for_another(mut self) -> Results {
+        self.a_few = AFew::WaitForAnother;
         self
     }
 
@@ -89,7 +98,7 @@ impl Results {
             return Err(Error::InputChanged { path });
         }
         let mut shelf = Asked::Not { of: self, harness };
-        let got = each(&mut shelf, items, make).map_err(|failed| match failed {
+        let got = each(&mut shelf, items, self.a_few, make).map_err(|failed| match failed {
             Failed::Shelf(never) => match never {},
             Failed::Problem(problem) => Error::Problem(problem),
             Failed::Make(error) => Error::Make(error),
@@ -119,7 +128,7 @@ impl Asked<'_> {
         };
         let mut why = String::from(NO_HARNESS);
         for program in &harness.programs {
-            match Talk::start(program, &harness.checkout, &of.name, &of.shared) {
+            match Talk::start(program, harness, &of.name, &of.shared) {
                 Ok(talk) => {
                     *self = Asked::Talks(program.clone(), Box::new(talk));
                     return;
