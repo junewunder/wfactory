@@ -92,6 +92,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.deciding_files(lane::DecidingFiles::new(["fold/**"]).unwrap())
     }),
     ("checks_by_eye", |f| f.check_by_eye(by_eye("unfolded"))),
+    ("extensions", |f| {
+        f.extends_wf("lanterns", "a light for each lane", |f| f)
+    }),
     ("left_to_ci", |f| {
         f.left_to_ci(lane::LeftToCi::new("fold it", "It needs a press.").unwrap())
     }),

@@ -421,7 +421,7 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_tools_and_ground_rule
             GROUND_RULES,
             "",
             &format!(
-                "wf already has these, so write none of your own, in the harness or in the rest of the repo: a cache of slow results (`wf::Cache`), hooks and guards that speak to an agent while it works (`Factory::on_hook`, `Factory::guard`), and jobs, which lock, limit memory and wait for heavy commands. `{FACTORY} harness-anything --help` gives the call for each and for more. Tell the agents you start."
+                "wf already has these, so write none of your own anywhere in the repo: a cache of slow results (`wf::Cache`), hooks and guards that speak while an agent works (`Factory::on_hook`, `Factory::guard`), and jobs, which lock, limit memory and wait. `{FACTORY} harness-anything --help` gives the call for each. Where one does not fit, tell the person and extend wf here with `Factory::extends_wf`. Tell the agents you start."
             ),
             &format!(
                 "The factory's own commands: run `{FACTORY} --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes."

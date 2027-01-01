@@ -369,7 +369,7 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
         advice.insert(
             0,
             format!(
-                "wf already has these, so write none of your own, in the harness or in the rest of the repo: a cache of slow results (`wf::Cache`), hooks and guards that speak to an agent while it works (`Factory::on_hook`, `Factory::guard`), and jobs, which lock, limit memory and wait for heavy commands. `{command} harness-anything --help` gives the call for each and for more. Tell the agents you start."
+                "wf already has these, so write none of your own anywhere in the repo: a cache of slow results (`wf::Cache`), hooks and guards that speak while an agent works (`Factory::on_hook`, `Factory::guard`), and jobs, which lock, limit memory and wait. `{command} harness-anything --help` gives the call for each. Where one does not fit, tell the person and extend wf here with `Factory::extends_wf`. Tell the agents you start."
             ),
         );
     }
@@ -500,7 +500,7 @@ mod tests {
     const GITHUB: &str = "Read GitHub with `github_read`: issues and pull requests, lists of both, a pull request's changes and failed checks, and job logs. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
     const HELP: &str = "The factory's own commands: run `plain --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes.";
     const FAN_OUT: &str = "Jobs fill memory, not cores: if cores idle and nothing waits in `plain job room`, start wider or more jobs, and if a job waits with memory to spare, fix that fault. `plain job start --wait 8h` waits for room itself: never write a loop around start.";
-    const HAS: &str = "wf already has these, so write none of your own, in the harness or in the rest of the repo: a cache of slow results (`wf::Cache`), hooks and guards that speak to an agent while it works (`Factory::on_hook`, `Factory::guard`), and jobs, which lock, limit memory and wait for heavy commands. `plain harness-anything --help` gives the call for each and for more. Tell the agents you start.";
+    const HAS: &str = "wf already has these, so write none of your own anywhere in the repo: a cache of slow results (`wf::Cache`), hooks and guards that speak while an agent works (`Factory::on_hook`, `Factory::guard`), and jobs, which lock, limit memory and wait. `plain harness-anything --help` gives the call for each. Where one does not fit, tell the person and extend wf here with `Factory::extends_wf`. Tell the agents you start.";
 
     fn told(rules: &OwnerRules<'_>) -> String {
         owner_text(rules).fitted().text

@@ -2896,6 +2896,7 @@ fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::explains_failures(self, ExplainsFailures) -> Factory, in impl Factory
+fn Factory::extends_wf(self, &str, &str, impl FnOnce(Factory) -> Factory) -> Factory, in impl Factory
 fn Factory::fetches_the_branch_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::giving_guides_with(self, Option<GivesGuides>) -> Factory, in impl Factory

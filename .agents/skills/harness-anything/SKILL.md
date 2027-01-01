@@ -18,7 +18,17 @@ These are made by hand most often.
 - `systemd-run`, `flock`, a look at free memory or a loop around `sleep`: jobs, with slots and `memory_needed`.
 - A style guide, a template or rules in AGENTS.md: a check for each rule that code can judge, with a message that names the fix. Write prose only for what no check can judge.
 
-If wf's part does not fit, name what is missing and report it on wfactory's repository. Then build the smallest thing that fills the gap.
+**Where wf does not fit, extend it in the repo you are in.**
+Ideas from projects are how wf grows, so a misfit is worth as much as a fit.
+
+1. Tell the person what does not fit, with the case that shows it.
+2. Look for a way to get there through wf's public calls. Keep using the parts that do fit.
+3. Put what is missing in a module of the harness with `pub fn register(factory: Factory) -> Factory`. Keep the project's own names, paths and rules out of it and pass them in, so that another repo could take the file as it is.
+4. Register it with `Factory::extends_wf(name, what wf lacks, register)`, and give it a test.
+5. If it cannot be built from outside wf, say which call wf would need, and build the smallest thing that works until then.
+6. Once it has worked on a real task, offer the person to bring it to wfactory. wfactory's repository is public, so leave out anything private.
+
+`<factory> unused` lists a repo's extensions. On an upgrade, drop each one that wf has by now.
 Say this in the brief of every agent you start, since it sees only what you write there.
 
 Start from the requested outcome.

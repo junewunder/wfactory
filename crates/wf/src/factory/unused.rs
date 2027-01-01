@@ -2,6 +2,7 @@ use anyhow::Context;
 use change_notes::calls::{CallNote, GIVES, SHORTEST_CALL, WORTH_IT_FOR, is_listed};
 use serde::Serialize;
 
+use super::extension::Extension;
 use super::remote_branches::REMOTE_BRANCHES_FUNCTION;
 use super::{Chosen, ChosenBy, Factory, OwnRun};
 use crate::checks::short;
@@ -15,12 +16,15 @@ use crate::update::Earlier;
 const CANNOT_TELL: &str =
     "Listed for every factory: wf cannot tell from a running factory whether you make this call.";
 
+const EXTENSIONS: &str = "This factory extends wf with these. Where wf has one by now, move to wf's and take the extension out. Where it does not and the extension has proved itself, offer it to wfactory.";
+
 const NOTES: &[CallNote<'static>] = include!(concat!(env!("OUT_DIR"), "/call_notes.rs"));
 
 #[derive(Debug, Serialize)]
 pub(super) struct Unused {
     since: Option<String>,
     notes: Vec<Shown>,
+    extensions: Vec<Extension>,
 }
 
 #[derive(Debug, Serialize)]
@@ -35,6 +39,21 @@ struct Shown {
 
 impl Render for Unused {
     fn human(&self) -> String {
+        if self.extensions.is_empty() {
+            return self.notes_in_words();
+        }
+        let listed = self
+            .extensions
+            .iter()
+            .map(|extension| format!("- {}: wf lacks {}", extension.name, extension.wf_lacks))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{}\n{EXTENSIONS}\n{listed}\n", self.notes_in_words())
+    }
+}
+
+impl Unused {
+    fn notes_in_words(&self) -> String {
         if self.notes.is_empty() {
             let added = self
                 .since
@@ -84,6 +103,7 @@ impl Factory {
             |method: &str| earlier.is_some_and(|earlier| is_listed(method, &earlier.api_listing));
         Unused {
             since: earlier.map(|earlier| earlier.commit.clone()),
+            extensions: self.extensions.clone(),
             notes: notes
                 .iter()
                 .rev()
@@ -117,6 +137,7 @@ impl Factory {
             "job_variables" => !self.job_variables.is_empty(),
             "dev_server" => !self.dev_servers.is_empty(),
             "lands_in_stacks_of" => by_factory(&self.lands_in_stacks_of),
+            "extends_wf" => !self.extensions.is_empty(),
             "left_to_ci" => !self.left_to_ci.is_empty(),
             "deciding_files" => self.deciding_files.is_some(),
             "builds_make_again" => self.builds_make_again.is_some(),
@@ -323,6 +344,7 @@ mod tests {
             f.dev_server(lane::DevServer::new("web", ["serve"], 1))
         }),
         ("lands_in_stacks_of", |f| f.lands_in_stacks_of(8)),
+        ("extends_wf", |f| f.extends_wf("lamp", "a lamp", |f| f)),
         ("left_to_ci", |f| {
             f.left_to_ci(lane::LeftToCi::new("glow", "It needs a dark room.").unwrap())
         }),
@@ -585,6 +607,27 @@ mod tests {
             let unused = make(Factory::new("f")).unused_of(NOTES, None);
             assert_eq!(methods(&unused), all_but_it, "{method}");
         }
+    }
+
+    #[test]
+    fn an_extension_is_registered_and_listed_with_what_wf_lacks() {
+        let factory = Factory::new("f").extends_wf("lamps", "a lamp for each lane", |factory| {
+            factory.tool(look_up())
+        });
+        assert_eq!(factory.makes_the_call("tool"), Some(true));
+        let said = crate::output::Render::human(&factory.unused_of(NOTES, None));
+        assert!(
+            said.ends_with("offer it to wfactory.\n- lamps: wf lacks a lamp for each lane\n"),
+            "{said}"
+        );
+        let without = crate::output::Render::human(&Factory::new("f").unused_of(NOTES, None));
+        assert!(!without.contains("extends wf with these"), "{without}");
+    }
+
+    #[test]
+    #[should_panic(expected = "say what wf lacks")]
+    fn an_extension_that_does_not_say_what_wf_lacks_is_refused() {
+        let _ = Factory::new("f").extends_wf("lamps", " ", |factory| factory);
     }
 
     #[test]

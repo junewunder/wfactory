@@ -5,8 +5,8 @@ use jiff::SignedDuration;
 use super::{Chosen, ChosenBy, Factory};
 use crate::describe::{
     Amount, AskedPortShown, BuiltFrom, CheckShown, CommandShown, Description, DevServerShown,
-    FixShown, FunctionShown, Functions, Group, JobShown, KindShown, Kinds, Landing, LaneShown,
-    LeftToCiShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE, Printable,
+    ExtensionShown, FixShown, FunctionShown, Functions, Group, JobShown, KindShown, Kinds, Landing,
+    LaneShown, LeftToCiShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE, Printable,
     ReadinessShown, ResolverShown, ScopeShown, Setup, StackLanderShown, TellsReadyShown, Time,
     ToolShown, Tools, Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
@@ -811,6 +811,14 @@ impl Factory {
                     .map(|pattern| unprinted.setting(pattern))
                     .collect()
             }),
+            extensions: self
+                .extensions
+                .iter()
+                .map(|extension| ExtensionShown {
+                    name: unprinted.prose(&extension.name),
+                    wf_lacks: unprinted.prose(&extension.wf_lacks),
+                })
+                .collect(),
             left_to_ci: self
                 .left_to_ci
                 .iter()

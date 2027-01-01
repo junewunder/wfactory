@@ -9,6 +9,7 @@ mod describe;
 mod dev;
 mod dispatch;
 mod doctor;
+mod extension;
 mod file_guards;
 mod fork;
 mod git_hook;
@@ -128,6 +129,7 @@ pub struct Factory {
     places: verify::Places,
     checks_by_eye: Vec<lane::CheckByEye>,
     left_to_ci: Vec<lane::LeftToCi>,
+    extensions: Vec<extension::Extension>,
     deciding_files: Option<lane::DecidingFiles>,
     builds_make_again: Option<lane::MadeAgain>,
     proves_new_tests: bool,
@@ -239,6 +241,7 @@ impl Factory {
             places: verify::Places::default(),
             checks_by_eye: Vec::new(),
             left_to_ci: Vec::new(),
+            extensions: Vec::new(),
             deciding_files: None,
             builds_make_again: None,
             proves_new_tests: false,
