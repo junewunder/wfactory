@@ -64,6 +64,9 @@ impl Finding for Checkout {
                 "{at} has the harness its {} describes",
                 harness_file::FILE
             )),
+            Built::OnThePath { program } => Stands::working(format!(
+                "{at} is served by {name}, the program {program} on the PATH"
+            )),
             Built::NotSaid => Stands::unknown(format!(
                 "{name} does not say which crate it is built from, so whether {at} is a checkout of its repository cannot be told"
             )),

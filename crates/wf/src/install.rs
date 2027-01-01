@@ -72,8 +72,15 @@ pub(crate) fn is_a_launcher_wf_wrote(text: &str) -> bool {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Starts {
+    ByLaunchers,
+    OnThePath,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
+    starts: Starts,
     pub name: String,
     pub manifest: String,
     pub bin: String,
@@ -94,8 +101,8 @@ pub enum App {
 }
 
 struct Plans {
-    server: [Planned; 2],
-    hooks: [Planned; 2],
+    server: Vec<Planned>,
+    hooks: Vec<Planned>,
     codex: Option<Planned>,
     codex_hooks: Option<Planned>,
     apps: Vec<apps::PlannedFor>,
@@ -133,6 +140,7 @@ impl Install {
             );
         }
         Ok(Install {
+            starts: Starts::ByLaunchers,
             name: name.to_owned(),
             manifest: manifest.to_owned(),
             bin: bin.to_owned(),
@@ -142,6 +150,52 @@ impl Install {
             job_variables: Vec::new(),
             personal_variables: Vec::new(),
         })
+    }
+
+    pub fn on_the_path(program: &str) -> anyhow::Result<Install> {
+        if !plain(program) || program.contains('/') {
+            anyhow::bail!(
+                "the program is named {program:?}, which a hook's line cannot start from the PATH: give installed_as the name a person types, in letters, digits, '-', '_' and '.'"
+            );
+        }
+        Ok(Install {
+            starts: Starts::OnThePath,
+            ..Install::new(program, "Cargo.toml", program)?
+        })
+    }
+
+    pub(crate) fn is_on_the_path(&self) -> bool {
+        self.starts == Starts::OnThePath
+    }
+
+    pub(crate) fn has_its_crate_in(&self, top: &Path) -> bool {
+        !self.is_on_the_path() && top.join(&self.manifest).is_file()
+    }
+
+    pub(crate) fn may_write_in(&self, top: &Path) -> bool {
+        self.is_on_the_path() || self.has_its_crate_in(top)
+    }
+
+    fn started_by(&self, launcher: PathBuf) -> PathBuf {
+        match self.starts {
+            Starts::ByLaunchers => launcher,
+            Starts::OnThePath => PathBuf::from(&self.name),
+        }
+    }
+
+    pub(crate) fn server_is_started_by(&self) -> PathBuf {
+        self.started_by(self.launcher_path())
+    }
+
+    pub(crate) fn hooks_are_answered_by(&self) -> PathBuf {
+        self.started_by(self.hook_launcher_path())
+    }
+
+    pub(crate) fn own_command(&self) -> String {
+        match self.starts {
+            Starts::ByLaunchers => self.cargo_run(),
+            Starts::OnThePath => self.name.clone(),
+        }
     }
 
     pub(crate) fn beside_this_persons_own_settings(self) -> Install {
@@ -245,8 +299,11 @@ impl Install {
         Path::new(&self.manifest).with_file_name(LAUNCHER)
     }
 
-    pub(crate) fn launchers(&self) -> [PathBuf; 2] {
-        [self.launcher_path(), self.hook_launcher_path()]
+    pub(crate) fn launchers(&self) -> Vec<PathBuf> {
+        match self.starts {
+            Starts::ByLaunchers => vec![self.launcher_path(), self.hook_launcher_path()],
+            Starts::OnThePath => Vec::new(),
+        }
     }
 
     fn releases(&self) -> Vec<String> {
@@ -436,7 +493,7 @@ impl Install {
     }
 
     fn checks_repo(&self, top: &Path) -> anyhow::Result<()> {
-        if top.join(&self.manifest).is_file() {
+        if self.may_write_in(top) {
             return Ok(());
         }
         anyhow::bail!(
@@ -457,15 +514,18 @@ impl Install {
 
     fn plans(&self, top: &Path, named: &[App]) -> anyhow::Result<Plans> {
         self.checks_repo(top)?;
+        let with_its_launcher = |entries: Planned, which: Which| -> anyhow::Result<Vec<Planned>> {
+            Ok(match self.starts {
+                Starts::ByLaunchers => vec![entries, self.plan_launcher(top, which)?],
+                Starts::OnThePath => vec![entries],
+            })
+        };
         Ok(Plans {
-            server: [
+            server: with_its_launcher(
                 self.plan_mcp_json(top, &self.says_to_install())?,
-                self.plan_launcher(top, Which::Mcp)?,
-            ],
-            hooks: [
-                self.claude_hooks().plan(top)?,
-                self.plan_launcher(top, Which::Hook)?,
-            ],
+                Which::Mcp,
+            )?,
+            hooks: with_its_launcher(self.claude_hooks().plan(top)?, Which::Hook)?,
             codex: self.plan_codex_config(top, named.contains(&App::Codex))?,
             codex_hooks: self.plan_codex_hooks(top)?,
             apps: self.plan_apps(top, named)?,
@@ -508,17 +568,17 @@ impl Install {
             .collect();
         Ok(McpInstalled {
             path: server[0].path.clone(),
-            done: done_with(&server),
-            launcher: self.launcher_path(),
+            done: done_with(&server[0], server.get(1)),
+            launcher: self.server_is_started_by(),
             hooks: HooksInstalled {
                 path: hooks[0].path.clone(),
-                done: done_with(&hooks),
-                launcher: self.hook_launcher_path(),
+                done: done_with(&hooks[0], hooks.get(1)),
+                launcher: self.hooks_are_answered_by(),
             },
             codex_hooks: codex_hooks.map(|planned| CodexHooksInstalled {
                 path: planned.path,
                 done: planned.done,
-                launcher: self.hook_launcher_path(),
+                launcher: self.hooks_are_answered_by(),
             }),
             codex: codex.map(|planned| CodexInstalled {
                 path: planned.path,
@@ -798,9 +858,9 @@ pub(crate) fn rewrite(path: &Path, text: &str, executable: bool) -> anyhow::Resu
     replace(through_a_link.as_deref().unwrap_or(path), text, executable)
 }
 
-fn done_with([file, launcher]: &[Planned; 2]) -> Written {
-    match (file.done, launcher.done) {
-        (Written::Unchanged, Written::Added | Written::Updated) => Written::Updated,
+fn done_with(entries: &Planned, launcher: Option<&Planned>) -> Written {
+    match (entries.done, launcher.map(|launcher| launcher.done)) {
+        (Written::Unchanged, Some(Written::Added | Written::Updated)) => Written::Updated,
         (done, _) => done,
     }
 }
@@ -959,8 +1019,14 @@ impl HooksInstalled {
             }
         };
         format!(
-            "{did} wf's hooks in {path}, answered by {launcher}: what the factory registers with on_hook, guard and start_line reaches every Claude Code session started at the top of a checkout from now on; commit both files\n"
+            "{did} wf's hooks in {path}, answered by {launcher}: what the factory registers with on_hook, guard and start_line reaches every Claude Code session started at the top of a checkout from now on; commit what it wrote\n"
         )
+    }
+}
+
+impl McpInstalled {
+    pub fn in_words(&self) -> String {
+        self.human()
     }
 }
 
@@ -970,10 +1036,10 @@ impl Render for McpInstalled {
         let launcher = self.launcher.display();
         let server = match self.done {
             Written::Added => format!(
-                "added the {MCP_SERVER} server to {path}, started by {launcher}: a session started in the repo from now on gets wf's tools; commit both files\n"
+                "added the {MCP_SERVER} server to {path}, started by {launcher}: a session started in the repo from now on gets wf's tools; commit what it wrote\n"
             ),
             Written::Updated => format!(
-                "updated the {MCP_SERVER} server in {path}, started by {launcher}: a session started in the repo from now on gets the new one; commit both files\n"
+                "updated the {MCP_SERVER} server in {path}, started by {launcher}: a session started in the repo from now on gets the new one; commit what it wrote\n"
             ),
             Written::Unchanged => {
                 format!("{path} already has this {MCP_SERVER} server: nothing changed\n")

@@ -332,6 +332,8 @@ pub struct StackLanderShown {
 #[derive(Debug, Serialize)]
 pub struct Setup {
     pub built_from: Option<BuiltFrom>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_as: Option<Printable>,
     pub requires: Vec<Printable>,
     pub needs_github_sign_in: bool,
     pub gh: Printable,
@@ -1014,6 +1016,9 @@ impl Setup {
                 "built from",
                 format!("{}, binary {}", built.manifest, built.binary),
             ));
+        }
+        if let Some(program) = &self.installed_as {
+            rows.push(fact("installed as", format!("{program}, on the PATH")));
         }
         rows.push(fact("requires", listed(&self.requires)));
         rows.push(fact(

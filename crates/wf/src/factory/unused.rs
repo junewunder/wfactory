@@ -137,6 +137,7 @@ impl Factory {
             "job_variables" => !self.job_variables.is_empty(),
             "dev_server" => !self.dev_servers.is_empty(),
             "lands_in_stacks_of" => by_factory(&self.lands_in_stacks_of),
+            "installed_as" => self.installed_program().is_some(),
             "slot" => !self.slot_limits.is_empty(),
             "extends_wf" => !self.extensions.is_empty(),
             "left_to_ci" => !self.left_to_ci.is_empty(),
@@ -345,6 +346,7 @@ mod tests {
             f.dev_server(lane::DevServer::new("web", ["serve"], 1))
         }),
         ("lands_in_stacks_of", |f| f.lands_in_stacks_of(8)),
+        ("installed_as", |f| f.installed_as("fold")),
         ("slot", |f| f.slot("kiln", 1)),
         ("extends_wf", |f| f.extends_wf("lamp", "a lamp", |f| f)),
         ("left_to_ci", |f| {
@@ -562,7 +564,7 @@ mod tests {
         }
     }
 
-    const LEAVES_NO_TRACE: &[&str] = &["has_hook", "rehearsed"];
+    const LEAVES_NO_TRACE: &[&str] = &["has_hook", "rehearsed", "set_up"];
 
     #[test]
     fn a_call_that_leaves_no_trace_in_the_factory_is_listed_and_said_to_be_unknown() {

@@ -121,7 +121,7 @@ pub use crate::factory::{
     set_by_an_agent_app,
 };
 pub use crate::hand::{DefaultBranch, Hand};
-pub use crate::install::{Install, MCP_SERVER, without_a_sign_in};
+pub use crate::install::{Install, MCP_SERVER, McpInstalled, without_a_sign_in};
 pub use crate::job_variables::JobVariables;
 pub use crate::kept_answers::KeptAnswers;
 pub use crate::lines_named::{LinesNamed, TellsOfLines};

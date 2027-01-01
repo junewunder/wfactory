@@ -678,6 +678,39 @@ fn hooks_that_ask_the_factory_nothing_are_told_and_half_of_them_is_broken() {
 }
 
 #[test]
+fn a_harness_on_the_path_is_judged_by_its_program_and_its_entries_alone() {
+    let world = World::new();
+    let factory = world.factory(&["lint"]).installed_as("lantern");
+    let look = |finding: &dyn Finding| only(finding, &world.here(&factory));
+    let (evidence, fix) = fix_of(look(&super::server::Server));
+    assert!(evidence.contains(".mcp.json"), "{evidence}");
+    assert!(fix.contains("mcp --install"), "{fix}");
+    factory.set_up(&world.top()).unwrap();
+    match look(&super::server::Server) {
+        Stands::Broken {
+            evidence,
+            fix: Fix::ByHand(what),
+        } => {
+            assert!(evidence.contains("not on the PATH"), "{evidence}");
+            assert!(what.contains("install lantern"), "{what}");
+        }
+        other => panic!("{other:?}"),
+    }
+    os::write_program(world.bin().join("lantern"), "#!/bin/sh\n").unwrap();
+    for finding in [
+        &super::server::Server as &dyn Finding,
+        &super::hooks::Hooks,
+        &super::checkout::Checkout,
+    ] {
+        assert!(
+            matches!(look(finding), Stands::Working { .. }),
+            "{:?}",
+            look(finding)
+        );
+    }
+}
+
+#[test]
 fn gh_is_looked_at_only_where_the_factory_uses_it() {
     let world = World::new();
     let plain = world.factory(&["lint"]);

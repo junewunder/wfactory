@@ -741,6 +741,7 @@ impl Factory {
                 manifest: unprinted.setting(manifest),
                 binary: unprinted.setting(binary),
             }),
+            installed_as: self.installed_program().map(|name| unprinted.setting(name)),
             requires: self
                 .required_programs()
                 .into_iter()

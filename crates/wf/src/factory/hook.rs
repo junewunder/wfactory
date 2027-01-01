@@ -145,7 +145,7 @@ impl Factory {
     pub(super) fn tools_offered(&self) -> ToolsOffered {
         ToolsOffered {
             factory: self.name.clone(),
-            install: self.install().ok(),
+            install: self.entries().ok(),
             ground_rules: self.ground_rules.clone(),
             tools: self.tools.iter().map(|tool| tool.name.clone()).collect(),
             script_tools: self.script_tool_names(),
@@ -645,7 +645,7 @@ impl Factory {
         asked_as == App::ClaudeCode
             && sent_by == App::Cursor
             && self
-                .install()
+                .entries()
                 .ok()
                 .zip(crate::logging::toplevel_by_files_or_git())
                 .is_some_and(|(install, top)| install.has_cursors_own_hooks(&top))

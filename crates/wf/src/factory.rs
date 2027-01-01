@@ -89,6 +89,7 @@ const DEFAULT_IDLE: SignedDuration = SignedDuration::from_secs(5);
 enum Built {
     NotSaid,
     From { manifest: String, bin: String },
+    OnThePath { program: String },
     NotHere,
 }
 
@@ -351,10 +352,24 @@ impl Factory {
         self
     }
 
+    pub fn installed_as(mut self, program: &str) -> Factory {
+        self.built = Built::OnThePath {
+            program: program.to_owned(),
+        };
+        self
+    }
+
+    fn installed_program(&self) -> Option<&str> {
+        match &self.built {
+            Built::OnThePath { program } => Some(program),
+            Built::NotSaid | Built::NotHere | Built::From { .. } => None,
+        }
+    }
+
     fn crate_built_from(&self) -> Option<(&str, &str)> {
         match &self.built {
             Built::From { manifest, bin } => Some((manifest, bin)),
-            Built::NotSaid | Built::NotHere => None,
+            Built::NotSaid | Built::NotHere | Built::OnThePath { .. } => None,
         }
     }
 
