@@ -252,6 +252,15 @@ impl Finding for Session {
     }
 }
 
+fn path_an_app_needs(here: &Here<'_>) -> Option<String> {
+    let install = here.factory.entries().ok()?;
+    install.is_on_the_path().then(|| here.path.clone())?
+}
+
+pub(super) fn is_found_without_a_shell(program: &Path) -> bool {
+    os::find_program(program, Some(BARE_PATH)) == os::FoundProgram::Runnable
+}
+
 fn is_the_checkout(serves: &str, top: &Path) -> bool {
     os::where_it_is_or_would_be(Path::new(serves)) == os::where_it_is_or_would_be(top)
 }
@@ -267,7 +276,8 @@ pub(super) fn probe(here: &Here<'_>, top: &Path, mut entry: Entry, remedy: &Reme
         .chain([os::ADMISSION_DIR_ENV])
         .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
         .collect();
-    env.insert(os::PATH.to_owned(), BARE_PATH.to_owned());
+    let path = path_an_app_needs(here).unwrap_or_else(|| BARE_PATH.to_owned());
+    env.insert(os::PATH.to_owned(), path);
     if matches!(remedy, Remedy::Shared)
         && let Err(why) = entry.expand(&env)
     {

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::files::free_name_beside;
 use super::fix::{Command, OwnCommand};
+use super::session::is_found_without_a_shell;
 use super::{Finding, Here, Stands, private};
 use crate::install::{Found, Install, MCP_JSON, MCP_SERVER, PinnedServer};
 
@@ -55,8 +56,13 @@ fn of_a_crate(here: &Here<'_>, install: &Install, top: &Path) -> Stands {
                 format!("install {} where the PATH finds it", started.display()),
             );
         }
+        let needs_a_path = if install.is_on_the_path() && !is_found_without_a_shell(&started) {
+            ". An app that is not started from a shell finds it only if its own PATH has that folder"
+        } else {
+            ""
+        };
         return Stands::working(format!(
-            "{MCP_JSON} starts {}, as install writes it",
+            "{MCP_JSON} starts {}, as install writes it{needs_a_path}",
             started.display()
         ));
     };

@@ -696,7 +696,23 @@ fn a_harness_on_the_path_is_judged_by_its_program_and_its_entries_alone() {
         }
         other => panic!("{other:?}"),
     }
-    os::write_program(world.bin().join("lantern"), "#!/bin/sh\n").unwrap();
+    os::write_program(
+        world.bin().join("lantern"),
+        "#!/bin/sh\necho lantern was started >&2\n",
+    )
+    .unwrap();
+    match look(&super::session::Session) {
+        Stands::Broken { evidence, .. } | Stands::Unknown { evidence } => {
+            assert!(evidence.contains("lantern was started"), "{evidence}");
+        }
+        other @ Stands::Working { .. } => panic!("{other:?}"),
+    }
+    match look(&super::server::Server) {
+        Stands::Working { evidence } => {
+            assert!(evidence.contains("not started from a shell"), "{evidence}");
+        }
+        other => panic!("{other:?}"),
+    }
     for finding in [
         &super::server::Server as &dyn Finding,
         &super::hooks::Hooks,
