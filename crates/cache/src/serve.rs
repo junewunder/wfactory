@@ -16,7 +16,7 @@ fn shared_key(cache: &Cache, name: &str, shared: Vec<Shared>) -> Result<Key, Err
     let mut key = cache.key(name)?;
     for input in shared {
         key = match input {
-            Shared::File(path) => key.file(path),
+            Shared::File { path, digest } => key.file_as_it_was(path, digest),
             Shared::Value { name, bytes } => key.value(&name, bytes),
         };
     }
@@ -58,5 +58,6 @@ pub fn serve(
         });
         say(to, &answer)?;
     }
+    pages.keeps_what_was_wanted();
     Ok(())
 }

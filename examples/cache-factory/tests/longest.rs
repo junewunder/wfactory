@@ -126,7 +126,7 @@ fn without_a_harness_that_answers_everything_is_measured_and_it_says_why() {
         (Checkout::new(), "no build of the harness was found"),
         (
             Checkout::with_a_harness("exit 0"),
-            "it ended without an answer",
+            "ended or fell silent without an answer",
         ),
         (
             Checkout::with_a_harness("echo too old >&2; exit 2"),
@@ -140,6 +140,29 @@ fn without_a_harness_that_answers_everything_is_measured_and_it_says_why() {
         let (said, errors) = checkout.beside_it(&checkout.root);
         assert_eq!(said, all);
         assert!(errors.contains(why), "{errors}");
+    }
+}
+
+#[test]
+fn a_harness_that_ends_and_leaves_a_process_with_its_pipes_open_holds_nothing_up() {
+    let checkout = Checkout::with_a_harness("sleep 300 & echo $! > left; exit 0");
+    let (said, _) = checkout.beside_it(&checkout.root);
+    let left = std::fs::read_to_string(checkout.root.join("left")).unwrap();
+    let stopped = Command::new("kill").arg(left.trim()).status().unwrap();
+    assert!(stopped.success(), "the process it left had ended by itself");
+    assert_eq!(said, "a 5\nb 4\nc 0\nmeasured 3 of 3");
+}
+
+#[test]
+fn the_list_and_the_why_of_the_cache_name_a_page_as_one_of_many_results() {
+    let checkout = Checkout::new();
+    checkout.by_the_factory();
+    for args in [&["cache", "list"][..], &["cache", "why", "longest lines"]] {
+        let text = said(&checkout.run(FACTORY, args, &checkout.root));
+        assert!(
+            text.contains("page 0 of many small results, published"),
+            "{text}"
+        );
     }
 }
 

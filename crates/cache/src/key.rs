@@ -1,8 +1,7 @@
-use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use kept_results::Unread;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -14,7 +13,6 @@ pub const CACHE_KEY_ENCODING: &str = "wf cache key 1";
 pub const COPIED_KEY_FILE: &str = ".wf-cache-entry";
 pub(crate) const PAGE_INPUT: &str = "wf page";
 const SHOWN_VALUE_CHARS: usize = 200;
-const EXECUTABLE_BITS: u32 = 0o111;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key {
@@ -84,9 +82,18 @@ impl Key {
 }
 
 enum Declared {
-    File(PathBuf),
-    Value { name: String, bytes: Vec<u8> },
-    Entry { name: String, hex: String },
+    File {
+        path: PathBuf,
+        digest: Option<String>,
+    },
+    Value {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    Entry {
+        name: String,
+        hex: String,
+    },
     Copy(PathBuf),
     Sees(PathBuf),
 }
@@ -127,8 +134,16 @@ impl<'c> KeyBuilder<'c> {
     }
 
     pub fn file(mut self, path: impl AsRef<Path>) -> KeyBuilder<'c> {
-        self.declared
-            .push(Declared::File(path.as_ref().to_path_buf()));
+        self.declared.push(Declared::File {
+            path: path.as_ref().to_path_buf(),
+            digest: None,
+        });
+        self
+    }
+
+    pub(crate) fn file_as_it_was(mut self, path: PathBuf, digest: String) -> KeyBuilder<'c> {
+        let digest = Some(digest);
+        self.declared.push(Declared::File { path, digest });
         self
     }
 
@@ -169,8 +184,8 @@ impl<'c> KeyBuilder<'c> {
         let mut copies = Vec::new();
         for declared in self.declared {
             let input = match declared {
-                Declared::File(path) => {
-                    let digest = content_of(&path)?;
+                Declared::File { path, digest } => {
+                    let digest = digest.map_or_else(|| content_of(&path), Ok)?;
                     files.push((inputs.len(), path.clone()));
                     Input {
                         kind: InputKind::Content,
@@ -312,87 +327,9 @@ fn hex_of(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn io(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error {
-    let path = path.to_path_buf();
-    move |source| Error::Io { what, path, source }
-}
-
 pub fn content_of(path: &Path) -> Result<String, Error> {
-    let mut hasher = Sha256::new();
-    let meta = std::fs::metadata(path).map_err(io("look at", path))?;
-    if meta.file_type().is_dir() {
-        let mut found = Vec::new();
-        let mut left = vec![PathBuf::new()];
-        while let Some(below) = left.pop() {
-            let dir = path.join(&below);
-            for listed in std::fs::read_dir(&dir).map_err(io("list", &dir))? {
-                let listed = listed.map_err(io("list", &dir))?;
-                let relative = below.join(listed.file_name());
-                if listed
-                    .file_type()
-                    .map_err(io("look at", &listed.path()))?
-                    .is_dir()
-                {
-                    left.push(relative.clone());
-                }
-                found.push(relative);
-            }
-        }
-        found.sort_by(|left, right| {
-            left.as_os_str()
-                .as_bytes()
-                .cmp(right.as_os_str().as_bytes())
-        });
-        hasher.update(b"folder\n");
-        for relative in found {
-            let bytes = relative.as_os_str().as_bytes();
-            hasher.update((bytes.len() as u64).to_le_bytes());
-            hasher.update(bytes);
-            hash_one(&mut hasher, &path.join(&relative), Links::Kept)?;
-        }
-    } else {
-        hash_one(&mut hasher, path, Links::Followed)?;
-    }
-    Ok(hex_of(&hasher.finalize()))
-}
-
-enum Links {
-    Followed,
-    Kept,
-}
-
-fn hash_one(hasher: &mut Sha256, path: &Path, links: Links) -> Result<(), Error> {
-    let meta = match links {
-        Links::Followed => std::fs::metadata(path),
-        Links::Kept => std::fs::symlink_metadata(path),
-    }
-    .map_err(io("look at", path))?;
-    let kind = meta.file_type();
-    if kind.is_dir() {
-        hasher.update(b"d");
-    } else if kind.is_symlink() {
-        let target = std::fs::read_link(path).map_err(io("read the link of", path))?;
-        let bytes = target.as_os_str().as_bytes();
-        hasher.update(b"l");
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(bytes);
-    } else if kind.is_file() {
-        let executable = meta.permissions().mode() & EXECUTABLE_BITS != 0;
-        hasher.update(if executable { b"x" } else { b"f" });
-        hasher.update(meta.len().to_le_bytes());
-        let mut file = std::fs::File::open(path).map_err(io("read", path))?;
-        let mut buffer = vec![0_u8; 256 * 1024];
-        loop {
-            let read = file.read(&mut buffer).map_err(io("read", path))?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buffer[..read]);
-        }
-    } else {
-        return Err(Error::NotAFileOrFolder {
-            path: path.to_path_buf(),
-        });
-    }
-    Ok(())
+    kept_results::content_of(path).map_err(|unread| match unread {
+        Unread::Io { what, path, source } => Error::Io { what, path, source },
+        Unread::NotAFileOrFolder { path } => Error::NotAFileOrFolder { path },
+    })
 }

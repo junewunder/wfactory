@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use kept_results::{Each, Failed, Shelf, Turn};
 use rusqlite::params;
 use serde::Serialize;
@@ -15,6 +16,8 @@ pub const PAGES_BEFORE_A_MERGE: u32 = 32;
 pub const WRITTEN_BY_ANOTHER: &str =
     "another process is making results of the same name, and these were too few to wait for it";
 const PAGE_FILE: &str = "page";
+const NOT_THERE: &[u8] = b"not there";
+const WRITTEN_AGAIN_AFTER: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 impl Cache {
     #[doc = "The result of each item, for many small ones at once: a folder of its own for each, as `get_or_build` keeps, would cost more than the results. `shared` is the key of what they all depend on. `make` gets the items that have no kept result, a batch at a time, as they read back from the JSON their keys are made from, so nothing of an item reaches it that its key leaves out."]
@@ -35,6 +38,14 @@ impl Cache {
             Failed::Problem(problem) => E::from(Error::from(problem)),
             Failed::Make(error) => error,
         })?;
+        pages.keeps_what_was_wanted();
+        drop(pages);
+        if got.made > 0
+            && let Some(path) =
+                shared.changed_file(&self.entries, self.store.sql().map_err(Error::from)?)?
+        {
+            return Err(E::from(Error::InputChanged { path }));
+        }
         tracing::info!(name: "cache.each", entry = shared.name(), items = items.len(), made = got.made, not_kept = got.not_kept, "cache.each");
         Ok(got)
     }
@@ -51,6 +62,7 @@ pub(crate) struct Pages<'c> {
     shared: Key,
     read: BTreeSet<u32>,
     lines: BTreeMap<String, Line>,
+    aged: BTreeSet<String>,
     claim: Option<(u32, Claim)>,
 }
 
@@ -59,6 +71,9 @@ fn is_merged(page: u32) -> bool {
 }
 
 fn lines_of(text: &str) -> Option<BTreeMap<String, Line>> {
+    if !text.is_empty() && !text.ends_with('\n') {
+        return None;
+    }
     text.lines()
         .map(|line| {
             let mut parts = line.splitn(3, ' ');
@@ -84,6 +99,7 @@ impl<'c> Pages<'c> {
             shared: shared.clone(),
             read: BTreeSet::new(),
             lines: BTreeMap::new(),
+            aged: BTreeSet::new(),
             claim: None,
         }
     }
@@ -135,7 +151,11 @@ impl<'c> Pages<'c> {
             .entry(key.hex())
             .join(FILES_DIR)
             .join(PAGE_FILE);
-        let text = std::fs::read(&path).map_err(io("read", &path))?;
+        let text = match std::fs::read(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => NOT_THERE.to_vec(),
+            Err(error) => return Err(io("read", &path)(error)),
+        };
         let lines = std::str::from_utf8(&text).ok().and_then(lines_of);
         Ok(lines.unwrap_or_else(|| {
             tracing::warn!(name: "cache.page_unreadable", key = key.hex(), entry = key.name(), path = %path.display(), "cache.page_unreadable");
@@ -163,6 +183,20 @@ impl<'c> Pages<'c> {
         }
     }
 
+    pub(crate) fn keeps_what_was_wanted(&mut self) {
+        if self.aged.is_empty() {
+            return;
+        }
+        let kept = match self.claim(false) {
+            Ok(Turn::Yours) => self.keep(BTreeMap::new()).map(drop),
+            Ok(Turn::ThereIsMore | Turn::NotKept(_)) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = kept {
+            tracing::warn!(name: "cache.wanted_not_kept", entry = self.shared.name(), why = %error, "cache.wanted_not_kept");
+        }
+    }
+
     fn merged(&self, now: Timestamp) -> BTreeMap<String, Line> {
         let oldest = now
             .checked_sub(DEFAULT_BUILDS_KEPT_UNUSED)
@@ -185,10 +219,18 @@ impl Shelf for Pages<'_> {
             new.extend(self.page(number)?);
             self.read.insert(number);
         }
-        let at = now().as_millisecond();
+        let now = now();
+        let at = now.as_millisecond();
+        let aged = now
+            .checked_sub(WRITTEN_AGAIN_AFTER)
+            .unwrap_or(Timestamp::MIN)
+            .as_millisecond();
         let mut found = BTreeMap::new();
         for key in wanted {
             if let Some(line) = new.get_mut(key) {
+                if line.wanted_at < aged {
+                    self.aged.insert(key.clone());
+                }
                 line.wanted_at = at;
                 found.insert(key.clone(), line.json.clone());
             }
@@ -216,13 +258,15 @@ impl Shelf for Pages<'_> {
             return Ok(Some(WRITTEN_BY_ANOTHER.to_owned()));
         };
         let at = now();
-        let made: BTreeMap<String, Line> = made
-            .into_iter()
-            .map(|(key, json)| {
-                let wanted_at = at.as_millisecond();
-                (key, Line { wanted_at, json })
-            })
-            .collect();
+        let aged = std::mem::take(&mut self.aged);
+        let aged = aged
+            .iter()
+            .filter_map(|key| Some((key.clone(), self.lines.get(key)?.clone())));
+        let made = made.into_iter().map(|(key, json)| {
+            let wanted_at = at.as_millisecond();
+            (key, Line { wanted_at, json })
+        });
+        let made: BTreeMap<String, Line> = aged.chain(made).collect();
         self.lines.extend(made.clone());
         let lines = if is_merged(number) {
             self.merged(at)

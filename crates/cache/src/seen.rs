@@ -3,7 +3,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 
 use crate::Error;
-use crate::row::{ENTRY_COLUMNS, EntryRow, Input, entry_row, last_named, read_raw};
+use crate::row::{ENTRY_COLUMNS, EntryRow, Input, InputKind, entry_row, last_named, read_raw};
 
 pub fn entries_in(conn: &Connection, state: Option<State>) -> Result<Vec<EntryRow>, Error> {
     let state = state.map(|state| state.to_string());
@@ -39,16 +39,20 @@ pub fn why(conn: &Connection, name: &str) -> Result<Option<Why>, Error> {
         return Ok(None);
     };
     let others: Vec<EntryRow> = named.collect();
+    let others: Vec<&EntryRow> = others
+        .iter()
+        .filter(|row| newest.page().is_none() || !have_one_key(row, &newest))
+        .collect();
     let last_entry = others
         .iter()
         .find(|row| row.state == State::Published)
         .or(others.first())
-        .cloned();
+        .map(|row| (*row).clone());
     let changed = match (
-        &newest.recorded,
-        last_entry.as_ref().and_then(|row| row.recorded.as_ref()),
+        newest.beside_its_page(),
+        last_entry.as_ref().and_then(EntryRow::beside_its_page),
     ) {
-        (Some(now), Some(was)) => changed_inputs(&was.inputs, &now.inputs),
+        (Some(now), Some(was)) => changed_inputs(was, now),
         _ => Vec::new(),
     };
     Ok(Some(Why {
@@ -56,6 +60,18 @@ pub fn why(conn: &Connection, name: &str) -> Result<Option<Why>, Error> {
         last_entry,
         changed,
     }))
+}
+
+fn have_one_key(left: &EntryRow, right: &EntryRow) -> bool {
+    let (Some(left), Some(right)) = (left.beside_its_page(), right.beside_its_page()) else {
+        return false;
+    };
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            left.kind == right.kind
+                && left.digest == right.digest
+                && (left.kind != InputKind::Value || left.name == right.name)
+        })
 }
 
 fn same_input(left: &Input, right: &Input) -> bool {

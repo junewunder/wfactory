@@ -13,7 +13,7 @@ pub const COMMAND: [&str; 2] = ["cache", "serve"];
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shared {
-    File(PathBuf),
+    File { path: PathBuf, digest: String },
     Value { name: String, bytes: Vec<u8> },
 }
 

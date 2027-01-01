@@ -138,6 +138,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "cache.marker_kept",
     "cache.not_failed",
     "cache.scratch_kept",
+    "cache.wanted_not_kept",
     "check.fetch_failed: the checks go on with the default branch as last fetched, and landing fetches it again",
     "check.runs_again",
     "check.starts_not_let_go",

@@ -18,6 +18,7 @@ pub struct Shown {
     pub state: String,
     pub trust: Option<Trust>,
     pub used_at: Option<Timestamp>,
+    pub page: Option<String>,
 }
 
 impl Shown {
@@ -28,6 +29,7 @@ impl Shown {
             state: row.state.to_string(),
             trust: row.recorded.as_ref().map(cache::Recorded::trust),
             used_at: row.used_at,
+            page: row.page().map(str::to_owned),
         }
     }
 
@@ -36,9 +38,14 @@ impl Shown {
     }
 
     fn state_line(&self) -> String {
+        let page = self
+            .page
+            .as_ref()
+            .map(|page| format!("page {page} of many small results, "));
+        let page = page.unwrap_or_default();
         match self.used_at {
-            Some(used) => format!("{}, last used {}", self.state, day_time(used)),
-            None => self.state.clone(),
+            Some(used) => format!("{page}{}, last used {}", self.state, day_time(used)),
+            None => format!("{page}{}", self.state),
         }
     }
 }
@@ -139,6 +146,12 @@ fn change_line(changed: &Changed) -> String {
 impl Render for CacheWhy {
     fn human(&self) -> String {
         let newest = format!("{} ({})", self.newest.short(), self.newest.state_line());
+        if self.last_entry.is_none() && self.newest.page.is_some() {
+            return format!(
+                "{newest} depends on what every key named {} that wf recorded does: a result in it that was made again had an item that changed, or was not wanted for two weeks\n",
+                self.name
+            );
+        }
         let Some(last) = &self.last_entry else {
             return format!(
                 "{newest} is the only key named {} that wf recorded: there is no earlier entry to compare it with\n",

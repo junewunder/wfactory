@@ -1,16 +1,15 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::thread::JoinHandle;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::content::{Unread, content_of};
 use crate::each::{Each, Failed, Problem, Shelf, Turn, each};
 use crate::harness::Harness;
-use crate::wire::{self, Answers, Asks, Shared};
+use crate::talk::Talk;
+use crate::wire::{Answers, Asks, Shared};
 
 pub const NO_HARNESS: &str =
     "no build of the harness was found to keep results with: build it once";
@@ -19,6 +18,13 @@ pub const NO_HARNESS: &str =
 pub enum Error<E> {
     #[error(transparent)]
     Problem(#[from] Problem),
+    #[error(transparent)]
+    Unread(#[from] Unread),
+    #[error(
+        "{} changed after the results were said to depend on it, so what was made may be of either content: name the file again, read it after that, and ask again",
+        path.display()
+    )]
+    InputChanged { path: PathBuf },
     #[error("{0}")]
     Make(E),
 }
@@ -38,13 +44,13 @@ impl Results {
         }
     }
 
-    #[doc = "A file or folder every result depends on, by its content."]
-    #[must_use]
-    pub fn file(mut self, path: impl AsRef<Path>) -> Results {
+    #[doc = "A file or folder every result depends on, by its content as this call finds it. Call it before reading the file, so that a change in between is noticed."]
+    pub fn file(mut self, path: impl AsRef<Path>) -> Result<Results, Unread> {
         let path = path.as_ref();
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        self.shared.push(Shared::File(path));
-        self
+        let digest = content_of(&path)?;
+        self.shared.push(Shared::File { path, digest });
+        Ok(self)
     }
 
     #[doc = "A value every result depends on, such as the version of the code that makes them."]
@@ -55,6 +61,17 @@ impl Results {
             bytes: value.as_ref().to_vec(),
         });
         self
+    }
+
+    fn changed_file(&self) -> Result<Option<PathBuf>, Unread> {
+        for shared in &self.shared {
+            if let Shared::File { path, digest } = shared
+                && content_of(path)? != *digest
+            {
+                return Ok(Some(path.clone()));
+            }
+        }
+        Ok(None)
     }
 
     #[doc = "The result of each item. `make` gets those that have none kept, a batch at a time, as they read back from the JSON their keys are made from, so nothing reaches it that the key leaves out. Where the harness cannot keep results, everything is made and `not_kept` says why."]
@@ -68,87 +85,22 @@ impl Results {
         I: Serialize + DeserializeOwned,
         T: Serialize + DeserializeOwned,
     {
+        if let Some(path) = self.changed_file()? {
+            return Err(Error::InputChanged { path });
+        }
         let mut shelf = Asked::Not { of: self, harness };
-        each(&mut shelf, items, make).map_err(|failed| match failed {
+        let got = each(&mut shelf, items, make).map_err(|failed| match failed {
             Failed::Shelf(never) => match never {},
             Failed::Problem(problem) => Error::Problem(problem),
             Failed::Make(error) => Error::Make(error),
-        })
-    }
-}
-
-struct Talk {
-    child: Child,
-    to: Option<ChildStdin>,
-    from: BufReader<ChildStdout>,
-    errors: Option<JoinHandle<String>>,
-}
-
-impl Talk {
-    fn start(program: &Path, checkout: &Path, results: &Results) -> Result<Talk, String> {
-        let mut child = Command::new(program)
-            .args(wire::COMMAND)
-            .current_dir(checkout)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        let (to, from) = (child.stdin.take(), child.stdout.take());
-        let errors = child.stderr.take().map(|mut errors| {
-            std::thread::spawn(move || {
-                let mut said = Vec::new();
-                let _ = errors.read_to_end(&mut said);
-                String::from_utf8_lossy(&said).into_owned()
-            })
-        });
-        let mut talk = Talk {
-            to,
-            from: BufReader::new(from.ok_or("its output is not open")?),
-            errors,
-            child,
-        };
-        match talk.ask(&Asks::Open {
-            version: wire::VERSION,
-            name: results.name.clone(),
-            shared: results.shared.clone(),
-        })? {
-            Answers::Opened => Ok(talk),
-            other => Err(unexpected(&other)),
+        })?;
+        if got.made > 0
+            && let Some(path) = self.changed_file()?
+        {
+            return Err(Error::InputChanged { path });
         }
+        Ok(got)
     }
-
-    fn ask(&mut self, what: &Asks) -> Result<Answers, String> {
-        let to = self.to.as_mut().ok_or("its input is not open")?;
-        let said = wire::say(to, what);
-        match said.and_then(|()| wire::hear(&mut self.from)) {
-            Ok(Some(Answers::Trouble(why))) => Err(why),
-            Ok(Some(answer)) => Ok(answer),
-            Ok(None) | Err(_) => Err(self.ended()),
-        }
-    }
-
-    fn ended(&mut self) -> String {
-        self.to = None;
-        let _ = self.child.kill();
-        let errors = self.errors.take().map(JoinHandle::join);
-        let said = errors.and_then(Result::ok).unwrap_or_default();
-        match said.trim() {
-            "" => String::from("it ended without an answer"),
-            said => said.to_owned(),
-        }
-    }
-}
-
-impl Drop for Talk {
-    fn drop(&mut self) {
-        self.to = None;
-        let _ = self.child.wait();
-    }
-}
-
-fn unexpected(answer: &Answers) -> String {
-    format!("it gave an answer that does not fit the question: {answer:?}")
 }
 
 enum Asked<'a> {
@@ -167,7 +119,7 @@ impl Asked<'_> {
         };
         let mut why = String::from(NO_HARNESS);
         for program in &harness.programs {
-            match Talk::start(program, &harness.checkout, of) {
+            match Talk::start(program, &harness.checkout, &of.name, &of.shared) {
                 Ok(talk) => {
                     *self = Asked::Talks(program.clone(), Box::new(talk));
                     return;

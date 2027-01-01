@@ -5,6 +5,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
+use crate::content::hex_of;
+
 pub const FIRST_BATCH: usize = 32;
 const A_BATCH_TAKES: Duration = Duration::from_secs(20);
 const GROWS_AT_MOST: u32 = 4;
@@ -72,11 +74,7 @@ fn key_of(json: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(ITEM_ENCODING.as_bytes());
     hasher.update(json.as_bytes());
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex_of(&hasher.finalize())
 }
 
 #[expect(

@@ -38,8 +38,13 @@ impl World {
 }
 
 fn spoil(page: &Path) {
+    rewrite(page, |_| "cut sho".to_owned());
+}
+
+fn rewrite(page: &Path, how: impl FnOnce(String) -> String) {
+    let text = std::fs::read_to_string(page).unwrap();
     std::fs::remove_file(page).unwrap();
-    std::fs::write(page, "cut sho").unwrap();
+    std::fs::write(page, how(text)).unwrap();
 }
 
 fn shared(cache: &Cache, version: &str) -> Key {
@@ -269,4 +274,191 @@ fn a_process_built_with_another_wf_is_told_to_pin_the_same_one() {
         matches!(answers.as_slice(), [Answers::Trouble(why)] if why.contains("pin kept-results and wf to the same commit")),
         "{answers:?}"
     );
+}
+
+#[test]
+fn a_page_cut_in_the_middle_of_a_number_gives_no_part_of_it() {
+    let world = World::new();
+    let mut cache = world.cache();
+    let long = ["x".repeat(12345)];
+    let _ = asked(&mut cache, "1", &long);
+    for page in world.pages() {
+        rewrite(&page, |text| text[..text.len() - 3].to_owned());
+    }
+    let again = asked(&mut cache, "1", &long);
+    assert_eq!((again.results, again.made), (vec![12345], 1));
+}
+
+#[test]
+fn a_page_whose_file_is_gone_is_as_good_as_none() {
+    let world = World::new();
+    let mut cache = world.cache();
+    let _ = asked(&mut cache, "1", &texts(0..3));
+    for page in world.pages() {
+        std::fs::remove_file(page).unwrap();
+    }
+    assert_eq!(asked(&mut cache, "1", &texts(0..3)).made, 3);
+    assert_eq!(asked(&mut cache, "1", &texts(0..3)).made, 0);
+}
+
+#[test]
+fn a_shared_file_that_changes_is_told_also_where_nothing_would_be_kept() {
+    let world = World::new();
+    let rules = world.dir.path().join("rules");
+    std::fs::write(&rules, "one").unwrap();
+    let ruled = |cache: &Cache| {
+        cache
+            .key("lengths")
+            .unwrap()
+            .value("counter", "1")
+            .file(&rules)
+            .build()
+            .unwrap()
+    };
+    let (is_making, wait_for_making) = channel();
+    let (may_end, wait_for_end) = channel::<()>();
+    std::thread::scope(|scope| {
+        let (world, ruled) = (&world, &ruled);
+        scope.spawn(move || {
+            let mut cache = world.cache();
+            let key = ruled(&cache);
+            let _ = cache.get_or_build_each(&key, &texts(0..1), |items| {
+                is_making.send(()).unwrap();
+                let _ = wait_for_end.recv();
+                lengths(items)
+            });
+        });
+        wait_for_making.recv().unwrap();
+        let mut cache = world.cache();
+        let key = ruled(&cache);
+        std::fs::write(&rules, "two").unwrap();
+        let few = cache.get_or_build_each(&key, &texts(2..3), lengths);
+        assert!(matches!(few, Err(Error::InputChanged { .. })), "{few:?}");
+        drop(may_end);
+    });
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a page's times are compared with the clock the cache reads"
+)]
+fn aged(text: &str, days: i64) -> String {
+    let at =
+        (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(days * 24)).as_millisecond();
+    text.lines()
+        .map(|line| {
+            let parts: Vec<&str> = line.splitn(3, ' ').collect();
+            format!("{} {at} {}\n", parts[0], parts[2])
+        })
+        .collect()
+}
+
+#[test]
+fn a_merge_leaves_what_was_wanted_lately_and_drops_what_was_not() {
+    let world = World::new();
+    let mut cache = world.cache();
+    let _ = asked(&mut cache, "1", &texts(0..20));
+    for page in world.pages() {
+        rewrite(&page, |text| aged(&text, 15));
+    }
+    assert_eq!(asked(&mut cache, "1", &texts(0..10)).made, 0);
+    let every = usize::try_from(PAGES_BEFORE_A_MERGE).unwrap();
+    for number in 100..100 + every {
+        let _ = asked(&mut cache, "1", &texts(number..number + 1));
+    }
+    assert_eq!(asked(&mut cache, "1", &texts(0..10)).made, 0);
+    assert_eq!(asked(&mut cache, "1", &texts(10..20)).made, 10);
+}
+
+#[test]
+fn why_compares_what_pages_share_and_not_one_page_with_the_one_before() {
+    let world = World::new();
+    let mut cache = world.cache();
+    let store = || {
+        Store::open(
+            &world.dir.path().join(cache::STATE_DATABASE),
+            Uuid::from_u128(1),
+        )
+        .unwrap()
+    };
+    let _ = asked(&mut cache, "1", &texts(0..100));
+    let alone = cache::why(store().sql().unwrap(), "lengths")
+        .unwrap()
+        .unwrap();
+    assert!(alone.newest.page().is_some_and(|page| page != "0"));
+    assert_eq!(alone.last_entry, None);
+    let _ = asked(&mut cache, "2", &texts(0..100));
+    let why = cache::why(store().sql().unwrap(), "lengths")
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(
+            why.changed.as_slice(),
+            [cache::Changed::Differs { was, now }]
+                if was.shown.as_deref() == Some("1") && now.shown.as_deref() == Some("2")
+        ),
+        "{:?}",
+        why.changed
+    );
+}
+
+#[test]
+fn another_process_gets_what_was_made_of_the_file_it_named_and_keeps_nothing_of_a_changed_one() {
+    let world = World::new();
+    let rules = world.dir.path().join("rules");
+    std::fs::write(&rules, "one").unwrap();
+    let named = || Asks::Open {
+        version: VERSION,
+        name: "ruled".to_owned(),
+        shared: vec![Shared::File {
+            path: rules.clone(),
+            digest: cache::content_of(&rules).unwrap(),
+        }],
+    };
+    let of_one = named();
+    std::fs::write(&rules, "two").unwrap();
+    let made = BTreeMap::from([("a".to_owned(), "1".to_owned())]);
+    let late = exchange(
+        &world,
+        &[of_one, Asks::Claim { wait: true }, Asks::Keep { made }],
+    );
+    assert!(
+        matches!(late.last(), Some(Answers::Trouble(why)) if why.contains("changed")),
+        "{late:?}"
+    );
+    let wanted = vec!["a".to_owned()];
+    let next = exchange(&world, &[named(), Asks::Read { wanted }]);
+    assert_eq!(next[1], Answers::Found(BTreeMap::new()));
+}
+
+#[test]
+fn an_old_result_that_no_longer_reads_gives_way_to_the_one_made_now() {
+    let world = World::new();
+    let mut cache = world.cache();
+    let _ = asked(&mut cache, "1", &texts(3..4));
+    for page in world.pages() {
+        rewrite(&page, |text| aged(&text, 8).replace(" 3\n", " \"three\"\n"));
+    }
+    assert_eq!(asked(&mut cache, "1", &texts(3..4)).made, 1);
+    assert_eq!(asked(&mut cache, "1", &texts(3..4)).made, 0);
+}
+
+#[test]
+fn why_takes_one_file_at_two_paths_for_no_change() {
+    let world = World::new();
+    let mut cache = world.cache();
+    for tree in ["a", "b"] {
+        let rules = world.dir.path().join(tree);
+        std::fs::write(&rules, "same").unwrap();
+        let key = cache.key("ruled").unwrap().file(&rules).build().unwrap();
+        let items = [tree.to_owned()];
+        let _ = cache.get_or_build_each(&key, &items, lengths).unwrap();
+    }
+    let store = Store::open(
+        &world.dir.path().join(cache::STATE_DATABASE),
+        Uuid::from_u128(1),
+    )
+    .unwrap();
+    let why = cache::why(store.sql().unwrap(), "ruled").unwrap().unwrap();
+    assert_eq!((why.last_entry, why.changed), (None, Vec::new()));
 }
