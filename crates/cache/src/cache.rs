@@ -19,13 +19,13 @@ pub const STEP_POLL: Duration = Duration::from_secs(2);
     clippy::disallowed_methods,
     reason = "a factory's own code calls the cache with no clock to pass, so the cache reads it at its edge"
 )]
-fn now() -> Timestamp {
+pub(crate) fn now() -> Timestamp {
     Timestamp::now()
 }
 
 pub struct Cache {
-    store: Store,
-    entries: Entries,
+    pub(crate) store: Store,
+    pub(crate) entries: Entries,
 }
 
 pub enum Entry<'c> {
@@ -183,13 +183,13 @@ impl Cache {
         }
     }
 
-    fn wait_on_a_step(&self, key: &str) -> Result<(), Error> {
+    pub(crate) fn wait_on_a_step(&self, key: &str) -> Result<(), Error> {
         let _seen = self.entries.hold_waiting(key)?;
         std::thread::sleep(STEP_POLL);
         Ok(())
     }
 
-    fn claim_as(&mut self, key: &Key, how: Lock) -> Result<Option<Claim>, Error> {
+    pub(crate) fn claim_as(&mut self, key: &Key, how: Lock) -> Result<Option<Claim>, Error> {
         let hex = key.hex();
         loop {
             let row = entry_of(self.store.sql()?, hex)?;
@@ -267,6 +267,12 @@ impl Cache {
         self.entries.clear(hex)?;
         drop(alone);
         Ok(Some(me))
+    }
+}
+
+impl Claim {
+    pub(crate) fn is_a_hit(&self) -> bool {
+        matches!(self.got, Claimed::Hit { .. })
     }
 }
 

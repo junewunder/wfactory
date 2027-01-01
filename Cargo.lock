@@ -126,6 +126,7 @@ name = "cache"
 version = "0.2.0"
 dependencies = [
  "jiff",
+ "kept-results",
  "machines",
  "os",
  "rusqlite",
@@ -144,7 +145,10 @@ dependencies = [
 name = "cache-factory"
 version = "0.2.0"
 dependencies = [
+ "kept-results",
+ "os",
  "same-features",
+ "serde",
  "serde_json",
  "store",
  "tempfile",
@@ -914,6 +918,18 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kept-results"
+version = "0.2.0"
+dependencies = [
+ "git-places",
+ "same-features",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
 ]
 
 [[package]]

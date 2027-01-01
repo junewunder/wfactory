@@ -14,7 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use tracker::{Acting, On, Tracker, UnitId};
 
-use crate::cli::{Command, JobCommand, LogAsked, ReportCommand};
+use crate::cli::{CacheCommand, Command, JobCommand, LogAsked, ReportCommand};
 use crate::output::{Output, Render};
 use crate::unit_name::{Needed, Repositories, UnitName, UnitOrIssue};
 use find::find;
@@ -133,6 +133,7 @@ pub fn execute(
         Command::WfToml => out.show(&crate::wf_toml::HowToWriteIt::shown()),
         Command::WriteLauncher(asked) => out.show(&crate::install::write_pinned_launcher(asked)?),
         Command::WriteCrate(asked) => out.show(&crate::install::write_crate_for_the_file(asked)?),
+        Command::Cache(CacheCommand::Serve) => crate::cache_view::serve(state_dir),
         Command::Cache(command) => {
             let mut store = open_store(state_dir, now)?;
             crate::cache_view::execute(command, &mut store, out)

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use cache::{Changed, EntryRow, Input, InputKind, Trust};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -159,8 +161,19 @@ impl Render for CacheWhy {
     }
 }
 
+pub fn serve(state_dir: &Path) -> anyhow::Result<()> {
+    let mut cache = cache::Cache::open(state_dir)?;
+    cache::serve(
+        &mut cache,
+        &mut std::io::stdin().lock(),
+        &mut std::io::stdout().lock(),
+    )?;
+    Ok(())
+}
+
 pub fn execute(command: &CacheCommand, store: &mut Store, out: Output) -> anyhow::Result<()> {
     match command {
+        CacheCommand::Serve => anyhow::bail!("cache serve is answered before the state is opened"),
         CacheCommand::List => out.show(&CacheList {
             entries: cache::entries_in(store.sql()?, None)?
                 .iter()

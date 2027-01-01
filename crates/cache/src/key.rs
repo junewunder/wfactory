@@ -12,6 +12,7 @@ use crate::row::{Input, InputKind, Recorded};
 
 pub const CACHE_KEY_ENCODING: &str = "wf cache key 1";
 pub const COPIED_KEY_FILE: &str = ".wf-cache-entry";
+pub(crate) const PAGE_INPUT: &str = "wf page";
 const SHOWN_VALUE_CHARS: usize = 200;
 const EXECUTABLE_BITS: u32 = 0o111;
 
@@ -38,6 +39,23 @@ impl Key {
 
     pub fn trust(&self) -> crate::row::Trust {
         self.recorded.trust()
+    }
+
+    pub(crate) fn page(&self, number: u32) -> Result<Key, Error> {
+        let number = number.to_string();
+        let mut inputs = self.recorded.inputs.clone();
+        inputs.push(Input {
+            kind: InputKind::Value,
+            name: PAGE_INPUT.to_owned(),
+            digest: sha256_hex(number.as_bytes()),
+            shown: Some(number),
+        });
+        finished(
+            self.recorded.name.clone(),
+            inputs,
+            self.files.clone(),
+            self.copies.clone(),
+        )
     }
 
     pub(crate) fn recorded(&self) -> &Recorded {
@@ -197,35 +215,44 @@ impl<'c> KeyBuilder<'c> {
             };
             inputs.push(input);
         }
-        let hashed = Hashed {
-            name: &self.name,
-            inputs: inputs
-                .iter()
-                .map(|input| HashedInput {
-                    kind: input.kind,
-                    name: match input.kind {
-                        InputKind::Value => Some(input.name.as_str()),
-                        _ => None,
-                    },
-                    digest: &input.digest,
-                })
-                .collect(),
-        };
-        let mut hasher = Sha256::new();
-        hasher.update(CACHE_KEY_ENCODING.as_bytes());
-        hasher.update(b"\n");
-        hasher.update(serde_json::to_vec(&hashed)?);
-        Ok(Key {
-            hex: hex_of(&hasher.finalize()),
-            recorded: Recorded {
-                name: self.name,
-                fenced: false,
-                inputs,
-            },
-            files,
-            copies,
-        })
+        finished(self.name, inputs, files, copies)
     }
+}
+
+fn finished(
+    name: String,
+    inputs: Vec<Input>,
+    files: Vec<(usize, PathBuf)>,
+    copies: Vec<(usize, PathBuf)>,
+) -> Result<Key, Error> {
+    let hashed = Hashed {
+        name: &name,
+        inputs: inputs
+            .iter()
+            .map(|input| HashedInput {
+                kind: input.kind,
+                name: match input.kind {
+                    InputKind::Value => Some(input.name.as_str()),
+                    _ => None,
+                },
+                digest: &input.digest,
+            })
+            .collect(),
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(CACHE_KEY_ENCODING.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(serde_json::to_vec(&hashed)?);
+    Ok(Key {
+        hex: hex_of(&hasher.finalize()),
+        recorded: Recorded {
+            name,
+            fenced: false,
+            inputs,
+        },
+        files,
+        copies,
+    })
 }
 
 fn copied_entry(

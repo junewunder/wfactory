@@ -142,8 +142,8 @@ pub use crate::verified::{CheckRecord, VerifiedHere};
 pub use crate::wish::{AlreadyOpen, Wished, WishedIn, Wishes};
 pub use anyhow;
 pub use cache::{
-    COPIED_KEY_FILE, Cache, Entry, Error as CacheError, Got, Hit, Input, InputKind, Key,
-    KeyBuilder, Trust, Writer,
+    COPIED_KEY_FILE, Cache, Each, EachProblem, Entry, Error as CacheError, Got, Hit, Input,
+    InputKind, Key, KeyBuilder, Trust, Writer,
 };
 #[doc(hidden)]
 pub use checked_out;

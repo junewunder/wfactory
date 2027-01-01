@@ -78,6 +78,7 @@ enum CallRefused, open
 enum Cause, open
 enum Check, open
 enum CheckVerdict, open
+enum EachProblem, open
 enum Effort, open
 enum Ensured, open
 enum Entry<'c>, open
@@ -287,6 +288,7 @@ field CacheError::CopyChanged::file: String
 field CacheError::CopyChanged::path: std::path::PathBuf
 field CacheError::CopyOfNoEntry::key: String
 field CacheError::CopyOfNoEntry::path: std::path::PathBuf
+field CacheError::Each::0: EachProblem
 field CacheError::InputChanged::path: std::path::PathBuf
 field CacheError::Io::path: std::path::PathBuf
 field CacheError::Io::source: std::io::Error
@@ -357,6 +359,15 @@ field DefaultBranch::fork: Option<String>
 field DefaultBranch::name: String
 field DefaultBranch::remote: String
 field DefaultBranch::resolvers: Vec<Resolver>
+field Each::made: usize
+field Each::not_kept: Option<String>
+field Each::results: Vec<T>
+field EachProblem::Count::asked: usize
+field EachProblem::Count::made: usize
+field EachProblem::Item::0: serde_json::Error
+field EachProblem::ItemBack::0: serde_json::Error
+field EachProblem::Result::0: serde_json::Error
+field EachProblem::ResultBack::0: serde_json::Error
 field EarlierText::body: Option<String>
 field EarlierText::title: Option<String>
 field EndedAttempt::at: jiff::Timestamp
@@ -2750,6 +2761,7 @@ fn Ask::silence_limit(&self) -> jiff::SignedDuration, in impl Ask
 fn Cache::entry(&mut self, &Key) -> Result<Entry<'_>, CacheError>, in impl Cache
 fn Cache::entry_from(&mut self, cache::cache::Claim) -> Entry<'_>, in impl Cache
 fn Cache::get_or_build<E>(&mut self, &Key, &std::path::Path, impl FnOnce(&std::path::Path, &std::path::Path) -> Result<(), E>) -> Result<Got, E> where E: From<CacheError>, in impl Cache
+fn Cache::get_or_build_each<I, T, E>(&mut self, &Key, &[I], impl FnMut(Vec<I>) -> Result<Vec<T>, E>) -> Result<Each<T>, E> where I: serde::Serialize + serde::de::DeserializeOwned, T: serde::Serialize + serde::de::DeserializeOwned, E: From<CacheError>, in impl Cache
 fn Cache::key(&self, &str) -> Result<KeyBuilder<'_>, CacheError>, in impl Cache
 fn Cache::open(&std::path::Path) -> Result<Cache, CacheError>, in impl Cache
 fn Cache::try_claim(&mut self, &Key) -> Result<Option<cache::cache::Claim>, CacheError>, in impl Cache
@@ -4006,6 +4018,7 @@ impl Clone for DecidingFiles
 impl Clone for DeclaredNames
 impl Clone for DefaultBranch
 impl Clone for DevServer
+impl Clone for Each
 impl Clone for EachPackage
 impl Clone for EarlierText
 impl Clone for Effort
@@ -4719,6 +4732,7 @@ impl Eq for CommitTree
 impl Eq for DecidingFiles
 impl Eq for DeclaredNames
 impl Eq for DevServer
+impl Eq for Each
 impl Eq for EachPackage
 impl Eq for EarlierText
 impl Eq for Effort
@@ -5158,6 +5172,7 @@ impl From<&Build> for Run
 impl From<&RunCheck> for Run
 impl From<CacheError> for Stop
 impl From<CacheError> for lane::error::Error
+impl From<EachProblem> for CacheError
 impl From<FailureNames> for String
 impl From<Keeps> for Vec<String>
 impl From<LatestCheck> for NoVerdictRun
@@ -5268,6 +5283,7 @@ impl PartialEq for CommitTree
 impl PartialEq for DecidingFiles
 impl PartialEq for DeclaredNames
 impl PartialEq for DevServer
+impl PartialEq for Each
 impl PartialEq for EachPackage
 impl PartialEq for EarlierText
 impl PartialEq for Effort
@@ -6088,6 +6104,7 @@ impl serde::Serialize for wf::install::asks::ShownBy
 impl serde::Serialize for wf::install::codex_entry::CodexDrift
 impl serde::Serialize for wf::install::codex_entry::CodexInstalled
 impl std::error::Error for CacheError
+impl std::error::Error for EachProblem
 impl std::error::Error for PayloadMisfit
 impl std::error::Error for Stop
 impl std::error::Error for TakeFailed
@@ -6151,7 +6168,9 @@ impl std::fmt::Debug for DecidingFiles
 impl std::fmt::Debug for DeclaredNames
 impl std::fmt::Debug for DefaultBranch
 impl std::fmt::Debug for DevServer
+impl std::fmt::Debug for Each
 impl std::fmt::Debug for EachPackage
+impl std::fmt::Debug for EachProblem
 impl std::fmt::Debug for EarlierText
 impl std::fmt::Debug for Effort
 impl std::fmt::Debug for EndValue
@@ -6677,6 +6696,7 @@ impl std::fmt::Display for CacheError
 impl std::fmt::Display for CachedInput
 impl std::fmt::Display for CandidateId
 impl std::fmt::Display for Cause
+impl std::fmt::Display for EachProblem
 impl std::fmt::Display for Findings
 impl std::fmt::Display for Holds
 impl std::fmt::Display for Hours
@@ -6896,6 +6916,7 @@ struct DecidingFiles
 struct DeclaredNames, open
 struct DefaultBranch, open
 struct DevServer
+struct Each<T>, open
 struct EachPackage
 struct EarlierText, open
 struct EndValue
@@ -7348,6 +7369,7 @@ variant Built::NoVerdict {}, open
 variant Built::There(), open
 variant CacheError::CopyChanged {}, open
 variant CacheError::CopyOfNoEntry {}, open
+variant CacheError::Each(), open
 variant CacheError::InputChanged {}, open
 variant CacheError::Io {}, open
 variant CacheError::Json(), open
@@ -7392,6 +7414,11 @@ variant Check::MayChange(), open
 variant Check::Run(), open
 variant CheckVerdict::Fail, open
 variant CheckVerdict::Pass, open
+variant EachProblem::Count {}, open
+variant EachProblem::Item(), open
+variant EachProblem::ItemBack(), open
+variant EachProblem::Result(), open
+variant EachProblem::ResultBack(), open
 variant Effort::High, open
 variant Effort::Low, open
 variant Effort::Max, open

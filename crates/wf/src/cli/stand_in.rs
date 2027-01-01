@@ -159,6 +159,7 @@ impl Command {
             | Command::RepoChecks(_)
             | Command::StateDir => true,
             Command::Cache(CacheCommand::List | CacheCommand::Why { .. }) => true,
+            Command::Cache(CacheCommand::Serve) => false,
             Command::Tracker(command) => command.only_reads(),
             Command::Job(command) => command.only_reads(),
             Command::Scratch(command) => command.only_reads(),

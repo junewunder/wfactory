@@ -1,3 +1,5 @@
+mod longest_line;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -25,6 +27,12 @@ fn main() -> ExitCode {
                 .arg(Arg::new("counts").long("counts").required(true))
                 .arg(Arg::new("out").long("out").required(true)),
             total,
+        )
+        .command(
+            Command::new("longest")
+                .about("Say how long the longest line of each file in a folder is, and measure only the files that changed")
+                .arg(Arg::new("sources").long("sources").required(true)),
+            longest,
         )
         .main(wf::revision!())
 }
@@ -98,6 +106,22 @@ fn total(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
         Ok(())
     })?;
     shown(hand, got, key.hex())
+}
+
+fn longest(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
+    let sources = longest_line::sources(&path_arg(matches, "sources"))?;
+    let mut cache = Cache::open(hand.state_dir())?;
+    let shared = cache
+        .key(longest_line::KEPT_AS)?
+        .value("measure", longest_line::MEASURE)
+        .build()?;
+    let got = cache.get_or_build_each(&shared, &sources, |sources| {
+        wf::anyhow::Ok(sources.iter().map(longest_line::of).collect())
+    })?;
+    hand.show(
+        &longest_line::report(&sources, &got.results, got.made),
+        &json!({ "longest": got.results, "made": got.made, "not_kept": got.not_kept }),
+    )
 }
 
 fn shown(hand: &Hand<'_>, got: Got, key: &str) -> wf::anyhow::Result<()> {
