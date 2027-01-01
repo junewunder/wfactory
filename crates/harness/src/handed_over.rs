@@ -430,7 +430,7 @@ impl Report {
 
 impl Side {
     fn of(checked_by: CheckedBy, counted: &Counted) -> Side {
-        let per_landed = |total: f64| (counted.landed > 0).then(|| total / counted.landed as f64);
+        let per_landed = |total: f64| (counted.landed > 0).then_some(total / counted.landed as f64);
         Side {
             checked_by,
             landed: counted.landed,

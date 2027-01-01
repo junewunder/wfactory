@@ -288,6 +288,36 @@ pub struct HoldArgs {
     pub note: String,
 }
 
+#[derive(Debug, Clone, Args)]
+pub struct CleanArgs {
+    #[arg(
+        long,
+        help = "Remove what the list names; without it nothing is removed"
+    )]
+    pub yes: bool,
+    #[arg(
+        long,
+        help = "Take every entry of the build cache too, also those used lately: what needs one builds it again"
+    )]
+    pub cache: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RestoreArgs {
+    #[arg(help = "The folder that backup made")]
+    pub dir: std::path::PathBuf,
+    #[arg(
+        long,
+        help = "Take the place of the state here, which is set aside whole under set-aside in the state directory"
+    )]
+    pub replace: bool,
+    #[arg(
+        long,
+        help = "Give the copy an id of its own, so that its services and jobs are not those of the original on the same account"
+    )]
+    pub moved: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::SignedDuration;
@@ -442,34 +472,4 @@ mod tests {
         }
         assert!(FactoryCli::try_parse_from(["toy", "up", "--until-empty", "--back"]).is_err());
     }
-}
-
-#[derive(Debug, Clone, Args)]
-pub struct CleanArgs {
-    #[arg(
-        long,
-        help = "Remove what the list names; without it nothing is removed"
-    )]
-    pub yes: bool,
-    #[arg(
-        long,
-        help = "Take every entry of the build cache too, also those used lately: what needs one builds it again"
-    )]
-    pub cache: bool,
-}
-
-#[derive(Debug, Clone, Args)]
-pub struct RestoreArgs {
-    #[arg(help = "The folder that backup made")]
-    pub dir: std::path::PathBuf,
-    #[arg(
-        long,
-        help = "Take the place of the state here, which is set aside whole under set-aside in the state directory"
-    )]
-    pub replace: bool,
-    #[arg(
-        long,
-        help = "Give the copy an id of its own, so that its services and jobs are not those of the original on the same account"
-    )]
-    pub moved: bool,
 }

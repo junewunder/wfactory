@@ -166,7 +166,7 @@ impl Side {
                 .copied()
                 .unwrap_or_default();
         }
-        let each = |total: f64| (landed > 0).then(|| total / landed as f64);
+        let each = |total: f64| (landed > 0).then_some(total / landed as f64);
         let tokens = |known: Option<u64>| known.and_then(|tokens| each(tokens as f64));
         let took: Vec<SignedDuration> = units
             .iter()

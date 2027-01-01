@@ -613,7 +613,7 @@ fn a_lost_commit_withholds_the_revert_of_a_unit_worked_while_its_own_unit_was_op
             harness.clock.advance(EVERY);
             id
         };
-        let before = (open != Open::Since).then(&lost);
+        let before = (open != Open::Since).then(lost);
         if let (Open::Before, Some(id)) = (&open, before) {
             Tracker::new(&mut harness.store())
                 .drop_unit(id, "not needed", harness.clock.now())
