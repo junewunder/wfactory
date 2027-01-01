@@ -97,6 +97,7 @@ fn asks_for_the_check(harness: &Harness, wait: SignedDuration, restart: bool) ->
         state_dir: &harness.state_dir,
         passed_env: &BTreeMap::new(),
         memory_reserve: 0,
+        slot_limits: const { &std::collections::BTreeMap::new() },
         machine_file: None,
         stop_timeout: Duration::from_secs(10),
         poll: SignedDuration::from_secs(10),

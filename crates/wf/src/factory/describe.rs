@@ -5,10 +5,10 @@ use jiff::SignedDuration;
 use super::{Chosen, ChosenBy, Factory};
 use crate::describe::{
     Amount, AskedPortShown, BuiltFrom, CheckShown, CommandShown, Description, DevServerShown,
-    FixShown, FunctionShown, Functions, Group, JobShown, KindShown, Kinds, Landing, LaneShown,
-    LeftToCiShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE, Printable,
-    ReadinessShown, ResolverShown, ScopeShown, Setup, StackLanderShown, TellsReadyShown, Time,
-    ToolShown, Tools, Unprinted, WorkerShown, names_a_secret, wf_tools,
+    ExtensionShown, FixShown, FunctionShown, Functions, Group, JobShown, KindShown, Kinds, Landing,
+    LaneShown, LeftToCiShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE, Printable,
+    ReadinessShown, ResolverShown, ScopeShown, Setup, SlotShown, StackLanderShown, TellsReadyShown,
+    Time, ToolShown, Tools, Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
 use crate::guard::Answer;
 use crate::guard::packs::{InForce, Way};
@@ -653,6 +653,12 @@ impl Factory {
                 |limits| time(&limits.session_ends),
             ),
             limit(
+                "refuses_a_stop_at_most",
+                "times in a row a handler's refusal keeps a session from stopping",
+                &self.refuses_a_stop_at_most,
+                |times| Amount::Count(*times),
+            ),
+            limit(
                 "start_text_bytes",
                 "bytes of the text a session is told at its start",
                 &self.start_text_bytes,
@@ -735,6 +741,7 @@ impl Factory {
                 manifest: unprinted.setting(manifest),
                 binary: unprinted.setting(binary),
             }),
+            installed_as: self.installed_program().map(|name| unprinted.setting(name)),
             requires: self
                 .required_programs()
                 .into_iter()
@@ -805,6 +812,22 @@ impl Factory {
                     .map(|pattern| unprinted.setting(pattern))
                     .collect()
             }),
+            slots: self
+                .slot_limits
+                .iter()
+                .map(|(name, at_once)| SlotShown {
+                    name: unprinted.prose(name),
+                    at_once: *at_once,
+                })
+                .collect(),
+            extensions: self
+                .extensions
+                .iter()
+                .map(|extension| ExtensionShown {
+                    name: unprinted.prose(&extension.name),
+                    wf_lacks: unprinted.prose(&extension.wf_lacks),
+                })
+                .collect(),
             left_to_ci: self
                 .left_to_ci
                 .iter()

@@ -57,6 +57,7 @@ pub struct FactoryKnows<'a> {
     pub scopes: Option<&'a lane::Scopes>,
     pub levels: Option<&'a crate::usage::Levels>,
     pub stack_gates: &'a [crate::checks::GateOfStacks],
+    pub slot_limits: Option<&'a std::collections::BTreeMap<String, u32>>,
 }
 
 pub fn execute(
@@ -90,7 +91,10 @@ pub fn execute(
                 job,
                 state_dir,
                 clock,
-                memory_reserve,
+                (
+                    memory_reserve,
+                    factory.slot_limits.cloned().unwrap_or_default(),
+                ),
                 names_within,
                 then_take,
                 out,
@@ -149,7 +153,10 @@ pub fn execute(
                 machine_file,
                 state_dir,
                 now,
-                memory_reserve,
+                (
+                    memory_reserve,
+                    factory.slot_limits.cloned().unwrap_or_default(),
+                ),
                 acting,
                 out,
             )

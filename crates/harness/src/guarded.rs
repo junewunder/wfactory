@@ -57,7 +57,8 @@ pub fn register(factory: Factory) -> Factory {
         .guard(heavy::guard::<heavy::NoneListed>())
         .guard_pack(packs::everyday())
         .guard_pack(packs::shared_checkout())
-        .drops_guard(GENERATED_FILES);
+        .drops_guard(GENERATED_FILES)
+        .drops_hook(wf::hook::WHAT_WF_ALREADY_HAS);
     let factory = ASK_ABOUT_THE_STATE_OF_THE_CHECKOUT
         .iter()
         .chain(&REFUSED_A_HARMLESS_CALL_IN_A_TRIAL)

@@ -319,8 +319,8 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
             "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone.",
         ));
     } else if has_programs {
-        used_first.push(String::from(
-            "Ask the operator before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.",
+        used_first.push(format!(
+            "Run a heavy command as `{command} job run -- COMMAND` rather than on its own in Bash: it waits for room, limits its memory and outlives the shell. This factory names no job for one."
         ));
     }
     if has_programs {
@@ -365,14 +365,17 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
     let mut advice = vec![format!(
         "The factory's own commands: run `{command} --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes."
     )];
+    if has_programs || rules.has_commands {
+        advice.insert(
+            0,
+            format!(
+                "wf already has these, so write none of your own anywhere in the repo: a cache of slow results (`wf::Cache`), hooks and guards that speak while an agent works (`Factory::on_hook`, `Factory::guard`), and jobs, which lock, limit memory and wait. `{command} harness-anything --help` gives the call for each. Where one does not fit, tell the person and extend wf here with `Factory::extends_wf`. Tell the agents you start."
+            ),
+        );
+    }
     if has_programs || has_jobs {
         advice.push(format!(
-            "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{command} job room` mean wider or more jobs are yours to start, and a job refused or waiting despite enough available memory and no memory pressure is a fault to fix then. `{command} job start --wait 8h` waits for room itself: never write a loop around start."
-        ));
-    }
-    if has_programs || rules.has_commands {
-        advice.push(format!(
-            "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `{command} cache --help` says how."
+            "Jobs fill memory, not cores: if cores idle and nothing waits in `{command} job room`, start wider or more jobs, and if a job waits with memory to spare, fix that fault. `{command} job start --wait 8h` waits for room itself: never write a loop around start."
         ));
     }
     OwnerText {
@@ -491,13 +494,13 @@ mod tests {
 
     const OPENING: &str =
         "This is the repo of the wfactory factory plain, in a session someone opened.";
-    const NO_JOB: &str = "Ask the operator before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.";
+    const NO_JOB: &str = "Run a heavy command as `plain job run -- COMMAND` rather than on its own in Bash: it waits for room, limits its memory and outlives the shell. This factory names no job for one.";
     const START_JOB: &str = "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone.";
     const LANES: &str = "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.";
     const GITHUB: &str = "Read GitHub with `github_read`: issues and pull requests, lists of both, a pull request's changes and failed checks, and job logs. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
     const HELP: &str = "The factory's own commands: run `plain --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes.";
-    const FAN_OUT: &str = "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `plain job room` mean wider or more jobs are yours to start, and a job refused or waiting despite enough available memory and no memory pressure is a fault to fix then. `plain job start --wait 8h` waits for room itself: never write a loop around start.";
-    const CACHE: &str = "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `plain cache --help` says how.";
+    const FAN_OUT: &str = "Jobs fill memory, not cores: if cores idle and nothing waits in `plain job room`, start wider or more jobs, and if a job waits with memory to spare, fix that fault. `plain job start --wait 8h` waits for room itself: never write a loop around start.";
+    const HAS: &str = "wf already has these, so write none of your own anywhere in the repo: a cache of slow results (`wf::Cache`), hooks and guards that speak while an agent works (`Factory::on_hook`, `Factory::guard`), and jobs, which lock, limit memory and wait. `plain harness-anything --help` gives the call for each. Where one does not fit, tell the person and extend wf here with `Factory::extends_wf`. Tell the agents you start.";
 
     fn told(rules: &OwnerRules<'_>) -> String {
         owner_text(rules).fitted().text
@@ -517,9 +520,9 @@ mod tests {
                 LANES,
                 GITHUB,
                 "",
+                HAS,
                 HELP,
-                FAN_OUT,
-                CACHE
+                FAN_OUT
             ]
             .join("\n")
         );
@@ -533,7 +536,7 @@ mod tests {
                 has_commands: true,
                 ..plain()
             }),
-            [OPENING, GITHUB, "", HELP, CACHE].join("\n")
+            [OPENING, GITHUB, "", HAS, HELP].join("\n")
         );
         assert_eq!(
             told(&OwnerRules {
@@ -624,7 +627,7 @@ mod tests {
             let fitted = text.fitted();
             assert!(fitted.text.contains(&rules));
             assert!(fitted.advice_left_out > 0);
-            assert!(!fitted.text.contains("cache --help"));
+            assert!(!fitted.text.contains("job start --wait"));
             assert_eq!(fitted.still_over > 0, still_over);
             assert_eq!(fitted.text.contains(&text.advice[0]), !still_over);
         }

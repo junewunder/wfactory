@@ -332,6 +332,8 @@ pub struct StackLanderShown {
 #[derive(Debug, Serialize)]
 pub struct Setup {
     pub built_from: Option<BuiltFrom>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_as: Option<Printable>,
     pub requires: Vec<Printable>,
     pub needs_github_sign_in: bool,
     pub gh: Printable,
@@ -346,6 +348,8 @@ pub struct Setup {
     pub prepares_work_trees: bool,
     pub deciding_files: Option<Vec<Printable>>,
     pub builds_make_again: Option<Vec<Printable>>,
+    pub slots: Vec<SlotShown>,
+    pub extensions: Vec<ExtensionShown>,
     pub left_to_ci: Vec<LeftToCiShown>,
     pub test_files: Option<Vec<Printable>>,
     pub ground_rules: Vec<Printable>,
@@ -363,6 +367,18 @@ pub struct Setup {
     pub sends_messages: bool,
     pub holds_messages: bool,
     pub reads_replies: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SlotShown {
+    pub name: Printable,
+    pub at_once: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExtensionShown {
+    pub name: Printable,
+    pub wf_lacks: Printable,
 }
 
 #[derive(Debug, Serialize)]
@@ -1001,6 +1017,9 @@ impl Setup {
                 format!("{}, binary {}", built.manifest, built.binary),
             ));
         }
+        if let Some(program) = &self.installed_as {
+            rows.push(fact("installed as", format!("{program}, on the PATH")));
+        }
         rows.push(fact("requires", listed(&self.requires)));
         rows.push(fact(
             "GitHub",
@@ -1049,6 +1068,21 @@ impl Setup {
         if let Some(ignored) = &self.builds_make_again {
             rows.push(fact("ignored files a build makes again", listed(ignored)));
         }
+        rows.extend(self.slots.iter().map(|slot| {
+            fact(
+                "slot",
+                format!(
+                    "{}: {} at once, where the machine sets no number",
+                    slot.name, slot.at_once
+                ),
+            )
+        }));
+        rows.extend(self.extensions.iter().map(|extension| {
+            fact(
+                "extends wf",
+                format!("{}, since wf lacks {}", extension.name, extension.wf_lacks),
+            )
+        }));
         rows.extend(self.left_to_ci.iter().map(|left| {
             fact(
                 "steps left to CI",

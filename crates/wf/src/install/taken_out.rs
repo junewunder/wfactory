@@ -81,7 +81,7 @@ pub(crate) fn take_out_of_a_checkout(
             }
         }
         files.retain(|(file, _)| !install.is_in_a_persons_own_folder(&top.join(file)));
-        launchers.extend([
+        let of_the_crate = [
             (
                 install.hook_launcher_path(),
                 format!("{HOOK_LAUNCHER_MARK} {}", install.name),
@@ -90,7 +90,12 @@ pub(crate) fn take_out_of_a_checkout(
                 install.launcher_path(),
                 format!("{LAUNCHER_MARK} {}", install.name),
             ),
-        ]);
+        ];
+        launchers.extend(
+            of_the_crate
+                .into_iter()
+                .filter(|_| !install.is_on_the_path()),
+        );
     }
     let mut of_mcp_json: Vec<TakesOut<'_>> =
         vec![Box::new(|text| Ok(without_the_pinned_server(text)?))];

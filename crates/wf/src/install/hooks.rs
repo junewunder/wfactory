@@ -42,6 +42,15 @@ const GEMINI_EVENTS: [&str; 6] = [
     "SessionEnd",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HooksFound {
+    All,
+    None,
+    NothingAsks,
+    NoLauncher,
+    Differ,
+}
+
 pub(super) struct HookFile {
     pub(super) path: &'static str,
     launchers: Vec<String>,
@@ -80,24 +89,71 @@ impl Install {
         )
     }
 
+    fn asks_on_the_path(&self, app: &str) -> Option<String> {
+        self.is_on_the_path()
+            .then(|| format!("{} hook {app}", self.name))
+    }
+
+    fn hook_line(&self, app: &str, by_its_launcher: String, if_it_fails: &str) -> String {
+        match self.asks_on_the_path(app) {
+            Some(asks) => format!("{asks} 2>/dev/null || {if_it_fails}"),
+            None => format!("{by_its_launcher} || {if_it_fails}"),
+        }
+    }
+
+    fn known_by(&self, app: &str, by_its_launcher: Vec<String>) -> Vec<String> {
+        match self.asks_on_the_path(app) {
+            Some(asks) => vec![asks],
+            None => by_its_launcher,
+        }
+    }
+
     pub(super) fn claude_hook(&self) -> Value {
+        let launched = format!("sh {} claude-code", self.claude_launcher());
         json!({
             "type": "command",
-            "command": format!("sh {} claude-code || :", self.claude_launcher()),
+            "command": self.hook_line("claude-code", launched, ":"),
         })
     }
 
     pub(super) fn claude_hooks(&self) -> HookFile {
         HookFile {
             path: CLAUDE_SETTINGS,
-            launchers: vec![
-                self.claude_launcher(),
-                self.claude_launcher_that_needs_the_variable(),
-            ],
+            launchers: self.known_by(
+                "claude-code",
+                vec![
+                    self.claude_launcher(),
+                    self.claude_launcher_that_needs_the_variable(),
+                ],
+            ),
             listed: Listed::InGroups,
             hooks: CLAUDE_EVENTS
                 .map(|event| (event, self.claude_hook()))
                 .to_vec(),
+        }
+    }
+
+    pub(crate) fn hooks_in(&self, top: &Path) -> HooksFound {
+        let claude = self.claude_hooks();
+        let asked = CLAUDE_EVENTS
+            .iter()
+            .filter(|event| claude.is_asked_at(event, top))
+            .count();
+        if self.is_on_the_path() {
+            return match asked {
+                0 => HooksFound::None,
+                asked if asked == CLAUDE_EVENTS.len() => HooksFound::All,
+                _ => HooksFound::Differ,
+            };
+        }
+        let launcher = std::fs::read(top.join(self.hook_launcher_path())).ok();
+        let as_written = launcher.as_deref() == Some(self.hook_launcher().as_bytes());
+        match (asked, launcher) {
+            (0, None) => HooksFound::None,
+            (asked, Some(_)) if asked == CLAUDE_EVENTS.len() && as_written => HooksFound::All,
+            (0, Some(_)) => HooksFound::NothingAsks,
+            (_, None) => HooksFound::NoLauncher,
+            _ => HooksFound::Differ,
         }
     }
 
@@ -127,10 +183,13 @@ impl Install {
     }
 
     pub(super) fn codex_hook(&self) -> Value {
-        json!({
-            "type": "command",
-            "command": format!("sh {} codex || echo '{{}}'", self.launcher_found_by_git()),
-        })
+        let command = match self.asks_on_the_path("codex") {
+            Some(asks) => format!(
+                "said=$({asks} 2>/dev/null) || said=; [ -n \"$said\" ] || said='{{}}'; printf '%s\\n' \"$said\""
+            ),
+            None => format!("sh {} codex || echo '{{}}'", self.launcher_found_by_git()),
+        };
+        json!({ "type": "command", "command": command })
     }
 
     pub(super) fn codex_hooks(&self) -> HookFile {
@@ -143,23 +202,24 @@ impl Install {
         };
         HookFile {
             path: CODEX_HOOKS,
-            launchers: vec![self.launcher_found_by_git()],
+            launchers: self.known_by("codex", vec![self.launcher_found_by_git()]),
             listed: Listed::InGroups,
             hooks: lane::CODEX_HOOK_EVENTS.map(hook_at).to_vec(),
         }
     }
 
     pub(super) fn gemini_hook(&self) -> Value {
+        let launched = format!("sh {} gemini", self.launcher_found_by_git());
         json!({
             "type": "command",
-            "command": format!("sh {} gemini || echo '{{}}'", self.launcher_found_by_git()),
+            "command": self.hook_line("gemini", launched, "echo '{}'"),
         })
     }
 
     pub(super) fn gemini_hooks(&self) -> HookFile {
         HookFile {
             path: GEMINI_SETTINGS,
-            launchers: vec![self.launcher_found_by_git()],
+            launchers: self.known_by("gemini", vec![self.launcher_found_by_git()]),
             listed: Listed::InGroups,
             hooks: GEMINI_EVENTS
                 .map(|event| (event, self.gemini_hook()))
@@ -172,13 +232,14 @@ impl Install {
     }
 
     pub(super) fn cursor_hook(&self) -> Value {
-        json!({ "command": format!("{}cursor || :", self.launcher_from_the_top()) })
+        let launched = format!("{}cursor", self.launcher_from_the_top());
+        json!({ "command": self.hook_line("cursor", launched, ":") })
     }
 
     pub(super) fn cursor_hooks(&self) -> HookFile {
         HookFile {
             path: CURSOR_HOOKS,
-            launchers: vec![self.launcher_from_the_top()],
+            launchers: self.known_by("cursor", vec![self.launcher_from_the_top()]),
             listed: Listed::Directly {
                 version: CURSOR_FORMAT_VERSION,
             },
@@ -189,8 +250,9 @@ impl Install {
     }
 
     pub(crate) fn has_cursors_own_hooks(&self, top: &Path) -> bool {
+        let known_by = self.cursor_hooks().launchers;
         std::fs::read_to_string(top.join(CURSOR_HOOKS))
-            .is_ok_and(|text| text.contains(&self.launcher_from_the_top()))
+            .is_ok_and(|text| known_by.iter().any(|known| text.contains(known)))
     }
 }
 

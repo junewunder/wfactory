@@ -137,6 +137,7 @@ impl Factory {
     fn stack_lander_policy(&self) -> jobs::Policy {
         jobs::Policy {
             memory_reserve: *self.memory_reserve,
+            slots: self.slot_limits.clone(),
             machine_file: Some(jobs::machine_file()),
             ..jobs::Policy::default()
         }

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::files::free_name_beside;
 use super::fix::{Command, OwnCommand};
+use super::session::is_found_without_a_shell;
 use super::{Finding, Here, Stands, private};
 use crate::install::{Found, Install, MCP_JSON, MCP_SERVER, PinnedServer};
 
@@ -26,7 +27,7 @@ impl Finding for Server {
         vec![if here.factory.is_plain_wf() {
             of_plain_wf(here, top)
         } else {
-            match here.factory.install() {
+            match here.factory.entries() {
                 Ok(install) => of_a_crate(here, &install, top),
                 Err(error) => Stands::unknown(format!("{error:#}")),
             }
@@ -35,7 +36,7 @@ impl Finding for Server {
 }
 
 fn of_a_crate(here: &Here<'_>, install: &Install, top: &Path) -> Stands {
-    if !top.join(&install.manifest).is_file() {
+    if !install.may_write_in(top) {
         return Stands::unknown(format!(
             "{} has no {}, so what its {MCP_JSON} should start cannot be told",
             top.display(),
@@ -43,9 +44,26 @@ fn of_a_crate(here: &Here<'_>, install: &Install, top: &Path) -> Stands {
         ));
     }
     let Some(drift) = install.mcp_json_drift(top) else {
+        let started = install.server_is_started_by();
+        let is_found =
+            || os::find_program(&started, here.path.as_deref()) == os::FoundProgram::Runnable;
+        if install.is_on_the_path() && !is_found() {
+            return Stands::mended_by_hand(
+                format!(
+                    "{MCP_JSON} starts {}, which is not on the PATH, so sessions here get no tools and no hook answers",
+                    started.display()
+                ),
+                format!("install {} where the PATH finds it", started.display()),
+            );
+        }
+        let needs_a_path = if install.is_on_the_path() && !is_found_without_a_shell(&started) {
+            ". An app that is not started from a shell finds it only if its own PATH has that folder"
+        } else {
+            ""
+        };
         return Stands::working(format!(
-            "{MCP_JSON} starts {}, as install writes both",
-            install.launcher_path().display()
+            "{MCP_JSON} starts {}, as install writes it{needs_a_path}",
+            started.display()
         ));
     };
     let writes_both = here.own(OwnCommand::WriteTheServer);

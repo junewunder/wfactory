@@ -61,7 +61,7 @@ pub fn execute(
     command: &JobCommand,
     state_dir: &Path,
     clock: &dyn Fn() -> Timestamp,
-    memory_reserve: u64,
+    (memory_reserve, slot_limits): (u64, BTreeMap<String, u32>),
     names_within: Option<NamesFactoriesWithin>,
     then_take: Option<UnitId>,
     out: Output,
@@ -70,7 +70,7 @@ pub fn execute(
         command,
         state_dir,
         clock,
-        memory_reserve,
+        (memory_reserve, slot_limits),
         names_within,
         then_take,
         out,
@@ -151,7 +151,7 @@ fn executed(
     command: &JobCommand,
     state_dir: &Path,
     clock: &dyn Fn() -> Timestamp,
-    memory_reserve: u64,
+    (memory_reserve, slot_limits): (u64, BTreeMap<String, u32>),
     names_within: Option<NamesFactoriesWithin>,
     then_take: Option<UnitId>,
     out: Output,
@@ -175,6 +175,7 @@ fn executed(
     }
     let policy = Policy {
         memory_reserve,
+        slots: slot_limits,
         machine_file: Some(jobs::machine_file()),
         ..Policy::default()
     };

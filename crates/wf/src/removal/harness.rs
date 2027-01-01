@@ -23,8 +23,8 @@ impl Harness {
         disk: &mut DiskWalk,
     ) -> anyhow::Result<Vec<Harness>> {
         let crate_folder = install
+            .filter(|install| install.has_its_crate_in(top))
             .map(|install| Path::new(&install.manifest))
-            .filter(|manifest| top.join(manifest).is_file())
             .and_then(Path::parent);
         let mut parts = Vec::new();
         match crate_folder {

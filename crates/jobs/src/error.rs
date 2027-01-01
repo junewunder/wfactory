@@ -21,7 +21,7 @@ pub enum Error {
     #[error("{0:?} {SLOT_NAME_RULE}")]
     BadSlot(String),
     #[error(
-        "the slot {slot} has no limit on this machine, so every job would still take it and a hold would keep none out: add the line `{slot} = 1` under [slots] in {}, or run machine set slots.{slot} 1", file.display()
+        "the slot {slot} has no limit on this machine, so every job would still take it and a hold would keep none out: add the line `{slot} = 1` under [slots] in {}, or run machine set slots.{slot} 1, or write .slot({slot:?}, 1) in the factory", file.display()
     )]
     NoLimitToHold { slot: String, file: PathBuf },
     #[error("job {0} is not a hold: name the id that job hold printed")]

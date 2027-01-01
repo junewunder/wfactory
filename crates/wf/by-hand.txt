@@ -26,5 +26,6 @@
 - work that must go on in another session or another app → `recaps::register`, whose `sessions hand-over` prints what the next session needs;
 - what units cost and what sessions stumble over → `crates/cost` and `crates/mining`, as in `examples/toy`;
 - steps of a plan ticked and since broken, or done and never ticked → `plans::register` of `crates/plans`;
+- something of wf's that nearly fits, or that wf lacks → an extension in the repository, with `Factory::extends_wf`;
 - a rule no check can hold → a line of `Factory::ground_rules`.
   Every session pays for those, so keep them few.

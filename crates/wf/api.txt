@@ -39,6 +39,7 @@ const guard::HOOK_LAUNCHER: &str
 const guard::HOOK_LAUNCHER_MARK: &str
 const guard::REFUSALS_DIR: &str
 const guard::WAYS_DIR: &str
+const hook::WHAT_WF_ALREADY_HAS: &str
 const last_look::HANDLER: hook::Handler
 const report::BASH_TOOL: &str
 const report::EDIT_TOOLS: [&str; _]
@@ -527,6 +528,15 @@ field ListedIssues::repo: &'a str
 field ListedIssues::state_dir: &'a std::path::Path
 field ListedIssues::store: &'a rusqlite::Connection
 field ListedIssues::takeable: &'a std::collections::BTreeSet<u64>
+field McpInstalled::apps: Vec<wf::install::apps::AppInstalled>
+field McpInstalled::asks: Vec<wf::install::asks::Asks>
+field McpInstalled::checked_line: Option<String>
+field McpInstalled::codex: Option<wf::install::codex_entry::CodexInstalled>
+field McpInstalled::codex_hooks: Option<wf::install::CodexHooksInstalled>
+field McpInstalled::done: wf::install::Written
+field McpInstalled::hooks: wf::install::HooksInstalled
+field McpInstalled::launcher: std::path::PathBuf
+field McpInstalled::path: std::path::PathBuf
 field Measured::check: String
 field Measured::commit: String
 field Measured::judged: Judged
@@ -1264,6 +1274,7 @@ field lane::Settings::resolvers: Vec<Resolver>
 field lane::Settings::room_poll: jiff::SignedDuration
 field lane::Settings::run: Option<tracker::runs::RunId>
 field lane::Settings::session_path: Option<String>
+field lane::Settings::slot_limits: std::collections::BTreeMap<String, u32>
 field lane::Settings::stacks_unkeyed_checks: bool
 field lane::Settings::stop_timeout: std::time::Duration
 field lane::Settings::submit_command: Vec<String>
@@ -2721,15 +2732,6 @@ field wf::install::CodexHooksInstalled::path: std::path::PathBuf
 field wf::install::HooksInstalled::done: wf::install::Written
 field wf::install::HooksInstalled::launcher: std::path::PathBuf
 field wf::install::HooksInstalled::path: std::path::PathBuf
-field wf::install::McpInstalled::apps: Vec<wf::install::apps::AppInstalled>
-field wf::install::McpInstalled::asks: Vec<wf::install::asks::Asks>
-field wf::install::McpInstalled::checked_line: Option<String>
-field wf::install::McpInstalled::codex: Option<wf::install::codex_entry::CodexInstalled>
-field wf::install::McpInstalled::codex_hooks: Option<wf::install::CodexHooksInstalled>
-field wf::install::McpInstalled::done: wf::install::Written
-field wf::install::McpInstalled::hooks: wf::install::HooksInstalled
-field wf::install::McpInstalled::launcher: std::path::PathBuf
-field wf::install::McpInstalled::path: std::path::PathBuf
 field wf::install::McpJsonDrift::found: wf::install::Found
 field wf::install::McpJsonDrift::run: String
 field wf::install::ShimInstalled::changed: bool
@@ -2902,10 +2904,12 @@ fn Factory::deciding_files(self, DecidingFiles) -> Factory, in impl Factory
 fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::dev_server(self, DevServer) -> Factory, in impl Factory
 fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
+fn Factory::drops_hook(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::explains_failures(self, ExplainsFailures) -> Factory, in impl Factory
+fn Factory::extends_wf(self, &str, &str, impl FnOnce(Factory) -> Factory) -> Factory, in impl Factory
 fn Factory::fetches_the_branch_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::giving_guides_with(self, Option<GivesGuides>) -> Factory, in impl Factory
@@ -2917,6 +2921,7 @@ fn Factory::has_hook(&self, &str) -> bool, in impl Factory
 fn Factory::holds_messages_in(self, impl Fn() -> Option<QuietHours> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::holds_takes_while_paused(self, bool) -> Factory, in impl Factory
 fn Factory::hook_limits(self, hook::Limits) -> Factory, in impl Factory
+fn Factory::installed_as(self, &str) -> Factory, in impl Factory
 fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
 fn Factory::job_outputs_at_most(self, u64) -> Factory, in impl Factory
 fn Factory::job_outputs_whole_for(self, jiff::SignedDuration) -> Factory, in impl Factory
@@ -2969,6 +2974,7 @@ fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
 fn Factory::reads_replies_with(self, impl Fn(Option<&str>) -> Result<Replies, String> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::reads_wf_toml(self) -> Factory, in impl Factory
+fn Factory::refuses_a_stop_at_most(self, u32) -> Factory, in impl Factory
 fn Factory::refuses_commits_left_unchecked(self) -> Factory, in impl Factory
 fn Factory::refuses_up_when(self, fn() -> Option<String>) -> Factory, in impl Factory
 fn Factory::rehearsed(self) -> Result<Rehearsed, String>, in impl Factory
@@ -2979,6 +2985,8 @@ fn Factory::scope_of(self, ScopeOf) -> Factory, in impl Factory
 fn Factory::script_tools(self, impl Into<std::path::PathBuf>) -> Factory, in impl Factory
 fn Factory::sends_messages_with(self, impl Fn(&Message) -> Result<(), String> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::session_tools(self, bool) -> Factory, in impl Factory
+fn Factory::set_up(&self, &std::path::Path) -> anyhow::Result<McpInstalled>, in impl Factory
+fn Factory::slot(self, &str, u32) -> Factory, in impl Factory
 fn Factory::softens_guard(self, &str) -> Factory, in impl Factory
 fn Factory::stack_lander(self, RunCheck, &str) -> Factory, in impl Factory
 fn Factory::stack_lander_checks_reused_conflicts_with(self, RunCheck) -> Factory, in impl Factory
@@ -3089,11 +3097,12 @@ fn Install::launcher_path(&self) -> std::path::PathBuf, in impl Install
 fn Install::mcp_entry(&self) -> serde_json::Value, in impl Install
 fn Install::mcp_json_drift(&self, &std::path::Path) -> Option<wf::install::McpJsonDrift>, in impl Install
 fn Install::new(&str, &str, &str) -> anyhow::Result<Install>, in impl Install
+fn Install::on_the_path(&str) -> anyhow::Result<Install>, in impl Install
 fn Install::other_code_than(&self, &std::path::Path, &str, &std::path::Path) -> Option<String>, in impl Install
 fn Install::shim(&self) -> String, in impl Install
 fn Install::shim_in(&self, &std::path::Path) -> Option<std::path::PathBuf>, in impl Install
-fn Install::write_entries(&self, &std::path::Path, &[wf::install::App]) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
-fn Install::write_mcp_json(&self, &std::path::Path) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
+fn Install::write_entries(&self, &std::path::Path, &[wf::install::App]) -> anyhow::Result<McpInstalled>, in impl Install
+fn Install::write_mcp_json(&self, &std::path::Path) -> anyhow::Result<McpInstalled>, in impl Install
 fn Issue::assigned_elsewhere(&self, Option<&str>) -> Option<String>, in impl Issue
 fn Issue::has_label(&self, &str) -> bool, in impl Issue
 fn Issue::is_open(&self) -> bool, in impl Issue
@@ -3175,6 +3184,7 @@ fn MayChange::allows(&self, &str) -> bool, in impl MayChange
 fn MayChange::new(impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, lane::error::Error>, in impl MayChange
 fn MayChange::outside<'p>(&self, &'p [String]) -> Vec<&'p str>, in impl MayChange
 fn MayChange::patterns(&self) -> &[String], in impl MayChange
+fn McpInstalled::in_words(&self) -> String, in impl McpInstalled
 fn MergeMethod::flag(self) -> &'static str, in impl MergeMethod
 fn MergedFiles::name(self) -> &'static str, in impl MergedFiles
 fn Merges::probe(self) -> &'static str, in impl Merges
@@ -3839,11 +3849,13 @@ fn report::shell::Scope::sets(&self, &report::shell::Simple) -> Vec<report::shel
 fn report::shell::Scope::value(&self, &str) -> Option<&str>, in impl report::shell::Scope
 fn report::shell::Scope::words_from_the_first_wrapper_to_the_program(&self, &report::shell::Simple) -> Vec<String>, in impl report::shell::Scope
 fn report::shell::Simple::changes_directory_to(&self) -> Option<String>, in impl report::shell::Simple
+fn report::shell::Simple::code_in_its_heredoc(&self) -> Option<&str>, in impl report::shell::Simple
 fn report::shell::Simple::inline_script(&self) -> Option<report::shell::InlineScript>, in impl report::shell::Simple
 fn report::shell::Simple::is_only_data(&self) -> bool, in impl report::shell::Simple
 fn report::shell::Simple::only_sets_variables(&self) -> bool, in impl report::shell::Simple
 fn report::shell::Simple::program_and_arguments(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::program_and_arguments_after_keywords_and_assignments(&self) -> Vec<&str>, in impl report::shell::Simple
+fn report::shell::Simple::redirects_to(&self) -> impl Iterator<Item = &std::path::Path>, in impl report::shell::Simple
 fn report::shell::Simple::shape(&self) -> String, in impl report::shell::Simple
 fn report::shell::Simple::shape_without_paths(&self) -> String, in impl report::shell::Simple
 fn report::shell::Simple::substitutions(&self) -> Vec<report::shell::Pipeline>, in impl report::shell::Simple
@@ -5925,6 +5937,7 @@ impl serde::Serialize for LatestCheck
 impl serde::Serialize for LatestOperatorCheck
 impl serde::Serialize for LatestStackGate
 impl serde::Serialize for MayChange
+impl serde::Serialize for McpInstalled
 impl serde::Serialize for Measured
 impl serde::Serialize for MergeMethod
 impl serde::Serialize for MergedFiles
@@ -6094,7 +6107,6 @@ impl serde::Serialize for tracker::when::When
 impl serde::Serialize for wf::install::CodexHooksInstalled
 impl serde::Serialize for wf::install::Found
 impl serde::Serialize for wf::install::HooksInstalled
-impl serde::Serialize for wf::install::McpInstalled
 impl serde::Serialize for wf::install::McpJsonDrift
 impl serde::Serialize for wf::install::ShimInstalled
 impl serde::Serialize for wf::install::Written
@@ -6229,6 +6241,7 @@ impl std::fmt::Debug for LeftToCi
 impl std::fmt::Debug for LinesNamed
 impl std::fmt::Debug for MadeAgain
 impl std::fmt::Debug for MayChange
+impl std::fmt::Debug for McpInstalled
 impl std::fmt::Debug for Measured
 impl std::fmt::Debug for MergeMethod
 impl std::fmt::Debug for MergedFiles
@@ -6683,7 +6696,6 @@ impl std::fmt::Debug for wf::install::App
 impl std::fmt::Debug for wf::install::CodexHooksInstalled
 impl std::fmt::Debug for wf::install::Found
 impl std::fmt::Debug for wf::install::HooksInstalled
-impl std::fmt::Debug for wf::install::McpInstalled
 impl std::fmt::Debug for wf::install::McpJsonDrift
 impl std::fmt::Debug for wf::install::ShimInstalled
 impl std::fmt::Debug for wf::install::Written
@@ -6943,7 +6955,7 @@ struct HandedValue, open
 struct Hit<'c>
 struct Hours
 struct Input, open
-struct Install, open
+struct Install
 struct Issue, open
 struct IssueHold, open
 struct IssuePeople, open
@@ -6971,6 +6983,7 @@ struct LinesNamed, open
 struct ListedIssues<'a>, open
 struct MadeAgain
 struct MayChange
+struct McpInstalled, open
 struct Measured, open
 struct Message, open
 struct MessageOption, open
@@ -7294,7 +7307,6 @@ struct tracker::wishes::Wish, unnamed
 struct wf::cli::report_command::DecisionsAsked, unnamed
 struct wf::install::CodexHooksInstalled, unnamed
 struct wf::install::HooksInstalled, unnamed
-struct wf::install::McpInstalled, unnamed
 struct wf::install::McpJsonDrift, unnamed
 struct wf::install::ShimInstalled, unnamed
 struct wf::install::apps::AppInstalled, unnamed

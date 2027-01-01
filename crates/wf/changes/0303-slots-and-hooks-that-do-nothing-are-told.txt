@@ -1,0 +1,2 @@
+What changed: `Factory::slot("encoder", 1)` gives a slot its number in the factory, so it holds work back without `machine set`; the machine's own number still wins. A job that takes a slot with no number anywhere logs `job.slot_has_no_limit`. `doctor` names such slots, and says when Claude Code's hooks are not installed or only half there.
+What to do: Run `doctor`. Give each slot it names a number with `.slot(NAME, AT_ONCE)`, and run `mcp --install` where it finds the hooks missing and they are meant to be there.

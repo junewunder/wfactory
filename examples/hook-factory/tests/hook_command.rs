@@ -273,6 +273,74 @@ fn a_stop_is_held_once_with_one_message_and_the_person_is_told_each_time() {
 }
 
 #[test]
+fn a_refusal_holds_a_stop_as_often_as_the_factory_says_and_a_word_to_the_agent_holds_it_once() {
+    let world = World::new();
+    let held = |at_most: Option<&str>, held_before: bool| {
+        let mut hook = world.hook_of("greets,holds");
+        if let Some(times) = at_most {
+            hook.env("HOOK_REFUSES_A_STOP_AT_MOST", times);
+        }
+        let output = answer(hook, &stop(held_before).to_string());
+        let said: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+        said["reason"].clone()
+    };
+    let both = json!("greets s1 of unit None\n\nthe lamp is still broken");
+    let refused = json!("the lamp is still broken");
+    for _ in 0..2 {
+        assert_eq!(held(Some("3"), false), both);
+        assert_eq!(held(Some("3"), true), refused);
+        assert_eq!(held(Some("3"), true), refused);
+        assert_eq!(held(Some("3"), true), Value::Null);
+    }
+    assert_eq!(held(None, false), both);
+    assert_eq!(held(None, true), Value::Null);
+}
+
+#[test]
+fn an_agent_hears_once_which_part_of_wf_does_what_it_just_made_by_hand() {
+    let world = World::new();
+    let kept = "fn kept(dir: &Path, text: &str) -> PathBuf { dir.join(sha1_hex(text)) }";
+    let written = |file: &str| {
+        let input = json!({"file_path": file, "content": kept});
+        at(
+            "PostToolUse",
+            json!({"tool_name": "Write", "tool_input": input, "tool_response": {}}),
+        )
+    };
+    let ran = |command: &str| {
+        at(
+            "PostToolUse",
+            json!({"tool_name": "Bash", "tool_input": {"command": command}, "tool_response": {}}),
+        )
+    };
+    let hears = |input: &Value, drops: bool| {
+        let mut hook = world.hook();
+        hook.env_remove("HOOK_HANDLERS");
+        if drops {
+            hook.env("HOOK_DROPS_WHAT_WF_HAS", "1");
+        }
+        let output = answer(hook, &input.to_string());
+        let said: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+        said.pointer("/hookSpecificOutput/additionalContext")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(hears(&written("src/kept.rs"), true), None);
+    assert_eq!(hears(&written("docs/kept.md"), false), None);
+    let told = hears(&written("src/kept.rs"), false).unwrap();
+    assert!(told.contains("`wf::Cache`"), "{told}");
+    assert_eq!(hears(&written("src/more.rs"), false), None);
+    let limited = ran("systemd-run --user --scope -p MemoryMax=8G ./lift");
+    let told = hears(&limited, false).unwrap();
+    assert!(told.contains("`job start --help`"), "{told}");
+    assert_eq!(hears(&limited, false), None);
+    let mut in_a_lane = world.hook();
+    in_a_lane.env_remove("HOOK_HANDLERS").env("WF_UNIT", "7");
+    let output = answer(in_a_lane, &ran("nohup ./lift").to_string());
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[test]
 fn a_state_directory_or_input_it_cannot_read_refuses_nothing_and_a_guard_without_a_store_still_does()
  {
     let world = World::new();

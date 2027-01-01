@@ -204,6 +204,7 @@ impl OnACopy {
             .with_own_tmpdir(lane::needs_own_tmpdir(&request))
             .with_policy(Policy {
                 memory_reserve: hand.memory_reserve,
+                slots: hand.slot_limits.clone(),
                 machine_file: Some(jobs::machine_file()),
                 ..Policy::default()
             });

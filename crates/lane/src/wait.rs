@@ -388,6 +388,7 @@ impl Cx<'_> {
     pub(crate) fn policy(&self) -> Policy {
         Policy {
             memory_reserve: self.settings.memory_reserve,
+            slots: self.settings.slot_limits.clone(),
             machine_file: self.settings.machine_file.clone(),
             ..Policy::default()
         }

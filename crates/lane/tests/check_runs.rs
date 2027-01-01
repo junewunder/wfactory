@@ -79,6 +79,7 @@ fn run_under(
         state_dir: &harness.state_dir,
         passed_env: &env,
         memory_reserve: 3 * GIB,
+        slot_limits: const { &std::collections::BTreeMap::new() },
         machine_file: Some(&machine_file),
         stop_timeout: Duration::from_secs(10),
         poll: SignedDuration::from_secs(10),

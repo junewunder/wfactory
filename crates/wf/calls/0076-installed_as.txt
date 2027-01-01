@@ -1,0 +1,3 @@
+What it gives: `mcp --install`, or `set_up` from a command of yours, writes the server and the hooks of every agent app in a repository that has no harness crate, started by your program on the PATH.
+Worth it for: one installed harness that serves many repositories.
+Shortest call: .installed_as("game-harness")

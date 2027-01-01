@@ -54,14 +54,12 @@ impl AgentApp for GeminiCli {
             .chain(install.job_variables.iter().map(String::as_str))
             .map(|name| (name.to_owned(), json!(format!("${name}"))))
             .collect();
+        let mut entry = install.entry_that_names_its_launcher("");
+        entry["env"] = named;
+        entry["timeout"] = json!(longer_than_any_wait().as_secs() * 1000);
         vec![Shape {
             servers: &["mcpServers"],
-            entry: json!({
-                "command": "sh",
-                "args": [install.launcher_path()],
-                "env": named,
-                "timeout": longer_than_any_wait().as_secs() * 1000,
-            }),
+            entry,
         }]
     }
 

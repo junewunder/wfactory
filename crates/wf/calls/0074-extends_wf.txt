@@ -1,0 +1,3 @@
+What it gives: A module of the repository's own that adds what wf lacks, registered with what was missing, so that describe and unused list it.
+Worth it for: a part of wf that nearly fits, or one wf does not have and another repository could use.
+Shortest call: .extends_wf("until-right", "a stop refused twice", until_right::register)

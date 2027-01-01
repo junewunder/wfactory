@@ -4,6 +4,7 @@ mod files;
 mod fix;
 mod git;
 mod github;
+mod hooks;
 mod jobs_start;
 mod private;
 mod program;
@@ -32,6 +33,7 @@ use crate::output::{Output, Render};
 const FINDINGS: &[&dyn Finding] = &[
     &checkout::Checkout,
     &server::Server,
+    &hooks::Hooks,
     &state::StateDirectory,
     &programs::Programs,
     &git::Git,

@@ -9,6 +9,7 @@ mod describe;
 mod dev;
 mod dispatch;
 mod doctor;
+mod extension;
 mod file_guards;
 mod fork;
 mod git_hook;
@@ -88,6 +89,7 @@ const DEFAULT_IDLE: SignedDuration = SignedDuration::from_secs(5);
 enum Built {
     NotSaid,
     From { manifest: String, bin: String },
+    OnThePath { program: String },
     NotHere,
 }
 
@@ -128,6 +130,7 @@ pub struct Factory {
     places: verify::Places,
     checks_by_eye: Vec<lane::CheckByEye>,
     left_to_ci: Vec<lane::LeftToCi>,
+    extensions: Vec<extension::Extension>,
     deciding_files: Option<lane::DecidingFiles>,
     builds_make_again: Option<lane::MadeAgain>,
     proves_new_tests: bool,
@@ -142,6 +145,7 @@ pub struct Factory {
     prepare: Option<Prepare>,
     starts_without_a_draft: bool,
     memory_reserve: Chosen<u64>,
+    slot_limits: std::collections::BTreeMap<String, u32>,
     poll: Chosen<SignedDuration>,
     idle: Chosen<SignedDuration>,
     commands: Vec<OwnCommand>,
@@ -190,6 +194,7 @@ pub struct Factory {
     names_within: Option<crate::room::NamesFactoriesWithin>,
     hooks: Vec<crate::hook::hearing::Hooked>,
     hook_limits: Chosen<crate::hook::Limits>,
+    refuses_a_stop_at_most: Chosen<u32>,
     start_lines: Vec<StartLine>,
     start_text_bytes: Chosen<usize>,
     tells_of_named_issues: bool,
@@ -238,6 +243,7 @@ impl Factory {
             places: verify::Places::default(),
             checks_by_eye: Vec::new(),
             left_to_ci: Vec::new(),
+            extensions: Vec::new(),
             deciding_files: None,
             builds_make_again: None,
             proves_new_tests: false,
@@ -252,6 +258,7 @@ impl Factory {
             prepare: None,
             starts_without_a_draft: false,
             memory_reserve: Chosen::by_wf(jobs::DEFAULT_MEMORY_RESERVE),
+            slot_limits: std::collections::BTreeMap::new(),
             poll: Chosen::by_wf(lane::DEFAULT_POLL),
             idle: Chosen::by_wf(DEFAULT_IDLE),
             commands: Vec::new(),
@@ -299,10 +306,15 @@ impl Factory {
             stack_lander_resolvers: Vec::new(),
             stack_lander_settles_with: None,
             stack_lander_checks_reused_with: None,
-            hooks: Vec::new(),
+            hooks: vec![crate::hook::hearing::Hooked {
+                name: crate::hook::made_by_hand::NAME.to_owned(),
+                concerns: Some(crate::hook::made_by_hand::concerns),
+                handler: crate::hook::made_by_hand::HANDLER,
+            }],
             guards: crate::guard::packs::Declared::default(),
             names_within: None,
             hook_limits: Chosen::by_wf(crate::hook::Limits::default()),
+            refuses_a_stop_at_most: Chosen::by_wf(1),
             start_lines: Vec::new(),
             start_text_bytes: Chosen::by_wf(DEFAULT_START_TEXT_BYTES),
             tells_of_named_issues: false,
@@ -340,10 +352,24 @@ impl Factory {
         self
     }
 
+    pub fn installed_as(mut self, program: &str) -> Factory {
+        self.built = Built::OnThePath {
+            program: program.to_owned(),
+        };
+        self
+    }
+
+    fn installed_program(&self) -> Option<&str> {
+        match &self.built {
+            Built::OnThePath { program } => Some(program),
+            Built::NotSaid | Built::NotHere | Built::From { .. } => None,
+        }
+    }
+
     fn crate_built_from(&self) -> Option<(&str, &str)> {
         match &self.built {
             Built::From { manifest, bin } => Some((manifest, bin)),
-            Built::NotSaid | Built::NotHere => None,
+            Built::NotSaid | Built::NotHere | Built::OnThePath { .. } => None,
         }
     }
 
@@ -821,6 +847,21 @@ impl Factory {
 
     pub fn memory_reserve(mut self, bytes: u64) -> Factory {
         self.memory_reserve = Chosen::by_factory(bytes);
+        self
+    }
+
+    #[track_caller]
+    pub fn slot(mut self, name: &str, at_once: u32) -> Factory {
+        assert!(
+            jobs::is_slot_name(name),
+            "slot({name:?}, ..) {}",
+            jobs::SLOT_NAME_RULE
+        );
+        assert!(
+            at_once > 0,
+            "slot({name:?}, 0) would let no job with this slot start: give how many may run at once, which is 1 or more"
+        );
+        self.slot_limits.insert(name.to_owned(), at_once);
         self
     }
 
@@ -1461,6 +1502,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             lands_in_stacks_of: self.stack_size(),
             stacks_unkeyed_checks: self.lands_in_stacks_of.by() == ChosenBy::Factory,
             memory_reserve: *self.memory_reserve,
+            slot_limits: self.slot_limits.clone(),
             poll: *self.poll,
             machine_file: Some(jobs::machine_file()),
             usage_file: lane::usage_file(),
