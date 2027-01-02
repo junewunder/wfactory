@@ -25,16 +25,6 @@ Study our scripts and recent fixes. Show me one task you'd make easier
 and how you'd catch a past mistake. Ask before adding anything.
 ```
 
-Once `wf` is installed, give the skill to every session you start, in any repo:
-
-```bash
-~/.local/bin/wf harness-anything --install
-```
-
-Without it, agents that don't know wfactory well write their own caches, locks
-and hooks, even in a repo where wfactory already has them. The skill always
-comes from the `wf` you have installed, so you only do this once.
-
 <details>
 <summary>Or try it yourself without committing anything</summary>
 
@@ -85,12 +75,24 @@ Then remove it, your private file included:
 ~/.local/bin/wf remove --yes
 ```
 
+</details>
+
+## Use it in every repo
+
+Once `wf` is installed, give the skill to every session you start, in any repo:
+
+```bash
+~/.local/bin/wf harness-anything --install
+```
+
+Without it, agents that don't know wfactory well write their own caches, locks
+and hooks, even in a repo where wfactory already has them. The skill always
+comes from the `wf` you have installed, so you only do this once.
+
 To move to a newer `wf`, install it again the same way. If your repo has a tool
 of its own, run that tool's `update` instead: it moves the repo to the newest
 wfactory on a separate branch, and commits only if your harness still builds
 and passes its tests.
-
-</details>
 
 ## Your scripts are already a harness
 
