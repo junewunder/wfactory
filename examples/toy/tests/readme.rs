@@ -39,6 +39,11 @@ struct Entry {
 
 const ENTRIES: &[Entry] = &[
     Entry {
+        command: "~/.local/bin/wf harness-anything --install",
+        readme_says: "",
+        offline: every_session_finds_the_skill,
+    },
+    Entry {
         command: "cargo build",
         readme_says: "",
         offline: cargo_takes,
@@ -377,6 +382,28 @@ fn the_built_toy_goes_on_the_path(stranger: &mut Stranger, words: &[&str]) -> Re
     for name in ["toy", "toy-seed", "toy-worker"] {
         ensure(stranger.bin().join(name).is_file(), || {
             format!("{path} installs no {name}")
+        })?;
+    }
+    Ok(())
+}
+
+fn every_session_finds_the_skill(stranger: &mut Stranger, words: &[&str]) -> Result<(), String> {
+    let wf = stranger.home.join(".local/bin/wf");
+    std::fs::create_dir_all(wf.parent().unwrap()).unwrap();
+    symlink(env!("CARGO_BIN_EXE_toy-wf"), &wf).unwrap();
+    let program = words[0].replacen('~', stranger.home.to_str().unwrap(), 1);
+    ensure(Path::new(&program) == wf, || {
+        format!("Set it up installs no {}", words[0])
+    })?;
+    let apps = [".claude", ".codex"].map(|app| stranger.home.join(app));
+    for app in &apps {
+        std::fs::create_dir_all(app).unwrap();
+    }
+    stranger.run(&wf, &words[1..], &stranger.here, &[])?;
+    for app in &apps {
+        let skill = app.join("skills/harness-anything/SKILL.md");
+        ensure(skill.is_file(), || {
+            format!("it writes no {}", skill.display())
         })?;
     }
     Ok(())

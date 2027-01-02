@@ -123,7 +123,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "cache"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "kept-results",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "cache-factory"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kept-results",
  "os",
@@ -158,7 +158,7 @@ dependencies = [
 
 [[package]]
 name = "cases"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -214,7 +214,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "change-notes"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "tempfile",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "checked-out"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -287,7 +287,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "cost"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "facts",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "experiments"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "machines",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "facts"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "facts-factory"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "facts",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "failures"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "same-features",
 ]
@@ -461,7 +461,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "file-factory"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "guides",
  "same-features",
@@ -508,7 +508,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "follow-ups"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -574,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "git-places"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "same-features",
  "tempfile",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "goals"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cost",
  "experiments",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "guards"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "guides"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "harness-file"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "globset",
  "jiff",
@@ -729,7 +729,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hook-factory"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "guards",
  "guides",
@@ -753,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "improve"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "instructions"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "globset",
@@ -814,7 +814,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "issue-reading"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "lane",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "jobs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "machines",
@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "kept-results"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "git-places",
  "os",
@@ -936,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "lane"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cache",
  "failures",
@@ -1040,7 +1040,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "logdb"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "machines",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "machines"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "same-features",
  "strum",
@@ -1080,7 +1080,7 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "mining"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1141,7 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "ntfy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1186,7 +1186,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "os"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "libproc",
@@ -1207,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "packages"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "globset",
  "os",
@@ -1232,7 +1232,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plain-wf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "guides",
  "lane",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "plans"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "proof"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1313,7 +1313,7 @@ dependencies = [
 
 [[package]]
 name = "public-api"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "quote",
@@ -1335,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "pulls"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1363,7 +1363,7 @@ dependencies = [
 
 [[package]]
 name = "py-to-rs-factory"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "os",
  "same-features",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "question-factory"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ntfy",
  "os",
@@ -1431,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "recaps"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1487,7 +1487,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "repo-checks"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "globset",
@@ -1562,7 +1562,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "same-features"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aho-corasick",
  "bitflags",
@@ -1592,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "secrets"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "regex",
  "same-features",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "shell-cases"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "shlex"
@@ -1740,7 +1740,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "soak"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1778,7 +1778,7 @@ dependencies = [
 
 [[package]]
 name = "starter"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "guards",
  "os",
@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "machines",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "synthetic"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "same-features",
  "tempfile",
@@ -1873,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "synthetic-factory"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "test-factory"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "guards",
  "jiff",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "test-github"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "lane",
@@ -1950,7 +1950,7 @@ dependencies = [
 
 [[package]]
 name = "test-log"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "same-features",
  "tracing",
@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "test-services"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "os",
@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "test-targets"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "same-features",
  "serde",
@@ -2012,7 +2012,7 @@ dependencies = [
 
 [[package]]
 name = "together"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "facts",
@@ -2092,7 +2092,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tool-factory"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "lane",
@@ -2115,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "toy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cases",
  "clap",
@@ -2197,7 +2197,7 @@ dependencies = [
 
 [[package]]
 name = "tracker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "jobs",
@@ -2221,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "two-trackers"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "os",
  "rusqlite",
@@ -2358,7 +2358,7 @@ dependencies = [
 
 [[package]]
 name = "wf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "cache",
@@ -2409,7 +2409,7 @@ dependencies = [
 
 [[package]]
 name = "wfactory"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cases",
  "change-notes",
@@ -2489,7 +2489,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "change-notes",

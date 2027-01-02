@@ -1,6 +1,7 @@
 # What wf does, and how to start a harness with it
 
 To build or improve a harness, start with [Harness Anything](../.agents/skills/harness-anything/SKILL.md) or run `wf harness-anything`.
+`wf harness-anything --install` gives it to every session you start.
 For details see `<factory> --help`, each command's help, the API in `crates/wf/src/lib.rs`, the factories under `examples/`, wf's messages and test names.
 `<factory> unused` suggests calls on `Factory` the project may have missed.
 
