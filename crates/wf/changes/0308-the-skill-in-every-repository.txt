@@ -1,0 +1,2 @@
+What changed: `harness-anything --install` puts the Harness Anything skill into a person's own settings of Claude Code and Codex, so that every session can find it in any repository. The file holds the description and has the agent print the rest from the wf in use, so it does not grow old. `update` now works in a repository with no remote: it starts from the local branch and names the merge that lands the change.
+What to do: Nothing, or run `harness-anything --install` once on each machine. It replaces a copy of the whole skill saved by hand.

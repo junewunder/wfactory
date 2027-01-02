@@ -45,6 +45,7 @@ Inspect unfamiliar code and launchers before running them.
 Check `command -v wf`, `wf --version` and `wf --help` outside the project and inside it.
 The installed program can be old, and a project can pin a different version.
 If wf is missing, follow [wfactory's setup instructions](https://github.com/junewunder/wfactory#set-it-up).
+Offer the person `wf harness-anything --install`, which gives this skill to their sessions in every repository.
 To try a newer build without replacing anyone's installation, run `cargo build --locked -p plain-wf` in a trusted wfactory checkout.
 Use the resulting `target/debug/wf` by absolute path in the target repo and check its version there.
 

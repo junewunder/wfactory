@@ -43,7 +43,7 @@ pub(crate) use mcp_entry::session_entry;
 pub(crate) use pinned::{PINNED_LAUNCHER, Pinned, PinnedServer, write_pinned_launcher};
 pub use private_entries::OwnApp;
 pub(crate) use private_entries::{
-    Edit, OwnSettings, PrivateLauncher, PrivateServer, write_launcher,
+    Edit, OwnSettings, PrivateLauncher, PrivateServer, SkillFile, text_of, write_launcher,
 };
 pub(crate) use taken_out::{TakenOut, What, take_out_of_a_checkout};
 pub(crate) use whose::withheld_from_a_session;
