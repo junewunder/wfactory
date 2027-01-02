@@ -807,6 +807,26 @@ fn an_update_leaves_one_commit_on_a_branch_and_the_operators_checkout_and_the_op
 }
 
 #[test]
+fn a_repository_with_no_remote_moves_from_its_own_branch_and_is_told_to_merge_it() {
+    let movable = Movable::new();
+    let newest = movable.releases(&format!("{LAMP}pub fn colour() {{}}\n"));
+    movable.factory_git(&["remote", "remove", "origin"]);
+    movable.factory_git(&["branch", "-m", "main"]);
+
+    let said = movable.world.says(&["update"]);
+
+    let branch = format!("{MOVED_BRANCH}{}", &newest[..12]);
+    let land = format!("git switch main && git merge --ff-only {branch}");
+    assert!(
+        said.contains(&land) && !said.contains("git push") && !said.contains("pull request"),
+        "{said}"
+    );
+    movable.factory_git(&["merge", "-q", "--ff-only", &branch]);
+    let manifest = movable.factory_git(&["show", &format!("main:{MANIFEST}")]);
+    assert_eq!(manifest.matches(&newest).count(), 2, "{manifest}");
+}
+
+#[test]
 fn a_wf_that_breaks_the_build_or_the_harness_tests_commits_nothing_and_shows_the_notes_beside_the_errors()
  {
     let movable = Movable::new();

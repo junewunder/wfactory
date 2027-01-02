@@ -67,6 +67,16 @@ pub(crate) struct Edit {
 }
 
 impl Edit {
+    pub(crate) fn of_a_skill(app: OwnApp, path: &Path, now: Option<String>, text: &str) -> Edit {
+        Edit {
+            app,
+            path: path.to_owned(),
+            is_a_script: false,
+            now,
+            becomes: Some(text.to_owned()),
+        }
+    }
+
     pub(crate) fn changes(&self) -> bool {
         self.now != self.becomes
     }
@@ -105,6 +115,13 @@ impl Edit {
         whole.persist(file).with_context(cannot)?;
         Ok(())
     }
+}
+
+#[derive(Debug)]
+pub(crate) struct SkillFile {
+    pub(crate) app: OwnApp,
+    pub(crate) path: PathBuf,
+    pub(crate) link: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -182,7 +199,7 @@ fn each_once(first: Option<PathBuf>, second: Option<PathBuf>) -> Vec<PathBuf> {
     first.into_iter().chain(second).collect()
 }
 
-fn text_of(path: &Path) -> anyhow::Result<Option<String>> {
+pub(crate) fn text_of(path: &Path) -> anyhow::Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -302,12 +319,7 @@ impl OwnSettings {
             .collect()
     }
 
-    pub(crate) fn with_the_server(
-        &self,
-        main: &Path,
-        folder: &Path,
-        named: &[OwnApp],
-    ) -> anyhow::Result<Vec<Edit>> {
+    fn apps_of(&self, named: &[OwnApp]) -> anyhow::Result<Vec<OwnApp>> {
         let apps = if named.is_empty() {
             self.apps_used()
         } else {
@@ -317,6 +329,44 @@ impl OwnSettings {
             !apps.is_empty(),
             "nothing was set up: neither Claude Code nor Codex has settings on this machine: name the one you use with --app claude-code or --app codex"
         );
+        Ok(apps)
+    }
+
+    pub(crate) fn skill_files(
+        &self,
+        named: &[OwnApp],
+        skill: &str,
+    ) -> anyhow::Result<Vec<SkillFile>> {
+        self.apps_of(named)?
+            .into_iter()
+            .map(|app| {
+                let folders = match app {
+                    OwnApp::ClaudeCode => &self.claude_folders,
+                    OwnApp::Codex => &self.codex_homes,
+                };
+                let folder = folders
+                    .first()
+                    .with_context(|| {
+                        format!("{} has no folder for its settings: set HOME", app.name())
+                    })?
+                    .join("skills")
+                    .join(skill);
+                let path = folder.join("SKILL.md");
+                let link = [&folder, &path]
+                    .into_iter()
+                    .find_map(|place| std::fs::read_link(place).ok());
+                Ok(SkillFile { app, path, link })
+            })
+            .collect()
+    }
+
+    pub(crate) fn with_the_server(
+        &self,
+        main: &Path,
+        folder: &Path,
+        named: &[OwnApp],
+    ) -> anyhow::Result<Vec<Edit>> {
+        let apps = self.apps_of(named)?;
         let mut edits = Vec::new();
         if apps.contains(&OwnApp::ClaudeCode) {
             edits.push(self.added_to_claude(main, folder)?);

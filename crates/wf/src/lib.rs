@@ -24,6 +24,7 @@ mod file_trust;
 pub mod first_look;
 pub mod guard;
 mod hand;
+mod harness_anything;
 pub mod hook;
 mod hosts;
 mod html_page;
@@ -309,8 +310,8 @@ fn run_command(
         Output::of(global.json).show(&asked.listing(global.state_dir.as_deref())?)?;
         return Ok(ExitCode::SUCCESS);
     }
-    if let Command::HarnessAnything = command {
-        Output::of(global.json).show_if_still_reading(&commands::HARNESS_ANYTHING)?;
+    if let Command::HarnessAnything(asked) = command {
+        harness_anything::answer(asked, Output::of(global.json))?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::WfToml = command {

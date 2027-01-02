@@ -123,6 +123,8 @@ pub enum Outcome {
         commit: String,
         files: Vec<PathBuf>,
         land: String,
+        #[serde(skip)]
+        after: &'static str,
         then: String,
     },
     Failed {
@@ -161,6 +163,7 @@ impl Render for Outcome {
                 commit,
                 files,
                 land,
+                after,
                 then,
             } => {
                 let files: Vec<String> = files
@@ -168,7 +171,7 @@ impl Render for Outcome {
                     .map(|file| file.display().to_string())
                     .collect();
                 format!(
-                    "{}\nwf {} builds and passes the harness crate's own tests. Commit {} on branch {}, made from {}, changes {} to {}.\nNothing was pushed and no run was moved. To land it:\n  {land}\nThen open a pull request from it, or land it as this repository does. Once it has landed, this moves an open run:\n  {then}\n",
+                    "{}\nwf {} builds and passes the harness crate's own tests. Commit {} on branch {}, made from {}, changes {} to {}.\nNothing was pushed and no run was moved. To land it:\n  {land}\n{after}Once it has landed, this moves an open run:\n  {then}\n",
                     moved.notes.in_words(&moved.from, &moved.to),
                     short(&moved.to),
                     short(commit),
@@ -287,17 +290,55 @@ impl Moving<'_> {
         lane::Git::limited_to(ASKING_LIMIT)
     }
 
-    pub fn to(&self, asked: Option<&str>, jobs: &mut Jobs<'_>) -> anyhow::Result<Outcome> {
-        let manifest = &self.install.manifest;
+    fn has_no_remote(&self) -> anyhow::Result<bool> {
+        Ok(self.git().run(self.root, &["remote"])?.trim().is_empty())
+    }
+
+    fn base(&self) -> anyhow::Result<String> {
         let remote = &self.install.remote;
+        if self.has_no_remote()? {
+            let local = format!("refs/heads/{}", self.branch);
+            return resolve(self.root, &local)?.with_context(|| {
+                format!(
+                    "{} has no remote and no branch {}, so there is no branch of the factory to start from",
+                    self.root.display(),
+                    self.branch
+                )
+            });
+        }
         self.git().run(self.root, &["fetch", "-q", remote])?;
         let tracking = format!("refs/remotes/{remote}/{}", self.branch);
-        let base = resolve(self.root, &tracking)?.with_context(|| {
+        resolve(self.root, &tracking)?.with_context(|| {
             format!(
                 "{} has no {tracking} after a fetch, so there is no branch of the factory to start from",
                 self.root.display()
             )
-        })?;
+        })
+    }
+
+    fn landing(&self, work: &WorkTree) -> anyhow::Result<(String, &'static str, String)> {
+        let name = &self.install.name;
+        if self.has_no_remote()? {
+            return Ok((
+                format!(
+                    "git switch {} && git merge --ff-only {}",
+                    self.branch, work.branch
+                ),
+                "",
+                format!("{name} up"),
+            ));
+        }
+        let remote = &self.install.remote;
+        Ok((
+            format!("git push {remote} {}", work.branch),
+            "Then open a pull request from it, or land it as this repository does. ",
+            format!("git pull --ff-only {remote} {} && {name} up", self.branch),
+        ))
+    }
+
+    pub fn to(&self, asked: Option<&str>, jobs: &mut Jobs<'_>) -> anyhow::Result<Outcome> {
+        let manifest = &self.install.manifest;
+        let base = self.base()?;
         let manifests = crate::asked_for::manifests_at(self.root, &base, ASKING_LIMIT)?;
         let pin = match Source::read(&manifests, manifest)? {
             Source::Commit(pin) => pin,
@@ -457,16 +498,14 @@ impl Moving<'_> {
         ));
         let commit = self.commit(tree, &files, &message)?;
         self.tidied(|| self.remove(work))?;
-        let remote = &self.install.remote;
+        let (land, after, then) = self.landing(work)?;
         Ok(Outcome::Committed {
             branch: work.branch.clone(),
             commit,
             files,
-            land: format!("git push {remote} {}", work.branch),
-            then: format!(
-                "git pull --ff-only {remote} {} && {} up",
-                self.branch, self.install.name
-            ),
+            land,
+            after,
+            then,
             moved,
         })
     }

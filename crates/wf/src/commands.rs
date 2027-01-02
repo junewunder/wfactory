@@ -122,7 +122,7 @@ pub fn execute(
             Ok(())
         }
         Command::RepoChecks(asked) => out.show(&asked.listing(Some(state_dir))?),
-        Command::HarnessAnything => out.show_if_still_reading(&HARNESS_ANYTHING),
+        Command::HarnessAnything(asked) => crate::harness_anything::answer(asked, out),
         Command::TryChecks(asked) => {
             return crate::try_checks::execute(asked, state_dir, clock, memory_reserve, out);
         }
@@ -332,21 +332,6 @@ impl Call<'_> {
     ) -> anyhow::Result<T> {
         let mut store = open_store(self.state_dir, self.now)?;
         Ok(work(&mut Tracker::new(&mut store).acting(acting))?)
-    }
-}
-
-#[derive(Serialize)]
-pub(crate) struct Skill {
-    skill: &'static str,
-}
-
-pub(crate) const HARNESS_ANYTHING: Skill = Skill {
-    skill: include_str!("../../../.agents/skills/harness-anything/SKILL.md"),
-};
-
-impl Render for Skill {
-    fn human(&self) -> String {
-        self.skill.to_owned()
     }
 }
 

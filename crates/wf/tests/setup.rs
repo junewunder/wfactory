@@ -176,6 +176,70 @@ fn harness_anything_gives_the_same_skill_before_setup_and_without_trusting_a_clo
 }
 
 #[test]
+fn harness_anything_installed_for_a_person_prints_the_skill_of_the_wf_in_use() {
+    let repo = Repo::new();
+    let home = repo.dir.path().join("home");
+    let claude = home.join(".claude/skills/harness-anything/SKILL.md");
+    let codex = home.join(".codex/skills/harness-anything/SKILL.md");
+    let install = |args: &[&str]| {
+        let ran = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), repo.dir.path())
+            .args(["harness-anything", "--install"])
+            .args(args)
+            .current_dir(&repo.root)
+            .env("HOME", &home)
+            .env_remove("CODEX_HOME")
+            .output()
+            .unwrap();
+        let said = String::from_utf8([ran.stdout, ran.stderr].concat()).unwrap();
+        (ran.status.success(), said)
+    };
+    let read = |file: &PathBuf| std::fs::read_to_string(file).unwrap();
+    let skill = include_str!("../../../.agents/skills/harness-anything/SKILL.md");
+
+    let (ok, said) = install(&[]);
+    assert!(!ok && said.contains("--app claude-code"), "{said}");
+
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let (ok, said) = install(&[]);
+    assert!(ok && said.contains("wrote") && !codex.exists(), "{said}");
+    let (front, body) = instructions::split_front_matter(skill);
+    let held = read(&claude);
+    let (held_front, held_body) = instructions::split_front_matter(&held);
+    assert_eq!(
+        held_front.and_then(|fields| fields.text("description")),
+        front.and_then(|fields| fields.text("description")),
+        "an app decides by the description alone when to open the skill"
+    );
+    assert!(
+        held_body.contains("run `wf harness-anything`") && held_body.len() < body.len() / 4,
+        "{held_body}"
+    );
+    assert!(install(&[]).1.contains("is up to date"));
+
+    std::fs::write(&claude, skill).unwrap();
+    assert!(install(&[]).1.contains("wrote"), "a whole copy grows old");
+    assert_ne!(read(&claude), skill);
+
+    let of_another = "---\nname: other\ndescription: Mine.\n---\n";
+    std::fs::write(&claude, of_another).unwrap();
+    assert!(
+        install(&[])
+            .1
+            .contains("is no skill named harness-anything")
+    );
+    assert_eq!(read(&claude), of_another);
+
+    let checkout = home.join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::write(checkout.join("SKILL.md"), skill).unwrap();
+    std::fs::create_dir_all(home.join(".codex/skills")).unwrap();
+    std::os::unix::fs::symlink(&checkout, codex.parent().unwrap()).unwrap();
+    let (ok, said) = install(&["--app", "codex"]);
+    assert!(ok && said.contains("it is a link to"), "{said}");
+    assert_eq!(read(&checkout.join("SKILL.md")), skill);
+}
+
+#[test]
 fn a_lint_and_a_test_are_proposed_as_checks_a_build_as_a_job_and_a_release_is_left_out() {
     let repo = Repo::with(&FOUR);
     assert_eq!(
