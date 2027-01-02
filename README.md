@@ -25,8 +25,15 @@ Study our scripts and recent fixes. Show me one task you'd make easier
 and how you'd catch a past mistake. Ask before adding anything.
 ```
 
-Save the output of `wf harness-anything` as `harness-anything/SKILL.md` in your
-app's skills folder.
+Once `wf` is installed, give the skill to every session you start, in any repo:
+
+```bash
+~/.local/bin/wf harness-anything --install
+```
+
+Without it, agents that don't know wfactory well write their own caches, locks
+and hooks, even in a repo where wfactory already has them. The skill always
+comes from the `wf` you have installed, so you only do this once.
 
 <details>
 <summary>Or try it yourself without committing anything</summary>
@@ -77,6 +84,11 @@ Then remove it, your private file included:
 ```bash
 ~/.local/bin/wf remove --yes
 ```
+
+To move to a newer `wf`, install it again the same way. If your repo has a tool
+of its own, run that tool's `update` instead: it moves the repo to the newest
+wfactory on a separate branch, and commits only if your harness still builds
+and passes its tests.
 
 </details>
 
@@ -167,6 +179,10 @@ don't fit:
 - **Lanes:** choose the steps, the models, and what counts as finished.
 - **Lander:** use ours, or write your own rules for merging.
 - **Overseer:** use our guide, write your own, or do the job yourself.
+
+When a part you need is missing, add it to your repo's harness as an extension.
+`unused` lists your extensions, so after an update you can see which ones
+wfactory has caught up with.
 
 wfactory only insists on what it needs to keep its promises, like never giving
 two lanes the same issue.
